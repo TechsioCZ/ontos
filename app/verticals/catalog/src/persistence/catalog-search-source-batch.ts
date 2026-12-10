@@ -21,7 +21,6 @@ import {
 } from '@app/catalog-selection-contracts/catalog-search-member';
 import type {
   CatalogSearchCode,
-  CatalogSearchGrantedText,
   CatalogSearchPublicUses,
   CatalogSearchPublicValue,
   CatalogSearchRecordedMember,
@@ -484,62 +483,57 @@ const labelStatement = (tenantId: string, locale: string, productIds: readonly s
   )}
   ${selectedLabels(tenantId)}`;
 
-/** The grant and label heads of the named Categories in `locale`, for their public decision without a Product. */
-const categoryAuthorityStatements = (
-  tenantId: string,
-  locale: string,
-  categoryIds: readonly string[],
-  at: DateTime.Utc,
-) => {
-  const ids = sql`${sql.param(categoryIds)}::uuid[]`;
-  return {
-    grants: sql`
-    with selected_heads as (
-      select g.grant_id as head_id from ${discoveryFieldGrants} g
-      where g.tenant_id = ${tenantId}::uuid and (g.language is null or g.language = ${locale}::text)
-        and g.resource_type = ${categoryType}::text and g.resource_id = any(${ids})
-    )
-    ${selectedGrants(tenantId, at)}`,
-    labels: sql`
-    with selected_heads as (
-      select l.label_id as head_id from ${discoveryLocalizedLabels} l
-      where l.tenant_id = ${tenantId}::uuid and l.locale = ${locale}::text
-        and l.resource_type = ${categoryType}::text and l.resource_id = any(${ids})
-    )
-    ${selectedLabels(tenantId)}`,
-  };
-};
-
 /** `text` folded as `normalizeLexicalText` folds it, split into its word tokens; no empty token. */
 const foldedTokensSql = (text: SQL) => sql`array_remove(regexp_split_to_array(regexp_replace(
     normalize(lower(regexp_replace(normalize(${text}, NFKD), ${LEXICAL_MARK_PATTERN}::text, '', 'g') collate pg_c_utf8), NFC),
     '[^[:alnum:]]+', ' ', 'g'), ' '), '')`;
 
-interface CategoryCandidatePage {
+interface CategorySearchRequest {
   readonly limit: number;
-  readonly locale: string;
-  readonly offset: number;
+  readonly locale: CatalogSearchLocale;
   readonly query: string;
   readonly wordPrefix: boolean;
 }
 
+/** Exact, currently effective authored authority; identity is nonlocalized, label authority is locale-specific. */
+const categoryGrant = (
+  field: 'CATEGORY_IDENTITY' | 'CATEGORY_LABEL',
+  use: typeof display | typeof match,
+  locale: string,
+) => sql`
+  exists (
+    select 1 from ${discoveryFieldGrants} g
+    join ${discoveryFieldGrantRevisions} granted
+      on (granted.tenant_id, granted.grant_id, granted.revision) = (g.tenant_id, g.grant_id, g.current_revision)
+    where (g.tenant_id, g.resource_type, g.resource_id, g.scope, g.field, g."use") =
+      (c.tenant_id, ${categoryType}::text, c.category_id, ${DISCOVERY_SCOPE}::text, ${field}::text, ${use}::text)
+      and g.attribute_definition_id is null and g.member_variant_id is null
+      and ${field === 'CATEGORY_IDENTITY' ? sql`g.language is null` : sql`g.language = ${locale}::text`}
+      and granted.state = 'GRANTED'
+      and granted.effective_from <= statement_timestamp()
+      and (granted.effective_to is null or statement_timestamp() < granted.effective_to)
+  )`;
+
 /**
- * One page of the ACTIVE Categories whose APPROVED label in `locale` answers `query`, best first: rank 0 when the label
+ * Public ACTIVE Categories whose APPROVED label in `locale` answers `query`, best first: rank 0 when the label
  * is the query, 1 when it begins with it, 2 when every query token is a label token; with `wordPrefix` a query token
  * may be a prefix of the label token it answers (of the last one only, for rank 1). Ties by label, then Category.
  */
-const categoryCandidatesStatement = (tenantId: string, page: CategoryCandidatePage) => {
-  const prefix = sql`${page.wordPrefix}::boolean`;
+const categoryCandidatesStatement = (tenantId: string, request: CategorySearchRequest) => {
+  const prefix = sql`${request.wordPrefix}::boolean`;
   return sql`
-  with query as (select ${foldedTokensSql(sql`${page.query}::text`)} as wanted),
+  with query as (select ${foldedTokensSql(sql`${request.query}::text`)} as wanted),
   labels as (
     select c.category_id, r.label, ${foldedTokensSql(sql`r.label`)} as offered
     from ${productCategories} c
     join ${discoveryLocalizedLabels} l
-      on (l.tenant_id, l.resource_type, l.resource_id, l.locale) = (c.tenant_id, ${categoryType}::text, c.category_id, ${page.locale}::text)
+      on (l.tenant_id, l.resource_type, l.resource_id, l.locale) = (c.tenant_id, ${categoryType}::text, c.category_id, ${request.locale}::text)
     join ${discoveryLocalizedLabelRevisions} r
       on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)
     where c.tenant_id = ${tenantId}::uuid and c.lifecycle_state = ${active} and r.state = 'APPROVED'
+      and ${categoryGrant('CATEGORY_IDENTITY', display, request.locale)}
+      and ${categoryGrant('CATEGORY_LABEL', display, request.locale)}
+      and ${categoryGrant('CATEGORY_LABEL', match, request.locale)}
   ),
   ranked as (
     select l.category_id, l.label, case
@@ -560,11 +554,10 @@ const categoryCandidatesStatement = (tenantId: string, page: CategoryCandidatePa
       )
     )
   )
-  select category_id as "categoryId", label,
-    row_number() over (order by rank, label collate "C", category_id) as position
+  select category_id as "categoryId", label as title
   from ranked
-  order by position
-  limit ${page.limit} offset ${page.offset}`;
+  order by rank, label collate "C", category_id
+  limit ${request.limit}`;
 };
 
 const OptionalText = Schema.OptionFromNullOr(Schema.String);
@@ -794,125 +787,23 @@ const categoryPublication = (
 // ---------------------------------------------------------------------------------------------
 // Public Category search
 
-const CategoryCandidateRowsSchema = Schema.Array(
-  Schema.Struct({ categoryId: DiscoveryResourceIdSchema, label: Schema.String, position: Schema.Int }),
+const PublicCategoryMatchesSchema = Schema.Array(
+  Schema.Struct({ categoryId: DiscoveryResourceIdSchema, title: Schema.String }),
 );
 const isTargetLanguage = Schema.is(DiscoveryFieldTargetSchema.fields.language);
-type CategoryCandidate = (typeof CategoryCandidateRowsSchema.Type)[number];
 
-export interface PublicCategoryMatch {
-  readonly categoryId: string;
-  readonly title: string;
-}
-
-const releasedLabel = (label: CatalogSearchGrantedText) => releasesText(label.uses);
-
-/** A Category the profile publishes: its identity granted DISPLAY, its label in the locale both DISPLAY and MATCH. */
-const publishedCategoryTitle = (decision: Effect.Success<ReturnType<typeof decideCategory>>) =>
-  decision.pipe(
-    Option.filter(({ uses }) => uses.includes(display)),
-    Option.flatMap(({ text }) => text),
-    Option.filter(releasedLabel),
-    Option.map((label) => label.text),
-  );
-
-/** The Category as a match when the profile publishes it. */
-const publishedMatch = (context: PageContext, categoryId: string) =>
-  decideCategory(context, categoryId).pipe(
-    Effect.map((decision) =>
-      Option.map(publishedCategoryTitle(decision), (title): PublicCategoryMatch => ({ categoryId, title })),
-    ),
-  );
-
-/** Candidates read per page: a few more than asked, so a page usually holds enough published Categories. */
-const candidatePageSize = (limit: number) => Math.max(limit * 4, 8);
-
-/**
- * The ACTIVE Categories whose approved label in `locale` answers `query` by folded tokens (word prefixes only with
- * `wordPrefix`), best first, at most `limit`. A Category is answered only while Catalog's public discovery profile
- * publishes it (identity DISPLAY, label in `locale` DISPLAY and MATCH) at one database read instant, and its title is
- * that granted label. The database matches and ranks the labels; the profile is decided for one page of candidates at
- * a time, until `limit` published Categories are found or no candidate is left.
- */
+/** Rank and return the very same approved label under all three public grants in one statement snapshot. */
 export const readPublicCategoryMatches = Effect.fn('Catalog.readPublicCategoryMatches')(
-  function* readPublicCategoryMatches(
-    executor: CatalogSearchBasisExecutor,
-    request: {
-      readonly limit: number;
-      readonly locale: CatalogSearchLocale;
-      readonly query: string;
-      readonly wordPrefix: boolean;
-    },
-  ) {
-    const { limit, locale, query, wordPrefix } = request;
-    const { tenantId } = executor.scope;
-    if (!isTargetLanguage(locale)) {
+  function* readPublicCategoryMatches(executor: CatalogSearchBasisExecutor, request: CategorySearchRequest) {
+    if (!isTargetLanguage(request.locale)) {
       return [];
     }
-    const pageSize = candidatePageSize(limit);
-    const candidatePage = (offset: number) =>
-      sourceRows<unknown>(
-        executor,
-        'category-candidates',
-        categoryCandidatesStatement(tenantId, { limit: pageSize, locale, offset, query, wordPrefix }),
-      ).pipe(
-        Effect.flatMap((rows) =>
-          Schema.decodeUnknownEffect(CategoryCandidateRowsSchema)(rows).pipe(Effect.mapError(inconsistent)),
-        ),
-        Effect.map((rows) => rows.toSorted((left, right) => left.position - right.position)),
-      );
-    const first = yield* candidatePage(0);
-    if (first.length === 0) {
-      return [];
-    }
-    const at = yield* captureCatalogSearchReadInstant(executor).pipe(Effect.mapError(storage));
-    const basis = yield* readCatalogSearchBasis(executor, { at, locale, tenantId }).pipe(Effect.mapError(storage));
-    /** The candidates of one page the profile publishes, decided in a fixed number of statements. */
-    const publishedOf = Effect.fnUntraced(function* publishedOf(candidates: readonly CategoryCandidate[]) {
-      const statements = categoryAuthorityStatements(
-        tenantId,
-        locale,
-        candidates.map(({ categoryId }) => categoryId),
-        at,
-      );
-      const [grantRows, labelRows] = yield* Effect.all(
-        [
-          sourceRows<unknown>(executor, 'category-grants', statements.grants),
-          sourceRows<unknown>(executor, 'category-label-heads', statements.labels),
-        ],
-        sequential,
-      );
-      const snapshot = yield* profileSnapshot(tenantId, grantRows, labelRows);
-      const profile = yield* readDiscoveryPublicProfile(snapshot, basis, at).pipe(Effect.mapError(inconsistent));
-      const context: PageContext = { locale, profile, tenantId };
-      // Deciding a Category is a lookup in the profile read above; no statement runs per Category.
-      const decided = yield* Effect.forEach(
-        candidates,
-        ({ categoryId }) => publishedMatch(context, categoryId),
-        sequential,
-      );
-      return decided.flatMap(Option.toArray);
-    });
-    type PageError = Effect.Error<ReturnType<typeof publishedOf>>;
-    /** Decides `candidates`, then reads the next page only while fewer than `limit` are published. */
-    const collect = (
-      candidates: readonly CategoryCandidate[],
-      offset: number,
-      found: readonly PublicCategoryMatch[],
-    ): Effect.Effect<readonly PublicCategoryMatch[], PageError> =>
-      publishedOf(candidates).pipe(
-        Effect.flatMap((published) => {
-          const matches = [...found, ...published];
-          const next = offset + pageSize;
-          return matches.length >= limit || candidates.length < pageSize
-            ? Effect.succeed(matches)
-            : candidatePage(next).pipe(
-                Effect.flatMap((page) => (page.length === 0 ? Effect.succeed(matches) : collect(page, next, matches))),
-              );
-        }),
-      );
-    const matches = yield* collect(first, 0, []);
-    return matches.slice(0, limit);
+    const rows = yield* sourceRows<unknown>(
+      executor,
+      'category-candidates',
+      categoryCandidatesStatement(executor.scope.tenantId, request),
+    );
+    return yield* Schema.decodeUnknownEffect(PublicCategoryMatchesSchema)(rows).pipe(Effect.mapError(inconsistent));
   },
 );
 
