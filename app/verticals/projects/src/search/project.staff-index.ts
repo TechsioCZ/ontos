@@ -3,7 +3,8 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
+import { compareCoreSearchText, coreSearchDisplayTitle } from '@app/core-runtime/search/structured/contracts';
+import { STRUCTURED_MAX_FIELD_TEXT_LENGTH } from '@app/core-runtime/search/structured/model';
 import { Effect, Schema } from 'effect';
 
 /** The staff search unit `projects.project`; Core admits only `projects.core` to write its entries. */
@@ -82,6 +83,26 @@ const staffIndexField = <Key extends keyof ProjectStaffIndexEntry['fields']>(
   key: Key,
 ): ProjectStaffIndexEntry['fields'][Key] | undefined => (Object.hasOwn(fields, key) ? fields[key] : undefined);
 
+/** Split an unbounded Project name into legal index fields, preserving every character. */
+const projectTextFields = (value: string): readonly string[] => {
+  const fields: string[] = [];
+  let start = 0;
+  while (value.length - start > STRUCTURED_MAX_FIELD_TEXT_LENGTH) {
+    const limit = start + STRUCTURED_MAX_FIELD_TEXT_LENGTH;
+    const prefix = value.slice(start, limit);
+    const boundary = /\s\S*$/u.exec(prefix)?.index;
+    const midpoint = STRUCTURED_MAX_FIELD_TEXT_LENGTH / 2;
+    let end = prefix.isWellFormed() ? limit : limit - 1;
+    if (boundary !== undefined && boundary > midpoint) {
+      end = start + boundary + 1;
+    }
+    fields.push(value.slice(start, end));
+    start = end;
+  }
+  fields.push(value.slice(start));
+  return fields;
+};
+
 /**
  * Text values of one role: each a field of the record with its fact source. A value the owner
  * denies MATCH or an empty one is not indexed; an indexed value keeps its DISPLAY grant.
@@ -94,7 +115,11 @@ const staffIndexTexts = (
   values.flatMap(([fact, text]) =>
     text === undefined || text.value === '' || !text.grants.match
       ? []
-      : [{ role, source: { fact, grants: { display: text.grants.display, match: true }, revision }, text: text.value }],
+      : projectTextFields(text.value).map((field) => ({
+          role,
+          source: { fact, grants: { display: text.grants.display, match: true }, revision },
+          text: field,
+        })),
   );
 
 /** The canonical text of one code occurrence: its grants and its value. */
@@ -171,7 +196,7 @@ const projectStaffIndexUpsert = (entry: ProjectStaffIndexEntry) => {
           members: [],
           metrics: [],
         },
-        title: entry.title,
+        title: coreSearchDisplayTitle(entry.title),
         version,
       };
       return entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };

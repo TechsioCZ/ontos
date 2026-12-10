@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { OntosSearchResult, ShellUnavailableDeployment } from '../../shared/browser-api.ts';
+import { hasSearchDestination } from '../../shared/search-destinations.ts';
 import { browserAtomRuntime } from '../runtime/browser-effect-runtime.ts';
 import { useHydrated } from './use-hydrated.ts';
 import { useSearchSuggestions } from './use-search-suggestions.ts';
@@ -298,17 +299,21 @@ const DashboardSearchSuggestion = ({ suggestion }: { readonly suggestion: OntosS
 
   return (
     <li className="flex flex-wrap items-center gap-100">
-      <Link
-        as={LocalizedLink}
-        params={{
-          moduleId: suggestion.ref.moduleId,
-          resourceId: suggestion.ref.resourceId,
-          resourceType: suggestion.ref.resourceType,
-        }}
-        to="/resources/$moduleId/$resourceType/$resourceId"
-      >
-        {suggestion.title ?? t('shell.search.name_hidden')}
-      </Link>
+      {hasSearchDestination(suggestion.ref) ? (
+        <Link
+          as={LocalizedLink}
+          params={{
+            moduleId: suggestion.ref.moduleId,
+            resourceId: suggestion.ref.resourceId,
+            resourceType: suggestion.ref.resourceType,
+          }}
+          to="/resources/$moduleId/$resourceType/$resourceId"
+        >
+          {suggestion.title ?? t('shell.search.name_hidden')}
+        </Link>
+      ) : (
+        <span>{suggestion.title ?? t('shell.search.name_hidden')}</span>
+      )}
       <Badge appearance="outline" severity="neutral" size="sm">
         {suggestion.ref.resourceType}
       </Badge>

@@ -839,6 +839,8 @@ export const CoreSearchStaffListAccessSchema = Schema.Struct({
  * Its presence must fit the unit's company scope (`coreSearchStaffLegalEntityFits`).
  */
 export const CoreSearchStaffEntryWriteColumnsSchema = Schema.Struct({
+  /** Optional owner-defined end of visibility, in Unix epoch milliseconds. */
+  expiresAtEpochMillis: Schema.optionalKey(Schema.Int),
   legalEntityId: Schema.optionalKey(StaffLegalEntityIdSchema),
   listAccess: CoreSearchStaffListAccessSchema,
   unit: CoreSearchStaffUnitSchema,

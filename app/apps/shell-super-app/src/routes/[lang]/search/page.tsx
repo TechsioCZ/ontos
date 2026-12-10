@@ -5,6 +5,7 @@ import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 
+import { hasSearchDestination } from '../../../../shared/search-destinations.ts';
 import type { OntosSearchResult } from '../../../../shared/browser-api.ts';
 import { ShellContentLayout } from '../../shell-content-layout.tsx';
 import { useShellControls } from '../../use-shell-controls.ts';
@@ -15,18 +16,22 @@ const SearchResultItem = ({ result }: { readonly result: OntosSearchResult }) =>
   const { t } = useModernI18n();
   return (
     <li className="flex flex-wrap items-center gap-150">
-      <LinkButton
-        as={LocalizedLink}
-        params={{
-          moduleId: result.ref.moduleId,
-          resourceId: result.ref.resourceId,
-          resourceType: result.ref.resourceType,
-        }}
-        severity="secondary"
-        to="/resources/$moduleId/$resourceType/$resourceId"
-      >
-        {result.title ?? t('shell.search.name_hidden')}
-      </LinkButton>
+      {hasSearchDestination(result.ref) ? (
+        <LinkButton
+          as={LocalizedLink}
+          params={{
+            moduleId: result.ref.moduleId,
+            resourceId: result.ref.resourceId,
+            resourceType: result.ref.resourceType,
+          }}
+          severity="secondary"
+          to="/resources/$moduleId/$resourceType/$resourceId"
+        >
+          {result.title ?? t('shell.search.name_hidden')}
+        </LinkButton>
+      ) : (
+        <span>{result.title ?? t('shell.search.name_hidden')}</span>
+      )}
       <Badge appearance="outline" severity="neutral" size="sm">
         {result.ref.resourceType}
       </Badge>
@@ -93,6 +98,11 @@ const SearchPage = () => {
           groupSearchResults(model.response.results, model.shell.navigation.items).map((group) => (
             <SearchModuleGroup group={group} key={group.moduleId} />
           ))
+        )}
+        {model.nextPageHref === undefined ? null : (
+          <LinkButton href={model.nextPageHref} severity="secondary">
+            {t('shell.search.next_page')}
+          </LinkButton>
         )}
       </section>
     );

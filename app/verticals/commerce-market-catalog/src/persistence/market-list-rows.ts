@@ -12,6 +12,7 @@ import { MarketAdministrationPersistenceUnavailable } from './market-administrat
  */
 export const MarketListRowSchema = Schema.Struct({
   ...ListedMarketSchema.fields,
+  retirementEffectiveAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   sellingLegalEntityId: LegalEntityIdSchema,
   version: Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u)),
 });
