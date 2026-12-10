@@ -171,6 +171,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
              where namespace.nspname = $1
                and routine.proname in (
                  'read_current_storefront_application',
+                 'read_storefront_applications',
                  'read_storefront_client_binding',
                  'register_storefront_application',
                  'register_storefront_client_binding',
@@ -184,6 +185,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
              where namespace.nspname = $1
                and routine.proname in (
                  'read_current_storefront_application',
+                 'read_storefront_applications',
                  'read_storefront_client_binding',
                  'register_storefront_application',
                  'register_storefront_client_binding',
@@ -215,7 +217,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
     row.journal_count !== 1 ||
     row.policy_count !== expectedPolicyCount ||
     row.raw_runtime_privilege_count !== 0 ||
-    row.runtime_routine_count !== 6 ||
+    row.runtime_routine_count !== 7 ||
     !row.runtime_schema_usage ||
     row.runtime_schema_create ||
     row.unsafe_runtime_routine_count !== 0

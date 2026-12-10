@@ -5,7 +5,11 @@ import { defineScopedRoutine } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
-import { EligibleMarketTupleSchema, MarketLifecycleSchema } from '../../shared/market-contracts.ts';
+import {
+  EligibleMarketSchema,
+  EligibleMarketTupleSchema,
+  MarketLifecycleSchema,
+} from '../../shared/market-contracts.ts';
 import type { MarketEligibilityFact, MarketEligibilitySnapshot } from '../domain/market-resolution.ts';
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 
@@ -26,9 +30,13 @@ const StoredFactSchema = Schema.Struct({
   associationId: AssociationIdSchema,
   associationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   lifecycle: MarketLifecycleSchema,
+  marketCode: nonEmpty,
   marketDefinitionRevisionId: DefinitionRevisionIdSchema,
   marketId: MarketIdSchema,
   sellingLegalEntityId: SellingLegalEntityIdSchema,
+  supportedLocales: Schema.Array(nonEmpty),
+  validFrom: nonEmpty,
+  validUntil: Schema.NullOr(nonEmpty),
 });
 const SnapshotPayloadSchema = Schema.Struct({
   facts: Schema.Array(StoredFactSchema),
@@ -118,7 +126,17 @@ const decodeFact = (
       tenantId,
     },
   }).pipe(
-    Effect.map((tuple) => ({ lifecycle: fact.lifecycle, tuple })),
+    Effect.zip(
+      Schema.decodeEffect(EligibleMarketSchema)({
+        lifecycle: fact.lifecycle,
+        marketCode: fact.marketCode,
+        marketRef: ownerReference(tenantId, fact.marketId, 'commerce.market-catalog.market'),
+        supportedLocales: fact.supportedLocales,
+        validity:
+          fact.validUntil === null ? { from: fact.validFrom } : { from: fact.validFrom, until: fact.validUntil },
+      }),
+    ),
+    Effect.map(([tuple, market]) => ({ lifecycle: fact.lifecycle, market, tuple })),
     Effect.mapError(unavailable),
   );
 

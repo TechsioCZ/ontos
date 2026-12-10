@@ -10207,6 +10207,15 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -10235,6 +10244,15 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -15307,6 +15325,32 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.storefront-registry.api.verify-current-storefront-application-v1",
+            "moduleKey": "commerce.storefront-registry",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.storefront-registry.storefront-applications.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "storefront-applications",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.storefront-registry.api.storefront-applications",
             "moduleKey": "commerce.storefront-registry",
             "role": "api",
             "scope": "tenant"

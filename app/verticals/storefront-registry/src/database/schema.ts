@@ -76,6 +76,11 @@ export const storefrontApplicationRevisions = storefrontRegistrySchema.table.wit
     actionInvocationId: uuid('action_invocation_id').notNull(),
     actingPrincipalId: uuid('acting_principal_id').notNull(),
     recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+    /** The browser origins this revision admits; empty admits no browser. */
+    allowedOrigins: jsonb('allowed_origins')
+      .$type<readonly string[]>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
   },
   (table) => [
     unique('storefront_registry_revisions_scope_id_uk').on(table.tenantId, table.storefrontApplicationRevisionId),
@@ -111,6 +116,10 @@ export const storefrontApplicationRevisions = storefrontRegistrySchema.table.wit
     check(
       'storefront_registry_revisions_reason_ck',
       sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 500`,
+    ),
+    check(
+      'storefront_registry_revisions_origins_ck',
+      sql`jsonb_typeof(${table.allowedOrigins}) = 'array' and jsonb_array_length(${table.allowedOrigins}) <= 20`,
     ),
     ...tenantRlsPolicies('storefront_registry_revisions_tenant', table.tenantId),
   ],

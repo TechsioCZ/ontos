@@ -34,7 +34,7 @@ const isPortalCookie = (pair: string) =>
   pair.includes('=') && pair.replace(/^__Secure-/u, '').startsWith(COMMERCE_PORTAL_COOKIE_PREFIX);
 
 /** The portal-realm cookies of a presented value; every other cookie stops here. */
-const portalCredential = (presented: Redacted.Redacted): Option.Option<Redacted.Redacted> =>
+export const portalCredential = (presented: Redacted.Redacted): Option.Option<Redacted.Redacted> =>
   Schema.decodeOption(ExternalSessionCredentialSchema)(
     Redacted.make(
       Redacted.value(presented)

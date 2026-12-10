@@ -212,6 +212,13 @@ export const storefrontProblemCatalogue = {
     retry: 'yes',
     statuses: [503],
   }),
+  CUSTOMER_ENROLLMENT_NOT_FOUND: proposed({
+    csCZ: 'Registrace nebyla nalezena.',
+    messageKey: 'storefront.enrollment.notFound',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [404],
+  }),
   CUSTOMER_SESSION_EXPIRED: problem({
     csCZ: 'Platnost vašeho přihlášení vypršela. Přihlaste se prosím znovu.',
     messageKey: 'storefront.session.expired',
@@ -291,6 +298,14 @@ export const storefrontProblemCatalogue = {
     recovery: 'SELECT_CONTEXT',
     retry: 'no',
     statuses: [422],
+  }),
+  /** The request came from a browser origin the Storefront application's registration does not list (ADR-0039). */
+  ORIGIN_NOT_ALLOWED: proposed({
+    csCZ: 'Z tohoto webu není přístup k e-shopu povolen.',
+    messageKey: 'storefront.app.originNotAllowed',
+    recovery: 'NONE',
+    retry: 'no',
+    statuses: [403],
   }),
   OWNER_SERVICE_TIMEOUT: problem({
     csCZ: 'Požadované informace se nepodařilo načíst včas.',

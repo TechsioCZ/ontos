@@ -4,6 +4,11 @@ import {
   PortalAccessSubjectsViewSchema,
 } from '@app/commerce-customer-context-contracts/portal-access-subjects';
 import {
+  PortalEnrollmentApi,
+  PortalEnrollmentAttemptViewSchema,
+  PortalEnrollmentStartViewRequestSchema,
+} from '@app/commerce-customer-context-contracts/portal-enrollment';
+import {
   COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID,
   COMMERCE_PORTAL_COOKIE_PREFIX,
   PortalSessionApi,
@@ -49,6 +54,11 @@ import { SavedAddressListRequestSchema } from '../../shared/apis/saved-address-l
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../../api/portal-auth/provider/config.ts';
 import { commerceCustomerContextApi } from '../../shared/api.ts';
 import { CommercePortalAuthSessionApi } from '../../shared/portal-auth/session-api.ts';
+import { CommercePortalAuthEnrollmentApi } from '../../shared/portal-auth/enrollment-api.ts';
+import {
+  CommercePortalAuthEnrollmentAttemptProjectionSchema,
+  CommercePortalAuthEnrollmentStartInputSchema,
+} from '../../api/portal-auth/enrollment/contracts.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 
 /*
@@ -221,4 +231,54 @@ it.effect('reads every subject answer of the owner as the same answer', () =>
       ).toStrictEqual(answer);
     }
   }),
+);
+
+it.effect(
+  'starts a Retail or existing-account enrollment and reads it on the owner realm under the same paths and fields',
+  () =>
+    Effect.gen(function* portalEnrollmentView() {
+      const views = PortalEnrollmentApi.groups.portalAuthEnrollment.endpoints;
+      const owners = CommercePortalAuthEnrollmentApi.groups.portalAuthEnrollment.endpoints;
+      for (const name of ['readEnrollment', 'startEnrollment'] as const) {
+        expect([views[name].method, views[name].path]).toStrictEqual([owners[name].method, owners[name].path]);
+      }
+      // The edge sends the view's JSON; the owner decodes that same JSON, the password a secret on both sides.
+      const viewJson = Schema.toCodecJson(PortalEnrollmentStartViewRequestSchema);
+      const sent = yield* Schema.decodeUnknownEffect(viewJson)(
+        {
+          displayName: 'Jana Nováková',
+          email: 'jana@example.cz',
+          journey: 'RETAIL_SELF_ENROLLMENT',
+          password: 'correct horse battery staple',
+          sellingLegalEntityId: '22222222-2222-4222-8222-222222222222',
+        },
+        { onExcessProperty: 'error' },
+      );
+      yield* Schema.decodeUnknownEffect(Schema.toCodecJson(CommercePortalAuthEnrollmentStartInputSchema))(
+        yield* Schema.encodeEffect(viewJson)(sent),
+        { onExcessProperty: 'error' },
+      );
+      // An existing account is stated by its address alone; the realm proves it from the portal session.
+      const existing = {
+        email: 'jana@example.cz',
+        journey: 'EXISTING_ACCOUNT',
+        sellingLegalEntityId: '22222222-2222-4222-8222-222222222222',
+      };
+      yield* Schema.decodeUnknownEffect(Schema.toCodecJson(CommercePortalAuthEnrollmentStartInputSchema))(
+        yield* Schema.encodeEffect(viewJson)(yield* Schema.decodeUnknownEffect(viewJson)(existing)),
+        { onExcessProperty: 'error' },
+      );
+      const projection = {
+        journey: 'RETAIL_SELF_ENROLLMENT',
+        portalEnrollmentAttemptId: '33333333-3333-4333-8333-333333333333',
+        revision: 1,
+        state: 'IN_PROGRESS',
+      };
+      yield* Schema.decodeUnknownEffect(CommercePortalAuthEnrollmentAttemptProjectionSchema)(projection);
+      expect(yield* Schema.decodeUnknownEffect(PortalEnrollmentAttemptViewSchema)(projection)).toStrictEqual({
+        portalEnrollmentAttemptId: projection.portalEnrollmentAttemptId,
+        revision: 1,
+        state: 'IN_PROGRESS',
+      });
+    }),
 );

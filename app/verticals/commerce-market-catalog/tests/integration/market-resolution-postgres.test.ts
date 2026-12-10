@@ -284,6 +284,19 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
           sellingLegalEntityRef: { resourceId: sellerId, tenantId },
         },
       });
+      // The fact states its Market as the definition revision does, valid while association, definition and
+      // lifecycle all hold: from the association's start to its scheduled end.
+      const [market] = afterApplicability.facts.flatMap((fact) => (fact.market === undefined ? [] : [fact.market]));
+      expect(market).toMatchObject({
+        lifecycle: 'ACTIVE',
+        marketCode: 'RESOLUTION_MAIN',
+        marketRef: { resourceId: marketId, tenantId },
+        supportedLocales: ['cs-CZ'],
+      });
+      expect([formatBoundary(market?.validity.from), formatBoundary(market?.validity.until)]).toStrictEqual([
+        '2035-06-01T00:00:00.000Z',
+        '2036-01-01T00:00:00.000Z',
+      ]);
       expect(formatBoundary(afterApplicability.nextApplicabilityBoundary)).toBe('2036-01-01T00:00:00.000Z');
 
       yield* admin.transaction((transaction) =>
@@ -374,6 +387,31 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
       expect(afterUnrelatedTenantInsert.completenessEvidence.ownerRevision).toBe(
         afterMaterialInsert.completenessEvidence.ownerRevision,
       );
+
+      // A later definition revision supersedes the current one when it takes effect, before the association ends: the
+      // fact holds only until then, though the current revision records no end of its own.
+      yield* admin.insert(marketDefinitionRevisions).values({
+        actingPrincipalId: principalId,
+        actionInvocationId: randomUUID(),
+        changeReason: 'Schedule the next Market definition.',
+        channels: ['B2C'],
+        effectiveFrom: new Date('2035-09-01T00:00:00.000Z'),
+        jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+        marketDefinitionRevisionId: randomUUID(),
+        marketId,
+        purpose: 'Prove that a superseding definition bounds the fact.',
+        recordedAt: marketStartsAt,
+        revisionNumber: 2,
+        sellingLegalEntityId: sellerId,
+        supportedLocales: ['cs-CZ', 'en-GB'],
+        tenantId,
+      });
+      const superseded = yield* readSnapshot(runtime, '2035-07-01T00:00:00.000Z');
+      const [boundedMarket] = superseded.facts.flatMap((fact) => (fact.market === undefined ? [] : [fact.market]));
+      expect([
+        formatBoundary(boundedMarket?.validity.from),
+        formatBoundary(boundedMarket?.validity.until),
+      ]).toStrictEqual(['2035-06-01T00:00:00.000Z', '2035-09-01T00:00:00.000Z']);
     }),
   ),
 );

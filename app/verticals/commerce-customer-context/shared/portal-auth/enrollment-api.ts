@@ -24,10 +24,14 @@ export const CommercePortalAuthEnrollmentInvalidProblemSchema = makeProblemDetai
   400,
   { code: Schema.Literal('invalid_request') },
 );
+/**
+ * `authentication_required` refuses the caller's own gateway assertion; `session_required` accepts it but finds no live
+ * portal session of the account an Existing-account journey enrolls.
+ */
 export const CommercePortalAuthEnrollmentAuthenticationProblemSchema = makeProblemDetailsSchema(
   'CommercePortalAuthEnrollmentAuthenticationProblem',
   401,
-  { code: Schema.Literal('authentication_required') },
+  { code: Schema.Literals(['authentication_required', 'session_required']) },
 );
 /**
  * `enrollment_rejected` carries the owner's own closed-vocabulary refusal, for instance a journey
@@ -53,6 +57,12 @@ export const CommercePortalAuthEnrollmentJourneyUnavailableProblemSchema = makeP
   'CommercePortalAuthEnrollmentJourneyUnavailableProblem',
   422,
   { code: Schema.Literal('enrollment_journey_unavailable') },
+);
+/** A start that reuses an Idempotency-Key of a different start: Core's request-hash conflict, never a refusal. */
+export const CommercePortalAuthEnrollmentIdempotencyConflictProblemSchema = makeProblemDetailsSchema(
+  'CommercePortalAuthEnrollmentIdempotencyConflictProblem',
+  422,
+  { code: Schema.Literal('idempotency_key_reused') },
 );
 /**
  * The Attempt is real and this caller owns it, but the journey has not reached the step the request
@@ -95,6 +105,7 @@ const startErrors = [
   CommercePortalAuthEnrollmentAuthenticationProblemSchema,
   CommercePortalAuthEnrollmentForbiddenProblemSchema,
   CommercePortalAuthEnrollmentJourneyUnavailableProblemSchema,
+  CommercePortalAuthEnrollmentIdempotencyConflictProblemSchema,
   // A start that converges on an Attempt another Principal created is refused with the same
   // non-enumerating 404 the read route answers for a foreign Attempt.
   CommercePortalAuthEnrollmentNotFoundProblemSchema,
@@ -119,11 +130,13 @@ const claimInvitationErrors = [
 
 /**
  * The started Attempt, plus whether this request created it or converged on the one an equivalent
- * request already created. The caller never learns an owner invocation identity from this route.
+ * request already created. `replayed` marks the answer to a repeat of an earlier start under the same
+ * Idempotency-Key, which is `EXISTING`. The caller never learns an owner invocation identity from this route.
  */
 const CommercePortalAuthEnrollmentStartedResultSchema = Schema.Struct({
   attempt: CommercePortalAuthEnrollmentAttemptProjectionSchema,
   outcome: Schema.Literals(['CREATED', 'EXISTING']),
+  replayed: Schema.optionalKey(Schema.Literal(true)),
 });
 
 /**

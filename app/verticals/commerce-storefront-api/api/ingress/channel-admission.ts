@@ -4,7 +4,7 @@ import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
 
-import { channelRoutes } from './channel-routes.ts';
+import { channelRoutes, isChangeForm } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 
 /** A request refused before any owner is called; `code` is its public code. */
@@ -46,7 +46,7 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   if (!channels.includes(channel)) {
     return yield* reject('STOREFRONT_CHANNEL_FORBIDDEN');
   }
-  if (route.form !== 'customerAction') {
+  if (!isChangeForm(route.form)) {
     return { channel };
   }
   const supplied = headers['idempotency-key'];
