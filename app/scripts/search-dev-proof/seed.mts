@@ -39,9 +39,13 @@ import type { ProofFields, ProofPhase } from './report.mts';
 
 export const OWNER_ACTOR = 'search-dev-proof';
 
-/** How staff search decides a record: the owner's LIST capability and the scope it is granted in. */
+/**
+ * How staff search decides a record: the owner's LIST capability and the scope it is granted in. A capability whose
+ * declaration selects records (`recordModuleKey`) is decided per record, so the Shell explains it only for a named one.
+ */
 export interface ListAccess {
   readonly capabilityKey: string;
+  readonly recordModuleKey?: string;
   readonly scope: 'company' | 'tenant';
 }
 
@@ -49,7 +53,10 @@ export interface ListAccess {
 export const LIST_ACCESS = new Map<string, ListAccess>([
   ['commerce.catalog.product', { capabilityKey: 'commerce.catalog.product.list', scope: 'tenant' }],
   ['commerce.catalog.product-category', { capabilityKey: 'commerce.catalog.product-category.list', scope: 'tenant' }],
-  ['party.registry.party', { capabilityKey: 'party.registry.party.search', scope: 'tenant' }],
+  [
+    'party.registry.party',
+    { capabilityKey: 'party.registry.party.search', recordModuleKey: 'party.registry', scope: 'tenant' },
+  ],
   ['projects.project', { capabilityKey: 'projects.core.project.list', scope: 'company' }],
 ]);
 
