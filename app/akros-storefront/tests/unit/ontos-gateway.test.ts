@@ -293,9 +293,13 @@ describe("OntOS owner requests through the Storefront API edge", () => {
       expect(await action("merchandise", "order", {}, "opaque-action")).toEqual(body);
     },
   );
-  it("refuses a malformed edge answer", async () => {
-    responses.push(new Response("{", { headers: { "content-type": "application/json" } }));
-    await expect(read()).rejects.toMatchObject({ code: "gateway_context_malformed", status: 502 });
+  it("keeps a malformed successful owner answer as SyntaxError", async () => {
+    responses.push(
+      new Response("{", {
+        headers: { "ontos-owner-set-cookies": "[]", "ontos-owner-status": "200" },
+      }),
+    );
+    await expect(read()).rejects.toBeInstanceOf(SyntaxError);
   });
   it("refuses an edge answer that is not a relayed owner answer", async () => {
     always = () => Response.json({ stale: "must not be returned" });
