@@ -87,7 +87,7 @@ import type {
 import { fullOrderTotals, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
-  isAkrosCutProfileCompany,
+  akrosCutAvailability,
   ESHOP_LEGAL_ENTITY_ID,
   isAkrosCompany,
   isStorefrontAdmission,
@@ -4327,13 +4327,11 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       scope.authMethod === 'api_key' &&
       Predicate.isTagged(command, 'ChangeProductImages') &&
       Predicate.isTagged(command.change, 'Upload');
+    const cutAvailability = akrosCutAvailability(legalEntityId);
     const cutConfiguration = Effect.fn('Merchandise.cutConfiguration')(function* cutConfiguration(
       command: Exclude<MerchandiseCommand, AiCommand>,
     ) {
-      const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(
-        Effect.orElseSucceed(() => ''),
-      );
-      const canConfirmWholeBars = isAkrosCutProfileCompany(legalEntityId, environment);
+      const { canConfirmWholeBars, cutToLengthEnabled, environment } = yield* cutAvailability;
       if (
         !Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
         !command.lines.some((line) => line.cut !== undefined)
@@ -4344,9 +4342,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         legalEntityId === AKROS_LEGAL_ENTITY_ID &&
         environment === 'development' &&
         (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true';
-      const cutToLengthEnabled =
-        canConfirmWholeBars &&
-        (yield* Config.String('ONTOS_AKROS_CUT_TO_LENGTH').pipe(Effect.orElseSucceed(() => ''))) === 'true';
       return { canConfirmWholeBars, cutPilotEnabled, cutToLengthEnabled };
     });
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
@@ -4902,9 +4897,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             symmyProductCount: 0,
           };
       const storefrontOrigin = yield* storefrontOriginOf(legalEntityId);
-      const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(
-        Effect.orElseSucceed(() => ''),
-      );
       const staffResponse = {
         ...catalogMetadata,
         ...marketMetadata,
@@ -4932,9 +4924,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           ? withTotalOrders
           : { ...withTotalOrders, ...staffTaxFields(synced.shown, yield* DateTime.now) };
       const withCuttingCapability =
-        staff && isAkrosCutProfileCompany(legalEntityId, environment)
-          ? { ...response, canConfigureCutting: true }
-          : response;
+        staff && (yield* cutAvailability).canConfirmWholeBars ? { ...response, canConfigureCutting: true } : response;
       return storefrontOrigin === undefined ? withCuttingCapability : { ...withCuttingCapability, storefrontOrigin };
     });
     /** One rendition of a product gallery image for the governed media read. */

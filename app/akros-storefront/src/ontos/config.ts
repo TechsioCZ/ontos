@@ -33,7 +33,8 @@ export const getConfig = () => {
     cutToLengthEnabled:
       process.env.ONTOS_AKROS_CUT_TO_LENGTH === "true" &&
       (legalEntityId === AKROS_PLAYGROUND_LEGAL_ENTITY_ID ||
-        (legalEntityId === DEFAULT_LEGAL_ENTITY_ID && environment === "development")),
+        (legalEntityId === DEFAULT_LEGAL_ENTITY_ID && environment === "development") ||
+        legalEntityId === process.env.ONTOS_AKROS_CUT_TO_LENGTH_LEGAL_ENTITY_ID?.trim()),
     shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/(?<!\/)\/+$/u, ""),
     /** Storefront Application id of this instance (`ONTOS_STOREFRONT_APP_ID`): its market associations. */
     appId: configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),
