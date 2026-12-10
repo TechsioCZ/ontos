@@ -161,8 +161,10 @@ visibility.
 ## Storefront routing and public presentation
 
 **Storefront Host Binding** — Authorized association of one public hostname with exactly one
-Storefront Application and its Tenant in the applicable serving scope. The association identifies
-presentation scope, not Commerce Market, Selling Legal Entity, Price or a visitor's Permission.
+**Storefront Application** and its **Tenant** in the applicable serving scope; concurrent claims
+across applications or Tenants are not valid. It identifies presentation scope, not Commerce Market,
+Selling Legal Entity, Price or a visitor's Permission.
+_Avoid_: Storefront Client Binding, hostname as Market or customer authority.
 
 **Storefront Route Target** — Explicit typed subject of a Storefront page: a Product, Product
 Category or Content with its exact page use; its identity persists when Current public use is
@@ -170,11 +172,22 @@ unavailable. A Variant can be an exact choice within a Product page; a homepage 
 presentation root, not a new Catalog or Content Resource.
 _Avoid_: slug as Resource identity, unqualified Category, implicit Content use.
 
-**Canonical Storefront URL** — The preferred public address of an exact Storefront Route Target
-in one Storefront Application and actual language; a Product has at most one indexable canonical
-address in that scope. It neither grants public visibility nor changes with a visitor's purchasing
-context, Product Category ordering or Variant choice.
+**Storefront Address Assignment** — Durable, authorized association of a public address with an
+exact **Storefront Route Target**, **Storefront Application** and actual language, owned by that
+application. Its existence is not evidence that the target is Current or publicly disclosable.
+_Avoid_: URL cache, slug as Resource identity, address assignment as a disclosure grant.
+
+**Canonical Storefront URL** — The preferred public address of an exact **Storefront Route Target**
+in one **Storefront Application** and actual language, on that language's explicitly preferred host;
+a Product has at most one indexable canonical address in that scope. It neither grants public
+visibility nor changes with a visitor's purchasing context, Product Category ordering or Variant choice.
 _Avoid_: first Product Category URL, Variant canonical, Storefront URL as Catalog Selection.
+
+**Storefront Deep Link** — An address of a Product detail that denotes an exact supported choice of
+**Catalog Selection Target** within that Product, with any further explicitly supported selection
+parameters. It is not a second **Canonical Storefront URL**, a purchase-ready Catalog Selection,
+a price or an availability guarantee.
+_Avoid_: Variant canonical, guessed offer URL, optional navigation hint as an exact deep link.
 
 **Storefront URL Alias** — A historical public address reserved for its original target and
 Storefront scope after an authorized URL change. It preserves address continuity without transferring
@@ -189,6 +202,11 @@ Content Withdrawal, missing translation, denied visibility or an owner outage.
 has a safely usable address for the requested Storefront, actual language and disclosure context.
 Each Content language representation requires its own explicit Content Variant Selection for the
 same page use, without automatic substitution by language or scope.
+
+**Storefront Site Scope** — An explicitly approved public host and applicable path boundary of one
+**Storefront Application**, containing its eligible public representations in their actual languages.
+It is a publication boundary, not a Commerce Market or a separate application identity.
+_Avoid_: whole Tenant as site, all hosts of an application as one implicit publication scope.
 
 ## Commerce Search
 
