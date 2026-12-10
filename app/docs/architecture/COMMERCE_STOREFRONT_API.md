@@ -1562,6 +1562,9 @@ edge, per instance, rather than in deployment ingress.
 - **Limit.** `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` is optional and defaults to 32. A stated
   value that is not a positive whole number answers every route 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`,
   because the value is client-wide. There is no unlimited value.
+  `ONTOS_STOREFRONT_CLIENT_LIMITS` may name single clients (Tenant and Storefront Application) with their
+  own in-flight limit and request rate, such as the dedicated client of the Search capacity job; every
+  other client keeps the defaults.
 - **Client.** The Tenant and Storefront Application of the verified access token. Its Principals,
   Selling Legal Entities, Channels and routes share one allowance; nothing else the caller states
   changes it. A request without a valid token takes no slot and is answered 401 even while a client

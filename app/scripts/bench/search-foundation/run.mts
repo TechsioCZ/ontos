@@ -6,6 +6,8 @@ import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 
 import { DATABASE_POOLS } from '../../../packages/core-runtime/src/db/pool-configuration.ts';
+import { readPasswords } from './accounts.mts';
+import { CAPACITY_CLIENT_LIMITS, capacityClientLimitsConfiguration } from './fixture.mts';
 import { capacityClasses, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { judgeAll, verdictMarkdown } from './measure.mts';
@@ -45,33 +47,6 @@ const STOREFRONT_READINESS = '/commerce-storefront-api-api/commerce-storefront-a
 const SEARCH_READINESS = '/commerce-search-api/commerce-search/readiness';
 /** The storefront access token lives 300 s; it is renewed well inside that, beside the schedule. */
 const TOKEN_RENEWAL = Duration.seconds(120);
-
-const AccountEntrySchema = Schema.Struct({
-  email: Schema.String,
-  password: Schema.RedactedFromValue(Schema.String.check(Schema.isMinLength(1))),
-});
-/**
- * The owner's DEV account files: the local `accounts.json` (`accounts[]`) and the `DEV_EXTRA_ACCOUNTS_JSON` bundle
- * (`tenants[].accounts[]`) carry the same email and password members.
- */
-const AccountsFileSchema = Schema.Union([
-  Schema.Struct({ accounts: Schema.Array(AccountEntrySchema) }),
-  Schema.Struct({ tenants: Schema.Array(Schema.Struct({ accounts: Schema.Array(AccountEntrySchema) })) }),
-]);
-
-const accountEntries = (file: typeof AccountsFileSchema.Type) =>
-  'accounts' in file ? file.accounts : file.tenants.flatMap(({ accounts }) => accounts);
-
-const readPasswords = Effect.fn('SearchCapacity.readPasswords')(function* readPasswords(accountsPath: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const text = yield* fs
-    .readFileString(accountsPath)
-    .pipe(Effect.mapError(() => new CapacityTargetError({ reason: 'the accounts file cannot be read' })));
-  const file = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccountsFileSchema))(text).pipe(
-    Effect.mapError(() => new CapacityTargetError({ reason: 'the accounts file is not an account list' })),
-  );
-  return new Map(accountEntries(file).map(({ email, password }) => [email, password] as const));
-});
 
 const storefrontCredentials = Effect.fn('SearchCapacity.storefrontCredentials')(function* credentialsOf(
   manifest: CapacityFixtureManifest,
@@ -161,9 +136,10 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
       warmUp: 'none',
     },
     edgeClientLimits: {
+      ...CAPACITY_CLIENT_LIMITS,
+      configuration: yield* capacityClientLimitsConfiguration(manifest.storefront),
       reason:
-        'One storefront client keeps up to 50 requests in flight: ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT and ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT on DEV must admit that, or their 429 refusals count as failures.',
-      requiredInFlight: CAPACITY_IN_FLIGHT,
+        'The dedicated capacity Storefront Client keeps up to 50 requests in flight: its ONTOS_STOREFRONT_CLIENT_LIMITS entry on the edge must admit that, or its 429 refusals count as failures. Every other client keeps the deployment defaults.',
     },
     expectedSha: options.expectedSha,
     fixture: {
@@ -171,6 +147,7 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
       population: manifest.population,
       questions: manifest.questions.length,
       seed: manifest.seed,
+      unmeasured: manifest.unmeasured,
     },
     inFlight: CAPACITY_IN_FLIGHT,
     pools: pinnedPools(),
@@ -320,6 +297,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     `SHA ${options.expectedSha}, fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} windows, no retries.`,
     '',
     verdictMarkdown(verdicts),
+    ...manifest.unmeasured.map(({ gate, reason }) => `\nUnmeasured: ${gate}. ${reason}`),
   ].join('\n');
   yield* writeReport(
     options,

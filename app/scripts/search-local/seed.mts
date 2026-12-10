@@ -134,6 +134,7 @@ export interface SearchableRecord {
   /** Renames the record so that its title carries `marker` instead, through the owner's own Action. */
   readonly rename: Option.Option<(marker: string) => OwnerStep>;
   readonly resourceId: string;
+  readonly resourceType: string;
 }
 
 /** A storefront Product the run renames in Catalog once its lane serves, to see the rename reach the served lane. */
@@ -170,7 +171,7 @@ const catalogRef = (context: SeedContext, resourceType: string, resourceId: stri
   tenantId: context.session.tenantId,
 });
 
-const reportMissing = (step: string, key: SearchLocalCapabilityKey) => {
+export const reportMissing = (step: string, key: SearchLocalCapabilityKey) => {
   const { capability, owner } = missingCapability(key);
   return runStep(Effect.fail(capabilityMissing(PHASE, step, owner, capability)), () => passed(PHASE, step));
 };
@@ -299,6 +300,7 @@ const seedParties = (context: SeedContext, offset: number) =>
             ),
           ),
           resourceId: partyRef.resourceId,
+          resourceType: partyRef.resourceType,
         });
       }
     }
@@ -372,6 +374,7 @@ const seedCategories = (context: SeedContext, offset: number) =>
             ),
           ),
           resourceId: categoryRef.resourceId,
+          resourceType: categoryRef.resourceType,
         });
       }
     }
@@ -379,7 +382,7 @@ const seedCategories = (context: SeedContext, offset: number) =>
   });
 
 /** Creates one Product with long localized facts in every seed locale; returns its ref and initial Variant id. */
-const createProduct = (context: SeedContext, step: string, name: string, seed: number) =>
+export const createProduct = (context: SeedContext, step: string, name: string, seed: number) =>
   Effect.gen(function* product() {
     const created = yield* governedAction({
       audience: CATALOG,
@@ -507,6 +510,7 @@ const seedProducts = (context: SeedContext, offset: number, categoryIds: readonl
           ordinal,
           rename: Option.none(),
           resourceId: productRef.resourceId,
+          resourceType: productRef.resourceType,
         });
       }
     }
@@ -747,6 +751,7 @@ const seedProjects = (context: SeedContext, offset: number) =>
             }),
           ),
           resourceId: projectId,
+          resourceType: 'projects.project',
         });
       }
     }
@@ -846,6 +851,7 @@ const seedContents = (context: SeedContext, offset: number) =>
             }),
           ),
           resourceId: contentId,
+          resourceType: 'commerce.content.content',
         });
       }
     }
@@ -945,6 +951,7 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
         ordinal: offset,
         rename: Option.none(),
         resourceId: paymentTermRef.resourceId,
+        resourceType: paymentTermRef.resourceType,
       });
     }
     const priceGroupMarker = recordMarker(context.token, offset + 1);
@@ -1011,6 +1018,7 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
         ordinal: offset + 1,
         rename: Option.none(),
         resourceId: acceptance.priceGroupRef.resourceId,
+        resourceType: acceptance.priceGroupRef.resourceType,
       });
     }
     // The Tax Rule's title is its stable code, so the code is the record's word itself.
@@ -1052,6 +1060,7 @@ const seedGovernanceRecords = (context: SeedContext, offset: number) =>
         ordinal: offset + 2,
         rename: Option.none(),
         resourceId: taxRuleRef.resourceId,
+        resourceType: taxRuleRef.resourceType,
       });
     }
     return records;
@@ -1093,16 +1102,17 @@ const seedCommerceFacts = (context: SeedContext) =>
     );
   });
 
+/** The ordinal of the first realistic Product: its record's marker and its title's position in `REALISTIC_SEED`. */
+export const REALISTIC_PRODUCT_OFFSET = 20;
+
 export const seedRun = (context: SeedContext) =>
   Effect.gen(function* seed() {
-    yield* reportMissing('fresh tenant', 'freshTenant');
-    yield* reportMissing('activate contributing modules', 'moduleActivation');
     const parties = yield* seedParties(context, 0);
     const categories = yield* seedCategories(context, 10);
     // The leaf Category takes no Product, so the archive check can retire it (a Category with assignments cannot be).
     const products = yield* seedProducts(
       context,
-      20,
+      REALISTIC_PRODUCT_OFFSET,
       categories.slice(0, -1).map(({ resourceId }) => resourceId),
     );
     const worstCase = yield* seedWorstCase(context);

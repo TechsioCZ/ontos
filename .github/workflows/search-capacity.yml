@@ -6,6 +6,14 @@ name: Search Capacity
 # owner's budget approval, and it measures whatever DEV is running, so it only starts by hand. `dry_run` (the default)
 # decodes the fixture manifest, builds the schedule and records the pins without sending a request.
 #
+# Before a full run (app/scripts/bench/search-foundation/seed.mts, the seeding command, documents each step):
+#   1. seed.mts seeds the worst-case cohorts on the target Tenant through the owners' governed Actions and writes the
+#      manifest (commit it, then pass its path as `manifest`); `--dry-run` writes a synthetic one without a request;
+#   2. `pnpm storefront:client register` binds the dedicated capacity Storefront Client to the application seed.mts
+#      printed (its id and managed key are ONTOS_CAPACITY_STOREFRONT_CLIENT_ID / _API_KEY below);
+#   3. the edge gets the ONTOS_STOREFRONT_CLIENT_LIMITS entry seed.mts printed, which raises only that client's
+#      limits to 50 in flight; every other client keeps the deployment defaults.
+#
 # Secrets are referenced by name and only ever reach the run through environment variables or a 0600 file under
 # RUNNER_TEMP. The repository is public, so no step echoes one, and the report carries question identifiers, never
 # question text.
