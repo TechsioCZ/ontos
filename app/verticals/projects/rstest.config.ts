@@ -12,7 +12,7 @@ export default defineConfig({
     {
       include: ['tests/integration/**/*.test.ts'],
       name: 'integration',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
       testEnvironment: 'node',
       testTimeout: 30_000,
@@ -22,7 +22,7 @@ export default defineConfig({
       // Mounted form tests (`.test.tsx`) choose happy-dom with `// @rstest-environment happy-dom`.
       include: ['tests/unit/**/*.test.{ts,tsx}'],
       name: 'unit',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       testEnvironment: 'node',
       // Slowest unit test measured 313 ms in gates runs 43616061381 and 43844802542; budget is the
       // 2400 ms floor these configs share, not the silent 5000 ms Rstest default.
@@ -30,5 +30,5 @@ export default defineConfig({
       tools: { swc },
     },
   ],
-  root: new URL('.', import.meta.url).pathname,
+  root: import.meta.dirname,
 });
