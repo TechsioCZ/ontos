@@ -1,4 +1,11 @@
-import { admitCoreSearchStaffRegistration } from '@app/core-runtime/search/foundation/contracts';
+import { Effect, Schema } from 'effect';
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import { upsertProjectStaffIndexEntry } from '../../src/search/project.staff-index.ts';
+import { readProjectRead } from '../../src/api/read-project.read.ts';
+import {
+  CoreSearchStaffEntryWriteSchema,
+  admitCoreSearchStaffRegistration,
+} from '@app/core-runtime/search/foundation/contracts';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { describe, expect, it } from 'effect-rstest';
 import { listProjectsRead } from '../../src/api/list-projects.read.ts';
@@ -60,4 +67,54 @@ describe('Projects OntOS Search adoption', () => {
     expect(next.fields.shortText).toBeUndefined();
     expect(next.version).toBe('8');
   });
+});
+
+const scope = {
+  authContextRef: 'staff-search-project-test',
+  authMethod: 'session',
+  correlationId: 'staff-search-project-test',
+  principalId: '20000000-0000-4000-8000-000000000001',
+  tenantId: '10000000-0000-4000-8000-000000000001',
+} as const;
+
+it.effect('projects a bounded display title and keeps even a very long name searchable', () =>
+  Effect.gen(function* longProjectName() {
+    const name = `${'Project '.repeat(2100)}needle at the end`;
+    const grants = { display: true, match: true };
+    yield* upsertProjectStaffIndexEntry(
+      {
+        fields: { name: { grants, value: name }, prefix: [] },
+        listAccess: { recordKey: scope.principalId },
+        resourceId: scope.principalId,
+        title: name,
+        version: '1',
+      },
+      scope,
+    ).pipe(
+      Effect.provideService(CoreSearchStaffWriter, {
+        changeEpoch: () => Effect.die('Unexpected epoch change'),
+        write: (input) =>
+          Effect.sync(() => {
+            expect(Schema.is(CoreSearchStaffEntryWriteSchema)(input)).toBe(true);
+            if (input.kind !== 'upsert') {
+              throw new Error('Expected upsert');
+            }
+            expect(input.title).toBe(`${'Project '.repeat(37).trimEnd()}…`);
+            expect(input.structured.fields.map(({ text }) => text).join('')).toBe(name);
+            return { applied: true };
+          }),
+      }),
+    );
+  }),
+);
+
+it('binds Project detail to the same entrypoint and access declaration as its governed owner read', () => {
+  expect(projectsManifest.publicSurface.shellContributions.resourceDetails).toEqual([
+    expect.objectContaining({
+      accessDeclaration: readProjectRead.descriptor.accessDeclaration,
+      apiKey: 'projects.core.read-project',
+      entrypoint: readProjectRead.descriptor.entrypoint,
+      resourceType: 'projects.project',
+    }),
+  ]);
 });

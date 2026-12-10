@@ -13,6 +13,7 @@ import {
 } from '../../../../shared/browser-api.ts';
 import type { HomePageModel } from '../../../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../../../src/routes/tenant-theme.ts';
+import { searchPageHref } from '../../../../src/routes/[lang]/search/search-page-model.ts';
 import type { SearchPageModel } from '../../../../src/routes/[lang]/search/search-page-model.ts';
 import SearchPage from '../../../../src/routes/[lang]/search/page.tsx';
 import { shellTestCopy } from '../../../support/shell-i18n.tsx';
@@ -36,6 +37,7 @@ const copy = {
   'shell.moduleTarget.reload_required': 'Reload this page to continue',
   'shell.search.empty': 'No results',
   'shell.search.label': 'Search this legal entity',
+  'shell.search.next_page': 'Next page',
   'shell.search.selection_required': 'Select a legal entity first',
   'shell.search.submit': 'Search',
   'shell.search.title': 'Search',
@@ -50,6 +52,7 @@ const navigationGroupKey = Schema.decodeUnknownSync(GroupKeySchema)('shell.navig
 const inventoryModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('inventory.stock');
 const plainResourceId = Schema.decodeUnknownSync(ResourceIdSchema)('unit-1');
 const awkwardResourceId = Schema.decodeUnknownSync(ResourceIdSchema)('unit #1/2');
+const projectsModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('projects.core');
 
 const authenticatedShell = (): HomePageModel => ({
   compositionRevision: '1'.repeat(64),
@@ -91,7 +94,10 @@ const authenticatedShell = (): HomePageModel => ({
   theme: businessShellTheme,
 });
 
-const readyModel = (resourceType: string, resourceId: typeof plainResourceId): SearchPageModel => ({
+const readyModel = (
+  resourceType: string,
+  resourceId: typeof plainResourceId,
+): Extract<SearchPageModel, { state: 'ready' }> => ({
   query: 'unit',
   response: {
     partial: false,
@@ -99,7 +105,7 @@ const readyModel = (resourceType: string, resourceId: typeof plainResourceId): S
     results: [
       {
         kind: 'resource',
-        ref: { moduleId: inventoryModuleId, resourceId, resourceType },
+        ref: { moduleId: projectsModuleId, resourceId, resourceType },
         title: 'Unit 1',
       },
     ],
@@ -129,31 +135,31 @@ afterEach(cleanup);
 
 it.effect('a search result links to the localised resource route of its own reference', () =>
   Effect.gen(function* resultLink() {
-    yield* renderSearch(readyModel('stock-item', plainResourceId));
+    yield* renderSearch(readyModel('projects.project', plainResourceId));
 
     expect(resourceLinks()).toHaveLength(1);
     expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe(
-      '/en/resources/inventory.stock/stock-item/unit-1',
+      '/en/resources/projects.core/projects.project/unit-1',
     );
   }),
 );
 
 it.effect('a search result resolves the Czech resource route from the same canonical target', () =>
   Effect.gen(function* czechResultLink() {
-    yield* renderSearch(readyModel('stock-item', plainResourceId), 'cs');
+    yield* renderSearch(readyModel('projects.project', plainResourceId), 'cs');
 
     expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe(
-      '/cs/zdroje/inventory.stock/stock-item/unit-1',
+      '/cs/zdroje/projects.core/projects.project/unit-1',
     );
   }),
 );
 
 it.effect('resource path segments stay percent-encoded per segment', () =>
   Effect.gen(function* encodedSegments() {
-    yield* renderSearch(readyModel('stock item', awkwardResourceId));
+    yield* renderSearch(readyModel('projects.project', awkwardResourceId));
 
     expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe(
-      '/en/resources/inventory.stock/stock%20item/unit%20%231%2F2',
+      '/en/resources/projects.core/projects.project/unit%20%231%2F2',
     );
   }),
 );
@@ -185,16 +191,13 @@ it.effect('hits are grouped by module under its navigation label, each with its 
     const groups = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
     expect(groups).toEqual(['Inventory', 'crm.contacts']);
     const inventory = screen.getByRole('region', { name: 'Inventory' });
-    expect(
-      within(inventory)
-        .getAllByRole('link')
-        .map((link) => link.textContent),
-    ).toEqual(['Unit 1', 'Unit warehouse']);
+    expect(within(inventory).queryAllByRole('link')).toEqual([]);
+    expect(within(inventory).getByText('Unit 1')).toBeTruthy();
+    expect(within(inventory).getByText('Unit warehouse')).toBeTruthy();
     expect(within(inventory).getByText('warehouse')).toBeTruthy();
     const crm = screen.getByRole('region', { name: 'crm.contacts' });
-    expect(within(crm).getByRole('link', { name: 'Unit contact' }).getAttribute('href')).toBe(
-      '/en/resources/crm.contacts/contact/contact-1',
-    );
+    expect(within(crm).queryAllByRole('link')).toEqual([]);
+    expect(within(crm).getByText('Unit contact')).toBeTruthy();
     expect(within(crm).getByText('contact')).toBeTruthy();
   }),
 );
@@ -249,5 +252,15 @@ it.effect('a stale search release exposes only the reload message', () =>
 
     expect(screen.getByText('Reload this page to continue')).toBeTruthy();
     expect(screen.queryAllByRole('link')).toHaveLength(0);
+  }),
+);
+
+it.effect('the next-page link keeps the query and carries the opaque continuation', () =>
+  Effect.gen(function* nextSearchPage() {
+    const model = readyModel('projects.project', plainResourceId);
+    yield* renderSearch({ ...model, nextPageHref: searchPageHref('/cs/hledat', 'unit + 1', 'opaque_25') }, 'cs');
+    expect(screen.getByRole('link', { name: 'Next page' }).getAttribute('href')).toBe(
+      '/cs/hledat?cursor=opaque_25&q=unit+%2B+1',
+    );
   }),
 );

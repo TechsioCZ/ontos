@@ -3,7 +3,7 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';
+import { compareCoreSearchText, coreSearchDisplayTitle } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 
 /** The staff search unit `commerce.market-catalog.market`; Core admits only `commerce.market-catalog` to write its entries. */
@@ -40,6 +40,7 @@ export interface MarketStaffIndexValue {
  * same content.
  */
 export interface MarketStaffIndexEntry {
+  readonly expiresAtEpochMillis?: number;
   readonly fields: {
     /** Secondary text (weight class B) with the owner's grants; absent or empty is no value. */
     readonly channels?: MarketStaffIndexValue | undefined;
@@ -153,15 +154,16 @@ const marketStaffIndexUpsert = (entry: MarketStaffIndexEntry) => {
       kinds.flat(),
     ),
     (codes): StaffIndexUpsert => {
+      const baseColumns = {
+        legalEntityId: entry.legalEntityId,
+        listAccess: { recordKey: listAccess.recordKey, teamIds: [] },
+        unit: marketStaffIndexUnit,
+      };
       const upsert: StaffIndexUpsert = {
-        columns: {
-          legalEntityId: entry.legalEntityId,
-          listAccess: {
-            recordKey: listAccess.recordKey,
-            teamIds: [],
-          },
-          unit: marketStaffIndexUnit,
-        },
+        columns:
+          entry.expiresAtEpochMillis === undefined
+            ? baseColumns
+            : { ...baseColumns, expiresAtEpochMillis: entry.expiresAtEpochMillis },
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
@@ -182,7 +184,7 @@ const marketStaffIndexUpsert = (entry: MarketStaffIndexEntry) => {
           members: [],
           metrics: [],
         },
-        title: entry.title,
+        title: coreSearchDisplayTitle(entry.title),
         version,
       };
       return entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };

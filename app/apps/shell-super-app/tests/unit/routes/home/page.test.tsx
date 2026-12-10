@@ -274,7 +274,7 @@ it.live('search submission navigates to the localized Shell search route', () =>
   }),
 );
 
-it.live('typing in the search bar suggests caller-visible records that open their resource route', () => {
+it.live('typing in the search bar shows caller-visible suggestions without unsupported destinations', () => {
   const unitId = Schema.decodeUnknownSync(ResourceIdSchema)('unit-1');
   const bff = makeShellBff({
     suggestions: () =>
@@ -292,8 +292,8 @@ it.live('typing in the search bar suggests caller-visible records that open thei
     const user = userEvent.setup();
     yield* renderHome(authenticatedModel());
     yield* Effect.promise(() => user.type(screen.getByLabelText('Search this legal entity'), 'Uni'));
-    const suggestion = yield* Effect.promise(() => screen.findByRole('link', { name: 'Unit 1' }));
-    expect(suggestion.getAttribute('href')).toBe('/en/resources/inventory.stock/stock-item/unit-1');
+    yield* Effect.promise(() => screen.findByText('Unit 1'));
+    expect(screen.queryByRole('link', { name: 'Unit 1' })).toBeNull();
     expect(screen.getByRole('list', { name: 'Suggestions' })).toBeTruthy();
     expect(screen.getByText('stock-item')).toBeTruthy();
     expect(sent(bff, 'suggestions').at(-1)).toEqual({

@@ -624,7 +624,7 @@ export const structuredPopulationSql = (
   return {
     columns: sql`${mask} as hidden, ${unitKey} as unit_key, u.source_module_key as module_key, u.source_resource_type as resource_type`,
     from: sql`${entries} join ${searchStructuredUnits} u on u.tenant_id = e.tenant_id and u.scope_id = e.scope_id and u.unit_id = e.unit_id and u.serving_epoch = e.unit_epoch`,
-    where: sql`${inScope} and e.unit_id is not null and ${structuredSqlAny(units.map(admitsSql))} and ${restriction}`,
+    where: sql`${inScope} and e.unit_id is not null and (e.expires_at is null or e.expires_at > statement_timestamp()) and ${structuredSqlAny(units.map(admitsSql))} and ${restriction}`,
   };
 };
 
