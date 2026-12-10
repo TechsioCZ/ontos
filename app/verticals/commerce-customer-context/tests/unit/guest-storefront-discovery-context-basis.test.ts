@@ -205,6 +205,7 @@ const fixture = ({
         const fact = {
           ...input,
           allowedChannels: [channel] as const,
+          allowedOrigins: [],
           effectiveInterval:
             registryExpiry === undefined
               ? { effectiveFrom: start }
