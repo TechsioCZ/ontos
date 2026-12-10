@@ -17,7 +17,7 @@ import {
   structuredSqlName,
   structuredTextArray,
 } from './candidates.ts';
-import type { StructuredSqlPlan } from './candidates.ts';
+import type { StructuredSqlPlan, StructuredSqlScope } from './candidates.ts';
 import {
   structuredBoundsSql,
   structuredFilterBit,
@@ -71,8 +71,6 @@ const SELECTED_MINIMUM = sql`min(e.lo)`;
 const SELECTED_MAXIMUM = sql`max(e.hi)`;
 const PATH_DOC = sql`join doc d on d.entry_id = p.entry_id`;
 const LIFTED_COLUMNS = sql`p.entry_id, b.own_bit`;
-const PRODUCT_CARRIED_COLUMNS = sql`r.key_id, r.own_bit, l.entry_id`;
-const OWN_CARRIED_COLUMNS = sql`r.key_id, r.own_bit, p.entry_id`;
 const CARRIED_COLUMNS = sql`x.key_id, x.own_bit, x.entry_id`;
 
 type MetricFilter = Extract<ResolvedFilter, { readonly kind: 'metric-range' }>;
@@ -188,13 +186,26 @@ const liftedFoldsSql = (compiled: CompiledStructuredQuery): SQL => {
 };
 
 /** Columns: `key_id, own_bit, entry_id, k<n>, m<n>`. */
-const carriedValuesSql = (compiled: CompiledStructuredQuery): SQL => {
+const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan): SQL => {
   const facets = [...new Set(termsCounts(compiled).map(({ request }) => request.facet))];
-  const productIncidences = structuredEntryTermIncidencesSql('d', facets);
-  const ownIncidences = structuredTermIncidencesSql(structuredPathValues('p'), facets);
-  const product = sql`select ${structuredSqlList([PRODUCT_CARRIED_COLUMNS, ...carriedFoldColumns(compiled, 'l')])} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences}) v join req r on r.key_id = v.key_id and r.own_bit = l.own_bit`;
-  const own = sql`select ${structuredSqlList([OWN_CARRIED_COLUMNS, ...pathFoldColumns(compiled)])} from paths p cross join lateral (${ownIncidences}) v join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0`;
-  return sql`select ${structuredSqlList([CARRIED_COLUMNS, ...combinedFoldColumns(compiled)])} from (${product} union all ${own}) x group by x.key_id, x.own_bit, x.entry_id`;
+  const productIncidences = structuredEntryTermIncidencesSql(scope, 'd', facets);
+  const ownIncidences = structuredTermIncidencesSql(scope, structuredPathValues('p'), facets);
+  // Expand each lifted entry or live path before joining the request dictionary. Otherwise a
+  // nested loop with the dictionary outermost can repeat a physical segment probe for each key.
+  const productColumns = structuredSqlList([
+    sql`v.key_id, l.own_bit, l.entry_id`,
+    ...carriedFoldColumns(compiled, 'l'),
+  ]);
+  const ownColumns = structuredSqlList([sql`v.key_id, p.entry_id, p.fails`, ...pathFoldColumns(compiled)]);
+  const matchedOwnColumns = structuredSqlList([
+    sql`v.key_id, r.own_bit, v.entry_id`,
+    ...carriedFoldColumns(compiled, 'v'),
+  ]);
+  const productValues = sql`select ${productColumns} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences}) v`;
+  const ownValues = sql`select ${ownColumns} from paths p cross join lateral (${ownIncidences}) v where p.live`;
+  const product = sql`select v.* from product_values v join req r on r.key_id = v.key_id and r.own_bit = v.own_bit`;
+  const own = sql`select ${matchedOwnColumns} from own_values v join req r on r.key_id = v.key_id where (v.fails & ~r.own_bit) = 0`;
+  return sql`with product_values as materialized (${productValues}), own_values as materialized (${ownValues}) select ${structuredSqlList([CARRIED_COLUMNS, ...combinedFoldColumns(compiled)])} from (${product} union all ${own}) x group by x.key_id, x.own_bit, x.entry_id`;
 };
 
 /**
@@ -229,7 +240,7 @@ export const structuredTermsCountRelations = (
     : [
         { body: requestedKeysSql(plan), name: 'req' },
         { body: liftedFoldsSql(plan.compiled), name: 'lf' },
-        { body: carriedValuesSql(plan.compiled), name: 'tv' },
+        { body: carriedValuesSql(plan), name: 'tv' },
         { body: termsTotalsSql(plan.compiled), name: 'tc' },
       ];
 
@@ -267,8 +278,8 @@ const countObject = (min: SQL, max: SQL, buckets: SQL | undefined): SQL =>
   sql`jsonb_build_object('buckets', ${buckets ?? NULL_JSONB}, 'max', ${decimalText(max)}, 'min', ${decimalText(min)})`;
 
 /** The values of one (facet, unit) a path `p` of entry `d` carries: its entry part and its own. Column `v`. */
-const pathNumbersSql = (key: StructuredNumberKey): SQL =>
-  sql`${structuredEntryNumberIncidencesSql('d', key)} union all ${structuredNumberIncidencesSql(structuredPathValues('p'), key)}`;
+const pathNumbersSql = (scope: StructuredSqlScope, key: StructuredNumberKey): SQL =>
+  sql`${structuredEntryNumberIncidencesSql(scope, 'd', key)} union all ${structuredNumberIncidencesSql(scope, structuredPathValues('p'), key)}`;
 
 /**
  * Extremes: the own range filter is lifted and the values of the (facet, unit) are read from the
@@ -285,12 +296,12 @@ const rangeCountSql = (plan: StructuredSqlPlan, request: RangeCount): SQL => {
   const lifted = liftedPath(request.filterIndex);
   const holds = structuredSqlAll([fixedMetricsHold(compiled), foldsHold(compiled, 'e')]);
   const folds = foldColumns(compiled);
-  const selected = sql`select ${structuredSqlList([SELECTED_COLUMNS, ...folds])} from paths p ${PATH_DOC} left join lateral (select min(z.v) as lo, max(z.v) as hi from (${pathNumbersSql(key)}) z) n on true where ${lifted} group by p.entry_id`;
+  const selected = sql`select ${structuredSqlList([SELECTED_COLUMNS, ...folds])} from paths p ${PATH_DOC} left join lateral (select min(z.v) as lo, max(z.v) as hi from (${pathNumbersSql(plan.scope, key)}) z) n on true where ${lifted} group by p.entry_id`;
   const { buckets } = request;
   const counted =
     buckets === undefined
       ? undefined
-      : sql`select e.bucket, count(*) as n from (select ${structuredSqlList([BUCKET_COLUMNS, ...folds])} from paths p ${PATH_DOC} cross join lateral (select distinct ${bucketIndex(NUMBER_VALUE, buckets)} as bucket from (${pathNumbersSql(key)}) z) b where ${lifted} group by b.bucket, p.entry_id) e join agg a on a.entry_id = e.entry_id where ${holds} group by e.bucket`;
+      : sql`select e.bucket, count(*) as n from (select ${structuredSqlList([BUCKET_COLUMNS, ...folds])} from paths p ${PATH_DOC} cross join lateral (select distinct ${bucketIndex(NUMBER_VALUE, buckets)} as bucket from (${pathNumbersSql(plan.scope, key)}) z) b where ${lifted} group by b.bucket, p.entry_id) e join agg a on a.entry_id = e.entry_id where ${holds} group by e.bucket`;
   const bucketed = counted === undefined || buckets === undefined ? undefined : bucketCounts(counted, buckets);
   return sql`(select ${countObject(SELECTED_MINIMUM, SELECTED_MAXIMUM, bucketed)} from (${selected}) e join agg a on a.entry_id = e.entry_id where ${holds})`;
 };

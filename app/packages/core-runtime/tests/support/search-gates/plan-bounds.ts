@@ -19,9 +19,12 @@ export interface SearchPlanNode {
   readonly 'Actual Loops'?: number;
   readonly 'Actual Rows'?: number;
   readonly 'Disk Usage'?: number;
+  readonly Filter?: string;
   readonly 'HashAgg Batches'?: number;
   readonly 'Hash Batches'?: number;
   readonly 'Heap Fetches'?: number;
+  readonly 'Index Cond'?: string;
+  readonly 'Index Name'?: string;
   readonly 'Node Type': string;
   readonly 'Original Hash Batches'?: number;
   readonly Plans?: readonly SearchPlanNode[];
@@ -38,9 +41,12 @@ const SearchPlanNodeSchema: Schema.Codec<SearchPlanNode> = Schema.Struct({
   'Actual Loops': count,
   'Actual Rows': count,
   'Disk Usage': count,
+  Filter: Schema.optionalKey(Schema.String),
   'HashAgg Batches': count,
   'Hash Batches': count,
   'Heap Fetches': count,
+  'Index Cond': Schema.optionalKey(Schema.String),
+  'Index Name': Schema.optionalKey(Schema.String),
   'Node Type': Schema.String,
   'Original Hash Batches': count,
   Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => SearchPlanNodeSchema))),
@@ -103,6 +109,18 @@ const spillOf = (node: SearchPlanNode): string | undefined => {
 
 const nodesOf = (node: SearchPlanNode): readonly SearchPlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
 
+/** Largest scans of a relation that broke its work budget, for the failing plan report. */
+const expensiveScans = (root: SearchPlanNode, relation: string): string =>
+  nodesOf(root)
+    .filter((node) => node['Relation Name'] === relation && visitedBy(node) > 0)
+    .toSorted((left, right) => visitedBy(right) - visitedBy(left))
+    .slice(0, 3)
+    .map(
+      (node) =>
+        `${node['Node Type']} ${node['Index Name'] ?? ''}: ${String(visitedBy(node))} rows in ${String(node['Actual Loops'] ?? 1)} loops (index: ${node['Index Cond'] ?? '-'}; filter: ${node.Filter ?? '-'})`,
+    )
+    .join('; ');
+
 /** The work of the plan rooted at `root`. */
 export const searchPlanWork = (root: SearchPlanNode): SearchPlanWork => {
   const visited = new Map<string, number>();
@@ -136,7 +154,11 @@ export interface SearchPlanBudget {
 }
 
 /** Every bound `work` breaks, as stable descriptions; empty when the statement is within its budget. */
-export const searchPlanViolations = (work: SearchPlanWork, budget: SearchPlanBudget): readonly string[] => [
+export const searchPlanViolations = (
+  work: SearchPlanWork,
+  budget: SearchPlanBudget,
+  plan?: SearchPlanNode,
+): readonly string[] => [
   ...work.seqScans.flatMap((relation) =>
     budget.largeRelations.has(relation) ? [`sequential scan of the large relation ${relation}`] : [],
   ),
@@ -146,8 +168,10 @@ export const searchPlanViolations = (work: SearchPlanWork, budget: SearchPlanBud
     : []),
   ...[...work.visited].flatMap(([relation, rows]) => {
     const bound = budget.rows.get(relation);
-    return bound !== undefined && rows > bound
-      ? [`${String(rows)} rows visited in ${relation} over the bound ${String(bound)}`]
-      : [];
+    if (bound === undefined || rows <= bound) {
+      return [];
+    }
+    const scans = plan === undefined ? [] : [expensiveScans(plan, relation)];
+    return [[`${String(rows)} rows visited in ${relation} over the bound ${String(bound)}`, ...scans].join('; ')];
   }),
 ];
