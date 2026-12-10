@@ -2154,7 +2154,7 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
               'second-adapter',
               { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) },
             ],
-            // a bound adapter principal of its own: Core keeps its refusal for the principal that asked
+            // a bound adapter principal of its own that selected a company: a Tenant-level operation runs in the Tenant
             [
               'company',
               {
@@ -2207,10 +2207,10 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
           const first = delivered('2026-11-30T10:00:00.000Z');
 
           // every caller but the bound workload of this Tenant is refused, and nothing is stored
-          for (const caller of ['person', 'agent', 'unbound', 'other-workload', 'company']) {
+          for (const caller of ['person', 'agent', 'unbound', 'other-workload']) {
             expect([caller, yield* handOver(caller, first)]).toEqual([caller, REFUSED]);
           }
-          expect(statuses).toHaveLength(5);
+          expect(statuses).toHaveLength(4);
           expect(
             statuses.every((status) => status === 403),
             JSON.stringify(statuses),
@@ -2231,6 +2231,8 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
           expect(yield* handOver('adapter', first)).toBe('RECORDED');
           // the same evidence under yet another principal is a duplicate, other content under the same event a conflict
           expect(yield* handOver('second-adapter', first)).toBe('DUPLICATE');
+          // the company a bound adapter selected changes nothing: it hands over in the Tenant context
+          expect(yield* handOver('company', first)).toBe('DUPLICATE');
           expect(yield* handOver('adapter', delivered('2026-11-30T11:00:00.000Z'))).toBe('CONFLICT');
           expect(yield* stored).toHaveLength(1);
         }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
