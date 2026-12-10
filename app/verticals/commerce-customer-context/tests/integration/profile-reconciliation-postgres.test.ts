@@ -1464,7 +1464,42 @@ it.live(
           sql`update ${sql.identifier(SCHEMA)}.purchase_approval_requests set status = 'REJECTED'
               where purchase_approval_request_id = ${retiredRequest}::uuid`,
         );
-        expect(yield* resolveCounterparty).toMatchObject({ outcome: 'RECONCILIATION_RESOLVED' });
+        // A source write for the retiring Counterparty that races finalization waits for the profile lock and then
+        // correlates nothing with the retired profile.
+        const retiredLocked = yield* Deferred.make<boolean>();
+        const releaseRetired = yield* Deferred.make<boolean>();
+        const holdingRetired = yield* Effect.forkChild(
+          admin.transaction((transaction) =>
+            transaction.execute(installScope, 'objects').pipe(
+              Effect.andThen(
+                transaction.execute(
+                  sql`select 1 from ${sql.identifier(SCHEMA)}.customer_profiles
+                        where customer_profile_id = ${retiredProfile}::uuid for update`,
+                  'objects',
+                ),
+              ),
+              Effect.andThen(Deferred.succeed(retiredLocked, true)),
+              Effect.andThen(Deferred.await(releaseRetired)),
+            ),
+          ),
+        );
+        yield* Deferred.await(retiredLocked);
+        const finalizing = yield* Effect.forkChild(resolveCounterparty);
+        yield* Effect.sleep('2 seconds');
+        const racingSource = yield* Effect.forkChild(correlate(retiredCounterpartyId));
+        yield* Effect.sleep('2 seconds');
+        yield* Deferred.succeed(releaseRetired, true);
+        yield* Fiber.join(holdingRetired);
+        expect(yield* Fiber.join(finalizing)).toMatchObject({ outcome: 'RECONCILIATION_RESOLVED' });
+        expect(yield* Fiber.join(racingSource)).toBe('SOURCE_CONFLICT');
+        // The same holds for any later source write.
+        expect(yield* correlate(retiredCounterpartyId)).toBe('SOURCE_CONFLICT');
+        expect(
+          yield* rows(
+            sql`select record_id from ${sql.identifier(SCHEMA)}.customer_profile_source_bindings
+                where customer_profile_id = ${retiredProfile}::uuid`,
+          ),
+        ).toStrictEqual([]);
         // The survivor's own request and correlation are why those owners are RESOLVED; both stay where they were.
         expect((yield* readCase(counterpartyCaseId)).ownerOutcomes).toStrictEqual(
           expect.arrayContaining(
