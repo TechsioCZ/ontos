@@ -15,7 +15,7 @@ import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-mo
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
-import { grantPortalCapabilities } from '../support/commerce-storefront-customer.ts';
+import { grantPortalCapabilities, revokeRetailBinding } from '../support/commerce-storefront-customer.ts';
 import { seedDisplayPrices, unitOfVariant } from '../support/commerce-storefront-price.ts';
 import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
 import {
@@ -250,17 +250,62 @@ const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
   return { ask, expectAmount, expectPrice };
 });
 
+/** What Customer Context's production composition proved to Pricing: only the parts this suite compares. */
+const VerificationSchema = Schema.fromJsonString(
+  Schema.Struct({
+    evidence: Schema.optionalKey(Schema.Struct({ subjectAuthority: Schema.Record(Schema.String, Schema.Unknown) })),
+    outcome: Schema.String,
+  }),
+);
+
+/** Records every purchase context answer on its way back to Pricing; it changes none. */
+const observeVerifications = Effect.fn(function* observeVerifications(world: World) {
+  const bodies: string[] = [];
+  yield* world.intercept((request, forward) =>
+    request.pathname.endsWith('/reads/pricing-purchase-context-verification')
+      ? forward.pipe(
+          Effect.tap((response) =>
+            Effect.promise(async () => {
+              bodies.push(await response.clone().text());
+            }),
+          ),
+        )
+      : forward,
+  );
+  return () => bodies.map((body) => Schema.decodeUnknownSync(VerificationSchema)(body));
+});
+
 const decidesThroughPricing = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* storefrontPrices() {
       const setup = yield* priceWorld(accessCase, true);
       const { hidden, priced, requests, unpriced, world } = setup;
 
+      const verifications = yield* observeVerifications(world);
       yield* anonymousPrice(setup, unpriced, noPrice);
       yield* anonymousAmount(setup, priced);
+      // An anonymous visitor's context is display-only: it names no Guest session and no owner evidence.
+      const anonymous = verifications();
+      expect(anonymous.length).toBeGreaterThan(0);
+      for (const { evidence, outcome } of anonymous) {
+        expect(outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+        expect(evidence?.subjectAuthority['guestSessionAuthorityRef']).toMatch(/^ccc:display-only:/u);
+        expect(evidence?.subjectAuthority['guestEvidenceAuthorityRef']).toMatch(/^ccc:display-only:/u);
+      }
       const retail = yield* retailCalls(setup);
       yield* retail.expectPrice(unpriced, noPrice);
       yield* retail.expectAmount(priced);
+      // The signed-in customer's proof comes from the profile record Customer Context holds.
+      const signedIn = verifications().slice(anonymous.length);
+      expect(signedIn.length).toBeGreaterThan(0);
+      for (const { evidence, outcome } of signedIn) {
+        expect(outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+        expect(evidence?.subjectAuthority).toMatchObject({
+          actorPrincipalId: world.customer.principalId,
+          partyAuthorityRef: world.customer.partyId,
+          subjectAuthorityRef: world.customer.profileId,
+        });
+      }
 
       // A hidden Product is priced for nobody, and another person's profile is not the customer's.
       yield* expectProblem(world, yield* priceOf(requests, hidden), 404, 'PRODUCT_NOT_FOUND_OR_VISIBLE');
@@ -271,6 +316,17 @@ const decidesThroughPricing = withAccessAdminCase((accessCase) =>
         403,
         'PROFILE_ACCESS_DENIED',
       );
+      // Revoking the binding ends the customer's price at the next request; the public price is unaffected.
+      expect(
+        yield* revokeRetailBinding(
+          accessCase,
+          { legalEntityId: world.companyA, tenantId: world.tenantA },
+          world.customer.profileId,
+          world.customer,
+        ),
+      ).toBe('BINDING_REVOKED');
+      yield* expectProblem(world, yield* retail.ask(priced), 403, 'PROFILE_ACCESS_DENIED');
+      yield* anonymousAmount(setup, priced);
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),

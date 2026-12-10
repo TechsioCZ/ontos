@@ -1,4 +1,4 @@
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import type { OperationalScope } from '@app/core-runtime';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -11,6 +11,7 @@ import { CustomerPriceGroupResolutionRequestSchema } from '../../shared/apis/cus
 import { CommerceCustomerProfileTargetSchema } from '../../shared/domain/price-group-contracts.ts';
 import { restrictionsAdmitMarket } from '../../src/api/customer-purchasing-context.read.ts';
 import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-resolution.read.ts';
+import { DurableCustomerProfileReadSchema } from '../../shared/apis/customer-profile-read.ts';
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { PortalCounterpartySubjectsResponseSchema } from '../../shared/apis/portal-counterparty-subjects.ts';
 import { PricingPurchaseContextVerificationRequestSchema } from '../../shared/apis/pricing-purchase-context-verification.ts';
@@ -114,8 +115,47 @@ const noCounterparties = Schema.decodeUnknownEffect(PortalCounterpartySubjectsRe
   counterparties: [],
 }).pipe(Effect.orDie);
 
+const partyId = '77777777-7777-4777-8777-777777777777';
+const retailProfileRead = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE', revision = 4) =>
+  Schema.decodeUnknownEffect(DurableCustomerProfileReadSchema)({
+    _tag: 'PROFILE_AVAILABLE',
+    completeness: 'FULL',
+    profile: {
+      createdAt: '2026-01-01T00:00:00.000Z',
+      kind: 'RETAIL',
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId,
+      },
+      revision,
+      state,
+      stateChangedAt: '2026-01-01T00:00:00.000Z',
+      subject: {
+        kind: 'RETAIL',
+        partyRef: {
+          moduleId: 'party.registry',
+          resourceId: partyId,
+          resourceType: 'party.registry.party',
+          tenantId,
+        },
+        sellingLegalEntityRef: {
+          moduleId: 'core.identity',
+          resourceId: legalEntityId,
+          resourceType: 'core.identity.legal-entity',
+          tenantId,
+        },
+      },
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    provenance: [],
+    unavailableSections: [],
+  }).pipe(Effect.orDie);
+
 const rights = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE'): PurchasingContextRightsServices => ({
   counterparty: { readSubjects: () => noCounterparties },
+  profiles: { readProfile: () => retailProfileRead() },
   retail: { readSubjects: () => retailSubjects(state) },
 });
 
@@ -299,6 +339,32 @@ describe('storefront purchasing context (ADR-0036)', () => {
       const { request } = yield* issue('RETAIL', { profileId });
       expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
       expect((yield* verify(rights('SUSPENDED'), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect("states a signed-in customer's Party and revisions from the Current profile record", () =>
+    Effect.gen(function* statesProfileRecord() {
+      const { request } = yield* issue('RETAIL', { profileId });
+      expect(yield* verify(rights(), scope(), request)).toMatchObject({
+        evidence: {
+          subjectAuthority: {
+            partyAuthorityRef: partyId,
+            partyAuthorityRevisionRef: '4',
+            subjectAuthorityRef: profileId,
+            subjectAuthorityRevisionRef: '4',
+          },
+        },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+      const recorded = (read: PurchasingContextRightsServices['profiles']['readProfile']) =>
+        verify({ ...rights(), profiles: { readProfile: read } }, scope(), request);
+      // A profile the record no longer shows as ACTIVE is refused; one that cannot be read is unavailable.
+      expect((yield* recorded(() => retailProfileRead('SUSPENDED'))).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      expect(
+        (yield* recorded(() =>
+          Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'down' })),
+        )).outcome,
+      ).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
     }).pipe(Effect.provide(configured)),
   );
 

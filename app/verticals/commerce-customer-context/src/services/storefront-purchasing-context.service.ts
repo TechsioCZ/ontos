@@ -4,15 +4,16 @@
  * minutes and bound to the Tenant, selling legal entity, Storefront and Market. An anonymous one names no Guest
  * session, no owner evidence and no owner decision: its references say so, and an owner-backed Guest reader
  * (#895, #1419) has to replace it before anything beyond a display price relies on a Guest. A signed-in customer's
- * rights are read at every verification, so revoking a binding or a grant ends the context; nothing here calls
- * another owner.
+ * rights and profile record are read at every verification, so revoking a binding or a grant ends the context;
+ * nothing here calls another owner.
  */
 import { readVerifiedGatewayActor } from '@app/core-runtime';
-import type { OperationalScope } from '@app/core-runtime';
+import type { OperationalScope, ReadHandlerUnavailable } from '@app/core-runtime';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import type { IssuedPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
-import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Result, Schema } from 'effect';
 
+import { CustomerProfileReadRequestSchema } from '../../shared/apis/customer-profile-read.ts';
 import {
   PricingPurchaseContextVerificationEvidenceSchema,
   PricingPurchaseContextVerificationRequestSchema,
@@ -21,6 +22,7 @@ import type {
   PricingPurchaseContextVerificationRequest,
   PricingPurchaseContextVerificationResponse,
 } from '../../shared/apis/pricing-purchase-context-verification.ts';
+import type { CustomerProfileReadServices } from '../api/customer-profile-read.read.ts';
 import type { PortalAccessSubjectsServices } from '../api/portal-access-subjects.read.ts';
 import type { PortalCounterpartySubjectsServices } from '../api/portal-counterparty-subjects.read.ts';
 import { counterpartySubjectServicesForTransaction } from '../persistence/counterparty-subject-persistence.ts';
@@ -135,6 +137,8 @@ export const issuedPurchasingContext = (
 
 export interface PurchasingContextRightsServices {
   readonly counterparty: PortalCounterpartySubjectsServices;
+  /** The owner's durable profile record: it names the profile's Party and states its revision. */
+  readonly profiles: CustomerProfileReadServices;
   readonly retail: PortalAccessSubjectsServices;
 }
 
@@ -147,14 +151,18 @@ export const isRelayedShopCustomer = (scope: OperationalScope): boolean =>
 export const purchasingContextRightsForTransaction = (
   transaction: ProfileScopedRoutineInvoker & Parameters<typeof counterpartySubjectServicesForTransaction>[0],
   scope: OperationalScope,
-): PurchasingContextRightsServices => ({
-  counterparty: counterpartySubjectServicesForTransaction(transaction, scope),
-  retail: profilePersistenceServicesForTransaction(transaction, {
+): PurchasingContextRightsServices => {
+  const persistence = profilePersistenceServicesForTransaction(transaction, {
     legalEntityId: scope.legalEntityId ?? '',
     principalId: scope.principalId,
     tenantId: scope.tenantId,
-  }).portalAccessSubjects,
-});
+  });
+  return {
+    counterparty: counterpartySubjectServicesForTransaction(transaction, scope),
+    profiles: persistence.customerProfileRead,
+    retail: persistence.portalAccessSubjects,
+  };
+};
 
 export type PurchasingContextRights =
   | { readonly profileId: string; readonly status: 'CURRENT' }
@@ -233,27 +241,89 @@ const verificationRequestOf = (
     tenantId: scope.tenantId,
   });
 
-const subjectAuthorityOf = (facts: PurchasingContextFacts, request: PricingPurchaseContextVerificationRequest) => {
-  const { subject } = request;
-  if (subject.kind === 'GUEST') {
-    return {
-      guestEvidenceAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:evidence', facts.nonce),
-      guestSessionAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:session', facts.nonce),
-      kind: 'GUEST' as const,
-      subject,
-      subjectAuthorityRevisionRef: PURCHASING_CONTEXT_REVISION,
-    };
-  }
-  return {
-    actorPrincipalId: facts.principalId,
-    kind: 'PROFILE' as const,
-    partyAuthorityRef: facts.counterpartyId ?? subject.profileRef.resourceId,
-    partyAuthorityRevisionRef: PURCHASING_CONTEXT_REVISION,
-    subject,
-    subjectAuthorityRef: subject.profileRef.resourceId,
-    subjectAuthorityRevisionRef: PURCHASING_CONTEXT_REVISION,
-  };
+type ProfileSubject = Extract<PricingPurchaseContextVerificationRequest['subject'], { kind: 'PROFILE' }>;
+
+/**
+ * The signed-in subject as the owner's Current profile record states it. `none` unless that exact profile is ACTIVE,
+ * outside reconciliation and, for a representative, the profile of the named Counterparty.
+ */
+const profileSubjectAuthority = (
+  services: PurchasingContextRightsServices,
+  actorPrincipalId: string,
+  subject: ProfileSubject,
+  binding: { readonly sellingLegalEntityId: string; readonly tenantId: string },
+) => {
+  const { authorizationSubject, profileRef } = subject;
+  const { kind } = authorizationSubject;
+  return Schema.decodeUnknownEffect(CustomerProfileReadRequestSchema)({
+    authorizationSubject:
+      authorizationSubject.kind === 'COUNTERPARTY'
+        ? { counterpartyRef: authorizationSubject.counterpartyRef, kind }
+        : {
+            kind,
+            sellingLegalEntityRef: {
+              moduleId: 'core.identity',
+              resourceId: binding.sellingLegalEntityId,
+              resourceType: 'core.identity.legal-entity',
+              tenantId: binding.tenantId,
+            },
+          },
+    profileRef: { ...profileRef, kind },
+  }).pipe(
+    Effect.orDie,
+    Effect.flatMap((input) => services.profiles.readProfile(input, binding.tenantId)),
+    Effect.map((read) => {
+      if (!Predicate.isTagged(read, 'PROFILE_AVAILABLE')) {
+        return Option.none();
+      }
+      const { profile } = read;
+      const partyId =
+        profile.subject.kind === 'RETAIL'
+          ? profile.subject.partyRef.resourceId
+          : profile.subject.counterpartyRef.resourceId;
+      if (
+        profile.state !== 'ACTIVE' ||
+        profile.profileRef.resourceId !== profileRef.resourceId ||
+        profile.subject.kind !== kind ||
+        (authorizationSubject.kind === 'COUNTERPARTY' && authorizationSubject.counterpartyRef.resourceId !== partyId)
+      ) {
+        return Option.none();
+      }
+      const revision = String(profile.revision);
+      return Option.some({
+        actorPrincipalId,
+        kind: 'PROFILE' as const,
+        partyAuthorityRef: partyId,
+        // The owner's record of the Party is part of the profile, so it is revisioned with it.
+        partyAuthorityRevisionRef: revision,
+        subject,
+        subjectAuthorityRef: profileRef.resourceId,
+        subjectAuthorityRevisionRef: revision,
+      });
+    }),
+    Effect.catchTag('ReadHandlerNotFound', () => Effect.succeedNone),
+  );
 };
+
+/** A signed-in subject is stated from its profile record; an anonymous one names only display-only placeholders. */
+const subjectAuthorityOf = (
+  services: PurchasingContextRightsServices,
+  facts: PurchasingContextFacts,
+  { subject }: PricingPurchaseContextVerificationRequest,
+  binding: { readonly sellingLegalEntityId: string; readonly tenantId: string },
+): Effect.Effect<
+  Option.Option<(typeof PricingPurchaseContextVerificationEvidenceSchema)['Encoded']['subjectAuthority']>,
+  ReadHandlerUnavailable
+> =>
+  subject.kind === 'PROFILE'
+    ? profileSubjectAuthority(services, facts.principalId, subject, binding)
+    : Effect.succeedSome({
+        guestEvidenceAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:evidence', facts.nonce),
+        guestSessionAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:session', facts.nonce),
+        kind: 'GUEST' as const,
+        subject,
+        subjectAuthorityRevisionRef: PURCHASING_CONTEXT_REVISION,
+      });
 
 /**
  * The owner authority of the storefront contexts, over one owner transaction. Pricing verifies a request through
@@ -335,36 +405,45 @@ export const storefrontPurchasingContextAuthority = (
     ) {
       return Option.none();
     }
-    return Option.flatMap(verificationRequestOf(facts, contextRef, binding, evaluatedAt), (request) =>
-      Option.map(
-        Schema.decodeUnknownOption(PricingPurchaseContextVerificationEvidenceSchema)({
-          currentness: {
-            evaluatedAt,
-            observedAt: instantOf(now),
-            validFrom: instantOf(facts.issuedAt),
-            validTo: instantOf(facts.expiresAt),
-          },
-          ownerRef: contextRef,
-          ownerRevisionRef: PURCHASING_CONTEXT_REVISION,
-          subjectAuthority: subjectAuthorityOf(facts, request),
-          verificationRef: displayOnlyRef('verification', facts.nonce),
-          verifiedScope: {
-            channelId: request.purchasingContext.channelId,
-            legalEntityId,
-            marketId: request.purchasingContext.marketId,
-            tenantId: request.tenantId,
-          },
-        }),
-        (evidence) => ({
-          actor: request.actor,
-          evidence,
+    const stated = verificationRequestOf(facts, contextRef, binding, evaluatedAt);
+    if (Option.isNone(stated)) {
+      return Option.none();
+    }
+    const request = stated.value;
+    const subjectAuthority = yield* subjectAuthorityOf(services, facts, request, binding).pipe(
+      Effect.mapError(unavailable),
+    );
+    if (Option.isNone(subjectAuthority)) {
+      return Option.none();
+    }
+    return Option.map(
+      Schema.decodeUnknownOption(PricingPurchaseContextVerificationEvidenceSchema)({
+        currentness: {
+          evaluatedAt,
+          observedAt: instantOf(now),
+          validFrom: instantOf(facts.issuedAt),
+          validTo: instantOf(facts.expiresAt),
+        },
+        ownerRef: contextRef,
+        ownerRevisionRef: PURCHASING_CONTEXT_REVISION,
+        subjectAuthority: subjectAuthority.value,
+        verificationRef: displayOnlyRef('verification', facts.nonce),
+        verifiedScope: {
+          channelId: request.purchasingContext.channelId,
           legalEntityId,
-          purchasingContext: request.purchasingContext,
-          request,
-          subject: request.subject,
+          marketId: request.purchasingContext.marketId,
           tenantId: request.tenantId,
-        }),
-      ),
+        },
+      }),
+      (evidence) => ({
+        actor: request.actor,
+        evidence,
+        legalEntityId,
+        purchasingContext: request.purchasingContext,
+        request,
+        subject: request.subject,
+        tenantId: request.tenantId,
+      }),
     );
   });
 
