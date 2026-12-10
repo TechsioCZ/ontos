@@ -14,7 +14,7 @@ import { assertCart } from "@/ontos/quote";
 import { readCartProducts, readProducts } from "@/ontos/catalog-server";
 import { createCatalog } from "@/ontos/catalog-model";
 import { callAction } from "@/ontos/gateway";
-import { readAccount } from "@/ontos/account";
+import { portalCookie, readAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
@@ -198,7 +198,14 @@ export const POST = async (request: Request) => {
       "place-storefront-order",
       payload,
       `sf-${clientRequestId}-${digest}`,
-      reads,
+      // A signed-in order names the admitted customer: the edge admits it only for this session.
+      {
+        ...reads,
+        shopper: {
+          cookie: portalCookie(request.headers.get("cookie")),
+          origin: requestOrigin(request),
+        },
+      },
     );
     if (!isOrderVerdict(result)) {
       throw new Error("Uložení objednávky nebylo potvrzeno.");

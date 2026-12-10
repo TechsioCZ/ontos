@@ -7,11 +7,11 @@ import { parseInquirySubmission } from "@/ontos/inquiry-model";
 import type { InquiryActionPayload, InquirySubmission } from "@/ontos/inquiry-model";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 
 const decodeGatewayRequest = Schema.decodeUnknownSync(
   Schema.Struct({
     audience: Schema.String,
-    legalEntityId: Schema.String,
     query: Schema.optionalKey(Schema.Unknown),
     readName: Schema.optionalKey(Schema.String),
   }),
@@ -56,12 +56,8 @@ const accepted = (resourceId = "persisted-task", requestId = inquiry.requestId) 
     tenantId: "tenant",
   },
 });
-const gatewayContextPath = "/shell-super-app-api/auth/api-key/gateway-context";
-const gatewayReadPath = "/shell-super-app-api/auth/api-key/gateway-read";
-const ownerBase = "/shell-super-app-api/inquiry-test";
-const actionPath = `${ownerBase}/work-tasks/actions/submit-storefront-inquiry`;
+const actionPath = "/work-tasks/actions/submit-storefront-inquiry";
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
-const revision = "a".repeat(64);
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let actionResponses: { body: unknown; status: number }[];
 let actionCalls: [string, string, unknown, string | null][];
@@ -98,8 +94,39 @@ beforeEach(async () => {
   recordReads = [];
   catalogReads = [];
   products = [];
-  const tokens = new Set<string>();
-  let issued = 0;
+  // The owners as the edge relays them: the Market catalog, merchandise and the inquiry Action of work tasks.
+  const owners = ownerDouble((owner) => {
+    assert.equal(owner.method, "POST");
+    assert.equal(owner.authorization, `Bearer ${TEST_ACCESS_TOKEN}`);
+    if (owner.readName !== undefined) {
+      const body = decodeGatewayRequest({
+        audience: owner.owner,
+        query: owner.query,
+        readName: owner.readName,
+      });
+      recordReads.push(body);
+      if (body.audience === "commerce-market-catalog") {
+        assert.equal(body.readName, "current-market-catalog");
+        return Response.json({ associations: [], markets: [] });
+      }
+      assert.equal(body.audience, "merchandise");
+      assert.equal(body.readName, "records");
+      catalogReads.push(body.query);
+      return Response.json({ products, total: products.length });
+    }
+    if (owner.path === actionPath) {
+      const [, vertical, , slug] = owner.path.split("/");
+      const payload = decodeActionPayload(owner.query);
+      const key = owner.idempotencyKey ?? null;
+      actionCalls.push([vertical, slug, payload, key]);
+      if (answerAction !== null) {
+        return answerAction(payload, key);
+      }
+      const answer = actionResponses[Math.min(actionCalls.length - 1, actionResponses.length - 1)];
+      return Response.json(answer.body, { status: answer.status });
+    }
+    throw new Error(`Unexpected owner request: ${owner.method} ${owner.path}`);
+  });
   network = await serveHttp(async (request) => {
     try {
       const path = new URL(request.url).pathname;
@@ -115,50 +142,7 @@ beforeEach(async () => {
           await context.close();
         }
       }
-      if (path === gatewayContextPath || path === gatewayReadPath) {
-        assert.equal(request.method, "POST");
-        assert.equal(request.headers.get("x-api-key"), "inquiry-test-key");
-        const body = decodeGatewayRequest(await request.json());
-        assert.equal(body.legalEntityId, legalEntityId);
-        issued += 1;
-        const context = {
-          apiBaseUrl: ownerBase,
-          compositionRevision: revision,
-          expiresAt: Date.now() + 60_000,
-          token: `inquiry-assertion-${issued}`,
-        };
-        if (path === gatewayContextPath) {
-          assert.deepEqual(body, { audience: "work-tasks", legalEntityId });
-          tokens.add(context.token);
-          return Response.json(context);
-        }
-        recordReads.push(body);
-        const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
-        if (body.audience === "commerce-market-catalog") {
-          assert.equal(body.readName, "current-market-catalog");
-          return Response.json({ associations: [], markets: [] }, { headers });
-        }
-        assert.equal(body.audience, "merchandise");
-        assert.equal(body.readName, "records");
-        catalogReads.push(body.query);
-        return Response.json({ products, total: products.length }, { headers });
-      }
-      if (path === actionPath) {
-        assert.equal(request.method, "POST");
-        const token = request.headers.get("authorization")?.replace(/^Bearer /u, "") ?? "";
-        assert.equal(tokens.delete(token), true);
-        assert.equal(request.headers.get("x-ontos-composition-revision"), revision);
-        const [, vertical, , slug] = path.slice(ownerBase.length).split("/");
-        const payload = decodeActionPayload(await request.json());
-        actionCalls.push([vertical, slug, payload, request.headers.get("idempotency-key")]);
-        if (answerAction !== null) {
-          return answerAction(payload, request.headers.get("idempotency-key"));
-        }
-        const answer =
-          actionResponses[Math.min(actionCalls.length - 1, actionResponses.length - 1)];
-        return Response.json(answer.body, { status: answer.status });
-      }
-      throw new Error(`Unexpected HTTP request: ${request.method} ${path}`);
+      return await owners(request);
     } catch (error) {
       httpFailures.push(error);
       throw error;
@@ -166,7 +150,7 @@ beforeEach(async () => {
   });
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "inquiry-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
 });

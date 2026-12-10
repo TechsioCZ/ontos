@@ -39,6 +39,7 @@ import ManufacturingPage, {
 } from "@/app/kategorie/akroscz-vyroba/page";
 import NotFoundPage from "@/app/not-found";
 import GlobalError from "@/app/global-error";
+import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 
 // Owner-supplied labels are language-neutral so the entire rendered page, including cards, is checked.
 const categories = [
@@ -77,12 +78,6 @@ const seller = { resourceId: "71000000-0000-4000-8000-000000000024" };
 const marketId = (locale: string) =>
   `71000000-0000-4000-8000-0000000000${locales.indexOf(locale) + 30}`;
 const period = { startsAt: "2020-01-01T00:00:00.000Z" };
-const gatewayContext = JSON.stringify({
-  apiBaseUrl: "/shell-super-app-api/brand-pages",
-  compositionRevision: "a".repeat(64),
-  expiresAt: 4_000_000_000_000,
-  token: "brand-pages-contract",
-});
 const parseGatewayAudience = Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.String }));
 const parseMerchandiseRead = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -101,15 +96,12 @@ const parseMerchandiseRead = Schema.decodeUnknownSync(
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 beforeAll(async () => {
-  network = await serveHttp(async (incoming) => {
-    if (new URL(incoming.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read") {
-      return Response.json({ error: "Unexpected endpoint" }, { status: 404 });
-    }
-    const body: unknown = await incoming.json();
-    const { audience } = parseGatewayAudience(body);
-    if (audience === "commerce-market-catalog") {
-      return Response.json(
-        {
+  network = await serveHttp(
+    ownerDouble(async (owner) => {
+      const body = { audience: owner.owner, query: owner.query };
+      const { audience } = parseGatewayAudience(body);
+      if (audience === "commerce-market-catalog") {
+        return Response.json({
           associations: locales.map((locale) => ({
             channel: "B2C",
             effectivePeriod: period,
@@ -125,18 +117,16 @@ beforeAll(async () => {
             sellingLegalEntityRef: seller,
             supportedLocales: [locale],
           })),
-        },
-        { headers: { "x-ontos-gateway-context": gatewayContext } },
-      );
-    }
-    if (audience !== "merchandise") {
-      return Response.json({ error: "Unexpected audience" }, { status: 400 });
-    }
-    const { query } = parseMerchandiseRead(body);
-    const { storefrontCatalog } = query.view;
-    const locale = locales.find((value) => marketId(value) === storefrontCatalog?.marketId) ?? "cs";
-    return Response.json(
-      {
+        });
+      }
+      if (audience !== "merchandise") {
+        return Response.json({ error: "Unexpected audience" }, { status: 400 });
+      }
+      const { query } = parseMerchandiseRead(body);
+      const { storefrontCatalog } = query.view;
+      const locale =
+        locales.find((value) => marketId(value) === storefrontCatalog?.marketId) ?? "cs";
+      return Response.json({
         categories,
         checkout: {
           carrierTrackingAvailable: false,
@@ -153,10 +143,9 @@ beforeAll(async () => {
           storefrontCatalog?.featured === true
             ? [{ ...featuredProduct, currency: locale === "cs" ? "CZK" : "EUR" }]
             : [],
-      },
-      { headers: { "x-ontos-gateway-context": gatewayContext } },
-    );
-  });
+      });
+    }),
+  );
 });
 afterAll(async () => {
   await network.close();
@@ -232,7 +221,7 @@ beforeEach(() => {
   request.locale = "cs";
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "brand-pages-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller.resourceId);
 });

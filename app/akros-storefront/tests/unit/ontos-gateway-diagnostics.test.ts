@@ -8,15 +8,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loopbackHttpLayer } from "../support/loopback-http";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { callAction, ownerRequest, readRecords } from "@/ontos/gateway";
+import { callAction, ownerRequest, readRecords, storefrontAccessToken } from "@/ontos/gateway";
+import { RELAY_PATH, TOKEN_PATH, ownerAnswer, tokenAnswer } from "../support/owner-relay";
 
 const secret = "private-token-apiKey-body-url";
-const context = {
-  apiBaseUrl: "/shell-super-app-api/module-api/owner",
-  compositionRevision: "a".repeat(64),
-  expiresAt: 99,
-  token: secret,
-};
 type Entry = ReturnType<typeof Logger.formatStructured.log>;
 let entries: Entry[];
 let operation: Operation;
@@ -45,11 +40,13 @@ const serveGateway = async () => {
       yield* Effect.promise(() => closed);
       return HttpServerResponse.empty();
     }
+    if (path.endsWith(TOKEN_PATH)) {
+      return HttpServerResponse.fromWeb(tokenAnswer(secret));
+    }
     return HttpServerResponse.fromWeb(
-      Response.json(path.endsWith("gateway-context") ? context : { ok: true }, {
-        headers: { "x-ontos-gateway-context": JSON.stringify(context) },
-        status: responseStatus,
-      }),
+      responseStatus === 200
+        ? ownerAnswer({ ok: true })
+        : Response.json({ ok: true }, { status: responseStatus }),
     );
   });
   const runtime = ManagedRuntime.make(
@@ -71,7 +68,7 @@ const serveGateway = async () => {
 beforeEach(async () => {
   entries = [];
   paths = [];
-  failAt = "";
+  failAt = "never";
   responseStatus = 200;
   hold = false;
   started = Promise.withResolvers<null>();
@@ -85,7 +82,11 @@ beforeEach(async () => {
     run: (work) => base.run(work.pipe(Effect.provide(logs))),
   };
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", secret);
+  vi.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", "diagnostics-client");
+  vi.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", secret);
+  // The access token is held before each case: the cases are about the owner requests.
+  await storefrontAccessToken();
+  paths.length = 0;
 });
 
 afterEach(async () => {
@@ -122,32 +123,20 @@ const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
   expect(JSON.stringify(entries)).not.toContain("/shell-super-app-api");
 };
 
-it.each(["gateway-context", "gateway-read", "action", "owner-request"])(
-  "records native socket failure for %s without replay or changing the API error",
-  async (phase: string) => {
-    switch (phase) {
-      case "action": {
-        failAt = "/merchandise/actions/order";
-        break;
-      }
-      case "owner-request": {
-        failAt = "/api/portal-auth/verify-email";
-        break;
-      }
-      default: {
-        failAt = phase;
-      }
-    }
+it.each(["read", "action", "owner-request"])(
+  "records native socket failure of a relayed %s without replay or changing the API error",
+  async (kind: string) => {
+    failAt = RELAY_PATH;
     const dispatch = () => {
-      switch (phase) {
-        case "gateway-read": {
+      switch (kind) {
+        case "read": {
           return readRecords("merchandise", "records", { secret }, { operation });
         }
         case "owner-request": {
           return ownerRequest(
             "commerce-customer-context",
             "/api/portal-auth/verify-email",
-            { method: "GET" },
+            { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" },
             { operation },
           );
         }
@@ -165,11 +154,8 @@ it.each(["gateway-context", "gateway-read", "action", "owner-request"])(
       name: "OntosError",
       status: 503,
     });
-    expect(paths).toHaveLength(phase === "gateway-read" || phase === "gateway-context" ? 1 : 2);
-    expectDiagnostic(
-      phase === "gateway-read" || phase === "gateway-context" ? phase : "owner-request",
-      "UND_ERR_SOCKET",
-    );
+    expect(paths).toHaveLength(1);
+    expectDiagnostic("owner-request", "UND_ERR_SOCKET");
   },
 );
 
@@ -179,7 +165,7 @@ it("records a native connection refusal, not an upstream HTTP 503", async () => 
     code: "backend_unreachable",
     status: 503,
   });
-  expectDiagnostic("gateway-read", "ECONNREFUSED");
+  expectDiagnostic("owner-request", "ECONNREFUSED");
 });
 
 it.each([
@@ -206,7 +192,7 @@ it.each([
     status: 503,
   });
   expect(fetch).toHaveBeenCalledTimes(1);
-  expectDiagnostic("gateway-read", code === secret ? "unavailable" : code);
+  expectDiagnostic("owner-request", code === secret ? "unavailable" : code);
 });
 
 it("does not let malformed error properties replace the original API error", async () => {
@@ -223,13 +209,13 @@ it("does not let malformed error properties replace the original API error", asy
     status: 503,
   });
   expect(fetch).toHaveBeenCalledTimes(1);
-  expectDiagnostic("gateway-read", "unavailable");
+  expectDiagnostic("owner-request", "unavailable");
 });
 
 it.each(["cancelled", "deadline"] satisfies Parameters<Operation["abort"]>[0][])(
   "keeps %s precedence and never replays an in-flight native fetch",
   async (kind: Parameters<Operation["abort"]>[0]) => {
-    failAt = "gateway-read";
+    failAt = RELAY_PATH;
     hold = true;
     const pending = readRecords("merchandise", "records", { secret }, { operation });
     const abortStarted = async () => {
