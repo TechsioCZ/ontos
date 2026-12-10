@@ -17,10 +17,8 @@ import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { ActionRequestHashConflict } from '@app/core-runtime';
 
 import {
-  authenticateDirectOperationPrincipal,
-  authenticateEnrollmentCaller,
-  verifyEnrollmentCallerWithoutRedemption,
-  verifyOperationPrincipalWithoutRedemption,
+  authenticateStorefrontRealmCaller,
+  verifyStorefrontRealmCallerWithoutRedemption,
 } from '../../auth/action-principal.ts';
 import { commerceCustomerContextApi } from '../../../shared/api.ts';
 import type { ClaimPortalEnrollmentTransitionPayload } from '../../../shared/actions/claim-portal-enrollment-transition.ts';
@@ -824,7 +822,7 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
   // Verified before any budget is spent; every budget below is keyed by the Principal it names, not
   // the assertion, so a caller can't exhaust another Principal's budget by naming it or replaying a
   // read-only assertion.
-  const caller = yield* verifyEnrollmentCallerWithoutRedemption(Redacted.make(request.headers['authorization']), {
+  const caller = yield* verifyStorefrontRealmCallerWithoutRedemption(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
@@ -862,7 +860,7 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
   // One redemption for the whole composed start. The gate above only read the assertion, so this is
   // the single place it is spent, and both governed Actions below are handed the principal it
   // produced rather than the header it came from.
-  const principal = yield* authenticateEnrollmentCaller(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateStorefrontRealmCaller(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
@@ -1181,7 +1179,7 @@ export const restartCurrentEnrollment = Effect.fn('CommercePortalAuthEnrollmentH
     yield* noStoreHeaders;
     yield* requireTrustedOrigin(request.headers, () => commercePortalAuthEnrollmentUntrustedOriginProblem);
     // Read-only verification here. startEnrollment redeems this exact assertion once, for its governed Actions.
-    const principal = yield* verifyOperationPrincipalWithoutRedemption(
+    const principal = yield* verifyStorefrontRealmCallerWithoutRedemption(
       Redacted.make(request.headers['authorization']),
       {
         authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
@@ -1259,7 +1257,7 @@ export const currentEnrollmentForRequest = Effect.fn('CommercePortalAuthEnrollme
     if (resume) {
       yield* requireTrustedOrigin(request.headers, () => commercePortalAuthEnrollmentUntrustedOriginProblem);
     }
-    const authenticate = resume ? verifyOperationPrincipalWithoutRedemption : authenticateDirectOperationPrincipal;
+    const authenticate = resume ? verifyStorefrontRealmCallerWithoutRedemption : authenticateStorefrontRealmCaller;
     const principal = yield* authenticate(Redacted.make(request.headers['authorization']), {
       authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
       unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
@@ -1305,7 +1303,7 @@ export const currentEnrollmentForRequest = Effect.fn('CommercePortalAuthEnrollme
       );
     }
     if (resume) {
-      yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
+      yield* authenticateStorefrontRealmCaller(Redacted.make(request.headers['authorization']), {
         authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
         unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
       });
@@ -1330,7 +1328,7 @@ const readEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.read')(functi
   request: HttpServerRequest.HttpServerRequest,
 ) {
   yield* noStoreHeaders;
-  const principal = yield* authenticateEnrollmentCaller(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateStorefrontRealmCaller(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });

@@ -58,6 +58,12 @@ export const submitStorefrontInquiryAction = defineAction(
     },
     // The storefront BFFs file inquiries; no person or agent runs this Action, and it opens no Work Tasks read.
     // The key sits in the module's own `work.*` namespace (O73).
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays the registered storefront for its selling company',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessWorkload: {
       reason: 'A registered storefront BFF files a customer inquiry from its public form; no person runs this Action',
       workloads: ['work.storefront-client'],

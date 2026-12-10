@@ -43,6 +43,8 @@ it('asks the gate exactly what the registered descriptors declare', () => {
   ] as const) {
     expect(carrier.accessDeclaration).toEqual(descriptor.accessDeclaration);
   }
+  expect(recordsCarrier.accessActor).toEqual(recordsRead.descriptor.accessActor);
+  expect(placeStorefrontOrderCarrier.accessActor).toEqual(placeStorefrontOrderAction.descriptor.accessActor);
   expect(recordsCarrier.accessWorkload).toEqual(recordsRead.descriptor.accessWorkload);
   expect(placeStorefrontOrderCarrier.accessWorkload).toEqual(placeStorefrontOrderAction.descriptor.accessWorkload);
 });
