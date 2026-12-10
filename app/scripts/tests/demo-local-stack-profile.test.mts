@@ -3,6 +3,7 @@ import { ConfigProvider, Effect, Exit, FileSystem, Path } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
+import { n1StorefrontCommand } from '../demo/n1-storefront.mts';
 import {
   readN1LocalEnvironment,
   readN1SourceRevision,
@@ -160,5 +161,31 @@ it.effect('loads standalone frontend configuration without a backend provider fi
     const storefront = yield* readN1StorefrontEnvironment(app, files.n1StorefrontEnvPath);
     expect(storefront.ONTOS_STOREFRONT_TENANT_ID).toBe(tenantId);
     expect(Object.hasOwn(storefront, 'COMMERCE_TENANT_CREDENTIALS')).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect('runs the native frontend child in its own project directory with the actual revision', () =>
+  Effect.gen(function* storefrontWorkingDirectory() {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const app = yield* fs.makeTempDirectoryScoped({ prefix: 'n1-launcher-' });
+    const directory = path.join(app, 'n1-storefront');
+    const outputFile = path.join(app, 'launcher-proof.json');
+    const next = path.join(directory, 'node_modules/next/dist/bin/next');
+    yield* fs.makeDirectory(path.dirname(next), { recursive: true });
+    yield* fs.writeFileString(
+      next,
+      'require("node:fs").writeFileSync(process.env.N1_LAUNCHER_PROOF_PATH, JSON.stringify({ cwd: process.cwd(), revision: process.env.GITHUB_SHA, args: process.argv.slice(2) }));',
+    );
+    const revision = 'a'.repeat(40);
+    const child = yield* spawner.spawn(n1StorefrontCommand(app, { N1_LAUNCHER_PROOF_PATH: outputFile }, revision));
+    expect(yield* child.exitCode).toBe(0);
+    const output = yield* fs.readFileString(outputFile);
+    expect(JSON.parse(output)).toEqual({
+      args: ['dev', '--webpack', '--hostname', '127.0.0.1', '--port', '3071'],
+      cwd: directory,
+      revision,
+    });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
