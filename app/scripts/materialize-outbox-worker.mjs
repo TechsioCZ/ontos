@@ -147,9 +147,10 @@ const readNodeWorkspaceWorkerIdentity = (input) =>
     const { deliveryUnit } = yield* fs
       .readFileString(input.file)
       .pipe(Effect.flatMap(Schema.decodeEffect(CompiledWorkerOwnerSchema)));
+    // Built in this workspace from the source the worker is built from now: the changed tree ("workspace") or the
+    // clean Git HEAD, whichever UltraModern resolved for both.
     if (
-      input.sourceRevision !== 'workspace' ||
-      deliveryUnit.sourceRevision !== 'workspace' ||
+      deliveryUnit.sourceRevision !== input.sourceRevision ||
       deliveryUnit.appId !== input.ownerId ||
       deliveryUnit.unitId !== input.unitId
     ) {
