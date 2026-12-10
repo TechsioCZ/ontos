@@ -18,6 +18,7 @@ import { parseDatabaseConfig } from '../db/config.ts';
 import {
   accessAssignments,
   accessMemberships,
+  accessWorkloadBindings,
   legalEntities,
   principalAuthBindings,
   principals,
@@ -565,6 +566,41 @@ export const stageBootstrapRefusal = (
 const fullAccessHoldersOf = (tenant: StageTenantBootstrap): readonly StageAccountIdentity[] =>
   tenant.accounts.filter((account) => !account.owner && account.roles.includes(STAGE_ACCOUNT_ROLE_FULL_ACCESS));
 
+/**
+ * The binding writer leaves an existing row as it is, so a binding someone revoked stays revoked and the
+ * insert changes nothing. A run that still declares it is refused: it must not report a workload it did
+ * not bind.
+ */
+const requireActiveWorkloadBindings = (
+  executor: CoreDatabaseExecutor,
+  scope: OperationalScope,
+  declared: NonNullable<StageTenantIdentity['workloads']>,
+): Effect.Effect<void, StageContextBootstrapError> =>
+  runTenantTransaction(
+    executor,
+    Effect.fn('StageContextBootstrap.requireActiveWorkloadBindings')(
+      function* requireActiveWorkloadBindingsEffect(transaction) {
+        yield* installOperationalScope(transaction, scope).pipe(Effect.mapError(bootstrapFailureFromCause));
+        const active = yield* transaction
+          .select({ principalId: accessWorkloadBindings.principalId, workloadKey: accessWorkloadBindings.workloadKey })
+          .from(accessWorkloadBindings)
+          .where(and(eq(accessWorkloadBindings.tenantId, scope.tenantId), eq(accessWorkloadBindings.status, 'active')))
+          .pipe(Effect.mapError(bootstrapFailureFromCause));
+        const bound = new Set(active.map(({ principalId, workloadKey }) => `${principalId}:${workloadKey}`));
+        // The database answers a UUID in lower case; the operator file may name it in either.
+        const unbound = declared.find(
+          ({ principalId, workloadKey }) => !bound.has(`${principalId.toLowerCase()}:${workloadKey}`),
+        );
+        if (unbound !== undefined) {
+          return yield* failure(
+            `The declared workload ${unbound.workloadKey} has a revoked binding; a stage run never revives it, so remove it from the accounts file`,
+          );
+        }
+        return yield* Effect.void;
+      },
+    ),
+  );
+
 /** Creates one tenant's identity rows, its owner's authority and the roles of its further accounts. */
 const reconcileTenant = Effect.fn('StageContextBootstrap.reconcileTenant')(function* reconcileTenantEffect(
   executor: CoreDatabaseExecutor,
@@ -621,6 +657,7 @@ const reconcileTenant = Effect.fn('StageContextBootstrap.reconcileTenant')(funct
         workloadKey: WorkloadKeySchema.make(workloadKey),
       })),
     }).pipe(Effect.mapError((cause) => failure(`${cause.code}: ${cause.reason}`, cause)));
+    yield* requireActiveWorkloadBindings(executor, ownerScope, declaredWorkloads);
   }
   const authority = {
     roleId: bootstrapped.roleId,

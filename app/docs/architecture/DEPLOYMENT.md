@@ -301,7 +301,8 @@ Every module deployment that calls another module presents its own module creden
 3. Run `core.identity.bind-managed-api-key` with that principal ID and provider key ID. It binds the key to the principal in the same tenant.
 4. Record the key as the module's `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>` secret, and add one binding for it to `ONTOS_GATEWAY_MODULE_BINDINGS`.
 
-Stage bootstrap does not issue these keys. `stage-accounts-file.ts` declares only the external workloads (`commerce.storefront-client`, `core.identity-provider`, `payment.source-ingress`, `payment.provider-notification-ingress`, `payment.provider-reconciliation`), and a test checks that list against the carriers' `accessWorkload` declarations.
+Stage bootstrap does not issue these keys. What it may bind is described under
+[Stage workload bindings and enrollment](#stage-workload-bindings-and-enrollment).
 
 Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensure`), so local module-to-module calls stay unprovisioned and fail closed.
 
@@ -362,7 +363,7 @@ The driver calls the Shell at the origin of `ONTOS_SHELL_GATEWAY_BASE_URL` (on Z
 
 Before a tenant uses a payment gateway, a human operator, never an agent, provisions two integration principals in that tenant and records their keys:
 
-1. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment notification relay`. Bind its workloads `payment.provider-notification-ingress` and `payment.source-ingress` (on stage through the accounts file `workloads`).
+1. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment notification relay`. Bind its workloads `payment.provider-notification-ingress` and `payment.source-ingress`. The accounts file cannot do it: it binds only principals of its own accounts (see [Stage workload bindings and enrollment](#stage-workload-bindings-and-enrollment)).
 2. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment reconciliation driver`. Bind its workloads `payment.provider-reconciliation` and `payment.source-ingress`.
 3. For each principal, issue a managed API key through Shell's API key service and run `core.identity.bind-managed-api-key` with the principal ID and provider key ID, as for module credentials above.
 4. Add the relay key to `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` and the driver key to `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS`, each under the tenant's ID.
@@ -520,11 +521,98 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
 ```
 
 - Every Tenant, slug, legal entity, module state, Principal, binding, and email must be unique; unknown keys are rejected. Exactly one account per Tenant sets `grants.owner`.
+- A Tenant may also list `workloads`; see [Stage workload bindings and enrollment](#stage-workload-bindings-and-enrollment).
 - `grants.owner` names the account that owns the Tenant. `bootstrapTenantAccess` creates the Tenant's scopes, memberships, the "Plný přístup" Role compiled from the current catalog, and the owner's Assignment in every scope. `grants.roles` lists the further roles the account holds beside its membership; today the only value is `full_access`.
 - The bootstrap writes Core intent and reconciles the SpiceDB projection; nothing writes SpiceDB relationships directly. Rerunning with a changed account re-reconciles the same intent.
 - `retiredTenants` (may be empty) lists former stage Tenants. The bootstrap revokes their memberships and assignments in PostgreSQL, archives their identity rows, and reconciles, so the projected tuples go with the intent.
 - `retiredAccountEmails` (may be empty) lists former stage accounts. The bootstrap bans each one, ends its sessions and removes its password credential. Retired data must not overlap an active Tenant, Principal, or email.
 - Keep the file mode `600`. Rerunning with a changed password resets that account's password and ends its sessions. Adding a grant to the file does not revoke anything; only removing or changing the account's data does.
+
+#### Stage workload bindings and enrollment
+
+A workload key lets one principal run the carriers that declare it. A key in this document is a value the
+parser or an Action accepts; it says nothing about the bindings a deployment holds.
+
+The optional `workloads` list of a Tenant entry is `[{ "principalId": "<uuid>", "workloadKey": "<key>" }]`.
+`principalId` must be the principal of an account of the same entry, each pair may appear once, and the bootstrap
+writes the binding after the Tenant's identity rows and access. It creates no credential and no principal of
+another kind. A rerun keeps an existing binding; if a declared binding has been revoked, the run is refused and
+never revives it. The accepted keys are `STAGE_DECLARED_WORKLOAD_KEYS` in
+`packages/core-runtime/src/install/stage-accounts-file.ts`; any other key is refused:
+
+<!-- stage-declared-workload-keys -->
+
+```text
+commerce.storefront-client
+commerce.storefront-registry.storefront-client
+core.identity-provider
+core.media.ingest
+payment.source-ingress
+payment.provider-notification-ingress
+payment.provider-reconciliation
+integration.symmy-admit
+integration.symmy-poll
+commerce.catalog.symmy-product-import
+commerce.catalog.symmy-product-read
+commerce.catalog.symmy-variant-gtin
+commerce.catalog.symmy-variant-gtin-read
+commerce.catalog.symmy-variant-gtin-recovery
+commerce.catalog.symmy-variant-localized-facts
+commerce.catalog.symmy-variant-localized-facts-recovery
+commerce.assortment.symmy-fixture-currentness
+commerce.inventory.source-write
+commerce.inventory.source-read
+commerce.inventory.source-provision
+commerce.pricing.source-write
+commerce.pricing.source-read
+pricing.price-group-catalog.source-write
+pricing.price-group-catalog.source-read
+privacy.core.source-processing-check
+privacy.core.measure-execution-check
+privacy.core.organization-ico-check
+privacy.core.organization-profile-ico-check
+privacy.core.organization-business-check
+privacy.core.pre-verification-subject-source
+privacy.core.communications-pre-verification-check
+privacy.core.communications-source-processing-check
+commerce.market-catalog.source-read
+party.registry.invitation-original-address-read
+party.registry.source-write
+party.registry.source-read
+commerce.customer-context.source-write
+commerce.customer-context.source-profile-proof
+commerce.customer-context.source-read
+commerce.customer-context.organization-ico-facts.read
+integration.symmy.source-organization-facts.read
+communications.core.request-source
+communications.core.messaging-adapter
+commerce.customer-context.portal-auth-communication-relay
+commerce.customer-context.counterparty-invitation-communication-relay
+commerce.customer-context.communications-source-assessment
+commerce.customer-context.communications-protected-release
+commerce.customer-context.communications-invitation-assessment
+commerce.customer-context.communications-invitation-release
+communications.core.handoff-relay
+```
+
+A Core system workload key is refused by name, and the whole file with it:
+
+<!-- core-system-workload-keys -->
+
+```text
+core.media.integrity
+```
+
+Only `core.identity.change-system-workload-enrollment` binds it: a tenant administrator runs it with `ENROLL` for the
+module and the key (for the key above, [Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)). The same
+Action enrolls the system workloads an installed module declares in its manifest.
+
+| Value                                                                        | Who provides it                                                                                                |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Tenant, legal entity, accounts and their ids, `workloads` entries            | The operator, in the accounts file                                                                             |
+| Identity rows, access intent, SpiceDB projection, the declared bindings      | Core, during the stage bootstrap                                                                               |
+| The `system` principal of an enrolled workload and its bindings              | Core, when the enrollment Action runs                                                                          |
+| Module and integration principals' managed API keys, secrets and environment | Provisioned outside the bootstrap by a human operator ([Module credentials](#module-credentials-and-bindings)) |
 
 Every later canonical state change uses a typed Action.
 

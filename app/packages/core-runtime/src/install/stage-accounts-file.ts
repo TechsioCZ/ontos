@@ -233,7 +233,12 @@ export const parseStageAccountsFile = Effect.fn('StageAccountsFile.parse')(funct
       'A core system workload is never bound from this file: enroll it with core.identity.change-system-workload-enrollment',
     );
   }
-  if (tenantWorkloads.some(({ principalId }) => !activePrincipalIdSet.has(principalId))) {
+  if (
+    file.tenants.some(({ accounts: tenantAccounts, workloads }) => {
+      const ownPrincipalIds = new Set(tenantAccounts.map(({ principalId }) => principalId));
+      return workloads?.some(({ principalId }) => !ownPrincipalIds.has(principalId)) ?? false;
+    })
+  ) {
     return yield* invalid('Every registered workload needs a principal of its own tenant');
   }
   if (
