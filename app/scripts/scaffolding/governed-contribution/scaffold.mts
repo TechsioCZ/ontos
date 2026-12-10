@@ -208,7 +208,7 @@ const normalizeSupportImport = (candidate: string): string =>
           .join(', ')} }`,
     );
 const governedRedemptionDatabaseImport =
-  "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';";
+  "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive, gatewayAssertionRedemptionPgClient } from './auth/gateway-assertion-redemption.ts';";
 // Demo-only exception 1 (owner-action approvals): an owner that publishes the approval API keeps main's principal
 // verifier import and adds only the approval authenticator binding to it. It stands in for the principal import.
 const ownerApprovalPrincipalImport = OWNER_APPROVAL_AUTHENTICATION_SUPPORT_IMPORT;

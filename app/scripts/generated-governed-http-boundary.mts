@@ -2135,8 +2135,9 @@ const hasPreparedRuntimeOutput = (body: string): boolean => {
   const dispatch = runAction === undefined ? undefined : callbackReturnedExpression(runAction);
   return (
     output !== undefined &&
-    topLevelObjectEntries(output)?.length === 2 &&
+    topLevelObjectEntries(output)?.length === 3 &&
     objectPropertyValue(output, 'resolveActionCommit') === 'base.resolveActionCommit' &&
+    objectPropertyValue(output, 'resolveActionExecution') === 'base.resolveActionExecution' &&
     dispatch !== undefined &&
     isPreparedRuntimeDispatch(dispatch)
   );
@@ -7916,6 +7917,8 @@ export const hasRuntimeNamedSourceImport = (
 };
 
 /** Whether `SecureRandom` is the runtime import of Effect's own secure random service. */
+const secureRandomService = 'SecureRandom.SecureRandom';
+
 const hasSecureRandomImport = (source: string): boolean =>
   hasRuntimeNamedSourceImport(source, 'SecureRandom', 'SecureRandom', EFFECT_CRYPTO_MODULE);
 
@@ -8394,7 +8397,7 @@ const approvalNativeLayerOutput = (
   }
   const tag = args[0] ?? '';
   if (
-    tag === 'SecureRandom.SecureRandom' &&
+    tag === secureRandomService &&
     hasSecureRandomImport(source) &&
     hasStableReadFactoryBindingsStaged(source, new Map([['SecureRandom', 0]]), '')
   ) {
@@ -8492,6 +8495,77 @@ const approvalZeroArgumentFactoryOutput = (source: string, expression: string): 
     : undefined;
 };
 
+const secureRandomBinding = 'SecureRandom';
+
+/** Read the one expression selected by a native Effect.map over the random service. */
+const approvalRandomLayerSelection = (source: string, expression: string): string | undefined => {
+  const layer = nativeLayerNamespace(source, expression);
+  const args =
+    layer === undefined ? undefined : wholeCallArguments(expression, new RegExp(`^${layer}\\.unwrap\\(`, 'u'), true);
+  const pipeline = args?.length === 1 ? outputPipeExpression(args[0] ?? '') : undefined;
+  const mapped =
+    pipeline?.transforms.length === 1
+      ? wholeCallArguments(pipeline.transforms[0] ?? '', /^Effect\.map\(/u, true)
+      : undefined;
+  const callback = mapped?.length === 1 ? mapped[0] : undefined;
+  const returned =
+    callback === undefined || readCallableBlock(callback) !== undefined
+      ? undefined
+      : callbackReturnedExpressionStaged(callback);
+  return pipeline?.base === secureRandomService &&
+    hasSecureRandomImport(source) &&
+    hasRuntimeNamedSourceImport(source, 'Effect', 'Effect', 'effect') &&
+    callback !== undefined &&
+    readCallableParameters(callback)?.length === 1 &&
+    hasStableReadFactoryBindingsStaged(
+      source,
+      new Map([
+        [secureRandomBinding, 0],
+        ['Effect', 0],
+      ]),
+      '',
+    )
+    ? returned
+    : undefined;
+};
+
+/** Arguments can supply implementation dependencies; the immutable factory must return one fixed native Layer. */
+const approvalCalledLayerFactoryOutput = (source: string, returned: string): string | undefined => {
+  const called = /^(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(returned)?.groups?.['binding'];
+  const initializer = called === undefined ? undefined : constInitializerStaged(source, called);
+  const parameters = initializer === undefined ? undefined : readCallableParameters(initializer);
+  const argumentsList =
+    called === undefined
+      ? undefined
+      : wholeCallArguments(returned, new RegExp(`^${escapeRegExp(called)}\\(`, 'u'), true);
+  const output =
+    initializer === undefined || readCallableBlock(initializer) !== undefined
+      ? undefined
+      : callbackReturnedExpressionStaged(initializer);
+  if (
+    called === undefined ||
+    parameters === undefined ||
+    argumentsList?.length !== parameters.length ||
+    output === undefined ||
+    !hasStableReadFactoryBindingsStaged(source, new Map([[called, 1]]), '')
+  ) {
+    return undefined;
+  }
+  return output;
+};
+
+/** Mapping the native random service may select only an immutable owner factory with a fixed, disjoint output. */
+const approvalMappedOwnerLayerOutput = (
+  source: string,
+  expression: string,
+  context: OwnerApprovalSourceContext,
+): ApprovalLayerOutput | undefined => {
+  const selection = approvalRandomLayerSelection(source, expression);
+  const output = selection === undefined ? undefined : approvalCalledLayerFactoryOutput(source, selection);
+  const native = output === undefined ? undefined : approvalNativeLayerOutput(source, output, context);
+  return native?.action === false ? native : undefined;
+};
+
 const approvalExpressionOutput = (
   source: string,
   expression: string,
@@ -8526,6 +8600,10 @@ const approvalExpressionOutput = (
   if (overlay !== undefined) {
     return resolve(overlay);
   }
+  const mapped = approvalMappedOwnerLayerOutput(source, expression, context);
+  if (mapped !== undefined) {
+    return mapped;
+  }
   const factory = approvalZeroArgumentFactoryOutput(source, expression);
   return factory === undefined ? approvalNativeLayerOutput(source, expression, context) : resolve(factory);
 };
@@ -8534,6 +8612,7 @@ const approvalPipelineOutput = (
   source: string,
   pipeline: OutputPipeExpression,
   resolve: ApprovalOutputResolver,
+  backendRegistration: string,
 ): ApprovalLayerOutput | undefined => {
   const outputs: (ApprovalLayerOutput | undefined)[] = [resolve(pipeline.base)];
   for (const rawTransform of pipeline.transforms) {
@@ -8545,7 +8624,11 @@ const approvalPipelineOutput = (
         : wholeCallArguments(transform, new RegExp(`^${layer}\\.provideMerge\\(`, 'u'), true);
     if (merged === undefined) {
       if (!originalApprovalLayerProvision(source, transform)) {
-        return undefined;
+        const input = originalApprovalProvisionInput(source, transform);
+        const native = input === undefined ? undefined : approvalCoreLayerOutput(source, input, backendRegistration);
+        if (native?.action !== true || native.approvals !== 0) {
+          return undefined;
+        }
       }
     } else if (merged.length === 1) {
       outputs.push(resolve(merged[0] ?? ''));
@@ -8558,7 +8641,10 @@ const approvalPipelineOutput = (
 
 /** These public native Layers have fixed platform service outputs, never owner approvals. */
 const hasDisjointNativePlatformOutput = (source: string, binding: string): boolean =>
-  [
+  (binding === 'SecureRandom.layerWebCrypto' &&
+    hasSecureRandomImport(source) &&
+    hasStableReadFactoryBindingsStaged(source, new Map([[secureRandomBinding, 0]]), '')) ||
+  ([
     ['layer', NODE_CRYPTO_MODULE],
     ['ContextAccessLive', CORE_RUNTIME_MODULE],
     ['PrincipalEligibilityLive', CORE_RUNTIME_MODULE],
@@ -8570,7 +8656,8 @@ const hasDisjointNativePlatformOutput = (source: string, binding: string): boole
       exported !== undefined &&
       modulePath !== undefined &&
       hasRuntimeNamedSourceImport(source, binding, exported, modulePath),
-  ) && hasStableReadFactoryBindingsStaged(source, new Map([[binding, 0]]), '');
+  ) &&
+    hasStableReadFactoryBindingsStaged(source, new Map([[binding, 0]]), ''));
 
 /** Follow native Layer output construction, not an arbitrary imported function's return value. */
 const ownerApprovalLayerOutput = (
@@ -8588,14 +8675,14 @@ const ownerApprovalLayerOutput = (
   const nextLineage = new Set([...lineage, identity]);
   const resolve: ApprovalOutputResolver = (next) =>
     ownerApprovalLayerOutput(source, next, backendRegistration, context, nextLineage);
+  if (hasDisjointNativePlatformOutput(source, expression)) {
+    return { action: false, approvals: 0 };
+  }
   const pipeline = outputPipeExpression(expression);
   if (pipeline !== undefined) {
-    return approvalPipelineOutput(source, pipeline, resolve);
+    return approvalPipelineOutput(source, pipeline, resolve, backendRegistration);
   }
   if (/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(expression)) {
-    if (hasDisjointNativePlatformOutput(source, expression)) {
-      return { action: false, approvals: 0 };
-    }
     const original = originalApprovalBinding(source, expression, context);
     return original === undefined
       ? undefined
@@ -15917,7 +16004,7 @@ const hasOriginalScopedFactoryCaptures = (owner: ReadPhaseOwner, source: string,
     captures.length === yields.length &&
     captures.every((capture) => {
       const service = capture.groups?.['service'] ?? '';
-      return service === 'SecureRandom.SecureRandom'
+      return service === secureRandomService
         ? hasSecureRandomImport(source) &&
             hasStableReadFactoryBindingsStaged(source, new Map([['SecureRandom', 0]]), '')
         : hasOriginalOwnerContextCapture(owner, source, service);

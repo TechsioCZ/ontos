@@ -126,6 +126,11 @@ it.effect('preserves the actual Symmy owner runtimes with public unaliased Core 
       [': base.runAction(input)', ': foreignActionRuntime.runAction(input)'],
       ['return runtime;', 'return foreignActionRuntime;'],
       [
+        'resolveActionExecution: base.resolveActionExecution,',
+        'resolveActionExecution: foreignActionRuntime.resolveActionExecution,',
+      ],
+      ['resolveActionExecution: base.resolveActionExecution,', ''],
+      [
         'const baseContext = yield* Layer.build(governedActionRuntimeCoreLive);',
         'const governedActionRuntimeCoreLive = foreignActionRuntime; const baseContext = yield* Layer.build(governedActionRuntimeCoreLive);',
       ],

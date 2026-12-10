@@ -28,6 +28,8 @@ import { discoverOntosModuleEffect } from '../shared.mts';
 import { write } from './fixture-files.mts';
 import { withCreatedFixture } from './fixture-ownership.mts';
 
+const originalEffectImport = "from 'effect'";
+const foreignEffectImport = "from './foreign-effect.ts'";
 const appRoot = path.resolve(import.meta.dirname, '../../..');
 const customerContextOwner = 'commerce-customer-context';
 const cartOwner = 'commerce-cart';
@@ -280,7 +282,7 @@ it('preserves original owner technical redemption reexports without accepting al
     expect(hasOwnedRedemptionReexportTarget(source, target, owner, reexported.names, context), owner).toBe(true);
     for (const [index, changed] of [
       target.replace('GatewayAssertionRedemptionService,', 'ForeignRedemptionService,'),
-      target.replaceAll("from 'effect'", "from './foreign-effect.ts'"),
+      target.replaceAll(originalEffectImport, foreignEffectImport),
       target.replace('export const GatewayAssertionRedemptionLive', 'const GatewayAssertionRedemptionLive'),
       `${target}\nGatewayAssertionRedemptionLive = foreign;\n`,
       `${target}\nfunction shadow(Layer) {}\n`,
@@ -319,9 +321,24 @@ it('follows an owner database reexport only to its original immutable native Lay
       return;
     }
     const targetFile = path.resolve(path.dirname(adapterFile), exported.file);
-    const target = sources.get(targetFile) ?? '';
+    // Keep the reexport proof explicit: current Party and Price Group redemption own their pool service inline.
+    const target = [
+      "import { GatewayAssertionRedemptionService } from '@app/core-runtime';",
+      "import { Effect, Layer } from 'effect';",
+      `export { GatewayAssertionRedemptionDatabaseLive } from '${relative === 'src/db/client.ts' ? '../db/client.ts' : '../database/client.ts'}';`,
+      'export const GatewayAssertionRedemptionLive = Layer.effect(GatewayAssertionRedemptionService, Effect.gen(function* redemption() { return { consume: () => Effect.void }; }));',
+    ].join('\n');
     const databaseFile = ownerFile(owner, relative);
-    const database = sources.get(databaseFile) ?? '';
+    const database = [
+      "import { Context, Effect, Layer } from 'effect';",
+      `export class RedemptionDatabase extends Context.Service<RedemptionDatabase, {}>()('@app/${owner}/redemption/Database') {}`,
+      'export const GatewayAssertionRedemptionDatabaseLive = Layer.effect(RedemptionDatabase, Effect.succeed({}));',
+    ].join('\n');
+    const names = ['GatewayAssertionRedemptionLive', 'GatewayAssertionRedemptionDatabaseLive'];
+    const facade = `${adapter.slice(0, adapter.indexOf('export'))}export { ${names.join(', ')} } from '${exported.file}';`;
+    const fixtureSources = new Map([...sources, [targetFile, target], [databaseFile, database]]);
+    const originalContext = { ...redemptionContext(owner, targetFile), sources: fixtureSources };
+    expect(hasOwnedRedemptionReexportTarget(facade, target, owner, names, originalContext), owner).toBe(true);
     for (const changed of [
       database.replace('Layer.effect(', 'foreign.effect('),
       database.replace('extends Context.Service<', 'extends Foreign.Service<'),
@@ -331,9 +348,9 @@ it('follows an owner database reexport only to its original immutable native Lay
       expect(changed).not.toBe(database);
       const context = {
         ...redemptionContext(owner, targetFile),
-        sources: new Map([...sources, [databaseFile, changed]]),
+        sources: new Map([...fixtureSources, [databaseFile, changed]]),
       };
-      expect(hasOwnedRedemptionReexportTarget(adapter, target, owner, exported.names, context)).toBe(false);
+      expect(hasOwnedRedemptionReexportTarget(facade, target, owner, names, context)).toBe(false);
     }
   }
 });
@@ -351,7 +368,11 @@ it('requires original native database pool and scoped redemption service constru
     [
       cartOwner,
       [
-        (source: string) => source.replace('Effect.map(({ executor })', 'foreign.map(({ executor })'),
+        (source: string) =>
+          source.replace(
+            'Effect.gen(function* makeGatewayAssertionRedemptionService()',
+            'foreign.gen(function* makeGatewayAssertionRedemptionService()',
+          ),
         (source: string) => source.replace('extends Context.Service<', 'extends Foreign.Service<'),
         (source: string) =>
           source.replace('@app/commerce-cart/auth/gateway-assertion-redemption-runtime/', '@app/foreign/auth/'),
@@ -540,10 +561,66 @@ it('distinguishes the actual native Service type annotation from a runtime write
       '@app/commerce-customer-context/enrollment/orchestration/prepared-owner-authority/CommerceEnrollmentPreparedOwnerCapability',
       '@app/core-runtime/access/approvals/owner-runtime/OwnerActionApprovals',
     ),
-    original.replace("from 'effect'", "from './foreign-effect.ts'"),
+    original.replace(originalEffectImport, foreignEffectImport),
   ]) {
     expect(changed).not.toBe(original);
     expect(inspect(owner, root, new Map([...sources, [file, changed]])).kind).toBe('invalid');
+  }
+});
+
+it('keeps mapped owner layers and native crypto outputs disjoint from approval authority', () => {
+  const owner = 'privacy';
+  const file = ownerFile(owner, 'src/integrations/commerce-customer-context/own-consent-authority.service.ts');
+  const original = sources.get(file) ?? '';
+  expect(inspect(owner, sourceOf(owner, rootFile)).kind).toBe('mounted');
+  for (const changed of [
+    original.replace('Layer.unwrap(', 'Foreign.unwrap('),
+    original.replace(
+      'Effect.map((crypto) => OwnConsentAuthorityOver',
+      'foreign.map((crypto) => OwnConsentAuthorityOver',
+    ),
+    original.replace('Layer.effect(\n    OwnConsentAuthority,', 'Layer.effect(\n    ForeignAuthority,'),
+    original.replace("from 'effect/crypto'", "from './foreign-crypto.ts'"),
+    original.replace(originalEffectImport, foreignEffectImport),
+    `${original}\nOwnConsentAuthorityOver = foreign;\n`,
+    `${original}\nfunction shadow(OwnConsentAuthority) {}\n`,
+  ]) {
+    expect(changed).not.toBe(original);
+    expect(inspect(owner, sourceOf(owner, rootFile), new Map([...sources, [file, changed]])).kind).toBe('invalid');
+  }
+  const customerFile = ownerFile(customerContextOwner, 'api/portal-auth/deployment.ts');
+  const customer = sources.get(customerFile) ?? '';
+  expect(customer).toContain('SecureRandom.layerWebCrypto');
+  for (const changed of [
+    customer.replace('SecureRandom.layerWebCrypto', 'SecureRandom.foreignLayer'),
+    customer.replace("from 'effect/crypto'", "from './foreign-crypto.ts'"),
+    `${customer}\nfunction shadow(SecureRandom) {}\n`,
+  ]) {
+    expect(changed).not.toBe(customer);
+    expect(
+      inspect(
+        customerContextOwner,
+        sourceOf(customerContextOwner, rootFile),
+        new Map([...sources, [customerFile, changed]]),
+      ).kind,
+    ).toBe('invalid');
+  }
+});
+
+it('binds directly provided Action runtimes to the original owner constructor', () => {
+  const owner = 'payment-term-catalog';
+  const original = sourceOf(owner, rootFile);
+  const native = 'Layer.provide(makeActionRuntimeLive(ultramodernDeliveryUnit, paymentTermCatalogRegistration))';
+  expect(original).toContain(native);
+  expect(inspect(owner, original).kind).toBe('mounted');
+  for (const changed of [
+    original.replace(native, native.replace('paymentTermCatalogRegistration', 'foreignRegistration')),
+    original.replace(native, native.replace('ultramodernDeliveryUnit', 'foreignDelivery')),
+    original.replace(native, native.replace('makeActionRuntimeLive', 'foreignRuntime')),
+    `${original}\nmakeActionRuntimeLive = foreign;\n`,
+  ]) {
+    expect(changed).not.toBe(original);
+    expect(inspect(owner, changed).kind).toBe('invalid');
   }
 });
 
