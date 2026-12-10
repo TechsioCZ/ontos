@@ -220,6 +220,7 @@ const grantedRoutines = [
   'verify_invitation_claim_authority',
   'verify_invitation_proof_recipient',
   'verify_payment_terms_reconciliation_owner',
+  'verify_profile_capability_reconciliation_owner',
 ] as const;
 
 const appendOnlyTriggers = [

@@ -208,7 +208,6 @@ import { purchaseLimitPersistenceLayer } from '../src/persistence/purchase-limit
 import { purchaseProposalBasisCurrentnessLive as purchaseLimitEvaluationCurrentnessLive } from '../src/services/purchase-proposal-basis.service.ts';
 import { purchaseApprovalCurrentnessFactoryLive } from '../src/persistence/purchase-approval-currentness-persistence.ts';
 import { PurchaseApprovalFinalBindingAuthorityLive } from '../src/persistence/purchase-approval-final-binding-authority.ts';
-import { ProfileReconciliationOwnerVerifierUnavailableLive } from '../src/actions/resolve-profile-reconciliation.action.ts';
 import {
   commerceCustomerContextCorsAllowedHeaders,
   commerceCustomerContextCorsAllowedMethods,
@@ -1226,7 +1225,6 @@ const actionCommitLookupLive = ActionCommitLookupLive.pipe(
 const productionActionCommitLookupLive = actionCommitLookupLive.pipe(Layer.provide(DatabaseConfigLive));
 const productionActionRuntimeLive = commerceCustomerContextActionRuntime.pipe(
   Layer.provideMerge(configuredProductionExternalPortsLive),
-  Layer.provideMerge(ProfileReconciliationOwnerVerifierUnavailableLive),
 );
 
 /**
@@ -1243,10 +1241,7 @@ export const commerceCustomerContextActionRuntimeAwaitingOwnerPreflight: Layer.L
   ActionRuntime,
   Layer.Error<typeof productionActionRuntimeLive>,
   CommerceEnrollmentOwnerTransitionPreparation | ActionAuthorizationPreflight
-> = actionRuntimeAwaitingOwnerPreflight.pipe(
-  Layer.provideMerge(configuredProductionExternalPortsLive),
-  Layer.provideMerge(ProfileReconciliationOwnerVerifierUnavailableLive),
-);
+> = actionRuntimeAwaitingOwnerPreflight.pipe(Layer.provideMerge(configuredProductionExternalPortsLive));
 export const commerceCustomerContextActionRuntimeAwaitingOwnerPreparation =
   commerceCustomerContextActionRuntimeAwaitingOwnerPreflight.pipe(
     Layer.provide(commerceCustomerContextInvitationClaimPreflightLive),

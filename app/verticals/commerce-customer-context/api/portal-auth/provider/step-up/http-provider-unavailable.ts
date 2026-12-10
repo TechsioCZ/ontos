@@ -23,9 +23,8 @@ const unavailable = (operation: string): CommercePortalAuthStepUpUnavailable =>
  * so the step-up routes are mounted against this leaf: both operations fail closed with the
  * owner's retryable 503 problem rather than being silently absent or, worse, issuing a challenge
  * that can never be completed. This mirrors the owner-port leaves the same composition root
- * already installs (`profileReconfirmationPolicyUnavailableLive`,
- * `ProfileReconciliationOwnerVerifierUnavailableLive`). Replace it with the real provider when the
- * cookie handoff lands; no other file has to change.
+ * already installs (`profileReconfirmationPolicyUnavailableLive`). Replace it with the real provider
+ * when the cookie handoff lands; no other file has to change.
  */
 export const CommercePortalAuthStepUpHttpProviderUnavailableLive = Layer.succeed(
   CommercePortalAuthStepUpHttpProviderService,

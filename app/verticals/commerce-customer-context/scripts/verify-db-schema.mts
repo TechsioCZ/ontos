@@ -192,6 +192,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'verify_invitation_claim_authority',
   'verify_invitation_proof_recipient',
   'verify_payment_terms_reconciliation_owner',
+  'verify_profile_capability_reconciliation_owner',
 ] as const;
 
 const SECURITY_DEFINER_SEARCH_PATH = 'search_path=pg_catalog, commerce_customer_context, pg_temp';
