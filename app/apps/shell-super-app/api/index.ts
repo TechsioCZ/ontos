@@ -202,7 +202,8 @@ import {
   SymmyIngressSchemaErrorLive,
   SymmyIngressTransportLive,
 } from './symmy/transport.ts';
-import { symmyUnavailableProblem } from './symmy/contract.ts';
+import type { symmyUnavailableProblem } from './symmy/contract.ts';
+import { failSymmyUnavailable } from './symmy/unavailable.ts';
 import { SymmyAdmittedCaller } from './symmy/admitted-caller.ts';
 import { SymmyAuthentication } from './symmy/authentication.ts';
 import { SymmyDefectBoundary, symmyInternalProblem, symmyRouteNotFoundProblem } from './symmy/defect-boundary.ts';
@@ -2157,6 +2158,14 @@ const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* sym
   return requestId === 'missing' || requestId === 'invalid' || containsKey(requestId) ? safeTraceId : requestId;
 });
 
+/** A refused delegation stays a refusal; a delegation that could not be asked is an unavailable dependency. */
+const failSymmyDelegation = ({
+  code,
+}: {
+  readonly code: string;
+}): Effect.Effect<never, ReturnType<typeof gatewayForbiddenProblem> | typeof symmyUnavailableProblem> =>
+  code === 'forbidden' ? Effect.fail(gatewayForbiddenProblem()) : failSymmyUnavailable('dependency_unavailable');
+
 const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAssertion')(function* acquireSymmyOwner(
   rawKey: string,
   request: HttpServerRequest.HttpServerRequest,
@@ -2176,15 +2185,13 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
   }
   if (input.route !== undefined) {
     yield* requireSymmyRouteWorkload(identity.principal, input.route).pipe(
-      Effect.catchTag('GatewayDelegationError', (error) =>
-        Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-      ),
+      Effect.catchTag('GatewayDelegationError', failSymmyDelegation),
     );
   }
   const revision = yield* requireGatewayRelease(compositionRevision).pipe(
     Effect.catchTags({
-      GatewayReloadRequiredProblem: () => Effect.fail(symmyUnavailableProblem),
-      GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
+      GatewayReloadRequiredProblem: () => failSymmyUnavailable('release_unavailable'),
+      GatewayUnavailableProblem: () => failSymmyUnavailable('release_unavailable'),
     }),
   );
   let assertion: Effect.Success<ReturnType<typeof issueGatewayContextAssertion>>;
@@ -2201,7 +2208,16 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
             compositionRevision: revision,
             principal: identity.principal,
           });
-    assertion = yield* issue.pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(symmyUnavailableProblem)));
+    assertion = yield* issue.pipe(
+      Effect.catchTag('GatewayIssuerError', ({ code, stage }) =>
+        // The issuer's `audience` stage is its admission against the active release.
+        failSymmyUnavailable(
+          code === 'gateway_issuer_unavailable' && stage !== 'audience'
+            ? 'dependency_unavailable'
+            : 'release_unavailable',
+        ),
+      ),
+    );
   } else {
     assertion = yield* issueSymmyRouteScopeAssertion(
       routeProof,
@@ -2212,11 +2228,7 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
         input.legalEntityId,
         {},
       ),
-    ).pipe(
-      Effect.catchTag('GatewayDelegationError', (error) =>
-        Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-      ),
-    );
+    ).pipe(Effect.catchTag('GatewayDelegationError', failSymmyDelegation));
   }
   return {
     apiBaseUrl: assertion.apiBaseUrl,
@@ -2237,8 +2249,8 @@ const acquireSymmyIngressRouteProof = Effect.fn('ShellGateway.acquireSymmyIngres
   }
   yield* requireGatewayRelease(compositionRevision).pipe(
     Effect.catchTags({
-      GatewayReloadRequiredProblem: () => Effect.fail(symmyUnavailableProblem),
-      GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
+      GatewayReloadRequiredProblem: () => failSymmyUnavailable('release_unavailable'),
+      GatewayUnavailableProblem: () => failSymmyUnavailable('release_unavailable'),
     }),
   );
   return yield* acquireSymmyRouteScopeProof({
@@ -2246,11 +2258,7 @@ const acquireSymmyIngressRouteProof = Effect.fn('ShellGateway.acquireSymmyIngres
     principal,
     requestCorrelation: (yield* symmyCorrelationId(request, 'owner')) ?? 'missing',
     routeRequest,
-  }).pipe(
-    Effect.catchTag('GatewayDelegationError', (error) =>
-      Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-    ),
-  );
+  }).pipe(Effect.catchTag('GatewayDelegationError', failSymmyDelegation));
 });
 
 export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(function* admitSymmyIngressEffect(
@@ -2272,7 +2280,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
   ) {
     const proof = yield* acquireSymmyIngressRouteProof(rawKey, request, admission.compositionRevision, input);
     const route = yield* readSymmyRouteScope(proof).pipe(
-      Effect.catchTag('GatewayDelegationError', () => Effect.fail(symmyUnavailableProblem)),
+      Effect.catchTag('GatewayDelegationError', () => failSymmyUnavailable('dependency_unavailable')),
     );
     const target = withOptionalProperty(
       { audience: 'symmy-integration' },

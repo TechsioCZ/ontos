@@ -4,6 +4,7 @@ import { Effect, Schema } from 'effect';
 import { ModuleApiDispatchError } from '../../src/module-api/admission.ts';
 import { dispatchModuleApiRequest } from '../../src/module-api/transport.ts';
 import { SymmyUnavailableProblemSchema, symmyUnavailableProblem } from './contract.ts';
+import { failSymmyUnavailable, logSymmyUnavailable } from './unavailable.ts';
 
 const relayOrigin = 'https://symmy-owner-relay.invalid';
 const shellApiMount = '/shell-super-app-api';
@@ -56,10 +57,10 @@ export const resolveSymmyOwnerReleaseBase = Effect.fn('SymmyOwnerRelay.resolve')
     match?.groups?.['owner'] !== owner ||
     match.groups['prefix'] !== `${owner}-api`
   ) {
-    return yield* Effect.fail(symmyUnavailableProblem);
+    return yield* failSymmyUnavailable('release_unavailable');
   }
   const url = new URL(relative, relayOrigin);
-  return url.pathname === relative ? url : yield* Effect.fail(symmyUnavailableProblem);
+  return url.pathname === relative ? url : yield* failSymmyUnavailable('release_unavailable');
 });
 
 /**
@@ -89,5 +90,10 @@ export const forwardSymmyOwnerRelease = Effect.fn('SymmyOwnerRelay.forward')(fun
   ) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  return yield* dispatchModuleApiRequest(request);
+  // The active composition or release admission refused it, or the admitted owner could not be reached.
+  return yield* dispatchModuleApiRequest(request).pipe(
+    Effect.tapError((error) =>
+      logSymmyUnavailable(isSymmyReleaseNotForwarded(error) ? 'release_unavailable' : 'dependency_unavailable'),
+    ),
+  );
 });

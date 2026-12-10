@@ -4,7 +4,10 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import type { ActiveApplicationCompositionServiceContract } from '@app/core-runtime/modules/active-application-composition';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import {
+  makeApplicationCompositionSnapshotFixture,
+  sealApplicationCompositionFixture,
+} from '@app/core-runtime/testing/module-contract';
 import { ModuleReleaseTransportError, moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { SymmyCustomerGroupRowsSchema } from '@app/symmy-integration/symmy-internal-contracts';
@@ -264,8 +267,14 @@ const composition = (appId: string, buildMarker = marker) =>
   makeApplicationCompositionSnapshotFixture([appId], buildMarker);
 
 /** The in-process relay as the Shell runs it: a rejection it raises rejects the fetch of the generated client. */
-const relayed = (authority: ActiveApplicationCompositionServiceContract, revision: string): Probe => {
-  const runtime = ManagedRuntime.make(Layer.succeed(ActiveApplicationCompositionService, authority));
+const relayed = (
+  authority: ActiveApplicationCompositionServiceContract,
+  revision: string,
+  observed: Layer.Layer<never> = Layer.empty,
+): Probe => {
+  const runtime = ManagedRuntime.make(
+    Layer.merge(Layer.succeed(ActiveApplicationCompositionService, authority), observed),
+  );
   return dispatchOver(async (input, init) => await runtime.runPromise(forwardSymmyOwnerRelease(input, init)), revision);
 };
 /** The two relay answers, told apart by what they claim rather than by tag. */
@@ -294,7 +303,8 @@ const notForwarded = Effect.gen(function* releaseRejections() {
 });
 
 describe('Symmy admission through the owner release relay', () => {
-  it.effect('answers a release the relay refused before forwarding as retryable unavailable', () =>
+  // Live: the relay reads the release on the live clock, and a fixture stamped by the test clock has expired on it.
+  it.live('answers a release the relay refused before forwarding as retryable unavailable', () =>
     Effect.gen(function* refusedBeforeForwarding() {
       for (const [name, current] of yield* notForwarded) {
         expect(yield* Effect.flip(current.apply), name).toMatchObject(retryableAnswer);
@@ -309,6 +319,44 @@ describe('Symmy admission through the owner release relay', () => {
       );
       expect(yield* Effect.flip(current.apply)).toMatchObject(unresolvedAnswer);
       expect(yield* Effect.flip(current.submit)).toMatchObject(unresolvedAnswer);
+    }),
+  );
+});
+
+describe('Symmy unavailability is logged by its cause', () => {
+  const codesOf = Effect.fn('SymmyAdmissionOutcomes.unavailableCodes')(function* loggedCodes(
+    authority: ActiveApplicationCompositionServiceContract,
+    revision: string,
+  ) {
+    const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
+    const observed = Logger.layer([
+      Logger.make((options) => {
+        logs.push(Logger.formatStructured.log(options));
+      }),
+    ]);
+    expect(yield* Effect.flip(relayed(authority, revision, observed).apply)).toBeDefined();
+    return logs.flatMap(({ annotations }) => (annotations['boundary'] === 'symmy-ingress' ? [annotations] : []));
+  });
+
+  it.live('names a release that does not admit the call apart from an admitted owner that cannot be reached', () =>
+    Effect.gen(function* releaseAndDependency() {
+      const current = yield* composition('symmy-integration');
+      // The same release with its owner placed on a local port nothing listens on.
+      const placed = sealApplicationCompositionFixture({
+        ...current.composition,
+        modules: current.composition.modules.map((module) => ({
+          ...module,
+          backend: { baseUrl: 'http://127.0.0.1:9/', transport: 'node-http' as const },
+        })),
+      });
+      const admitted = makeActiveApplicationCompositionService(Effect.succeed({ ...current, composition: placed }));
+      // The release admits the call, and nothing answers at the placement it approves.
+      expect(yield* codesOf(admitted, placed.revision)).toEqual([
+        { boundary: 'symmy-ingress', code: 'dependency_unavailable' },
+      ]);
+      expect(yield* codesOf(admitted, 'b'.repeat(64))).toEqual([
+        { boundary: 'symmy-ingress', code: 'release_unavailable' },
+      ]);
     }),
   );
 });

@@ -14,6 +14,7 @@ import type { HttpClientError } from 'effect/http';
 
 import { failSymmyAdmissionUnresolved, settleSymmyAdmission } from './http-error-seam.ts';
 import { isSymmyReleaseNotForwarded, resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
+import { failSymmyUnavailable } from './unavailable.ts';
 
 import {
   symmyAlreadyCommittedProblem,
@@ -215,7 +216,7 @@ const acquireScopedRouteContext = Effect.fn('SymmyGovernedDispatch.acquireScoped
   if (admission.acquireRouteAssertion !== undefined) {
     const current = yield* admission.acquireRouteAssertion(payload);
     if (current.compositionRevision !== admission.compositionRevision) {
-      return yield* unavailable();
+      return yield* failSymmyUnavailable('release_unavailable');
     }
     const baseUrl = yield* resolveRelayBase(current.apiBaseUrl);
     const scoped: SymmyOwnerAssertion = {
