@@ -39,6 +39,7 @@ const blocked = () => new EmailDeliveryUnavailable({ reason: 'configuration' });
 /** A host with no realm holds no issuance: every question about one is the typed unavailable, never an invented fact. */
 export const commercePortalAuthNoRealmIssuanceStateLive = Layer.succeed(CommercePortalAuthProtectedHandoff, {
   assess: unavailable,
+  bindRelease: unavailable,
   currentness: unavailable,
   forget: unavailable,
   hold: () => Effect.die('A host without the realm holds no Portal Auth issuance'),

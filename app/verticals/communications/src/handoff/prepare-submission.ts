@@ -16,13 +16,20 @@ import type { CommunicationDecisionRequest } from '../domain/catalog/decision-re
 import type { CommunicationResourceRef } from '../domain/catalog/vocabulary.ts';
 import type { TransactionalMessageType } from '../domain/catalog/message-type.ts';
 import { templateContractOf } from '../domain/catalog/template-contract.ts';
+import type { DocumentStopReason } from '../domain/documents/disclosure.ts';
+import { CURRENT_MEDIA_REVISION, isCoreMediaAssetRef } from '../domain/documents/document-owner.ts';
 import type { DocumentPin } from '../domain/documents/document-pin.ts';
 import { containDefect } from '../domain/handoff/defect-containment.ts';
 import { MessageHandoff } from '../domain/handoff/message-handoff.ts';
 import { ProtectedRelease, ProtectedReleaseAnswer, releaseSnapshot } from '../domain/handoff/protected-release.ts';
 import type { ProtectedReleaseCase, ProtectedReleaseRequest } from '../domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
-import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE, releaseStopOf } from '../domain/handoff/release-checks.ts';
+import {
+  RELEASE_INCOMPLETE,
+  RELEASE_UNAVAILABLE,
+  releaseStopOf,
+  releaseUnavailableStopOf,
+} from '../domain/handoff/release-checks.ts';
 import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/handoff-render.ts';
 import type { RenderRefusal } from '../domain/language/interpolation.ts';
 import { fillOwnerSlots } from '../domain/language/owner-slots.ts';
@@ -147,11 +154,69 @@ export const preparedLinksOf = Effect.fn('Communications.preparedLinks')(functio
     : Option.none<readonly PreparedDocumentLink[]>();
 });
 
+const sameReference = (left: CommunicationResourceRef, right: CommunicationResourceRef) =>
+  left.moduleId === right.moduleId && left.resourceType === right.resourceType && left.resourceId === right.resourceId;
+
+/** Why one prepared document is not what its pin allows, or nothing. */
+const linkMismatchOf = (link: PreparedDocumentLink, pin: DocumentPin | undefined): DocumentStopReason | undefined => {
+  // read as plain values: a value forged past the published type is exactly what this check is for
+  const { form, recipientScope, revision }: { form: string; recipientScope: string; revision: number } = link;
+  if (revision !== CURRENT_MEDIA_REVISION) {
+    return 'DOCUMENT_REVISION_NOT_CURRENT';
+  }
+  if (!isCoreMediaAssetRef(link.assetRef)) {
+    return 'DOCUMENT_ASSET_NOT_CORE_MEDIA';
+  }
+  if (recipientScope !== 'ORIGINAL_RECIPIENT') {
+    return 'DOCUMENT_RECIPIENT_SCOPE_MISMATCH';
+  }
+  if (form !== 'LINK') {
+    return 'DOCUMENT_ATTACHMENT_UNSUPPORTED';
+  }
+  return pin !== undefined &&
+    pin.form === form &&
+    pin.classification === link.classification &&
+    sameReference(pin.document, link.documentRef) &&
+    sameReference(pin.assetRef, link.assetRef)
+    ? undefined
+    : 'DOCUMENT_PIN_NOT_CURRENT';
+};
+
+/**
+ * Whether the prepared documents are exactly the pinned ones (#1666 addendum AC-D2), checked last before the transport is
+ * given the message: revision 1, a Core Media Asset, the original recipient, one document per slot, and for every slot the
+ * very document and Asset that was pinned there, no more and no fewer. The link a document owner prepared travels only for
+ * the Asset whose pin it was asked about (`pinStillHolds`), so holding the Asset to its pin holds the link to it too.
+ */
+export const documentMismatchOf = (
+  pins: readonly DocumentPin[],
+  documents: readonly PreparedDocumentLink[],
+): DocumentStopReason | undefined => {
+  const positions = new Set(documents.map(({ position }) => position));
+  const verdicts = documents.map((link) =>
+    linkMismatchOf(
+      link,
+      pins.find(({ position }) => position === link.position),
+    ),
+  );
+  const first = verdicts.find((reason) => reason !== undefined && reason !== 'DOCUMENT_PIN_NOT_CURRENT');
+  if (first !== undefined) {
+    return first;
+  }
+  return positions.size === documents.length &&
+    documents.length === pins.length &&
+    verdicts.every((reason) => reason === undefined)
+    ? undefined
+    : 'DOCUMENT_PIN_NOT_CURRENT';
+};
+
 export interface SubmissionPreparation {
   /** The endpoint of the latest Current reading. */
   readonly boundEndpoint: BoundEndpoint;
   readonly content: AttemptContent;
   readonly documents: readonly PreparedDocumentLink[];
+  /** The pins the documents were prepared from: the stored ones and those stored with this attempt. */
+  readonly pins: readonly DocumentPin[];
   readonly release: AskedRelease;
   readonly slotValues: Extract<DocumentVerdict, { readonly kind: 'CLEARED' }>['slotValues'];
 }
@@ -196,7 +261,7 @@ const preparedContentOf = ({
   RecoveryStopReason
 > => {
   if (Result.isFailure(answer)) {
-    return Result.fail(RELEASE_UNAVAILABLE);
+    return Result.fail(releaseUnavailableStopOf(answer.failure));
   }
   if (ProtectedReleaseAnswer.$is('Refused')(answer.success)) {
     const { reason } = answer.success;
@@ -252,6 +317,7 @@ const preparedContentOf = ({
       });
 };
 
+const decodeCallTimeout = Schema.decodeUnknownEffect(Schema.Int.check(Schema.isGreaterThan(0)));
 const decodeBinding = Schema.decodeUnknownEffect(ProviderBindingSchema, { onExcessProperty: 'error' });
 
 /**
@@ -262,10 +328,18 @@ const boundSnapshot = (bound: BindResult): Effect.Effect<BindResult> => {
   if (bound.kind === 'NOT_SUBMITTED') {
     return Effect.succeed({ kind: bound.kind, result: bound.result });
   }
-  return decodeBinding(bound.binding).pipe(
+  // the adapter's own object, whatever it is: a binding or a call timeout outside the contract is a defect of the
+  // adapter, never a planning answer such as no time left
+  return Effect.all([decodeBinding(bound.binding), decodeCallTimeout(bound.callTimeoutMs)], {
+    concurrency: 1,
+  }).pipe(
     Effect.orDie,
-    // called on the adapter's own object, whatever it is
-    Effect.map((binding) => ({ binding, kind: bound.kind, submit: (call: CallAuthorization) => bound.submit(call) })),
+    Effect.map(([binding, callTimeoutMs]) => ({
+      binding,
+      callTimeoutMs,
+      kind: bound.kind,
+      submit: (call: CallAuthorization) => bound.submit(call),
+    })),
   );
 };
 
@@ -279,6 +353,10 @@ export const bindPreparedSubmission = Effect.fn('Communications.bindPreparedSubm
   const prepared = preparedContentOf(preparation);
   if (Result.isFailure(prepared)) {
     return Result.fail(prepared.failure);
+  }
+  const mismatch = documentMismatchOf(preparation.pins, preparation.documents);
+  if (mismatch !== undefined) {
+    return Result.fail(documentStopOf(mismatch));
   }
   const { attemptId, binding, intentId, language, request, revision, tenantId, type } = preparation.content;
   const authorization = {

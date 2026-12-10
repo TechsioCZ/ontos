@@ -13,8 +13,6 @@ import actionHttpGenerator from './action-http/scaffold.mts';
 import { actionHttpProposalGenerator } from './action-http/proposal.mts';
 import actionServiceGenerator from './action-service/scaffold.mts';
 import actionGenerator from './action/scaffold.mts';
-import channelIngressGenerator from './channel-ingress/scaffold.mts';
-import type { ChannelIngressScaffoldConfig, ChannelIngressScaffoldResult } from './channel-ingress/scaffold.mts';
 import externalHttpAdapterGenerator from './external-http-adapter/scaffold.mts';
 import indexContributionGenerator, {
   STAFF_INDEX_LIST_ACCESS_COLUMNS,
@@ -82,7 +80,6 @@ const scaffoldCommandValues = [
   'action',
   ACTION_HTTP_COMMAND,
   'action-service',
-  'channel-ingress',
   'external-http-adapter',
   'microvertical-action-boundary',
   'microvertical-page',
@@ -109,8 +106,6 @@ const SCHEMA_MODULE_FLAG = 'schema-module';
 const RESULT_SCHEMA_FLAG = 'result-schema';
 const LEGAL_ENTITY_SCOPE_FLAG = 'legal-entity-scope';
 const REQUEST_FILTERS_FLAG = 'request-filters';
-const ROUTE_GROUP_FLAG = 'route-group';
-const PUBLIC_ENDPOINTS_FLAG = 'public-endpoints';
 const ACCESS_RISK_FLAG = 'access-risk';
 const ACCESS_SELECTORS_FLAG = 'access-selectors';
 const ACCESS_WORKLOAD_FLAG = 'access-workload';
@@ -144,7 +139,6 @@ type GeneratorResult =
   | CoreActionHttpScaffoldResult
   | ActionScaffoldResult
   | ActionServiceScaffoldResult
-  | ChannelIngressScaffoldResult
   | ExternalHttpAdapterScaffoldResult
   | ModuleContractScaffoldResult
   | GovernedContributionScaffoldResult
@@ -163,7 +157,6 @@ type GeneratorConfig =
   | CoreActionHttpScaffoldConfig
   | ActionScaffoldConfig
   | ActionServiceScaffoldConfig
-  | ChannelIngressScaffoldConfig
   | ExternalHttpAdapterScaffoldConfig
   | ModuleContractScaffoldConfig
   | GovernedContributionScaffoldConfig
@@ -206,12 +199,10 @@ interface ParsedScaffoldFlags {
   readonly action: string | undefined;
   readonly authorizationMode: string | undefined;
   readonly body: string | undefined;
-  readonly channels: string | undefined;
   readonly contractModule: string | undefined;
   readonly core: boolean;
   readonly domainErrorKind: string | undefined;
   readonly domainProblem: string | undefined;
-  readonly endpoints: string | undefined;
   readonly exactLookup: string | undefined;
   readonly fieldGates: string | undefined;
   readonly fieldGrantsInexpressible: string | undefined;
@@ -230,13 +221,11 @@ interface ParsedScaffoldFlags {
   readonly producer: string | undefined;
   readonly proposalOnly: boolean;
   readonly provider: string | undefined;
-  readonly publicEndpoints: string | undefined;
   readonly repeated: string | undefined;
   readonly requestFilters: string | undefined;
   readonly requestServices: string | undefined;
   readonly resource: string | undefined;
   readonly resultSchema: string | undefined;
-  readonly routeGroup: string | undefined;
   readonly schemaModule: string | undefined;
   readonly scope: string | undefined;
   readonly secondary: string | undefined;
@@ -781,39 +770,6 @@ Options:
     toConfig: (flags) =>
       Effect.succeed({
         service: flags.service ?? '',
-        vertical: flags.vertical ?? '',
-      }),
-  }),
-  'channel-ingress': defineCommand({
-    flags: ['channels', 'endpoints', PUBLIC_ENDPOINTS_FLAG, ROUTE_GROUP_FLAG, 'vertical'],
-    generator: channelIngressGenerator,
-    help: `Usage: pnpm scaffold:channel-ingress -- --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>
-  [--endpoints <name=METHOD:path[,..]> | --public-endpoints <name=GET:path[,..]>]
-
-Generate one route group of a channel edge: its contract in <vertical>-contracts, its handlers, once the gateway
-adapter, and the mounted API, manifest and registration entries. Every route must already be declared in
-api/ingress/channel-routes.ts. Without an endpoint list the group is one public read. --endpoints publishes customer
-routes behind the session handoff: all GET (customerRead) or all POST/PUT (customerAction). --public-endpoints
-publishes public GET reads (publicRead) with path and query selectors.
-
-Required flags:
-  --vertical <vertical>   Existing generated api-only vertical folder (lower-kebab-case)
-  --route-group <slug>    Route group; without --endpoints publishes GET /storefront/v1/<slug> as <slug>.read
-  --channels <channels>   Comma-separated Channels, exactly as the route table declares them
-
-Options:
-  --endpoints <list>      Comma-separated name=METHOD:path, path after /storefront/v1/ with :selectors,
-                          published as <slug>.<name>
-  --public-endpoints <l>  The same list form for public GET reads; excludes --endpoints
-  --help                  Show this help without writing
-`,
-    requiredFlags: ['channels', ROUTE_GROUP_FLAG, 'vertical'],
-    toConfig: (flags) =>
-      Effect.succeed({
-        channels: (flags.channels ?? '').split(','),
-        endpoints: flags.endpoints === undefined ? [] : flags.endpoints.split(','),
-        publicEndpoints: flags.publicEndpoints === undefined ? [] : flags.publicEndpoints.split(','),
-        routeGroup: flags.routeGroup ?? '',
         vertical: flags.vertical ?? '',
       }),
   }),
@@ -1422,12 +1378,10 @@ const parseFlags = (
       action: parsed.get('action'),
       authorizationMode: parsed.get('authorization'),
       body: parsed.get(BODY_FLAG),
-      channels: parsed.get('channels'),
       contractModule: parsed.get(CONTRACT_MODULE_FLAG),
       core,
       domainErrorKind: parsed.get(DOMAIN_ERROR_KIND_FLAG),
       domainProblem: parsed.get(DOMAIN_PROBLEM_FLAG),
-      endpoints: parsed.get('endpoints'),
       exactLookup: parsed.get(EXACT_LOOKUP_FLAG),
       fieldGates: parsed.get(FIELD_GATES_FLAG),
       fieldGrantsInexpressible: parsed.get(FIELD_GRANTS_INEXPRESSIBLE_FLAG),
@@ -1446,13 +1400,11 @@ const parseFlags = (
       producer: parsed.get('producer'),
       proposalOnly,
       provider: parsed.get('provider'),
-      publicEndpoints: parsed.get(PUBLIC_ENDPOINTS_FLAG),
       repeated: parsed.get(REPEATED_FLAG),
       requestFilters: parsed.get(REQUEST_FILTERS_FLAG),
       requestServices: parsed.get(REQUEST_SERVICES_FLAG),
       resource: parsed.get('resource'),
       resultSchema: parsed.get(RESULT_SCHEMA_FLAG),
-      routeGroup: parsed.get(ROUTE_GROUP_FLAG),
       schemaModule: parsed.get(SCHEMA_MODULE_FLAG),
       scope: parsed.get('scope'),
       secondary: parsed.get(SECONDARY_FLAG),
@@ -1494,7 +1446,6 @@ const cliFlags = {
   action: optionalTextFlag('action'),
   authorization: optionalTextFlag('authorization'),
   body: optionalTextFlag(BODY_FLAG),
-  channels: optionalTextFlag('channels'),
   contractModule: optionalTextFlag(CONTRACT_MODULE_FLAG),
   core: Flag.Boolean('core').pipe(Flag.withDefault(false)),
   domainErrorKind: Flag.String(DOMAIN_ERROR_KIND_FLAG).pipe(
@@ -1505,7 +1456,6 @@ const cliFlags = {
     Flag.atLeast(0),
     Flag.map((values) => (values.length === 0 ? Option.none<string>() : Option.some(values.join(',')))),
   ),
-  endpoints: optionalTextFlag('endpoints'),
   exactLookup: optionalTextFlag(EXACT_LOOKUP_FLAG),
   fieldGates: optionalTextFlag(FIELD_GATES_FLAG),
   fieldGrantsInexpressible: optionalTextFlag(FIELD_GRANTS_INEXPRESSIBLE_FLAG),
@@ -1524,13 +1474,11 @@ const cliFlags = {
   producer: optionalTextFlag('producer'),
   proposalOnly: Flag.Boolean(PROPOSAL_ONLY_FLAG).pipe(Flag.withDefault(false)),
   provider: optionalTextFlag('provider'),
-  publicEndpoints: optionalTextFlag(PUBLIC_ENDPOINTS_FLAG),
   repeated: optionalTextFlag(REPEATED_FLAG),
   requestFilters: optionalTextFlag(REQUEST_FILTERS_FLAG),
   requestServices: optionalTextFlag(REQUEST_SERVICES_FLAG),
   resource: optionalTextFlag('resource'),
   resultSchema: optionalTextFlag(RESULT_SCHEMA_FLAG),
-  routeGroup: optionalTextFlag(ROUTE_GROUP_FLAG),
   schemaModule: optionalTextFlag(SCHEMA_MODULE_FLAG),
   scope: optionalTextFlag('scope'),
   secondary: optionalTextFlag(SECONDARY_FLAG),

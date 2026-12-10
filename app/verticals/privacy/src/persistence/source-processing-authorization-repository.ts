@@ -1,4 +1,4 @@
-import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/source-processing-identity';
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import type { Effect, Option } from 'effect';
 import type {
   SourceChildPreparationSchema,

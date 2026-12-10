@@ -5,6 +5,16 @@ import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-
 import { Config, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
+import {
+  RelayCounterpartyInvitationCommunicationActionAlreadyCommittedProblemSchema,
+  RelayCounterpartyInvitationCommunicationActionAuthenticationProblemSchema,
+  RelayCounterpartyInvitationCommunicationActionConflictProblemSchema,
+  RelayCounterpartyInvitationCommunicationActionForbiddenProblemSchema,
+  RelayCounterpartyInvitationCommunicationActionIneligibleProblemSchema,
+  RelayCounterpartyInvitationCommunicationActionInvalidProblemSchema,
+  RelayCounterpartyInvitationCommunicationActionNotFoundProblemSchema,
+  RelayCounterpartyInvitationCommunicationActionPreconditionProblemSchema,
+} from '../../shared/apis/relay-counterparty-invitation-communication-action.ts';
 import type { OutboxPayload } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
 import { executeRelayCounterpartyInvitationCommunicationWithAuthorization } from '../api/relay-counterparty-invitation-communication-action-client.ts';
 import {
@@ -55,6 +65,34 @@ const unavailable = (cause: unknown) =>
     }),
     cause,
   );
+
+const refused = (cause: unknown) =>
+  withSafeCause(
+    new InvitationCommunicationRelayUnavailable({
+      code: 'INVITATION_RELAY_REFUSED',
+      reason: 'The relay Action refused the invitation reference; this delivery cannot relay it',
+    }),
+    cause,
+  );
+
+/**
+ * The relay Action's answers that refuse this reference under this key for good: a redelivery sends the same reference
+ * with the same key, so waiting for the expiry would only repeat them. Its outages (unavailable, internal, an
+ * indeterminate commit) and any transport failure are not among them and are asked again.
+ */
+const isFinalRelayRefusal = Schema.is(
+  Schema.Union([
+    RelayCounterpartyInvitationCommunicationActionAuthenticationProblemSchema,
+    RelayCounterpartyInvitationCommunicationActionConflictProblemSchema,
+    RelayCounterpartyInvitationCommunicationActionForbiddenProblemSchema,
+    RelayCounterpartyInvitationCommunicationActionIneligibleProblemSchema,
+    RelayCounterpartyInvitationCommunicationActionInvalidProblemSchema,
+    RelayCounterpartyInvitationCommunicationActionNotFoundProblemSchema,
+    RelayCounterpartyInvitationCommunicationActionPreconditionProblemSchema,
+  ]),
+);
+/** The Action already committed this relay under this key: the reference is queued, nothing is left to do. */
+const isAlreadyRelayed = Schema.is(RelayCounterpartyInvitationCommunicationActionAlreadyCommittedProblemSchema);
 
 const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Json)));
 // each entry is read on its own, so one malformed entry never disables another Tenant
@@ -124,7 +162,11 @@ const relayDelivery = Effect.fn('InvitationCommunicationRelay.relay')(function* 
       // identity and a key is bounded, so it is hashed.
       idempotencyKey: `invitation-relay:${delivery.proofReference}:${computeCanonicalValueHash(context.claimId)}`,
     },
-  ).pipe(Effect.mapError(unavailable));
+  ).pipe(
+    Effect.asVoid,
+    Effect.catchIf(isAlreadyRelayed, () => Effect.void),
+    Effect.mapError((cause) => (isFinalRelayRefusal(cause) ? refused(cause) : unavailable(cause))),
+  );
 });
 
 export const InvitationCommunicationRelayLive = Layer.succeed(InvitationCommunicationRelay, { relay: relayDelivery });

@@ -35,14 +35,16 @@ import {
   makePostgresRealm,
   makeRoutedRealm,
   PASSWORD,
-  verificationSendStoreOf,
 } from '../support/portal-auth-communications-world.ts';
 
 /**
- * #1616 / #1678 AC-D4: after an unknown outcome neither the enrollment continuation nor a replay of the same enrollment
- * invocation sends the verification e-mail again or creates a new issuance. A PROVEN non-submission behaves as before. The
- * user's own request for a new message is the public route, proven over HTTP in
- * `portal-auth-verification-resend-http.test.ts`. Real Better Auth realm and `commerce_auth` schema in native PostgreSQL.
+ * OD-4 (#1616): the enrollment continuation is a read-only observation on BOTH routes: whatever the first send answered, any
+ * number of passes adds no provider request, and once the user verified it reconciles with no send. The count is the same
+ * on DIRECT (hand-overs to the transport) and on COMMUNICATIONS (committed Communication Requests). #1681: a replay of the
+ * same enrollment invocation keeps the existing DIRECT path (each replay of an unverified account re-issues the link once),
+ * and on COMMUNICATIONS creates no new issuance while the earlier message may exist (#1678 AC-D4). The user's own request
+ * for a new message is the public route, proven over HTTP in `portal-auth-verification-resend-http.test.ts`. Real Better
+ * Auth realm and `commerce_auth` schema in native PostgreSQL.
  * The e-mail transport (DIRECT) and the Communications outcome Read (the scripted cases) are LABELLED DOUBLES; no
  * Communications, worker or provider runs. Every address is FICTIONAL.
  */
@@ -64,11 +66,9 @@ const reasonOf = <Value>(effect: Effect.Effect<Value, unknown>) =>
     ),
   );
 
-const UNRESOLVED = 'earlier verification message is unresolved';
-const REPLAY_UNKNOWN = 'does not know what happened to the earlier verification email';
-/** A refusal is told apart from an unknown outcome (#1616 AC3), and still sends nothing. */
-const REFUSED = 'after the provider refused the verification message';
-const REPLAY_REFUSED = 'refused by the provider';
+/** OD-4: an unverified account leaves the continuation unresolved, on every route. */
+const NOT_VERIFIED = 'is not verified yet';
+const PASSES = 3;
 
 type Routed = Effect.Success<ReturnType<typeof makeRoutedRealm>>;
 
@@ -102,164 +102,61 @@ const commitWithoutSending = (realm: Routed['realm'], enrollment: Enrollment) =>
       }),
   );
 
-const UNREPEATED_ANSWERS: readonly (readonly [string, EmailDeliveryError, string, string])[] = [
-  ['timeout', new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' }), UNRESOLVED, REPLAY_UNKNOWN],
-  [
-    'server-error',
-    new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 }),
-    UNRESOLVED,
-    REPLAY_UNKNOWN,
-  ],
-  ['refusal', new EmailDeliveryRejected({ reason: 'provider_rejected', status: 422 }), REFUSED, REPLAY_REFUSED],
-  ['rate-limit', new EmailDeliveryRejected({ reason: 'rate_limited', status: 429 }), REFUSED, REPLAY_REFUSED],
+/** The user verifies the address of the account created for the enrollment (the link itself is not needed here). */
+const verify = (realm: Routed['realm'], email: string) =>
+  realm.database.executor.update(user).set({ emailVerified: true }).where(eq(user.email, email));
+
+const FIRST_SEND_ANSWERS: readonly (readonly [string, Option.Option<EmailDeliveryError>])[] = [
+  ['accepted', Option.none()],
+  ['timeout', Option.some(new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' }))],
+  ['server-error', Option.some(new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 }))],
+  ['refusal', Option.some(new EmailDeliveryRejected({ reason: 'provider_rejected', status: 422 }))],
+  ['rate-limit', Option.some(new EmailDeliveryRejected({ reason: 'rate_limited', status: 429 }))],
+  ['not-configured', Option.some(new EmailDeliveryUnavailable({ reason: 'configuration' }))],
 ];
 
-describe('DIRECT: nothing is sent again once the transport may have been given the message', () => {
-  for (const [name, answer, continuationReason, replayReason] of UNREPEATED_ANSWERS) {
-    it.live(`[${name}] neither the continuation nor a replay hands the transport a second message`, () =>
-      Effect.gen(function* unknown() {
-        const direct = yield* directDeployment(`resend-${name}`, Option.some(answer));
+describe('OD-4 DIRECT: the continuation only observes, whatever the first send answered', () => {
+  for (const [name, answer] of FIRST_SEND_ANSWERS) {
+    it.live(`[${name}] any number of passes adds no hand-over, and the verified account reconciles with none`, () =>
+      Effect.gen(function* observed() {
+        const direct = yield* directDeployment(`od4-direct-${name}`, answer);
         const enrollment = enrollmentOf(direct.realm.email);
         const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-        yield* Effect.flip(direct.gateway.create(enrollment));
+        yield* Effect.result(direct.gateway.create(enrollment));
         expect(yield* direct.sent).toBe(1);
 
-        // the transport recovers; nothing automatic uses it for this operation
+        // the transport recovers; the continuation never uses it
         direct.failure.current = Option.none();
-        expect(yield* reasonOf(direct.continuation(operation))).toContain(continuationReason);
-        expect(yield* reasonOf(direct.continuation(operation))).toContain(continuationReason);
-        expect(yield* reasonOf(direct.gateway.create(enrollment))).toContain(replayReason);
+        for (let pass = 0; pass < PASSES; pass += 1) {
+          expect(yield* reasonOf(direct.continuation(operation))).toContain(NOT_VERIFIED);
+        }
+        expect(yield* direct.sent).toBe(1);
+
+        const [account] = yield* direct.realm.accountOf(direct.realm.email);
+        yield* verify(direct.realm, enrollment.email);
+        expect(yield* direct.continuation(operation)).toEqual(Option.some({ providerSubjectId: account?.id }));
         expect(yield* direct.sent).toBe(1);
       }).pipe(Effect.scoped),
     );
   }
 
-  it.live(
-    'an accepted message whose outcome was never recorded is not sent again, and verification reconciles it',
-    () =>
-      Effect.gen(function* accepted() {
-        const direct = yield* directDeployment('resend-accepted', Option.none());
-        const enrollment = enrollmentOf(direct.realm.email);
-        const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-        const { providerSubjectId } = yield* direct.gateway.create(enrollment);
-        expect(yield* reasonOf(direct.continuation(operation))).toContain(UNRESOLVED);
-        expect(yield* reasonOf(direct.gateway.create(enrollment))).toContain(REPLAY_UNKNOWN);
-        expect(yield* direct.sent).toBe(1);
-
-        yield* direct.realm.database.executor
-          .update(user)
-          .set({ emailVerified: true })
-          .where(eq(user.id, providerSubjectId));
-        expect(yield* direct.continuation(operation)).toEqual(Option.some({ providerSubjectId }));
-        expect(yield* direct.gateway.create(enrollment)).toEqual({ providerSubjectId });
-        expect(yield* direct.sent).toBe(1);
-      }).pipe(Effect.scoped),
+  it.live('an account committed before any send stays unresolved and is never sent by the continuation', () =>
+    Effect.gen(function* neverStarted() {
+      const direct = yield* directDeployment('od4-direct-never-started', Option.none());
+      const enrollment = enrollmentOf(direct.realm.email);
+      yield* commitWithoutSending(direct.realm, enrollment);
+      const operation = { ownerInvocationId: enrollment.ownerInvocationId };
+      yield* Effect.all([reasonOf(direct.continuation(operation)), reasonOf(direct.continuation(operation))], {
+        concurrency: 2,
+      });
+      expect(yield* direct.sent).toBe(0);
+    }).pipe(Effect.scoped),
   );
 });
 
 /** One pass's own answer, so two passes can run side by side whatever each one answers. */
-const settledOrRefused = <Value>(pass: Effect.Effect<Value, unknown>) =>
-  pass.pipe(Effect.match({ onFailure: () => 'refused' as const, onSuccess: () => 'settled' as const }));
-
-describe('two passes of one operation hand the transport one message (#1616)', () => {
-  it.live('DIRECT: two concurrent continuations of an account nothing was sent for', () =>
-    Effect.gen(function* twoContinuations() {
-      const direct = yield* directDeployment('resend-two-fibers', Option.none());
-      const enrollment = enrollmentOf(direct.realm.email);
-      const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-      yield* commitWithoutSending(direct.realm, enrollment);
-      const answers = yield* Effect.all(
-        [settledOrRefused(direct.continuation(operation)), settledOrRefused(direct.continuation(operation))],
-        { concurrency: 2 },
-      );
-      expect(yield* direct.sent).toBe(1);
-      expect(answers.toSorted()).toEqual(['refused', 'settled']);
-    }).pipe(Effect.scoped),
-  );
-
-  it.live('DIRECT: a repeated start and a continuation side by side', () =>
-    Effect.gen(function* startAndContinuation() {
-      const direct = yield* directDeployment('resend-start-and-pass', Option.none());
-      const enrollment = enrollmentOf(direct.realm.email);
-      yield* commitWithoutSending(direct.realm, enrollment);
-      yield* Effect.all(
-        [
-          settledOrRefused(direct.gateway.create(enrollment)),
-          settledOrRefused(direct.continuation({ ownerInvocationId: enrollment.ownerInvocationId })),
-        ],
-        { concurrency: 2 },
-      );
-      expect(yield* direct.sent).toBe(1);
-    }).pipe(Effect.scoped),
-  );
-});
-
-describe('DIRECT: a proven non-submission behaves as before', () => {
-  it.live('a message the transport could not be asked to send is sent by the continuation', () =>
-    Effect.gen(function* notConfigured() {
-      const direct = yield* directDeployment(
-        'resend-configuration',
-        Option.some(new EmailDeliveryUnavailable({ reason: 'configuration' })),
-      );
-      const enrollment = enrollmentOf(direct.realm.email);
-      const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-      yield* Effect.flip(direct.gateway.create(enrollment));
-      // still not configured: still proven, so the next pass asks again
-      yield* Effect.flip(direct.continuation(operation));
-      expect(yield* direct.sent).toBe(2);
-
-      direct.failure.current = Option.none();
-      expect(Option.isSome(yield* direct.continuation(operation))).toBe(true);
-      expect(yield* direct.sent).toBe(3);
-      // that one was accepted: nothing more follows
-      yield* Effect.flip(direct.continuation(operation));
-      expect(yield* direct.sent).toBe(3);
-    }).pipe(Effect.scoped),
-  );
-
-  it.live('a replay of a message the transport could not be asked to send sends it', () =>
-    Effect.gen(function* replayed() {
-      const direct = yield* directDeployment(
-        'resend-configuration-replay',
-        Option.some(new EmailDeliveryUnavailable({ reason: 'configuration' })),
-      );
-      const enrollment = enrollmentOf(direct.realm.email);
-      yield* Effect.flip(direct.gateway.create(enrollment));
-      direct.failure.current = Option.none();
-      yield* direct.gateway.create(enrollment);
-      expect(yield* direct.sent).toBe(2);
-    }).pipe(Effect.scoped),
-  );
-
-  it.live('an account committed before any send is sent once', () =>
-    Effect.gen(function* neverStarted() {
-      const direct = yield* directDeployment('resend-never-started', Option.none());
-      const enrollment = enrollmentOf(direct.realm.email);
-      const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-      yield* commitWithoutSending(direct.realm, enrollment);
-      expect(yield* direct.sent).toBe(0);
-      expect(Option.isSome(yield* direct.continuation(operation))).toBe(true);
-      yield* Effect.flip(direct.continuation(operation));
-      expect(yield* direct.sent).toBe(1);
-    }).pipe(Effect.scoped),
-  );
-
-  it.live('an account that carries no send record is treated as unknown', () =>
-    Effect.gen(function* beforeTheRecord() {
-      const direct = yield* directDeployment('resend-no-record', Option.none());
-      const enrollment = enrollmentOf(direct.realm.email);
-      yield* commitWithoutSending(direct.realm, enrollment);
-      yield* direct.realm.database.executor
-        .update(user)
-        .set({ verificationPossibleSubmissions: null })
-        .where(eq(user.email, enrollment.email));
-      expect(yield* reasonOf(direct.continuation({ ownerInvocationId: enrollment.ownerInvocationId }))).toContain(
-        UNRESOLVED,
-      );
-      expect(yield* direct.sent).toBe(0);
-    }).pipe(Effect.scoped),
-  );
-});
+const settledOrUnresolved = <Value>(pass: Effect.Effect<Value, unknown>) =>
+  pass.pipe(Effect.match({ onFailure: () => 'unresolved' as const, onSuccess: () => 'settled' as const }));
 
 /** What the scripted outcome Read answers; a test changes it between passes. */
 interface ScriptedOutcome {
@@ -286,12 +183,11 @@ const communicationsWithOutcome = Effect.fn('VerificationResend.communications')
           outcomeOf: () => Effect.sync(() => outcome.current),
         }),
         commercePortalAuthPlatformCryptoLive,
-        verificationSendStoreOf(realm),
       ),
     ),
   );
   const gateway = yield* makeGatewayOverReplay(realm, replay);
-  const continuation = yield* makeEnrollmentContinuation(realm, replay);
+  const continuation = yield* makeEnrollmentContinuation(realm);
   /** The issuances and outbox requests Auth holds for this realm: what a Communications message is committed as. */
   const committed = Effect.all(
     {
@@ -313,72 +209,140 @@ const communicationsWithOutcome = Effect.fn('VerificationResend.communications')
   return { committed, continuation, gateway, outcome, realm };
 });
 
-describe('COMMUNICATIONS: nothing new is issued while the earlier message may exist', () => {
-  for (const outcome of ['NOT_SUBMITTED', 'IN_PROGRESS', 'ACCEPTED', 'UNCERTAIN', 'NON_ACCEPTANCE_PROVEN'] as const) {
-    it.live(`[${outcome}] with its issuance held, the continuation commits no issuance and no request`, () =>
+describe('OD-4 COMMUNICATIONS: the continuation only observes, and the count matches DIRECT', () => {
+  for (const outcome of [
+    'NOT_SUBMITTED',
+    'IN_PROGRESS',
+    'ACCEPTED',
+    'UNCERTAIN',
+    'NON_ACCEPTANCE_PROVEN',
+    'STOPPED',
+  ] as const) {
+    it.live(`[${outcome}] any number of passes commits no issuance and no request, and verified reconciles`, () =>
       Effect.gen(function* held() {
-        const communications = yield* communicationsWithOutcome(`resend-held-${outcome.toLowerCase()}`);
+        const communications = yield* communicationsWithOutcome(`od4-comms-${outcome.toLowerCase()}`);
         const enrollment = enrollmentOf(communications.realm.email);
         const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-        yield* communications.gateway.create(enrollment);
+        const { providerSubjectId } = yield* communications.gateway.create(enrollment);
         const first = yield* communications.committed;
         expect(first.requests).toBe(1);
 
         communications.outcome.current = outcome;
-        expect(yield* reasonOf(communications.continuation(operation))).toContain(UNRESOLVED);
-        expect(yield* reasonOf(communications.continuation(operation))).toContain(UNRESOLVED);
+        for (let pass = 0; pass < PASSES; pass += 1) {
+          expect(yield* reasonOf(communications.continuation(operation))).toContain(NOT_VERIFIED);
+        }
+        expect(yield* communications.committed).toEqual(first);
+
+        yield* verify(communications.realm, enrollment.email);
+        expect(yield* communications.continuation(operation)).toEqual(Option.some({ providerSubjectId }));
         expect(yield* communications.committed).toEqual(first);
       }).pipe(Effect.scoped),
     );
   }
 
-  it.live('with nothing ever committed, the continuation issues the one issuance of the operation', () =>
+  it.live('with nothing ever committed, the continuation commits nothing either', () =>
     Effect.gen(function* nothingCommitted() {
-      const communications = yield* communicationsWithOutcome('resend-none-held');
+      const communications = yield* communicationsWithOutcome('od4-comms-none-held');
       const enrollment = enrollmentOf(communications.realm.email);
       const operation = { ownerInvocationId: enrollment.ownerInvocationId };
       yield* commitWithoutSending(communications.realm, enrollment);
+      const answers = yield* Effect.all(
+        [
+          settledOrUnresolved(communications.continuation(operation)),
+          settledOrUnresolved(communications.continuation(operation)),
+        ],
+        { concurrency: 2 },
+      );
+      expect(answers).toEqual(['unresolved', 'unresolved']);
+      expect(yield* communications.committed).toEqual({ issuances: [], requests: 0 });
+    }).pipe(Effect.scoped),
+  );
 
-      expect(Option.isSome(yield* communications.continuation(operation))).toBe(true);
+  it.live('the same count on both routes: one provider request after the first send, however many passes run', () =>
+    Effect.gen(function* sameCount() {
+      const direct = yield* directDeployment(
+        'od4-same-count-direct',
+        Option.some(new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' })),
+      );
+      const communications = yield* communicationsWithOutcome('od4-same-count-comms');
+      communications.outcome.current = 'UNCERTAIN';
+      const directEnrollment = enrollmentOf(direct.realm.email);
+      const communicationsEnrollment = enrollmentOf(communications.realm.email);
+      yield* Effect.result(direct.gateway.create(directEnrollment));
+      yield* communications.gateway.create(communicationsEnrollment);
+      for (let pass = 0; pass < PASSES; pass += 1) {
+        yield* Effect.result(direct.continuation({ ownerInvocationId: directEnrollment.ownerInvocationId }));
+        yield* Effect.result(
+          communications.continuation({ ownerInvocationId: communicationsEnrollment.ownerInvocationId }),
+        );
+      }
+      const counts = [yield* direct.sent, (yield* communications.committed).requests];
+      expect(counts).toEqual([1, 1]);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe('#1681 enrollment replay: DIRECT re-sends the link once per replay, the D22 route sends nothing new', () => {
+  it.live('DIRECT: each replay of an unverified account hands the transport exactly one more message', () =>
+    Effect.gen(function* directReplay() {
+      const direct = yield* directDeployment('replay-direct', Option.none());
+      const enrollment = enrollmentOf(direct.realm.email);
+      const { providerSubjectId } = yield* direct.gateway.create(enrollment);
+      expect(yield* direct.sent).toBe(1);
+
+      expect(yield* direct.gateway.create(enrollment)).toEqual({ providerSubjectId });
+      expect(yield* direct.sent).toBe(2);
+
+      // a verified account needs no message
+      yield* verify(direct.realm, enrollment.email);
+      expect(yield* direct.gateway.create(enrollment)).toEqual({ providerSubjectId });
+      expect(yield* direct.sent).toBe(2);
+    }).pipe(Effect.scoped),
+  );
+
+  for (const outcome of ['NOT_SUBMITTED', 'IN_PROGRESS', 'ACCEPTED', 'UNCERTAIN', 'NON_ACCEPTANCE_PROVEN'] as const) {
+    it.live(`COMMUNICATIONS [${outcome}]: a replay with the issuance held commits no issuance and no request`, () =>
+      Effect.gen(function* communicationsReplay() {
+        const communications = yield* communicationsWithOutcome(`replay-comms-${outcome.toLowerCase()}`);
+        const enrollment = enrollmentOf(communications.realm.email);
+        const { providerSubjectId } = yield* communications.gateway.create(enrollment);
+        const first = yield* communications.committed;
+        expect(first.requests).toBe(1);
+
+        communications.outcome.current = outcome;
+        expect(yield* communications.gateway.create(enrollment)).toEqual({ providerSubjectId });
+        expect(yield* communications.committed).toEqual(first);
+      }).pipe(Effect.scoped),
+    );
+  }
+
+  it.live('COMMUNICATIONS: with nothing ever committed, a replay issues the one issuance of the operation, once', () =>
+    Effect.gen(function* nothingCommitted() {
+      const communications = yield* communicationsWithOutcome('replay-comms-none-held');
+      const enrollment = enrollmentOf(communications.realm.email);
+      yield* commitWithoutSending(communications.realm, enrollment);
+
+      yield* communications.gateway.create(enrollment);
       const issued = yield* enrollmentVerificationIssuanceRef(enrollment.ownerInvocationId).pipe(
         Effect.provide(commercePortalAuthPlatformCryptoLive),
       );
       expect(yield* communications.committed).toEqual({ issuances: [issued], requests: 1 });
-      yield* Effect.flip(communications.continuation(operation));
-      expect((yield* communications.committed).requests).toBe(1);
+      yield* communications.gateway.create(enrollment);
+      expect(yield* communications.committed).toEqual({ issuances: [issued], requests: 1 });
     }).pipe(Effect.scoped),
   );
 
-  it.live('two concurrent continuations commit one issuance and one request', () =>
-    Effect.gen(function* twoCommunications() {
-      const communications = yield* communicationsWithOutcome('resend-comms-two-fibers');
-      const enrollment = enrollmentOf(communications.realm.email);
-      const operation = { ownerInvocationId: enrollment.ownerInvocationId };
-      yield* commitWithoutSending(communications.realm, enrollment);
-      yield* Effect.all(
-        [
-          settledOrRefused(communications.continuation(operation)),
-          settledOrRefused(communications.continuation(operation)),
-        ],
-        { concurrency: 2 },
-      );
-      const committed = yield* communications.committed;
-      expect([committed.issuances.length, committed.requests]).toEqual([1, 1]);
-    }).pipe(Effect.scoped),
-  );
-
-  it.live('a repeated start of a verified account settles, with the outcome Read answering nothing useful', () =>
-    Effect.gen(function* verifiedReplay() {
-      const communications = yield* communicationsWithOutcome('resend-comms-verified');
-      const enrollment = enrollmentOf(communications.realm.email);
-      const { providerSubjectId } = yield* communications.gateway.create(enrollment);
-      communications.outcome.current = 'STOPPED';
-      yield* communications.realm.database.executor
-        .update(user)
-        .set({ emailVerified: true })
-        .where(eq(user.id, providerSubjectId));
-      expect(yield* communications.gateway.create(enrollment)).toEqual({ providerSubjectId });
-      expect((yield* communications.committed).requests).toBe(1);
-    }).pipe(Effect.scoped),
+  it.live(
+    'COMMUNICATIONS: a repeated start of a verified account settles, with the outcome Read answering nothing useful',
+    () =>
+      Effect.gen(function* verifiedReplay() {
+        const communications = yield* communicationsWithOutcome('replay-comms-verified');
+        const enrollment = enrollmentOf(communications.realm.email);
+        const { providerSubjectId } = yield* communications.gateway.create(enrollment);
+        communications.outcome.current = 'STOPPED';
+        yield* verify(communications.realm, enrollment.email);
+        expect(yield* communications.gateway.create(enrollment)).toEqual({ providerSubjectId });
+        expect((yield* communications.committed).requests).toBe(1);
+      }).pipe(Effect.scoped),
   );
 });

@@ -5,8 +5,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { providerReferenceOf } from '../../src/provider-reference.ts';
 
 /**
- * [#1650] A Resend id may be any string of 1 to 256 characters; Communications' safe reference is shorter and has a closed
- * alphabet. One function carries an id across, so the receipt of a submission and a later event naming the same id agree.
+ * [#1650] A Resend id may be any non-empty string; Communications' safe reference is shorter and has a closed alphabet. One function carries an id across, so the receipt of a submission and a later event naming the same id agree.
  */
 
 const referenceOf = (externalId: string) => Option.getOrUndefined(providerReferenceOf(externalId));
@@ -30,10 +29,13 @@ describe('an id the safe alphabet holds passes unchanged (#1650)', () => {
   });
 });
 
-describe('any other id of 1 to 256 characters is hashed, never cut or rewritten (#1650)', () => {
+describe('any other id up to 4 KiB is hashed, never cut or rewritten (#1650)', () => {
   it.each([
     ['201 characters', 'a'.repeat(201)],
     ['256 characters', 'a'.repeat(256)],
+    // over the length Resend's answer was once read with: a representation limit never discards an acceptance (GOLD G)
+    ['257 characters', 'a'.repeat(257)],
+    ['4096 characters', 'a'.repeat(4096)],
     ['a space', 'ref 1'],
     ['a leading space', ' ref-1'],
     ['a slash', 'ref/1'],
@@ -54,6 +56,7 @@ describe('any other id of 1 to 256 characters is hashed, never cut or rewritten 
 
   it.each([
     ['a shared prefix of 200 characters', `${'a'.repeat(200)}1`, `${'a'.repeat(200)}2`],
+    ['a shared prefix of 4095 characters', `${'a'.repeat(4095)}1`, `${'a'.repeat(4095)}2`],
     ['a trailing space', 'ref/1', 'ref/1 '],
     ['letter case', 'ref/A', 'ref/a'],
     ['composed and decomposed letters', '\u00E9/1', 'e\u0301/1'],
@@ -70,10 +73,10 @@ describe('any other id of 1 to 256 characters is hashed, never cut or rewritten 
   });
 });
 
-describe('an id the provider cannot have returned has no reference (#1650)', () => {
+describe('an id that is empty or over the 4 KiB bound has no reference (#1650)', () => {
   it.each([
     ['empty', ''],
-    ['longer than 256 characters', 'a'.repeat(257)],
+    ['longer than 4096 characters', 'a'.repeat(4097)],
   ])('%s', (_case, id) => {
     expect(Option.isNone(providerReferenceOf(id))).toBe(true);
   });

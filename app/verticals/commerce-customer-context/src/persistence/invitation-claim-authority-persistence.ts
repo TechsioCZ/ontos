@@ -34,6 +34,7 @@ import {
   InvitationClaimProofReferenceSchema,
 } from '../../shared/domain/invitation-contract.ts';
 import type { VerifiedInvitationClaimAttestation } from '../../shared/domain/invitation-contract.ts';
+import { InvitationContactRuleSchema } from '../../shared/domain/invitation-contact-reference.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 
 const ownerModuleKey = 'commerce.customer-context';
@@ -124,14 +125,19 @@ const stageDeliveryRoutine = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'text' },
     { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
   ],
   resultSchema: DeliveryStageRowSchema,
   routineKey: 'counterparty-invitation-proof.stage-delivery',
   schema: 'commerce_customer_context',
 });
 
-/** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then. */
+/** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then.
+ * A scoped routine decodes its rows against the TYPE side of this schema (`Schema.toType`), so a transforming schema such as
+ * `OptionFromNullOr` makes every release `scoped_routine_result_invalid`: the facts stay plain nullable fields. */
 const ReleaseRowSchema = Schema.Struct({
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  contact_rule: Schema.NullOr(InvitationContactRuleSchema),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
   delivery_method: Schema.NullOr(CounterpartyAccessInvitationDeliveryMethodSchema),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
@@ -309,6 +315,7 @@ type ReleaseRow = typeof ReleaseRowSchema.Type;
 type ProofReleaseRow =
   | { readonly verdict: Exclude<ReleaseRow['verdict'], 'RELEASABLE'> }
   | {
+      readonly contactRule: typeof InvitationContactRuleSchema.Type;
       readonly deliveryMethod: typeof CounterpartyAccessInvitationDeliveryMethodSchema.Type;
       readonly deliveryReference: string;
       readonly expiresAt: AccessInstant;
@@ -327,6 +334,7 @@ const proofReleaseOf = (row: ReleaseRow | undefined): Effect.Effect<ProofRelease
     return Effect.succeed({ verdict });
   }
   if (
+    row.contact_rule === null ||
     row.delivery_method === null ||
     row.delivery_reference === null ||
     row.expires_at === null ||
@@ -336,6 +344,7 @@ const proofReleaseOf = (row: ReleaseRow | undefined): Effect.Effect<ProofRelease
     return Effect.fail(unavailable());
   }
   return Effect.succeed({
+    contactRule: row.contact_rule,
     deliveryMethod: row.delivery_method,
     deliveryReference: row.delivery_reference,
     expiresAt: instant(row.expires_at),
@@ -654,6 +663,7 @@ const registerAndStage = Effect.fn('InvitationClaimAuthorityPersistence.register
         input.actionInvocationId,
         digest,
         sealedMaterial,
+        input.contactRule ?? 'COMPANY_TIE',
       ])
       .pipe(Effect.mapError(routineFailure));
     return {

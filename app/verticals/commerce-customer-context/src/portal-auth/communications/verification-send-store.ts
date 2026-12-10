@@ -12,27 +12,11 @@ export interface VerificationAccount {
   readonly pinnedRoute: Option.Option<PortalAuthEmailRoute>;
 }
 
-/**
- * The account row as the arbiter of verification sends (#1616). The one automatic send of an enrollment is claimed here
- * before it happens, so two passes can never both send it.
- */
+/** What a user's own request for a new verification e-mail reads of the account behind an address (#1616). */
 export interface VerificationSendStoreService {
   readonly accountByAddress: (input: {
     readonly email: string;
   }) => Effect.Effect<Option.Option<VerificationAccount>, VerificationSendStoreUnavailable>;
-  /**
-   * Takes the automatic send of the account in one conditional write; `false` when it is already taken.
-   * `onlyWhenNothingSubmitted` also requires the recorded zero of the direct route.
-   */
-  readonly claim: (input: {
-    readonly onlyWhenNothingSubmitted: boolean;
-    readonly providerSubjectId: string;
-  }) => Effect.Effect<boolean, VerificationSendStoreUnavailable>;
-  /** Gives a claim back after a send that submitted nothing; with the same condition as the claim. */
-  readonly releaseClaim: (input: {
-    readonly onlyWhenNothingSubmitted: boolean;
-    readonly providerSubjectId: string;
-  }) => Effect.Effect<void, VerificationSendStoreUnavailable>;
 }
 
 export class CommercePortalAuthVerificationSendStore extends Context.Service<

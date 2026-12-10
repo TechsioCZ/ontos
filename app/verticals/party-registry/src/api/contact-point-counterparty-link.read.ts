@@ -104,14 +104,18 @@ export const contactPointCounterpartyLinkRead = defineRead(
   },
   (input, context: ReadHandlerContext<Services>) =>
     admitContactPointCounterpartyLinkCaller(context.scope).pipe(
-      Effect.andThen(() => context.services.link(input)),
-      Effect.mapError((cause) =>
-        Object.assign(
-          new ReadHandlerUnavailable({
-            code: 'read_handler_unavailable',
-            reason: 'Party Contact Point persistence is temporarily unavailable',
-          }),
-          { cause },
+      // only the persistence failure is an outage; the caller's own denial stays a denial
+      Effect.andThen(() =>
+        context.services.link(input).pipe(
+          Effect.mapError((cause) =>
+            Object.assign(
+              new ReadHandlerUnavailable({
+                code: 'read_handler_unavailable',
+                reason: 'Party Contact Point persistence is temporarily unavailable',
+              }),
+              { cause },
+            ),
+          ),
         ),
       ),
       Effect.map((result) => ({ evidence: { resultCount: result.outcome === 'TIED' ? 1 : 0 }, result })),

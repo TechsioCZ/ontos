@@ -114,7 +114,7 @@ describe('the binding is committed before the provider is asked (#1641 AC1, AC5)
 
       expect(kindOf(yield* stepOver(world, handoff, intentId))).toBe('HANDED_OFF');
       const [attempt] = yield* attemptsOf(world, intentId);
-      const key = `ontos-attempt-${attempt?.attemptId ?? ''}`;
+      const key = `ontos-production-attempt-${attempt?.attemptId ?? ''}`;
       expect(seenByProvider).toStrictEqual([{ keys: [[key, ACCOUNT_X]], permits: 1, sent: key }]);
       expect(yield* stored(world, intentId)).toStrictEqual([
         {

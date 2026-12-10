@@ -1,3 +1,7 @@
+import {
+  PrivacyOwnerCoverageResponseSchema,
+  privacyOwnerCoverageOperation,
+} from '@app/communications-contracts/privacy-owner-coverage';
 import type {
   PrivacyOwnerCoverageRequest,
   PrivacyOwnerCoverageResponse,
@@ -5,10 +9,12 @@ import type {
 import { assessCommunicationsOwnerCoverage } from '@app/communications-contracts/privacy-owner/coverage';
 import { INVENTORY_CATEGORY_IDS, scopePartRefs } from '@app/communications-contracts/privacy-owner/inventory';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { Cause, DateTime, Effect, Exit, Option } from 'effect';
+import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { PrivacyOwnerInventoryEntrySchema } from '../../shared/domain/owner-inventory.ts';
 import { runOwnerInventory } from '../../src/api/owner-inventory.read.ts';
+import { privacyManifest } from '../../vertical.manifest.ts';
 import {
   activityWith,
   capabilitiesOf,
@@ -85,6 +91,10 @@ const answerWith = (state?: 'active' | 'read_only' | 'suspended') =>
       .capabilities,
   );
 
+/** The entries of every owner but commerce-customer-context, whose entry changed deliberately (AD-12). */
+const unchangedOf = ({ entries }: { readonly entries: readonly { readonly moduleId: string }[] }) =>
+  entries.filter(({ moduleId }) => moduleId !== 'commerce.customer-context');
+
 describe('Privacy owner inventory with Communications coverage', () => {
   /**
    * FROZEN recording of the behavior at the base commit 3b729b184 (#1402), written down as literals and NOT derived from the
@@ -120,15 +130,23 @@ describe('Privacy owner inventory with Communications coverage', () => {
         coverageEntry(tenantId, 'party.registry', 'party-record'),
         coverageEntry(tenantId, 'commerce.customer-context', 'profile'),
       ]);
-      const { asked, capabilities } = capabilitiesOf(other, tenantId, () =>
+      const { asked, askedCustomerContext, capabilities } = capabilitiesOf(other, tenantId, () =>
         Effect.succeed({ _tag: 'Unavailable', reason: 'must not be asked', retryable: true }),
       );
+      // The one deliberate change since the base (AD-12): commerce-customer-context is now asked for its tenant-level
+      // retention obligations and no longer answers UNCHECKED (owner-inventory-customer-context.test.ts). Its double here
+      // is unreachable, so its entry is UNAVAILABLE; every other owner answers exactly as the frozen base did.
       const answer = yield* runOwnerInventory(plainRequestOf(tenantId), capabilities);
-      expect(answer.result).toEqual(baseAnswerForOtherOwners);
-      // a lookup for an activity that declares no Communications scope asks nobody either, and answers the same
+      expect(unchangedOf(answer.result)).toEqual(unchangedOf(baseAnswerForOtherOwners));
+      expect(answer.result.complete).toBe(baseAnswerForOtherOwners.complete);
+      expect(answer.result.entries.find(({ moduleId }) => moduleId === 'commerce.customer-context')?.status).toBe(
+        'UNAVAILABLE',
+      );
+      // a lookup for an activity that declares no Communications scope asks Communications nothing either
       const withLookup = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-1'), capabilities);
-      expect(withLookup.result).toEqual(baseAnswerForOtherOwners);
+      expect(unchangedOf(withLookup.result)).toEqual(unchangedOf(baseAnswerForOtherOwners));
       expect(asked).toEqual([]);
+      expect(askedCustomerContext).toEqual([{}, {}]);
     }),
   );
 
@@ -333,8 +351,18 @@ describe('Privacy owner inventory with Communications coverage', () => {
           firstObservedAt: DateTime.makeUnsafe('2026-11-01T00:00:00.000Z'),
           holderRef: 'step-22-provider:fixture',
           lastObservedAt: DateTime.makeUnsafe('2026-11-02T00:00:00.000Z'),
+          providerMeasureCapability: 'MANUAL_REQUEST_NO_PROOF_DOCUMENTED' as const,
           providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS' as const,
-          relationship: 'HISTORICAL_TRANSPORT' as const,
+          // the open provider-side obligation reaches Privacy with its responsible owner (AD-11)
+          providerSideObligation: {
+            nextStep: 'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY' as const,
+            processOwner: 'privacy.core' as const,
+            recordedThrough: 'privacy.core.record-external-obligation' as const,
+            requiredResult: 'PROVIDER_SIDE_COPY_MEASURE_EVIDENCED' as const,
+            responsibleOwner: 'communications.core' as const,
+            statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER' as const,
+          },
+          relationship: 'PRIOR_ACCOUNT_SAME_PROVIDER' as const,
           unresolvedHolder: true,
         };
         const configuration = [
@@ -402,4 +430,86 @@ describe('Privacy owner inventory with Communications coverage', () => {
       expect(asked).toEqual([]);
     }),
   );
+});
+
+const reportedCopy = {
+  firstObservedAt: '2026-11-01T00:00:00.000Z',
+  holderRef: 'step-22-provider:fixture',
+  lastObservedAt: '2026-11-02T00:00:00.000Z',
+  providerMeasureCapability: 'NONE_DOCUMENTED',
+  providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS',
+  providerSideObligation: {
+    nextStep: 'RESPONSIBLE_OWNER_ESTABLISHES_A_PROVIDER_PROCEDURE',
+    processOwner: 'privacy.core',
+    recordedThrough: 'privacy.core.record-external-obligation',
+    requiredResult: 'PROVIDER_SIDE_COPY_MEASURE_EVIDENCED',
+    responsibleOwner: 'communications.core',
+    statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
+  },
+  relationship: 'HISTORICAL_TRANSPORT',
+};
+
+const decodeInventoryEntry = Schema.decodeUnknownExit(PrivacyOwnerInventoryEntrySchema, { onExcessProperty: 'error' });
+const entryFields = {
+  moduleId: OWNER,
+  observedAt,
+  reason: null,
+  requiredByCoverageRefs: ['fixture:coverage'],
+  resourceRefs: [],
+  status: 'FOUND',
+};
+
+/** [AD-11, review #2] Every external copy an owner reports carries its obligation handoff, and no handoff claims a status. */
+describe('the provider-side obligation in the owner inventory', () => {
+  const copy = reportedCopy;
+
+  it('accepts a copy with its obligation handoff and its documented capability', () => {
+    expect(Exit.isSuccess(decodeInventoryEntry({ ...entryFields, externalCopies: [copy] }))).toBe(true);
+  });
+
+  it('refuses a copy without the obligation or the capability: both are required', () => {
+    const { providerSideObligation: _obligation, ...withoutObligation } = copy;
+    const { providerMeasureCapability: _capability, ...withoutCapability } = copy;
+    expect(Exit.isSuccess(decodeInventoryEntry({ ...entryFields, externalCopies: [withoutObligation] }))).toBe(false);
+    expect(Exit.isSuccess(decodeInventoryEntry({ ...entryFields, externalCopies: [withoutCapability] }))).toBe(false);
+  });
+
+  it('refuses a handoff that claims a status: only the External Obligation ledger states one', () => {
+    for (const status of ['OPEN', 'ACHIEVED']) {
+      expect(
+        Exit.isSuccess(
+          decodeInventoryEntry({
+            ...entryFields,
+            externalCopies: [{ ...copy, providerSideObligation: { ...copy.providerSideObligation, status } }],
+          }),
+        ),
+      ).toBe(false);
+    }
+  });
+});
+
+/** [AD-7, review #6] Privacy asks the coverage Read only at the version whose shape it decodes; version 1 is never asked. */
+describe('the Communications owner coverage Read version Privacy requires', () => {
+  const required = (privacyManifest.requirements?.operations ?? []).filter(
+    ({ provider }) => provider.entrypointKey === 'communications.core.api.privacy-owner-coverage',
+  );
+
+  it('requires exactly schema version 2, the version Communications publishes', () => {
+    expect(required.map(({ provider }) => provider.schemaVersion)).toEqual(['2']);
+    expect(privacyOwnerCoverageOperation.provider.schemaVersion).toBe('2');
+  });
+
+  it('decodes no version 1 copy: one that claims an OPEN status and states no capability is refused', () => {
+    const versionOne = {
+      firstObservedAt: observedAt,
+      holderRef: 'step-22-provider:fixture',
+      lastObservedAt: observedAt,
+      providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS',
+      relationship: 'PRIOR_PROVIDER',
+    };
+    const decode = Schema.decodeUnknownExit(PrivacyOwnerCoverageResponseSchema.fields.externalCopies, {
+      onExcessProperty: 'error',
+    });
+    expect(Exit.isFailure(decode([versionOne]))).toBe(true);
+  });
 });

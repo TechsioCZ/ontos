@@ -19,8 +19,9 @@ import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from './communication-
  *   is unknown, nothing is ever resent blindly and only a reconciliation (a `ProviderObservationInput` proving acceptance or
  *   non-acceptance) ends the doubt;
  * - NOT_ATTEMPTED: nothing was submitted. `NO_ADAPTER_CONFIGURED`: no adapter exists in the deployment.
- *   `CALL_NOT_AUTHORIZED`: the call boundary refused the call before any request was possible. It is a fact of that boundary
- *   only, never of a message stopped during its preparation;
+ *   `CALL_NOT_AUTHORIZED`: the call boundary refused the call before any request was possible, and `refusal` keeps which of
+ *   its checks refused it (absent on an attempt recorded before the refusal was kept). It is a fact of that boundary only,
+ *   never of a message stopped during its preparation;
  * - MESSAGE_INVALID: our own message was malformed and the provider was NEVER asked. The adapter must state that proof
  *   (`proof: 'PROVIDER_NOT_ASKED'`); Communications never infers it from a provider answer or a worker guess, so a failure
  *   that was not proven this way stays INDETERMINATE.
@@ -54,10 +55,32 @@ export const HandoffIndeterminateSchema = Schema.Struct({
   kind: Schema.Literal('INDETERMINATE'),
   reason: Schema.Literals(['response_invalid', 'timeout', 'transport']),
 });
-export const HandoffNotAttemptedSchema = Schema.Struct({
-  kind: Schema.Literal('NOT_ATTEMPTED'),
-  reason: Schema.Literals(['CALL_NOT_AUTHORIZED', 'NO_ADAPTER_CONFIGURED']),
-});
+/**
+ * Why the call boundary refused a bound message (added under the same contract): the pinned template or the language mode no
+ * longer allows it, the final Current reading (source, recipient, Privacy, documents) no longer allows it, the database refused
+ * the permit or the window closed without one, no time was left for the call, or the permit was never confirmed to its holder.
+ */
+export const CallRefusalSchema = Schema.Literals([
+  'BLOCKED',
+  'CURRENT_GATE',
+  'NO_TIME_LEFT',
+  'PERMIT_NOT_CONFIRMED',
+  'TEMPLATE_GATE',
+  'WINDOW_CLOSED',
+]);
+export type CallRefusal = typeof CallRefusalSchema.Type;
+
+export const HandoffNotAttemptedSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('NOT_ATTEMPTED'),
+    reason: Schema.Literal('CALL_NOT_AUTHORIZED'),
+    refusal: Schema.optionalKey(CallRefusalSchema),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('NOT_ATTEMPTED'),
+    reason: Schema.Literal('NO_ADAPTER_CONFIGURED'),
+  }),
+]);
 export const HandoffRejectedSchema = Schema.Struct({
   kind: Schema.Literal('REJECTED'),
   reason: Schema.Literals(['provider_rejected', 'rate_limited']),
@@ -67,9 +90,12 @@ export const HandoffUnavailableSchema = Schema.Struct({
   providerStatus: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 }))),
   reason: Schema.Literals(['configuration', 'provider_unavailable']),
 });
-/** The only way a malformed message becomes a certain failure: the adapter proves it never asked the provider. */
+/**
+ * The only way a malformed message becomes a certain failure: the adapter proves it never asked the provider. `documents`:
+ * a prepared document the transport cannot carry as it was pinned (added under the same contract).
+ */
 export const HandoffMessageInvalidSchema = Schema.Struct({
-  field: Schema.Literals(['from', 'html', 'idempotencyKey', 'subject', 'text', 'to']),
+  field: Schema.Literals(['documents', 'from', 'html', 'idempotencyKey', 'subject', 'text', 'to']),
   kind: Schema.Literal('MESSAGE_INVALID'),
   proof: Schema.Literal('PROVIDER_NOT_ASKED'),
   reason: Schema.Literals(['control_character', 'empty', 'invalid_format', 'too_long']),
@@ -113,15 +139,6 @@ export const FailureClassSchema = Schema.Literals(['BOUNCED_PERMANENT', 'BOUNCED
 export type FailureClass = typeof FailureClassSchema.Type;
 
 /**
- * Why the provider dropped a message after it accepted it, when its event says (HR-35, #1672). Only a drop
- * (`DROPPED_BY_PROVIDER`) has one, and only when the provider names it; absent, the drop is any other kind.
- * - PROVIDER_SUPPRESSION_LIST: the provider's own suppression list held the address, so nothing reached the recipient's
- *   server. It is a fact of the provider's account, not of the address elsewhere.
- */
-export const ProviderDropCauseSchema = Schema.Literals(['PROVIDER_SUPPRESSION_LIST']);
-export type ProviderDropCause = typeof ProviderDropCauseSchema.Type;
-
-/**
  * The minimal evidence of an observation: what it proves and how it is known (a provider event or a reconciliation),
  * never the provider payload. The basis is part of the type: a delivery claim or a failure after acceptance can only rest on
  * a provider event, and a proven non-acceptance only on a reconciliation.
@@ -133,19 +150,15 @@ export const ObservationEvidenceSchema = Schema.Union([
   }),
   Schema.Struct({ basis: Schema.Literal('RECONCILIATION'), kind: Schema.Literal('NON_ACCEPTANCE_PROVEN') }),
   Schema.Struct({ basis: Schema.Literal('PROVIDER_EVENT'), kind: Schema.Literal('DELIVERY_PROVEN') }),
+  /**
+   * A drop by the provider's own suppression list is a DROPPED_BY_PROVIDER like any other (AD-5): the provider's subtype
+   * stays in the provider's evidence and is no part of this contract.
+   */
   Schema.Struct({
     basis: Schema.Literal('PROVIDER_EVENT'),
-    /** Added under the same contract: a reader that does not know it still reads the drop it is. */
-    dropCause: Schema.optionalKey(ProviderDropCauseSchema),
     failureClass: FailureClassSchema,
     kind: Schema.Literal('DELIVERY_FAILED'),
-  }).check(
-    Schema.makeFilter(({ dropCause, failureClass }) =>
-      dropCause === undefined || failureClass === 'DROPPED_BY_PROVIDER'
-        ? undefined
-        : 'only a drop by the provider names a drop cause',
-    ),
-  ),
+  }),
 ]);
 
 /**

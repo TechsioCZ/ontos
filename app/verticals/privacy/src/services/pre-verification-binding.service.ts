@@ -37,14 +37,35 @@ import type { PrivacyOperationPersistenceError } from '../persistence/privacy-op
 import type { PreVerificationBindingRepositoryService } from '../persistence/pre-verification-binding-repository.ts';
 
 /**
- * The Privacy owner's pre-verification binding policies of this deployment (PROPOSED configuration key). Each one is a
- * Privacy product and legal decision (controller, purpose version, operation, scope, legal basis, validity); there is no
- * default policy, so an unconfigured deployment binds nothing and evaluates nothing.
+ * The Privacy owner's pre-verification binding policies of this deployment: a JSON array. Each one is a Privacy product
+ * and legal decision (controller, purpose version, operation, scope, legal basis, validity) that belongs to the Privacy
+ * owner; there is no default policy, so a deployment where the variable is unset binds nothing and evaluates nothing.
+ * Only Privacy code reads it, and only two operations do: the bind Action and the eligibility Read. The variable is
+ * passed to every service that runs Privacy code (`privacy`, `privacy-worker` and `outbox-worker-host`); Portal Auth and
+ * the invitation source worker ask Privacy over those operations and never decide a policy themselves.
+ *
+ * Exactly these values mean no policy: unset (`Config.withDefault` applies to a missing variable only), empty or
+ * whitespace, and a reference the platform left unresolved (`${migrator_...}`, the way every deployment variable of this
+ * kind is passed). Any other set value is decoded as a JSON array of at
+ * most 1024 policies, and one that is not (malformed JSON, another shape, a policy that does not decode) fails only the
+ * two operations above with `operation_context_unavailable`: it is never read as "no policy" and never partly applied.
  */
-const configuredPolicies = Config.schema(
-  Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema).check(Schema.isMaxLength(1024))),
-  'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES',
-).pipe(Config.withDefault([]));
+export const PRE_VERIFICATION_BINDING_POLICIES_KEY = 'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES';
+
+const UNRESOLVED_REFERENCE = /^\$\{[^}]*\}$/u;
+const PoliciesDocumentSchema = Schema.fromJsonString(
+  Schema.Array(PreVerificationBindingPolicySchema).check(Schema.isMaxLength(1024)),
+);
+const decodePolicies = Schema.decodeUnknownEffect(PoliciesDocumentSchema);
+
+const isNotSet = (value: string) => value.trim() === '' || UNRESOLVED_REFERENCE.test(value.trim());
+
+const configuredPolicies = Config.String(PRE_VERIFICATION_BINDING_POLICIES_KEY).pipe(
+  Config.withDefault(''),
+  Effect.flatMap((value) =>
+    isNotSet(value) ? Effect.succeed<readonly PreVerificationBindingPolicy[]>([]) : decodePolicies(value),
+  ),
+);
 
 export const preVerificationBindingPolicies = configuredPolicies.pipe(
   Effect.mapError((cause) =>
@@ -230,6 +251,7 @@ export const evaluatePreVerificationEligibilityRequest = Effect.fn('PrivacyPreVe
     const resolved = resolvePreVerificationIntendedUse(
       services.policies,
       {
+        channel: request.channel,
         intendedUse: request.intendedUse,
         legalEntityId: scope.legalEntityId,
         sourceModuleId: binding.value.source.moduleId,

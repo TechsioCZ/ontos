@@ -1,5 +1,5 @@
-import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/source-processing-identity';
-import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/source-processing-identity';
+import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/domain/privacy-subject';
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import {
   SourceChildPreparationSchema,

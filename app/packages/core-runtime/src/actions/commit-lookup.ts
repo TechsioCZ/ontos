@@ -51,6 +51,20 @@ export interface ResolveActionCommitByKeyInput {
 
 export interface ActionCommitLookupService {
   /**
+   * The committed invocation of one Action that the same Tenant and Principal sent under this Idempotency-Key, whatever
+   * it carried; `None` for a key it never sent, or one that did not commit. It states no change, so it only tells an
+   * owner whether an answer it already holds came from this very request again: the owner compares the invocation with
+   * the one its own record names. It never runs the Action and needs no permission of its own.
+   */
+  readonly committedInvocationOfKey: (input: {
+    readonly actionKey: string;
+    readonly idempotencyKey: unknown;
+    readonly principal: unknown;
+  }) => Effect.Effect<
+    Option.Option<string>,
+    ActionInvocationPersistenceError | ActionPayloadValidationError | ActionTrustedContextValidationError
+  >;
+  /**
    * The commit state of one change of the same Tenant, Principal and Action, found by its Idempotency-Key. A key whose
    * recorded request differs in content or company is not found. It waits for the change's transaction, never runs the
    * Action and needs no permission of its own. A change parked for approval is indeterminate: it may still commit.
@@ -151,7 +165,29 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
       return yield* commitStateOf(invocation, invocationId);
     },
   );
-  return Object.freeze({ resolveByKey }) satisfies ActionCommitLookupService;
+  const committedInvocationOfKey: ActionCommitLookupService['committedInvocationOfKey'] = Effect.fn(
+    'ActionCommitLookup.committedInvocationOfKey',
+  )(function* committedInvocationOfKeyEffect({ actionKey, idempotencyKey, principal }) {
+    const trusted = yield* validatePrincipal(principal);
+    const transport = yield* validateTransport({ correlationId: 'commit-resolution', idempotencyKey });
+    if (transport.idempotencyKey === undefined) {
+      return Option.none();
+    }
+    const scope = preserveSystemPrincipalContextTrust(trusted, { ...trusted, correlationId: '' });
+    return yield* repository
+      .resolveInvocation(lookupExecutor(database, scope), {
+        expectedActionKey: actionKey,
+        idempotencyKey: transport.idempotencyKey,
+        principal: trusted,
+      })
+      .pipe(
+        Effect.map((invocation) =>
+          invocation.status === 'succeeded' ? Option.some(invocation.actionInvocationId) : Option.none<string>(),
+        ),
+        Effect.catchTag('ActionInvocationNotFound', () => Effect.succeed(Option.none<string>())),
+      );
+  });
+  return Object.freeze({ committedInvocationOfKey, resolveByKey }) satisfies ActionCommitLookupService;
 });
 
 export const ActionCommitLookupLive = Layer.effect(ActionCommitLookup, actionCommitLookup);

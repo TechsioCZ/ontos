@@ -44,6 +44,7 @@ import { historyOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import {
   communicationRequest,
+  DOUBLE_CALL_TIMEOUT_MS,
   faithfulReleaseOf,
   handoffResultOf,
   originalRecipient,
@@ -186,6 +187,7 @@ const adapter = (
       ((message) =>
         Effect.succeed({
           binding: providerBindingOf(message),
+          callTimeoutMs: DOUBLE_CALL_TIMEOUT_MS,
           kind: 'BOUND',
           submit: () =>
             Effect.suspend(() => {
@@ -601,9 +603,12 @@ const cases = (): readonly Case[] => [
   },
   {
     arrange: released((release) => ProtectedReleaseAnswer.Released({ ...release, ownerSlots: new Map() })),
+    attempts: [],
+    calls: 0,
+    // an answer without the value is not an outage: the delivery is done, not redelivered until dead (T3-7)
+    delivery: 'done',
     name: 'an incomplete release',
     stops: ['PROTECTED_RELEASE_INCOMPLETE'],
-    ...heldUnavailable,
   },
   {
     attempts: [['ACCEPTED']],

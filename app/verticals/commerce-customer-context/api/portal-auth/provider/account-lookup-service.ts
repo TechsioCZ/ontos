@@ -2,7 +2,6 @@ import { Context } from 'effect';
 import type { Effect, Option } from 'effect';
 
 import type { PortalAuthEmailRoute } from '../../../src/portal-auth/communications/email-route.ts';
-import type { VerificationSubmissionRecord } from '../../../src/portal-auth/communications/verification-replay.ts';
 import type { CommercePortalAuthAccountCreationUnavailable } from './account-creation-unavailable.ts';
 
 /**
@@ -22,6 +21,10 @@ export interface CommercePortalAuthAccountLookup {
   readonly emailRouteOfSubject: (input: {
     readonly providerSubjectId: string;
   }) => Effect.Effect<Option.Option<PortalAuthEmailRoute>, CommercePortalAuthAccountCreationUnavailable>;
+  /** Whether the account's address is verified; an account it does not find is not. */
+  readonly emailVerifiedOfSubject: (input: {
+    readonly providerSubjectId: string;
+  }) => Effect.Effect<boolean, CommercePortalAuthAccountCreationUnavailable>;
   /**
    * Checks the provider's canonical email identifier without returning a user or subject id.
    * This preflight is required because Better Auth can return a synthetic success for duplicates.
@@ -48,10 +51,6 @@ export interface CommercePortalAuthAccountLookup {
   readonly subjectForOwnerInvocation: (input: {
     readonly ownerInvocationId: string;
   }) => Effect.Effect<Option.Option<string>, CommercePortalAuthAccountCreationUnavailable>;
-  /** What the account row proves about its verification e-mails (#1616); an account it does not find proves nothing. */
-  readonly verificationRecordOfSubject: (input: {
-    readonly providerSubjectId: string;
-  }) => Effect.Effect<VerificationSubmissionRecord, CommercePortalAuthAccountCreationUnavailable>;
 }
 
 export class CommercePortalAuthAccountLookupService extends Context.Service<

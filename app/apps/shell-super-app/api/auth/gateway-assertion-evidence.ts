@@ -158,6 +158,10 @@ export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion
   },
 ) {
   const source = yield* verifyModuleSourceAssertion(input);
+  // An assertion restricted to one owner operation (ADR-0034 amendment of 8 December 2026) is never a delegation subject.
+  if ('operation' in source && source.operation !== undefined) {
+    return yield* delegationForbidden();
+  }
   let revalidatedContext: RevalidatedSubjectContext | undefined;
   if (source.ver === 4) {
     if (input.registeredWorkload !== true) {

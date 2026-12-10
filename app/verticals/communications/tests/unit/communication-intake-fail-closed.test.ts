@@ -37,19 +37,12 @@ import {
   unavailableSourceOccurrenceAuthorityLayer,
 } from '../../src/domain/intake/source-authority.ts';
 import { assessPrivacyEligibility, PrivacyAssessment } from '../../src/domain/privacy/assess-privacy.ts';
-import {
-  ProcessingEligibilityGate,
-  ProcessingEligibilityVerdict,
-  unavailableProcessingEligibilityGateLayer,
-} from '../../src/domain/privacy/eligibility-gate.ts';
+import { unavailableProcessingEligibilityGateLayer } from '../../src/domain/privacy/eligibility-gate.ts';
 import type { ProcessingEligibilityQuery } from '../../src/domain/privacy/eligibility-gate.ts';
 import { assessRecipients } from '../../src/domain/recipient/assess-recipients.ts';
 import { unavailableRecipientCurrentGateLayer } from '../../src/domain/recipient/current-gate.ts';
 import { RecipientAssessment } from '../../src/domain/recipient/recipient-assessment.ts';
-import {
-  privacyProcessingEligibilityGateOver,
-  privacyQuestionOf,
-} from '../../src/integrations/privacy-eligibility-gate.ts';
+import { privacyQuestionOf } from '../../src/integrations/privacy-eligibility-gate.ts';
 import { languagePolicyPortOverRoutines } from '../../src/persistence/snapshot-ports.ts';
 import { readLanguagePolicySnapshot } from '../../src/services/language-policy-domain.service.ts';
 import { pinOf } from '../support/language-fixtures.ts';
@@ -312,7 +305,7 @@ describe('The Privacy question asked for one declared scope', () => {
     () =>
       Effect.gen(function* request() {
         const scope = processingScope('customer-1');
-        const asked = yield* privacyQuestionOf(queryOf(scope), fixtureBindingRef('customer-1'));
+        const asked = yield* privacyQuestionOf(queryOf(scope));
         expect(asked.request).toEqual({
           bindingRef: fixtureBindingRef('customer-1'),
           channel: 'email',
@@ -333,22 +326,17 @@ describe('The Privacy question asked for one declared scope', () => {
       }),
   );
 
-  it.effect('never asks Privacy about a source record or a Party target: the context is not supported', () =>
-    Effect.gen(function* unsupported() {
-      const asked: unknown[] = [];
-      const gate = privacyProcessingEligibilityGateOver({ checkTimeout: '1 second' }, (question) =>
-        Effect.sync(() => {
-          asked.push(question);
-          return {};
-        }),
-      );
+  it.effect('asks a source record and a Party target of the source-processing Read, with their activity (AD-1)', () =>
+    Effect.gen(function* sourceProcessing() {
       for (const subject of [
         {
           kind: 'PARTY_TARGET',
+          operation: 'FIXTURE_SEND_MESSAGE',
           partyRef: { moduleId: 'party.registry', resourceId: 'party-1', resourceType: 'party.registry.party' },
         },
         {
           kind: 'SOURCE_ASSERTED',
+          operation: 'FIXTURE_SEND_MESSAGE',
           source: {
             issuer: 'fixture:auth',
             namespace: 'fixture-occurrences',
@@ -359,12 +347,16 @@ describe('The Privacy question asked for one declared scope', () => {
           },
         },
       ]) {
-        const verdict = yield* Effect.flatMap(Effect.service(ProcessingEligibilityGate), (service) =>
-          service.check(queryOf(processingScope('customer-1', { subject }))),
-        ).pipe(Effect.provide(gate));
-        expect(verdict).toEqual(ProcessingEligibilityVerdict.Indeterminate({ cause: 'CONTEXT_NOT_SUPPORTED' }));
+        const question = yield* privacyQuestionOf(queryOf(processingScope('customer-1', { subject })));
+        expect([question.kind, question.declarationKey]).toStrictEqual([
+          'SOURCE_PROCESSING',
+          'privacy.core.source-processing-eligibility.read',
+        ]);
+        expect(question.request).toMatchObject({
+          intendedUse: FIXTURE_INTENDED_USE,
+          operation: 'FIXTURE_SEND_MESSAGE',
+        });
       }
-      expect(asked).toEqual([]);
     }),
   );
 });

@@ -83,6 +83,11 @@ export type ProviderBinding = typeof ProviderBindingSchema.Type;
 /** A message bound to a provider: the only handle that can submit exactly its content. */
 export interface BoundSubmission {
   readonly binding: ProviderBinding;
+  /**
+   * The longest the transport's one request may take, as the transport itself bounds it. Communications starts no call with
+   * less time left than this, so a call is never cut short into an unknown effect by its own caller (#1605).
+   */
+  readonly callTimeoutMs: number;
   readonly kind: 'BOUND';
   /** One submission attempt; an authorization for any other identity reaches no provider (`CALL_NOT_AUTHORIZED`). */
   readonly submit: (authorization: CallAuthorization) => Effect.Effect<MessageHandoffResult>;

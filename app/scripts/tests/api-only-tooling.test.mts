@@ -1537,6 +1537,80 @@ it('static API validation proves the imported helper call topology', () => {
   }
 });
 
+const mergeUntraced = 'Layer.merge(untraced)';
+
+const untracedLayerFixture = (options: { declarations: string; imports?: string; merged: string }): string => `
+  import { defineEffectBff, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
+  import { HttpMiddleware } from 'effect/http';
+  ${options.imports ?? ''}
+  import { fixtureApi } from '../shared/api.ts';
+  const groupLayer = HttpApiBuilder.group(fixtureApi, 'fixture', (handlers) => handlers.handle('reachable', () => undefined));
+  const fixtureHandlers = Layer.mergeAll(groupLayer);
+  ${options.declarations}
+  const fixtureLayer = HttpApiBuilder.layer(fixtureApi).pipe(
+    Layer.provide(fixtureHandlers),
+    ${options.merged},
+  );
+  export default defineEffectBff({ api: fixtureApi, layer: fixtureLayer });
+`;
+
+it('accepts one merged HttpMiddleware.TracerDisabledWhen Reference layer after the handler Layer.provide steps and nothing broader', () => {
+  const untraced =
+    'const untraced = Layer.succeed(HttpMiddleware.TracerDisabledWhen)((request) => request.url === "/hook");';
+  expect(
+    strictEffectRuntimeTopologyViolation(untracedLayerFixture({ declarations: untraced, merged: mergeUntraced })),
+  ).toBe(undefined);
+  for (const [label, options] of [
+    ['an arbitrary layer', { declarations: 'const untraced = Layer.empty;', merged: mergeUntraced }],
+    ['an unknown, unresolved layer', { declarations: '', merged: mergeUntraced }],
+    [
+      'another Reference',
+      {
+        declarations: 'const untraced = Layer.succeed(HttpMiddleware.OtherReference)(() => true);',
+        merged: mergeUntraced,
+      },
+    ],
+    [
+      'a Reference from a shadowing namespace',
+      {
+        declarations:
+          'const HttpMiddleware = { TracerDisabledWhen: 1 }; const untraced = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true);',
+        merged: mergeUntraced,
+      },
+    ],
+    [
+      'a non-function value',
+      {
+        declarations: 'const untraced = Layer.succeed(HttpMiddleware.TracerDisabledWhen)(true);',
+        merged: mergeUntraced,
+      },
+    ],
+    [
+      'a non-Reference Layer.succeed shape',
+      {
+        declarations: 'const untraced = Layer.succeed(HttpMiddleware.TracerDisabledWhen, () => true);',
+        merged: mergeUntraced,
+      },
+    ],
+    ['an inline Reference-less call', { declarations: '', merged: 'Layer.merge(Layer.empty)' }],
+    ['a merge of two layers', { declarations: untraced, merged: 'Layer.merge(untraced, untraced)' }],
+    ['a mergeAll', { declarations: untraced, merged: 'Layer.mergeAll(untraced)' }],
+    ['a provideMerge', { declarations: untraced, merged: 'Layer.provideMerge(untraced)' }],
+    ['a bare layer pipe argument', { declarations: untraced, merged: 'untraced' }],
+  ] as const) {
+    expect(strictEffectRuntimeTopologyViolation(untracedLayerFixture(options)), `rejects ${label}`).not.toBe(undefined);
+  }
+  expect(
+    strictEffectRuntimeTopologyViolation(
+      untracedLayerFixture({
+        declarations: untraced,
+        merged: mergeUntraced,
+      }).replace("import { HttpMiddleware } from 'effect/http';", "import { HttpMiddleware } from './fake-http.ts';"),
+    ),
+    'rejects a Reference namespace from a foreign module',
+  ).not.toBe(undefined);
+});
+
 const strictBoundaryReports = (
   module: typeof StrictEffectApiBoundaryRuleModuleSchema.Type,
   filename: string,

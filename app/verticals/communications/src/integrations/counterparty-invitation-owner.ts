@@ -59,7 +59,9 @@ import { askOncePerReading, CurrentOwnerReading, OwnerAnswerUnavailable } from '
  *
  * The owner alone judges commit, lifecycle, expiry and the inviter's authority: Communications maps its closed answers to
  * stop reasons and repeats none of its rules. An operation the owner cannot yet see as committed (`UNCONFIRMED`) and an
- * owner that cannot answer are the same here: unavailable, asked again, never an invalid invitation.
+ * owner that cannot answer are both unavailable, asked again, never an invalid invitation; they keep different reasons
+ * (`SOURCE_UNCONFIRMED`, `OWNER_UNAVAILABLE`): the release stop in the history names each (T3-34), and at intake, where nothing
+ * is stored, the answer to the source does (#1663).
  */
 
 const ASSESSMENT_DECLARATION_KEY = 'commerce.customer-context.counterparty-invitation-assessment.read';
@@ -220,7 +222,7 @@ export const invitationSourceOccurrenceAuthorityOver = (
       ),
     );
     if (response.kind === 'UNCONFIRMED') {
-      return yield* new SourceOccurrenceUnavailable({ reason: 'OWNER_UNAVAILABLE' });
+      return yield* new SourceOccurrenceUnavailable({ reason: 'SOURCE_UNCONFIRMED' });
     }
     const verdict = Match.value(response).pipe(
       Match.when({ kind: 'REFUSED' }, ({ reason }) => reason),
@@ -360,7 +362,9 @@ const releaseCaseOf = (request: ProtectedReleaseRequest, answer: CounterpartyInv
       Effect.succeed(ProtectedReleaseAnswer.Refused({ reason: releaseStopReasonOf(reason) })),
     ),
     // not visible as committed: nothing released and nothing proven, so it is asked again
-    Match.when({ kind: 'UNCONFIRMED' }, () => Effect.fail(releaseUnavailable())),
+    Match.when({ kind: 'UNCONFIRMED' }, () =>
+      Effect.fail(new ProtectedReleaseUnavailable({ reason: 'SOURCE_UNCONFIRMED' })),
+    ),
     Match.when({ kind: 'RELEASED' }, (response) => releasedOf(request, response)),
     Match.exhaustive,
   );

@@ -34,6 +34,7 @@ import { approvalRouteResourceDescriptor } from './shared/resources/approval-rou
 import { archiveCustomerGroupAction } from './src/actions/archive-customer-group.action.ts';
 import { archiveCustomerProfileAction } from './src/actions/archive-customer-profile.action.ts';
 import { assignCommerceQuantityRuleAction } from './src/actions/assign-commerce-quantity-rule.action.ts';
+import { assignConsentPortalRolesAction } from './src/actions/assign-consent-portal-roles.action.ts';
 import { assignCounterpartyPriceGroupAction } from './src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerGroupAction } from './src/actions/assign-customer-group.action.ts';
 import { assignCustomerPriceGroupAction } from './src/actions/assign-customer-price-group.action.ts';
@@ -181,6 +182,8 @@ import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purcha
 import { PricingPurchaseContextVerificationApi } from './shared/apis/pricing-purchase-context-verification.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
 import { PrivacyMeasureExecutionApi } from './shared/apis/privacy-measure-execution.ts';
+import { PrivacyRetentionObligationsApi } from './shared/apis/privacy-retention-obligations.ts';
+import { privacyRetentionObligationsRead } from './src/api/privacy-retention-obligations.read.ts';
 import { profileReconciliationCaseResourceDescriptor } from './shared/resources/profile-reconciliation-case.ts';
 import { ProfileReconciliationReadApi } from './shared/apis/profile-reconciliation-read.ts';
 import { purchaseApprovalRequestResourceDescriptor } from './shared/resources/purchase-approval-request.ts';
@@ -375,6 +378,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       archiveCustomerGroupAction,
       archiveCustomerProfileAction,
       assignCommerceQuantityRuleAction,
+      assignConsentPortalRolesAction,
       assignCounterpartyPriceGroupAction,
       assignCustomerGroupAction,
       assignCustomerPriceGroupAction,
@@ -526,6 +530,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'portal-counterparty-subjects': PortalCounterpartySubjectsApi,
       'pricing-purchase-context-verification': PricingPurchaseContextVerificationApi,
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
+      'privacy-retention-obligations': PrivacyRetentionObligationsApi,
       'profile-reconciliation-read': ProfileReconciliationReadApi,
       'purchase-currency-policy-current': PurchaseCurrencyPolicyCurrentApi,
       'purchase-currency-resolution': PurchaseCurrencyResolutionApi,
@@ -788,6 +793,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'pricing-purchase-context-verification',
         operationKey: 'pricingPurchaseContextVerification.execute',
         registration: pricingPurchaseContextVerificationRead,
+      },
+      {
+        apiKey: 'privacy-retention-obligations',
+        operationKey: 'privacyRetentionObligations.execute',
+        registration: privacyRetentionObligationsRead,
       },
       {
         apiKey: 'purchasing-context-resolution',
@@ -1263,7 +1273,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1274,7 +1284,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1285,7 +1295,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1296,7 +1306,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1329,7 +1339,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1340,7 +1350,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1351,7 +1361,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1362,7 +1372,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1417,7 +1427,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1494,7 +1504,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1505,7 +1515,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1516,7 +1526,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1527,7 +1537,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1538,7 +1548,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1549,7 +1559,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1560,7 +1570,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1571,7 +1581,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1582,7 +1592,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -1593,7 +1603,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {

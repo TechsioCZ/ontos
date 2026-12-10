@@ -183,9 +183,17 @@ interface CustomerRequests {
   readonly world: World;
 }
 
+/** The entity tag of a revision, as `ETag` answers it and `If-Match` states it. */
+const entityTag = (revision: number) => `"${revision}"`;
+
 const customerRequests = ({ bearer, cookie, profile, world }: CustomerRequests) => ({
-  change: (path: string, body: Schema.JsonObject, idempotencyKey: string, method = 'POST') =>
-    world.storefrontCall({ bearer, body, cookie, idempotencyKey, method, path: `${profile}/${path}` }),
+  change: (
+    path: string,
+    body: Schema.JsonObject | undefined,
+    idempotencyKey: string,
+    method = 'POST',
+    ifMatch?: string,
+  ) => world.storefrontCall({ bearer, body, cookie, idempotencyKey, ifMatch, method, path: `${profile}/${path}` }),
   read: (path: string) => world.storefrontCall({ bearer, cookie, path: `${profile}${path}` }),
 });
 
@@ -298,23 +306,32 @@ const servesSignedInCustomer = Effect.fn(function* servesSignedInCustomer(world:
 
   const add = { label: 'Doma', postalAddress, purposes: ['BILLING', 'DELIVERY'] };
   const added = yield* change('addresses', add, 'composed-add');
-  const log = added.status === 200 ? '' : yield* diagnostics(world);
-  expect({ status: added.status, text: added.text }, log).toMatchObject({ status: 200 });
+  const log = added.status === 201 ? '' : yield* diagnostics(world);
+  expect({ status: added.status, text: added.text }, log).toMatchObject({ status: 201 });
   const { address, outcome } = Schema.decodeUnknownSync(AddedSchema)(added.text);
   expect(outcome).toBe('ADDED');
   expect(address).toMatchObject({ label: 'Doma', postalAddress, revision: 1, source: 'COMMERCE' });
   const { addressId } = address;
+  // The created address is read where `Location` names it, at the revision `ETag` names.
+  expect(added.headers.get('location')).toBe(
+    `/commerce-storefront-api-api/storefront/v1/${profile}/addresses/${addressId}`,
+  );
+  expect(added.headers.get('etag')).toBe(entityTag(1));
   yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [address] });
-  yield* expectJson(world, yield* read(`/addresses/${addressId}`), 200, { address });
+  const item = yield* read(`/addresses/${addressId}`);
+  yield* expectJson(world, item, 200, { address });
+  expect(item.headers.get('etag')).toBe(entityTag(1));
 
-  // The same intent again answers what the owner committed for its key; the same key for another change is a
-  // conflict. Neither adds.
+  // The same request again answers what the owner committed for its key, marked as a replay; the same key for another
+  // change is refused. Neither adds.
   const replayed = yield* change('addresses', add, 'composed-add');
-  expect({ status: replayed.status, text: replayed.text }).toStrictEqual({ status: 200, text: added.text });
+  expect({ status: replayed.status, text: replayed.text }).toStrictEqual({ status: 201, text: added.text });
+  expect(replayed.headers.get('idempotent-replayed')).toBe('true');
+  expect(replayed.headers.get('location')).toBe(added.headers.get('location'));
   yield* expectProblem(
     world,
     yield* change('addresses', { ...add, label: 'Jinam' }, 'composed-add'),
-    409,
+    422,
     'ACTION_IDEMPOTENCY_CONFLICT',
   );
   yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [address] });
@@ -333,41 +350,49 @@ const changesTheAddressBook = Effect.fn(function* changesTheAddressBook(
     expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
     expect(Schema.decodeUnknownSync(JsonSchema)(answer.text)).toMatchObject(expected);
   });
+  /** A removal answers `204` with no body; what it removed is read afterwards. */
+  const removed = Effect.fn(function* removed(answer: Answer) {
+    const log = answer.status === 204 ? '' : yield* diagnostics(world);
+    expect({ status: answer.status, text: answer.text }, log).toStrictEqual({ status: 204, text: '' });
+  });
 
-  const select = (revision: number) => ({ addressId, expectedDefaultsRevision: revision });
-  yield* answered(yield* change('address-defaults/billing', select(0), 'composed-billing', 'PUT'), {
-    defaults: { billingAddressId: addressId, revision: 1 },
-    outcome: 'SET',
-  });
-  yield* answered(yield* change('address-defaults/delivery', select(1), 'composed-delivery', 'PUT'), {
+  const select = { addressId };
+  const billing = yield* change('default-addresses/billing', select, 'composed-billing', 'PUT', entityTag(0));
+  yield* answered(billing, { defaults: { billingAddressId: addressId, revision: 1 }, outcome: 'SET' });
+  expect(billing.headers.get('etag')).toBe(entityTag(1));
+  yield* answered(yield* change('default-addresses/delivery', select, 'composed-delivery', 'PUT', entityTag(1)), {
     defaults: { billingAddressId: addressId, deliveryAddressId: addressId, revision: 2 },
     outcome: 'SET',
   });
-  yield* answered(yield* read('/address-defaults'), {
+  const defaults = yield* read('/default-addresses');
+  yield* answered(defaults, {
     defaults: { billingAddressId: addressId, deliveryAddressId: addressId, revision: 2 },
   });
-  yield* answered(
-    yield* change('address-defaults/billing/removal', { expectedDefaultsRevision: 2 }, 'composed-clear-billing'),
-    { defaults: { deliveryAddressId: addressId, revision: 3 }, outcome: 'CLEARED' },
+  expect(defaults.headers.get('etag')).toBe(entityTag(2));
+  yield* removed(
+    yield* change('default-addresses/billing', undefined, 'composed-clear-billing', 'DELETE', entityTag(2)),
   );
-  yield* answered(
-    yield* change('address-defaults/delivery/removal', { expectedDefaultsRevision: 3 }, 'composed-clear-delivery'),
-    { defaults: { revision: 4 }, outcome: 'CLEARED' },
+  yield* removed(
+    yield* change('default-addresses/delivery', undefined, 'composed-clear-delivery', 'DELETE', entityTag(3)),
   );
+  yield* answered(yield* read('/default-addresses'), { defaults: { revision: 4 } });
   yield* answered(
-    yield* change(`addresses/${addressId}`, { expectedRevision: 1, label: 'Práce' }, 'composed-update', 'PUT'),
+    yield* change(`addresses/${addressId}`, { label: 'Práce' }, 'composed-update', 'PATCH', entityTag(1)),
     { address: { addressId, label: 'Práce', revision: 2 }, outcome: 'UPDATED' },
   );
   yield* expectProblem(
     world,
-    yield* change(`addresses/${addressId}`, { expectedRevision: 1, label: 'Staré' }, 'composed-stale', 'PUT'),
-    409,
+    yield* change(`addresses/${addressId}`, { label: 'Staré' }, 'composed-stale', 'PATCH', entityTag(1)),
+    412,
     'ACTION_REVISION_CONFLICT',
   );
-  yield* answered(yield* change(`addresses/${addressId}/removal`, { expectedRevision: 2 }, 'composed-remove'), {
-    address: { addressId },
-    outcome: 'REMOVED',
-  });
+  yield* expectProblem(
+    world,
+    yield* change(`addresses/${addressId}`, { label: 'Bez verze' }, 'composed-unversioned', 'PATCH'),
+    428,
+    'ACTION_REVISION_REQUIRED',
+  );
+  yield* removed(yield* change(`addresses/${addressId}`, undefined, 'composed-remove', 'DELETE', entityTag(2)));
   yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [] });
 });
 
@@ -549,12 +574,16 @@ const refusesTheCustomerElsewhere = Effect.fn(function* refusesTheCustomerElsewh
     'ACTION_IDEMPOTENCY_KEY_REQUIRED',
   );
 
-  // Nothing generic is published: an unknown path or method reaches no owner and records no Action.
+  // Nothing generic is published: an unknown path or method reaches no owner and records no Action, and the routes
+  // the REST shape replaced are gone.
   const before = yield* world.customerInvocations;
   for (const [method, path] of [
     ['POST', `${profile}/actions/add-saved-address`],
     ['POST', 'actions/add-saved-address'],
-    ['DELETE', `${profile}/addresses/${session.addressId}`],
+    ['PUT', `${profile}/addresses/${session.addressId}`],
+    ['POST', `${profile}/addresses/${session.addressId}/removal`],
+    ['PUT', `${profile}/address-defaults/billing`],
+    ['POST', `${profile}/change-resolutions`],
   ] as const) {
     const answer = yield* world.storefrontCall({
       bearer,

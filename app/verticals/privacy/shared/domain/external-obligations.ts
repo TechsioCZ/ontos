@@ -38,6 +38,30 @@ export const ExternalRoleHolderSchema = Schema.Struct({
 });
 export type ExternalRoleHolder = typeof ExternalRoleHolderSchema.Type;
 
+/**
+ * What a piece of evidence of an External Obligation IS (#1677, #1752 AC7, AD-6). Only an EXECUTION_EFFECT can show that a
+ * measure took effect. An acknowledgement, a queue receipt, an approval or a human confirmation without an effect is
+ * never one, however it is labelled in prose.
+ */
+export const ExternalObligationEvidenceKindSchema = Schema.Literals([
+  'ACKNOWLEDGEMENT',
+  'APPROVAL',
+  'EXECUTION_EFFECT',
+]);
+export type ExternalObligationEvidenceKind = typeof ExternalObligationEvidenceKindSchema.Type;
+
+export const ExternalObligationEvidenceSchema = Schema.Struct({
+  kind: ExternalObligationEvidenceKindSchema,
+  ref: Ref,
+  /** Who issued it. Absent only on a reference recorded before evidence was typed, which counts as an acknowledgement. */
+  issuerRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  /** The exact target it is about: the role holder or one affected scope of this obligation. */
+  targetRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  /** When the issuer observed what it states. */
+  observedAt: Schema.toEncoded(Schema.OptionFromNullOr(Timestamp)),
+});
+export type ExternalObligationEvidence = typeof ExternalObligationEvidenceSchema.Type;
+
 export const ExternalObligationSchema = Schema.Struct({
   measureId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyMeasureId'))),
   obligationId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyObligationId'))),
@@ -50,7 +74,7 @@ export const ExternalObligationSchema = Schema.Struct({
   /** Original processing/disclosure relation, retained across route changes. */
   affectedScopeRefs: Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   createdAt: Timestamp,
-  evidenceRefs: Schema.Array(Ref).check(Schema.isMaxLength(128)),
+  evidence: Schema.Array(ExternalObligationEvidenceSchema).check(Schema.isMaxLength(128)),
   executionStatus: ExternalObligationStatusSchema,
   forwardingStatus: ExternalDeliveryStatusSchema,
   notificationStatus: ExternalDeliveryStatusSchema,
@@ -58,6 +82,11 @@ export const ExternalObligationSchema = Schema.Struct({
   provenanceRefs: Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   reason: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   requiredResult: Ref,
+  /**
+   * The owner responsible for executing and evidencing the measure at this holder, when Privacy handed it to one (for
+   * provider-side copies of messages: the Communications module, AD-11). Privacy stays the process owner.
+   */
+  responsibleOwnerRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   updatedAt: Timestamp,
 });
 export type ExternalObligation = typeof ExternalObligationSchema.Type;
@@ -82,8 +111,9 @@ export class ExternalObligationInvariantError extends Schema.TaggedError<Externa
 const statesAnEffect = new Set<ExternalObligationStatus>(['ACHIEVED', 'PARTIAL']);
 
 /**
- * The evidence references that can be about an effect. Those an obligation names itself by (its approval, subject,
- * scope, holder and provenance) existed before any effect, so they may be carried but never count.
+ * The evidence that shows an effect: an EXECUTION_EFFECT issued by the role holder or the responsible owner, about the
+ * holder or one affected scope of THIS obligation. A reference the obligation names itself by (its approval, subject,
+ * scope, holder and provenance) existed before any effect, so it may be carried but never counts.
  */
 const effectRefsOf = (obligation: ExternalObligation): readonly string[] => {
   const ownRefs = new Set<string | null>([
@@ -96,8 +126,36 @@ const effectRefsOf = (obligation: ExternalObligation): readonly string[] => {
     ...obligation.affectedScopeRefs,
     ...obligation.provenanceRefs,
   ]);
-  return obligation.evidenceRefs.filter((ref) => !ownRefs.has(ref));
+  const issuers = new Set(
+    [obligation.roleHolder.holderRef, obligation.responsibleOwnerRef].filter((ref) => ref !== null),
+  );
+  const targets = new Set(
+    [obligation.roleHolder.holderRef, ...obligation.affectedScopeRefs].filter((ref) => ref !== null),
+  );
+  return obligation.evidence.flatMap(({ issuerRef, kind, observedAt, ref, targetRef }) =>
+    kind === 'EXECUTION_EFFECT' &&
+    !ownRefs.has(ref) &&
+    observedAt !== null &&
+    issuerRef !== null &&
+    issuers.has(issuerRef) &&
+    targetRef !== null &&
+    targets.has(targetRef)
+      ? [ref]
+      : [],
+  );
 };
+
+const untypedEffectOf = (obligation: ExternalObligation): boolean =>
+  obligation.evidence.some(
+    ({ issuerRef, kind, observedAt, targetRef }) =>
+      kind === 'EXECUTION_EFFECT' && (issuerRef === null || targetRef === null || observedAt === null),
+  );
+
+const sameEvidence = Schema.toEquivalence(ExternalObligationEvidenceSchema);
+
+/** One entry per distinct piece of evidence. */
+const distinctEvidence = (evidence: readonly ExternalObligationEvidence[]): readonly ExternalObligationEvidence[] =>
+  evidence.filter((entry, index) => evidence.findIndex((other) => sameEvidence(entry, other)) === index);
 
 const invariantIssueOf = (input: ExternalObligation): string | undefined => {
   if (input.affectedScopeRefs.length === 0) {
@@ -115,8 +173,11 @@ const invariantIssueOf = (input: ExternalObligation): string | undefined => {
   if (input.roleHolder.holderKnown && input.roleHolder.unknownReason !== null) {
     return 'Known role holder cannot carry unknown reason';
   }
+  if (untypedEffectOf(input)) {
+    return 'Execution effect evidence requires its issuer, target and observation time';
+  }
   return statesAnEffect.has(input.executionStatus) && effectRefsOf(input).length === 0
-    ? 'An achieved or partial execution result requires evidence of the effect'
+    ? 'An achieved or partial execution result requires execution effect evidence from the role holder or the responsible owner of its exact target'
     : undefined;
 };
 
@@ -132,7 +193,7 @@ export const createExternalObligation = (
     ? Effect.succeed({
         ...input,
         affectedScopeRefs: [...new Set(input.affectedScopeRefs)],
-        evidenceRefs: [...new Set(input.evidenceRefs)],
+        evidence: distinctEvidence(input.evidence),
         provenanceRefs: [...new Set(input.provenanceRefs)],
       })
     : Effect.fail(new ExternalObligationInvariantError({ reason }));
@@ -147,6 +208,7 @@ const IDENTITY_FIELDS = [
   'obligationId',
   'processingRelationshipRef',
   'requiredResult',
+  'responsibleOwnerRef',
   'sourceDecisionRef',
   'sourceDecisionRevision',
   'subjectRef',
@@ -171,12 +233,11 @@ const revisionIssueOf = (current: ExternalObligation, next: ExternalObligation):
   ) {
     return 'A revision cannot change the identity of an External Obligation';
   }
-  const nextEvidence = new Set(next.evidenceRefs);
-  if (!current.evidenceRefs.every((ref) => nextEvidence.has(ref))) {
+  if (!current.evidence.every((entry) => next.evidence.some((kept) => sameEvidence(entry, kept)))) {
     return 'A revision keeps every earlier evidence reference';
   }
   // what was already held may be the acknowledgement of the request, or may have proven only a part
-  const held = new Set([...current.evidenceRefs, ...current.provenanceRefs]);
+  const held = new Set([...current.evidence.map(({ ref }) => ref), ...current.provenanceRefs]);
   return statesMoreEffect(current.executionStatus, next.executionStatus) &&
     effectRefsOf(next).every((ref) => held.has(ref))
     ? 'A newly stated effect requires evidence the obligation did not already hold'
@@ -221,10 +282,10 @@ export const assessExternalObligations = (obligations: readonly ExternalObligati
 /** A route/provider change updates transport provenance, not business identity. */
 export const updateExternalObligationDelivery = (
   obligation: ExternalObligation,
-  update: Pick<ExternalObligation, 'notificationStatus' | 'forwardingStatus' | 'evidenceRefs' | 'reason' | 'updatedAt'>,
+  update: Pick<ExternalObligation, 'notificationStatus' | 'forwardingStatus' | 'evidence' | 'reason' | 'updatedAt'>,
 ): ExternalObligation => ({
   ...obligation,
   ...update,
-  evidenceRefs: [...new Set(update.evidenceRefs)],
+  evidence: distinctEvidence(update.evidence),
   revision: obligation.revision + 1,
 });

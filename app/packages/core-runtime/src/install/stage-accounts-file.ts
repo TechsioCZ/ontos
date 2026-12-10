@@ -84,6 +84,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'privacy.core.organization-business-check',
   'privacy.core.pre-verification-subject-source',
   'privacy.core.communications-pre-verification-check',
+  'privacy.core.communications-source-processing-check',
   'commerce.market-catalog.source-read',
   'party.registry.invitation-original-address-read',
   'party.registry.source-write',

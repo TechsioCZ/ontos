@@ -20,6 +20,7 @@ const subject = {
   storefrontResourceId: null,
 };
 interface ScriptedReleaseRow {
+  readonly contact_rule: string | null;
   readonly delivery_method: string | null;
   readonly delivery_reference: string | null;
   readonly expires_at: string | null;
@@ -30,6 +31,7 @@ interface ScriptedReleaseRow {
 const INVITER = '40000000-0000-4000-8000-000000000001';
 const SEALED = 'v1.c2VhbA.bWF0ZXJpYWw';
 const releasableRow: ScriptedReleaseRow = {
+  contact_rule: 'PARTY_READ',
   delivery_method: 'VERIFIED_CONTACT_POINT',
   delivery_reference: 'contact-point-one',
   expires_at: '2026-12-10T09:00:00.000Z',
@@ -38,6 +40,7 @@ const releasableRow: ScriptedReleaseRow = {
   verdict: 'RELEASABLE',
 };
 const stoppedRow = (verdict: string): ScriptedReleaseRow => ({
+  contact_rule: null,
   delivery_method: null,
   delivery_reference: null,
   expires_at: null,
@@ -135,7 +138,8 @@ it.effect('asks nothing more and opens nothing for a refused or unconfirmed proo
 it.effect('opens the proof only while the inviter still manages the access', () =>
   Effect.gen(function* inviterAuthority() {
     const current = yield* judge(releasableRow, Option.some([grantRow]));
-    expect(current.answer).toMatchObject({ success: { kind: 'RELEASED' } });
+    // the rule that admitted the contact comes with the release, so only a tie-admitted proof is asked the tie (T2-9)
+    expect(current.answer).toMatchObject({ success: { contactRule: 'PARTY_READ', kind: 'RELEASED' } });
     expect(current.opened).toEqual([SEALED]);
 
     const lost = yield* judge(releasableRow, Option.some([]));

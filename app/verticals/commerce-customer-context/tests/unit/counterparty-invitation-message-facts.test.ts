@@ -168,6 +168,11 @@ describe('The claim link from the configured https template', () => {
       for (const value of [
         unresolved('UNRESOLVED'),
         'http://shop.example/invitation#{proof}',
+        // the acceptance needs the invitation and the proof reference as well
+        'https://shop.example/invitation#{proof}',
+        'https://shop.example/invitation/{invitationId}#proof={proof}',
+        'https://shop.example/invitation#reference={proofReference}&proof={proof}',
+        'https://shop.example/invitation/{invitationId}/{invitationId}#reference={proofReference}&proof={proof}',
         'https://shop.example/invitation/{proof}',
         'https://shop.example/invitation?proof={proof}',
         'https://shop.example/invitation#fixed',

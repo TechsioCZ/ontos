@@ -7769,6 +7769,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.consent-portal-roles.assign",
+            "kind": "admin",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "portal-access",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.assign-consent-portal-roles",
+            "moduleKey": "commerce.customer-context",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.counterparty-access-administrator.bootstrap",
             "kind": "admin",
             "modes": [
@@ -10753,6 +10779,38 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.privacy-retention-obligations.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "privacy-retention-obligations",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.privacy-retention-obligations",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "privacy"
+            ],
+            "subject": "rights"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.profile-reconciliation.open",
             "kind": "action",
             "modes": [
@@ -11491,6 +11549,12 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "privacy"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -22508,6 +22572,32 @@
             "subjectWorkloads": [
               "privacy.core.organization-profile-ico-check"
             ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "privacy.core.own-consent.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "consent",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "privacy.core.api.own-consents",
+            "moduleKey": "privacy.core",
+            "role": "api",
+            "scope": "tenant"
           }
         },
         {

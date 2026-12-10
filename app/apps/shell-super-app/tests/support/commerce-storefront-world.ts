@@ -4,7 +4,9 @@ import {
   ActiveApplicationCompositionSnapshotSchema,
   DatabaseConfig,
   ONTOS_SHELL_CONTRIBUTION_ABI,
+  PARTY_REGISTRY_REQUEST_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
+  TRUST_ROUTINES,
   applicationCompositionContentRevision,
   loadDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
@@ -13,6 +15,7 @@ import {
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
+import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import {
@@ -24,6 +27,7 @@ import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effe
 import { betterAuth } from 'better-auth';
 import {
   Clock,
+  Config,
   ConfigProvider,
   Context,
   DateTime,
@@ -32,6 +36,7 @@ import {
   Exit,
   FileSystem,
   Layer,
+  Redacted,
   Schema,
   Scope,
 } from 'effect';
@@ -51,6 +56,7 @@ import {
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
+import { explicitEntries, grantExplicitRole } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import {
   buildProductOwner,
   c14AppRoot,
@@ -115,23 +121,32 @@ export const paymentTermCatalog = 'payment-term-catalog';
 export const inventory = 'inventory';
 export const availability = 'availability';
 export const pricing = 'pricing';
+export const content = 'content';
+export const partyRegistry = 'party-registry';
+export const privacy = 'privacy';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
   | typeof availability
   | typeof inventory
+  | typeof content
+  | typeof partyRegistry
   | typeof paymentTermCatalog
-  | typeof pricing;
+  | typeof pricing
+  | typeof privacy;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
   [catalog]: '/catalog-api',
+  [content]: '/content-api',
   [customerContext]: '/commerce-customer-context-api',
   [edge]: '/commerce-storefront-api-api',
   [inventory]: '/inventory-api',
   [marketCatalog]: '/commerce-market-catalog-api',
+  [partyRegistry]: '/party-registry-api',
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
+  [privacy]: '/privacy-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
@@ -292,9 +307,24 @@ export interface WorldOptions {
    */
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   readonly availability?: AvailabilityOption;
-  /** Payment Term Catalog as a real process, which the edge asks as the storefront workload. */
+  /** Content as a real process, which the edge asks as the storefront workload for the Tenant context. */
+  readonly content?: boolean;
+  /**
+   * Party Registry as a real process, and the operator's opt-in that lets the Shell relay a signed-in customer from
+   * Customer Context to it (ADR-0035, amendment of 8 December 2026): the contact check of an invitation.
+   */
+  readonly invitations?: boolean;
+  /**
+   * Payment Term Catalog as a real process, which the edge asks as the storefront workload, and the operator's grant
+   * that lets the Shell relay a signed-in customer from Customer Context to it (the payment term preference).
+   */
   readonly paymentTerms?: boolean;
   readonly pricing?: PricingOption;
+  /**
+   * Privacy as a real process, the storefront's customer context for it, and the operator's opt-in that lets the Shell
+   * relay that customer from Privacy to Customer Context by name.
+   */
+  readonly privacy?: boolean;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
   readonly routeDeadlineMillis?: number;
   /** A suite's own fault or limit setting of one process, applied over the environment the world gives it. */
@@ -331,7 +361,8 @@ interface ConfiguredStorefront {
 const revalidation = 'delegation-revalidate';
 
 interface DelegationSetup {
-  readonly grants: readonly ReturnType<typeof externalIdentityGrant>[];
+  /** An opt-in for a customer relay names its source module in `sourceAudience` (ADR-0035). */
+  readonly grants: readonly (ReturnType<typeof externalIdentityGrant> & { readonly sourceAudience?: string })[];
   readonly installedApps: readonly string[];
   readonly moduleKeys: readonly string[];
   readonly relayingModules: readonly { readonly appId: Unit; readonly key: { readonly providerKeyId: string } }[];
@@ -347,20 +378,68 @@ const delegationSetupOf = (): DelegationSetup => ({
   verifiers: [],
 });
 
-/** The same setup with Payment Term Catalog installed. */
-const withPaymentTerms = (setup: ReturnType<typeof delegationSetupOf>, options: WorldOptions) => {
+/** The same setup with Payment Term Catalog installed and the customer's relay to it from Customer Context granted. */
+const withPaymentTerms = (
+  setup: ReturnType<typeof delegationSetupOf>,
+  options: WorldOptions,
+  revalidator: { readonly principalId: string; readonly tenantId: string },
+) => {
   const units: readonly Unit[] = owners;
   if (options.paymentTerms !== true) {
     return { ...setup, units };
   }
+  const { principalId, tenantId } = revalidator;
   const withCatalog: readonly Unit[] = [...units, paymentTermCatalog];
   return {
     ...setup,
+    grants: [
+      ...setup.grants,
+      // Customer Context's own opt-in names it as the source, as Pricing's names Pricing.
+      {
+        ...externalIdentityGrant(revalidation, principalId, tenantId, paymentTermCatalog),
+        sourceAudience: customerContext,
+      },
+    ],
     installedApps: [...setup.installedApps, paymentTermCatalog],
     moduleKeys: [...setup.moduleKeys, 'payment.term-catalog'],
     units: withCatalog,
+    verifiers: [revalidator],
   };
 };
+
+/** The same setup with Content installed. */
+const withContent = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+): ReturnType<typeof withPaymentTerms> =>
+  options.content === true
+    ? {
+        ...setup,
+        installedApps: [...setup.installedApps, content],
+        moduleKeys: [...setup.moduleKeys, 'commerce.content'],
+        units: [...setup.units, content],
+      }
+    : setup;
+
+/** Content's own migrations and the runtime role's grants, when a suite runs Content. */
+const prepareContent = Effect.fn(function* prepareContent(accessCase: AccessAdminCase, options: WorldOptions) {
+  if (options.content !== true) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${content}/drizzle`);
+  yield* sql('grant usage on schema content to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema content to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema content to ontos_runtime');
+  yield* sql('grant execute on all functions in schema content to ontos_runtime');
+  return yield* Effect.void;
+});
+
+/** The seal secret of invitation proofs, which only a world that creates invitations sets. */
+const invitationSealOf = (options: WorldOptions): Readonly<Record<string, string>> =>
+  options.invitations === true
+    ? { COMMERCE_INVITATION_PROOF_SEAL_KEY: `composed-seal-${globalThis.crypto.randomUUID()}` }
+    : {};
 
 /** Pricing calls other owners, so a world that runs it binds its module credential. */
 const pricingCallers = <Key>(options: WorldOptions, key: Key): readonly Key[] =>
@@ -400,6 +479,121 @@ const withPricing = (
     verifiers: [input.revalidator],
   };
 };
+
+/** A list with the given entries appended once, so that worlds which each install a module may be combined. */
+const adding = (list: readonly string[], ...entries: readonly string[]): readonly string[] => [
+  ...list,
+  ...entries.filter((entry) => !list.includes(entry)),
+];
+
+/**
+ * Party Registry installed, with the opt-in for the one pair that reaches it: Customer Context asks it, as the inviting
+ * customer, whether a contact belongs to the Counterparty's company. The opt-in names Customer Context as its source.
+ */
+const withInvitations = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+  revalidator: { readonly principalId: string; readonly tenantId: string },
+): ReturnType<typeof withPaymentTerms> =>
+  options.invitations === true
+    ? {
+        ...setup,
+        grants: [
+          ...setup.grants,
+          {
+            ...externalIdentityGrant(revalidation, revalidator.principalId, revalidator.tenantId, partyRegistry),
+            sourceAudience: customerContext,
+          },
+        ],
+        // Privacy is installed beside Party Registry, whose release names it as a provider.
+        installedApps: adding(setup.installedApps, partyRegistry, privacy),
+        moduleKeys: adding(setup.moduleKeys, 'party.registry'),
+        units: [...setup.units, partyRegistry],
+        verifiers: [revalidator],
+      }
+    : setup;
+
+/**
+ * Party Registry's own migrations, in the order its deployment applies them, and the least-privilege grants of its
+ * request identity as the production bootstrap gives them. Its process connects as that identity, to the case database.
+ */
+const preparePartyRegistry = Effect.fn(function* preparePartyRegistry(
+  accessCase: AccessAdminCase,
+  options: WorldOptions,
+) {
+  if (options.invitations !== true) {
+    return {};
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle-contacts`);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle`);
+  const request = explicitEntries.find(({ identity }) => identity.id === PARTY_REGISTRY_REQUEST_IDENTITY.id);
+  if (request === undefined) {
+    return yield* new ComposedFixtureFailure({ reason: 'No grants of the Party Registry request identity' });
+  }
+  const { gatewayScopeAudiences, role } = request.identity;
+  yield* grantExplicitRole(accessCase.admin, request).pipe(Effect.orDie);
+  // The bootstrap's trust authority for this one identity, without its revokes from the shared runtime role.
+  yield* sql(`grant usage on schema trust to ${role}`);
+  for (const { executableBy, signature } of TRUST_ROUTINES) {
+    if (executableBy.includes(role)) {
+      yield* sql(`grant execute on function ${signature} to ${role}`);
+    }
+  }
+  for (const audience of gatewayScopeAudiences) {
+    yield* sql(
+      `insert into trust.gateway_audience_roles (audience, role_name) values ('${audience}', '${role}')
+       on conflict (audience) do update set role_name = excluded.role_name`,
+    );
+  }
+  const url = new URL(Redacted.value(yield* Config.Redacted(request.identity.urlKey)));
+  url.pathname = new URL(accessCase.databases.admin.connectionString).pathname;
+  return { [request.identity.urlKey]: url.href };
+});
+
+/** Privacy installed, the storefront's customer context for it, and the one destination its relay reaches. */
+const withPrivacy = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+  input: {
+    readonly privacyModule: { readonly providerKeyId: string };
+    readonly revalidator: { readonly principalId: string; readonly tenantId: string };
+    readonly storefrontPrincipalId: string;
+  },
+): ReturnType<typeof withPaymentTerms> => {
+  if (options.privacy !== true) {
+    return setup;
+  }
+  const { principalId, tenantId } = input.revalidator;
+  return {
+    ...setup,
+    grants: [
+      ...setup.grants,
+      externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, privacy),
+      { ...externalIdentityGrant(revalidation, principalId, tenantId, customerContext), sourceAudience: privacy },
+    ],
+    // Party Registry is installed beside Privacy, whose Subject Actions require it.
+    installedApps: adding(setup.installedApps, privacy, partyRegistry),
+    moduleKeys: adding(setup.moduleKeys, 'privacy.core', 'party.registry'),
+    relayingModules: [...setup.relayingModules, { appId: privacy, key: input.privacyModule }],
+    units: [...setup.units, privacy],
+    verifiers: [...setup.verifiers.filter((verifier) => verifier.principalId !== principalId), input.revalidator],
+  };
+};
+
+/** Privacy's own migrations and the runtime role's grants, when a suite runs Privacy. */
+const preparePrivacy = Effect.fn(function* preparePrivacy(accessCase: AccessAdminCase, options: WorldOptions) {
+  if (options.privacy !== true) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${privacy}/drizzle`);
+  yield* sql('grant usage on schema privacy to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema privacy to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema privacy to ontos_runtime');
+  yield* sql('grant execute on all functions in schema privacy to ontos_runtime');
+  return yield* Effect.void;
+});
 
 const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdminCase, options: WorldOptions) {
   if (options.pricing === undefined) {
@@ -746,11 +940,31 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
-  const delegation = withPricing(withPaymentTerms(delegationSetupOf(), worldOptions), worldOptions, {
+  const privacyModule = yield* principal(tenantA, 'module');
+  const delegation = withInvitations(
+    withPricing(
+      withPrivacy(
+        withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
+        worldOptions,
+        {
+          privacyModule,
+          revalidator,
+          storefrontPrincipalId: storefront.principalId,
+        },
+      ),
+      worldOptions,
+      {
+        revalidator,
+        storefrontPrincipalId: storefront.principalId,
+      },
+    ),
+    worldOptions,
     revalidator,
-    storefrontPrincipalId: storefront.principalId,
-  });
+  );
   yield* preparePricing(accessCase, worldOptions);
+  const partyDatabase = yield* preparePartyRegistry(accessCase, worldOptions);
+  yield* preparePrivacy(accessCase, worldOptions);
+  yield* prepareContent(accessCase, worldOptions);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of [...delegation.moduleKeys, ...stock.moduleKeys]) {
@@ -1022,7 +1236,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     localStorefrontValues([]);
   const routeLimits = withDeadlines(localLimits, worldOptions);
   expect(routeLimits).not.toBe(localLimits);
-  /** Only the three modules that call other modules hold a module credential. */
+  /** Only the modules that call other modules hold a module credential. */
   const environmentOf = (unit: Unit) => {
     if (unit === edge) {
       return {
@@ -1039,6 +1253,12 @@ export const makeWorld = Effect.fn(function* makeWorld(
     if (unit === pricing) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: pricingModule.secret };
     }
+    if (unit === partyRegistry) {
+      return { ...ownerEnvironment, ...partyDatabase };
+    }
+    if (unit === privacy) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: privacyModule.secret };
+    }
     return unit === customerContext
       ? {
           ...ownerEnvironment,
@@ -1049,6 +1269,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
           }),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
           ONTOS_PURCHASING_CONTEXT_KEY: purchasingContextKeyOf(worldOptions),
+          ...invitationSealOf(worldOptions),
         }
       : ownerEnvironment;
   };
@@ -1139,7 +1360,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   /** One storefront-backend call about the signed-in customer, exactly as a storefront sends it. */
   const storefrontCall = (call: {
     readonly bearer: string;
-    readonly body?: Schema.JsonObject;
+    readonly body?: Schema.JsonObject | undefined;
     readonly channel?: 'B2B';
     readonly cookie?: string;
     /** The storefront's own correlation id and trace context, for a proof that follows one request. */
@@ -1147,6 +1368,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     /** A cookie of the visitor's own technical session at the storefront; the edge knows no such session. */
     readonly guestCookie?: string;
     readonly idempotencyKey?: string;
+    /** The revision a change of a versioned resource applies to: the `ETag` of the storefront's last read of it. */
+    readonly ifMatch?: string | undefined;
     readonly method?: string;
     readonly path: string;
     readonly traceparent?: string;
@@ -1164,6 +1387,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
     if (call.idempotencyKey !== undefined) {
       headers.set('idempotency-key', call.idempotencyKey);
+    }
+    if (call.ifMatch !== undefined) {
+      headers.set('if-match', call.ifMatch);
     }
     if (call.guestCookie !== undefined) {
       headers.set('cookie', call.guestCookie);
@@ -1214,6 +1440,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     shellOutage,
     siblingCompany,
     signed,
+    /** The approved Application Composition the world runs in, for a suite that asks an owner in process. */
+    snapshot,
     sql,
     storefront,
     storefrontCall,
@@ -1235,6 +1463,23 @@ export const signIn = Effect.fn(function* signIn(world: World, email: string = w
     .join('; ');
 });
 export type Answer = Effect.Success<ReturnType<World['context']>>;
+
+const DatabaseInstantSchema = Schema.Struct({ instant: Schema.DateTimeUtcFromString });
+
+/**
+ * The instant `interval` after now by the database's clock: the owner bounds an invitation's expiry by its own clock,
+ * not the test's. A request states it with `DateTime.formatIso`, the canonical form the API takes.
+ */
+export const instantAhead = Effect.fn(function* instantAhead(world: World, interval: string) {
+  const rows = yield* world.accessCase.admin
+    .unsafe(
+      `select to_char((statement_timestamp() + interval '${interval}') at time zone 'UTC',
+         'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "instant"`,
+    )
+    .pipe(Effect.orDie);
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(DatabaseInstantSchema))(rows).pipe(Effect.orDie);
+  return row?.instant ?? (yield* Effect.die('The database answered no instant'));
+});
 
 export const diagnostics = (world: World) =>
   Effect.forEach([...world.processes], ([unit, process]) =>
@@ -1260,11 +1505,19 @@ export const expectProblem = Effect.fn(function* expectProblem(
 });
 
 /** One anonymous Product request: the storefront's own token and no customer account, cookie or session. */
+const variant = (productId: string, variantId: string) => `products/${productId}/variants/${variantId}`;
+
 export const productRequests = (world: World, bearer: string) => {
   const get = (path: string) => world.storefrontCall({ bearer, path });
   return {
+    /** The informational availability of one Variant, for the quantity and Unit the query states. */
+    availability: (productId: string, variantId: string, query: string) =>
+      get(`${variant(productId, variantId)}/availability?${query}`),
     detail: (productId: string, query = 'locale=en') => get(`products/${productId}?${query}`),
     list: (query = 'locale=en') => get(`products?${query}`),
+    /** The display price of one Variant, for the quantity and Unit the query states. */
+    price: (productId: string, variantId: string, query: string) =>
+      get(`${variant(productId, variantId)}/price?${query}`),
   };
 };
 

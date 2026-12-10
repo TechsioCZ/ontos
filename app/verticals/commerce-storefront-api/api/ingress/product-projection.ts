@@ -1,6 +1,7 @@
 /**
- * The public answers of the anonymous Product routes, mapped field by field from the Catalog consumer views. Catalog
- * states no visibility: only what Assortment named as disclosable is ever projected.
+ * The public answers of the anonymous Product routes, mapped field by field from the owner views. Catalog states no
+ * visibility: only what Assortment named as disclosable is ever projected. Each answer names the owners of its own
+ * components and states its own notices.
  */
 import type { CustomerProductDetailResponse } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
@@ -13,6 +14,8 @@ import type { PricedPurchase } from './product-price.ts';
 import type {
   StorefrontProduct,
   StorefrontProductAvailability,
+  StorefrontProductVariantAvailabilityResponse,
+  StorefrontProductVariantPriceResponse,
   StorefrontProductsDetailResponse,
   StorefrontProductsListResponse,
 } from '@app/commerce-storefront-api-contracts/products';
@@ -95,28 +98,42 @@ const availabilityNotices = {
   UNAVAILABLE: [storefrontNotice('PRODUCT_NOT_AVAILABLE')],
 } as const;
 
-export const withProductAvailability = (
-  product: StorefrontProductsDetailResponse,
+const visibleProductAnswer = (productId: string) => ({
+  channel: 'B2C' as const,
+  productId,
+  visibilityContext: 'PUBLIC' as const,
+});
+
+/**
+ * The availability of a visible Product's exact purchase. Only a conclusion Availability's own decision states is its
+ * answer and names it; an unverified one supplies no value and names no owner.
+ */
+export const projectProductAvailabilityAnswer = (
+  productId: string,
   availability: StorefrontProductAvailability,
-): StorefrontProductsDetailResponse => {
-  const answered = {
-    ...product,
+): StorefrontProductVariantAvailabilityResponse => {
+  const { visibility } = STOREFRONT_OWNER_CAPABILITIES;
+  const concluded = availability.evaluatedAt !== undefined && availability.outcome !== 'INDETERMINATE';
+  return {
+    ...visibleProductAnswer(productId),
     availability,
-    notices: [...product.notices, ...availabilityNotices[availability.outcome]],
+    notices: [...availabilityNotices[availability.outcome]],
+    provenance: concluded ? { availability: STOREFRONT_OWNER_CAPABILITIES.availability, visibility } : { visibility },
   };
-  // Only a conclusion Availability's own decision states is its answer; an unverified one supplies no value.
-  return availability.evaluatedAt === undefined || availability.outcome === 'INDETERMINATE'
-    ? answered
-    : { ...answered, provenance: { ...product.provenance, availability: STOREFRONT_OWNER_CAPABILITIES.availability } };
 };
 
-/** The display price of the asked purchase beside the Product; without an amount its notice says why. */
-export const withProductPrice = (
-  product: StorefrontProductsDetailResponse,
+/** The display price of a visible Product's exact purchase; without an amount its notice says why. */
+export const projectProductPrice = (
+  productId: string,
   { notices, price, suppliedBy }: PricedPurchase,
-): StorefrontProductsDetailResponse => {
-  const priced = { ...product, notices: [...product.notices, ...notices], price };
-  return suppliedBy === undefined ? priced : { ...priced, provenance: { ...product.provenance, price: suppliedBy } };
+): StorefrontProductVariantPriceResponse => {
+  const { visibility } = STOREFRONT_OWNER_CAPABILITIES;
+  return {
+    ...visibleProductAnswer(productId),
+    notices,
+    price,
+    provenance: suppliedBy === undefined ? { visibility } : { price: suppliedBy, visibility },
+  };
 };
 
 export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({

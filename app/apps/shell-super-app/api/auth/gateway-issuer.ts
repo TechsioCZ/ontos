@@ -26,12 +26,18 @@ import {
   GatewayActorClaimSchema,
   GatewayContextResponseSchema,
   GatewayTrustedPrincipalContextSchema,
+  INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE,
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
   STOREFRONT_ACCESS_TOKEN_USE,
   STOREFRONT_API_AUDIENCE,
 } from '@app/shared-contracts';
-import type { GatewayActorClaim, GatewayContextResponse, GatewayTrustedPrincipalContext } from '@app/shared-contracts';
+import type {
+  GatewayActorClaim,
+  GatewayContextResponse,
+  GatewayOperation,
+  GatewayTrustedPrincipalContext,
+} from '@app/shared-contracts';
 import {
   Cache,
   Clock,
@@ -82,6 +88,7 @@ const privacyDispatchIssuance = Symbol('Verified finite Privacy dispatch issuanc
 const organizationGovernanceReadIssuance = Symbol('Verified organization governance Read issuance');
 const organizationProcessingReadIssuance = Symbol('Verified organization processing Read issuance');
 const storefrontAccessTokenIssuance = Symbol('Authenticated storefront client token issuance');
+const operationRestrictedIssuance = Symbol('Customer context restricted to one owner operation');
 
 const GatewayIssuerFailureCauseSchema = Schema.Defect();
 type GatewayIssuerFailureCause = Schema.Schema.Type<typeof GatewayIssuerFailureCauseSchema>;
@@ -105,6 +112,9 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   readonly actor?: GatewayActorClaim;
   readonly audience: string;
   readonly compositionRevision: string;
+  /** The one owner operation a customer assertion is restricted to; only the private wrapper below sets it. */
+  readonly operation?: GatewayOperation;
+  readonly [operationRestrictedIssuance]?: true;
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead;
   readonly [organizationGovernanceReadIssuance]?: true;
   readonly [organizationProcessingReadIssuance]?: true;
@@ -294,6 +304,39 @@ const decodeRouteScopedIssuance = Effect.fn('GatewayIssuer.decodeRouteScope')(fu
   return Option.some(routeScope);
 });
 
+/**
+ * An operation-restricted assertion is a Commerce portal customer's own version 2 assertion for one company and the
+ * trusted Storefront, for the operation's audience only, and carries nothing else that widens or relays it.
+ */
+const decodeOperationRestriction = <Principal>(
+  input: IssueGatewayAssertionInput<Principal>,
+  principal: GatewayTrustedPrincipalContext,
+) => {
+  if (input.operation === undefined && input[operationRestrictedIssuance] !== true) {
+    return Effect.succeed(Option.none<GatewayOperation>());
+  }
+  if (
+    input.operation === undefined ||
+    input[operationRestrictedIssuance] !== true ||
+    input.audience !== INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE ||
+    input.actor !== undefined ||
+    input.workload !== undefined ||
+    input.routeScope !== undefined ||
+    input.privacyDispatch !== undefined ||
+    input.organizationGovernanceRead !== undefined ||
+    input.sourceValidity !== undefined ||
+    input[storefrontAccessTokenIssuance] === true ||
+    principal.authMethod !== 'session' ||
+    principal.authenticationNamespaceId === undefined ||
+    principal.impersonatedByPrincipalId !== undefined ||
+    principal.legalEntityId === undefined ||
+    principal.trustedStorefrontId === undefined
+  ) {
+    return Effect.fail(unavailable('principal'));
+  }
+  return Effect.succeed(Option.some(input.operation));
+};
+
 const decodePrivacyDispatchIssuance = Effect.fn('GatewayIssuer.decodePrivacyDispatch')(
   function* decodePrivacyDispatchIssuance<Principal>(
     input: IssueGatewayAssertionInput<Principal>,
@@ -458,7 +501,8 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
     // A version 3 assertion names two different parties, and its subject must carry an explicit namespace.
     return yield* unavailable('principal');
   }
-  return { actor, organizationGovernanceRead, principal, privacyDispatch, routeScope, workload };
+  const operation = Option.getOrUndefined(yield* decodeOperationRestriction(input, principal));
+  return { actor, operation, organizationGovernanceRead, principal, privacyDispatch, routeScope, workload };
 });
 
 const issuanceWindow = (now: number, validity: IssueGatewayAssertionInput['sourceValidity']) => {
@@ -525,7 +569,7 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
     input: IssueGatewayAssertionInput<Principal>,
     mint?: GatewayDelegatedMint<ReservationError>,
   ) {
-    const { actor, organizationGovernanceRead, principal, privacyDispatch, routeScope, workload } =
+    const { actor, operation, organizationGovernanceRead, principal, privacyDispatch, routeScope, workload } =
       yield* decodeIssuanceIdentity(input);
     const delegated = mint === undefined ? undefined : takeDelegatedMint(mint);
     if (mint !== undefined && delegated === undefined) {
@@ -564,7 +608,13 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       key: yield* loadSigningKey(configuration.privateJwk),
       kid: configuration.privateJwk.kid,
     };
-    const claimsBase = { compositionRevision: admission.revision, principal, targetBuildMarker };
+    const claimsBase = withOptionalProperty(
+      { compositionRevision: admission.revision },
+      operation !== undefined,
+      'operation',
+      operation,
+      { principal, targetBuildMarker },
+    );
     const signer = new SignJWT(
       withOptionalProperty(
         withOptionalProperty(
@@ -708,6 +758,20 @@ export const issueGatewayContextAssertion = Effect.fn('GatewayIssuer.issueGatewa
     return yield* gatewayIssuer.issue(input);
   },
 );
+
+/**
+ * Shell-private: a Commerce portal customer's assertion restricted to one owner operation (ADR-0034 amendment of
+ * 8 December 2026). The caller has verified the session and the trusted Storefront; the company is not asked about.
+ */
+export const issueOperationRestrictedGatewayContextAssertion = Effect.fn(
+  'GatewayIssuer.issueOperationRestrictedGatewayContextAssertion',
+)(function* issueOperationRestricted<Principal>(
+  input: Pick<IssueGatewayAssertionInput<Principal>, 'audience' | 'compositionRevision' | 'principal'> & {
+    readonly operation: GatewayOperation;
+  },
+) {
+  return yield* (yield* GatewayIssuer).issue({ ...input, [operationRestrictedIssuance]: true });
+});
 
 /** Shell-private: only the native evidence module's opaque witness may request finite human issuance. */
 export const issuePrivacyDispatchGatewayContextAssertion = <ReservationError>(

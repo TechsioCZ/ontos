@@ -207,7 +207,7 @@ it.effect('registers, seals and stages one proof without handing its raw value t
       sealerDouble(seals, events),
     );
 
-    const result = yield* proofLifecycle.issueAndStageDelivery(registrationInput);
+    const result = yield* proofLifecycle.issueAndStageDelivery({ ...registrationInput, contactRule: 'PARTY_READ' });
 
     expect(result).toEqual({
       issuedAt,
@@ -256,6 +256,8 @@ it.effect('registers, seals and stages one proof without handing its raw value t
       actionInvocationId,
       proofDigest,
       sealedMaterial,
+      // the rule that admitted the contact is recorded with the staged proof (T2-9)
+      'PARTY_READ',
     ]);
   }),
 );
@@ -274,7 +276,7 @@ it.effect('returns an issue replay without sealing again or replacing its safe r
       sealerDouble(seals),
     );
 
-    const result = yield* proofLifecycle.issueAndStageDelivery(registrationInput);
+    const result = yield* proofLifecycle.issueAndStageDelivery({ ...registrationInput, contactRule: 'PARTY_READ' });
 
     expect(result).toEqual({
       proofReference: 'existing-proof-reference',

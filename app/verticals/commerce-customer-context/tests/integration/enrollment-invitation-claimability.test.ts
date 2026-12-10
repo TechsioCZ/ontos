@@ -25,7 +25,6 @@ import {
   productionReadRuntimeLive,
 } from '../../api/index.ts';
 import { CommercePortalAuthEnrollmentAttemptProjectionSchema } from '../../api/portal-auth/enrollment/contracts.ts';
-import { CommercePortalAuthAccountCreationProviderLive } from '../../api/portal-auth/provider/account-create.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
 import { CommerceCoreIdentityClientConfig } from '../../api/portal-auth/provider/core-identity-client-config.ts';
@@ -136,17 +135,9 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
     Layer.provide(Layer.succeed(CommercePortalAuthConfig, configuration)),
   );
   const accountLookupLive = CommercePortalAuthAccountLookupLive.pipe(Layer.provide(databaseLive));
-  const realmLive = yield* configuredRealmLive();
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        databaseLive,
-        accountLookupLive,
-        CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive)),
-      ),
-    ),
-    // the replay rule of the realm's own route, as `api/index.ts` composes it
-    Layer.provide(realmLive),
+    // OD-4: a read-only observation of the account row, as `api/index.ts` composes it
+    Layer.provide(databaseLive),
   );
   const subjectResolverLive = CommerceEnrollmentPreparationSubjectResolverLive.pipe(
     Layer.provide(Layer.mergeAll(transactionRunnerLive, coreIdentityLive, coreIdentityConfigurationLive)),

@@ -62,6 +62,10 @@ const sourceFiles = (directory: string): readonly string[] =>
     if (['dist', 'dist-cloudflare', 'node_modules', '.output'].includes(entry.name)) {
       return [];
     }
+    // The module-contract generator bundles into transient directories that other tests may delete mid-scan.
+    if (entry.name.startsWith('.ontos-contract-')) {
+      return [];
+    }
     const relative = `${directory}/${entry.name}`;
     if (entry.isDirectory()) {
       return sourceFiles(relative);
@@ -601,6 +605,8 @@ const REVIEWED_COMMUNICATIONS_CONSTANTS = {
     'communications.core.messaging-adapter',
     REQUEST_SOURCE_WORKLOAD,
     PRE_VERIFICATION_CHECK_WORKLOAD,
+    // AD-1: the registered Communications workload that asks Privacy's source-processing Read
+    'privacy.core.communications-source-processing-check',
   ],
   'packages/shared-contracts/src/gateway-context.ts': [
     RECEIPT_TAG,

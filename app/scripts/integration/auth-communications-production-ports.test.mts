@@ -102,10 +102,10 @@ describe('The Auth -> Communications suites decide on the production owner ports
         const [intentId] = pendingIntentsOf(world);
         expect((yield* step(world, world.messageHandoff, intentId ?? '')).kind).toBe('HANDED_OFF');
         const issuanceRef = world.submissions[0]?.request.occurrence.occurrenceId;
-        // ONE assessment answered both gates at the decision and ONE again at the handoff, never from a remembered answer
-        // (#1632); the address and the link came from ONE release of the one attempt (#1633)
+        // ONE assessment answered both gates at the decision, ONE again at the handoff and ONE right before the call permit
+        // (T3-15), never from a remembered answer (#1632); the address and the link came from ONE release of the one attempt (#1633)
         const assessment = { issuanceRef, recipientSubjectId: subjectId };
-        expect(world.authAsked).toEqual([assessment, assessment]);
+        expect(world.authAsked).toEqual([assessment, assessment, assessment]);
         expect(world.releaseAsked).toEqual([
           expect.objectContaining({
             flow: 'reset-password',

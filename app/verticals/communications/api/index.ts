@@ -27,8 +27,8 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
+import { Effect, HttpApiBuilder, Layer, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
+import type { EffectRuntimeLayer } from '@modern-js/bff-effect/effect-edge';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
@@ -41,6 +41,7 @@ import {
 } from '../src/composition/owner-ports.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { providerWebhookApiLive } from './provider-webhook/handlers.ts';
+import { leaveProviderWebhookBodyToRoute, providerWebhookUntracedLive } from './provider-webhook/ingress.ts';
 import { ProviderEvidenceIngestLive } from '../src/integrations/resend/resend-evidence-ingest.ts';
 
 // <generated-governed-http-handler-support-imports>
@@ -233,28 +234,43 @@ const runtimeObservabilityLive = Layer.mergeAll(
  * The production HTTP assembly. Production reads the process configuration; a native acceptance test passes its own
  * configuration provider (database, SpiceDB, gateway keys, composition source), so it exercises exactly these production
  * layers, gateway verification, assertion redemption and access decision included.
+ *
+ * The public provider webhook needs the framework's request hook, which runs before the framework buffers a JSON body,
+ * and no server span of its own (`provider-webhook/ingress.ts`); the route itself is mounted only when the deployment
+ * flag is on.
  */
-export const makeCommunicationsApiRuntime = (configuration?: ConfigProvider.ConfigProvider) =>
-  assembleEffectBffRuntime({
-    api: communicationsApi,
-    handlers: governedReadApiHandlersLive.pipe(
-      GovernedReadLayer.provide(
-        GatewayAssertionRedemptionDatabaseLive.pipe(
-          GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
-          GovernedReadLayer.provide(Reactivity.layer),
+export const makeCommunicationsApiRuntime = (configuration?: ConfigProvider.ConfigProvider) => {
+  // The handler environment is composed, and its build errors turned into defects, inside the one handler Layer the API is
+  // provided with. The webhook's no-server-span Reference is merged into the output: a provided Reference is visible only
+  // while a layer builds.
+  const communicationsApiLayer = HttpApiBuilder.layer(communicationsApi).pipe(
+    GovernedReadLayer.provide(
+      governedReadApiHandlersLive.pipe(
+        GovernedReadLayer.provide(
+          GatewayAssertionRedemptionDatabaseLive.pipe(
+            GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+            GovernedReadLayer.provide(Reactivity.layer),
+          ),
         ),
+        // The owner ports the intake decision composes (catalog, source facts, Privacy scope, recipient and Privacy gates) are
+        // services of the handler's own execution, so they are provided to the whole handler environment, not only to the
+        // construction of the Action runtime (which made the first real source request fail with 'Service not found').
+        GovernedReadLayer.provide(communicationsProductionOwnerPortsLive),
+        GovernedReadLayer.provide(runtimeObservabilityLive),
+        GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
+        GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
+        GovernedReadLayer.provide(configuration === undefined ? Layer.empty : ConfigProvider.layer(configuration)),
+        GovernedReadLayer.orDie,
       ),
-      // The owner ports the intake decision composes (catalog, source facts, Privacy scope, recipient and Privacy gates) are
-      // services of the handler's own execution, so they are provided to the whole handler environment, not only to the
-      // construction of the Action runtime (which made the first real source request fail with 'Service not found').
-      GovernedReadLayer.provide(communicationsProductionOwnerPortsLive),
-      GovernedReadLayer.provide(runtimeObservabilityLive),
-      GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
-      GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
-      GovernedReadLayer.provide(configuration === undefined ? Layer.empty : ConfigProvider.layer(configuration)),
-      GovernedReadLayer.orDie,
     ),
+    GovernedReadLayer.merge(providerWebhookUntracedLive),
+  ) satisfies EffectRuntimeLayer;
+  return defineEffectBff({
+    api: communicationsApi,
+    interceptRequest: leaveProviderWebhookBodyToRoute,
+    layer: communicationsApiLayer,
   });
+};
 
 const apiRuntime = makeCommunicationsApiRuntime();
 

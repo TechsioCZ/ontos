@@ -50,11 +50,7 @@ const rejectedFields = {
     'TIMESTAMP_OUTSIDE_TOLERANCE',
     /** The route has no usable signing secret. */
     'SECRET_UNUSABLE',
-    /** Authentic, but not a readable event of its type: nothing is guessed from it. */
-    'EVENT_UNREADABLE',
   ]),
-  /** The tag of a decoding failure; never its message, which quotes the body. */
-  failure: Schema.optionalKey(Schema.String),
 };
 const rejectedContract = Schema.TaggedStruct('ResendCallbackRejected', rejectedFields);
 
@@ -173,6 +169,17 @@ export interface ResendCallbackScope {
 
 export type ResendCallbackReading =
   | { readonly kind: 'OBSERVATION'; readonly observation: ProviderObservationInput }
+  /**
+   * Authentic, but not a readable event of its type: nothing is guessed from it. It is acknowledged, because a request
+   * that can never be read again would only be redelivered until the provider disables the endpoint (T3-28).
+   */
+  | {
+      /** The known type it named, if any: an unknown string is never carried. */
+      readonly eventType?: MappedType;
+      /** The tag of the decoding failure; never its message, which quotes the body. */
+      readonly failure: string;
+      readonly kind: 'UNREADABLE';
+    }
   /** Authentic, and deliberately no evidence. */
   | {
       readonly kind: 'IGNORED';
@@ -185,14 +192,51 @@ export type ResendCallbackReading =
         | 'UNCORRELATED'
         /** The tags name another Tenant than the route's. */
         | 'FOREIGN_TENANT';
+    }
+  /**
+   * Authentic evidence of the exact attempt that no closed outcome of the owner contract can say (#1653 GOLD F5, AC6): it is
+   * reported as such and never translated into an observation. The contract for it is a named handoff to #1402/#1396.
+   */
+  | {
+      readonly attemptId: string;
+      readonly eventType: UnqualifiedEventType;
+      readonly kind: 'UNQUALIFIED';
+      readonly reason:
+        /** Delivery was delayed by a temporary issue: no failure and no delivery, and the attempt's state stays. */
+        | 'DELIVERY_DELAYED'
+        /** The provider says it failed to send, for a reason not proven here to be a drop after acceptance. */
+        | 'FAILURE_REASON_UNPROVEN';
     };
+
+const DELIVERY_DELAYED = 'email.delivery_delayed';
+const FAILED = 'email.failed';
+
+/** The event types whose meaning is only partly in the owner contract. */
+export const UnqualifiedEventTypeSchema = Schema.Literals([DELIVERY_DELAYED, FAILED]);
+export type UnqualifiedEventType = typeof UnqualifiedEventTypeSchema.Type;
 
 const ignored = (reason: Extract<ResendCallbackReading, { readonly kind: 'IGNORED' }>['reason']) =>
   ({ kind: 'IGNORED', reason }) as const;
 
 const EventTypeSchema = Schema.fromJsonString(Schema.Struct({ type: Schema.String }));
 
-const MAPPED_TYPES = ['email.bounced', 'email.delivered', 'email.sent', 'email.suppressed'] as const;
+const MAPPED_TYPES = [
+  'email.bounced',
+  'email.delivered',
+  DELIVERY_DELAYED,
+  FAILED,
+  'email.sent',
+  'email.suppressed',
+] as const;
+
+/**
+ * The `email.failed` reasons that prove the provider accepted the e-mail and then did not send it
+ * (https://resend.com/docs/webhooks/emails/failed: the event fires before anything is sent). Only the documented reason is
+ * named; any other stays unqualified evidence.
+ */
+type MappedType = (typeof MAPPED_TYPES)[number];
+
+const DROP_AFTER_ACCEPTANCE_REASONS: ReadonlySet<string> = new Set(['reached_daily_quota']);
 
 /** Only the fields the correlation and the mapping read: addresses, subject and the rest are never decoded. */
 const EmailEventSchema = Schema.fromJsonString(
@@ -202,7 +246,9 @@ const EmailEventSchema = Schema.fromJsonString(
       bounce: Schema.optionalKey(
         Schema.Struct({ subType: Schema.optionalKey(Schema.String), type: Schema.optionalKey(Schema.String) }),
       ),
-      email_id: Schema.String,
+      /** Absent, the observation still names its attempt by the tags and carries no provider reference (#1650 GOLD G). */
+      email_id: Schema.optionalKey(Schema.String),
+      failed: Schema.optionalKey(Schema.Struct({ reason: Schema.optionalKey(Schema.String) })),
       tags: Schema.optionalKey(
         Schema.Struct({
           ontos_attempt: Schema.optionalKey(Schema.String),
@@ -221,43 +267,63 @@ type Evidence = ProviderObservationInput['evidence'];
 const failedWith = (failureClass: 'BOUNCED_PERMANENT' | 'BOUNCED_TRANSIENT' | 'DROPPED_BY_PROVIDER') =>
   Option.some<Evidence>({ basis: 'PROVIDER_EVENT', failureClass, kind: 'DELIVERY_FAILED' });
 
-/** A drop by the provider's own suppression list says so (HR-35, #1672): it is not any other drop. */
-const droppedBySuppressionList = Option.some<Evidence>({
-  basis: 'PROVIDER_EVENT',
-  dropCause: 'PROVIDER_SUPPRESSION_LIST',
-  failureClass: 'DROPPED_BY_PROVIDER',
-  kind: 'DELIVERY_FAILED',
-});
+/** A drop by the provider's own suppression list is a drop like any other (AD-5); its subtype stays with the provider. */
+const droppedBySuppressionList = failedWith('DROPPED_BY_PROVIDER');
 
 /** The permanent bounce subtypes that name the provider's suppression list (the official example is `Suppressed`). */
 const SUPPRESSION_LIST_SUBTYPES: ReadonlySet<string> = new Set(['OnAccountSuppressionList', 'Suppressed']);
 
 /**
- * What a bounce proves (https://resend.com/docs/webhooks/emails/bounced, .../dashboard/emails/email-bounces). Only
- * `Permanent`/`General` is the recipient server's hard rejection of the address; a permanent bounce of any other kind is
- * a drop that says nothing about the address elsewhere, and one by the provider's own suppression list says that too.
- * The two pages name the temporary type differently.
+ * What a bounce proves (https://resend.com/docs/webhooks/emails/bounced, .../dashboard/emails/email-bounces; #1653 GOLD F3).
+ * A permanent bounce is the recipient server's permanent rejection, whatever its subtype says or whether it has one; only a
+ * subtype that names the provider's own suppression list proves a drop by the provider instead. The two pages name the
+ * temporary type differently.
  */
 const bounceEvidenceOf = (bounce: EmailEvent['data']['bounce']): Option.Option<Evidence> => {
   if (bounce?.type === 'Permanent') {
-    if (bounce.subType !== undefined && SUPPRESSION_LIST_SUBTYPES.has(bounce.subType)) {
-      return droppedBySuppressionList;
-    }
-    return failedWith(bounce.subType === 'General' ? 'BOUNCED_PERMANENT' : 'DROPPED_BY_PROVIDER');
+    return bounce.subType !== undefined && SUPPRESSION_LIST_SUBTYPES.has(bounce.subType)
+      ? droppedBySuppressionList
+      : failedWith('BOUNCED_PERMANENT');
   }
   return bounce?.type === 'Transient' || bounce?.type === 'Temporary' ? failedWith('BOUNCED_TRANSIENT') : Option.none();
 };
 
+type Qualification =
+  | { readonly evidence: Evidence; readonly kind: 'EVIDENCE' }
+  | Omit<Extract<ResendCallbackReading, { readonly kind: 'UNQUALIFIED' }>, 'attemptId'>
+  | { readonly kind: 'UNQUALIFIED_BOUNCE' };
+
+const proven = (evidence: Option.Option<Evidence>): Qualification =>
+  Option.match(evidence, {
+    onNone: () => ({ kind: 'UNQUALIFIED_BOUNCE' }),
+    onSome: (value) => ({ evidence: value, kind: 'EVIDENCE' }),
+  });
+
 /**
  * What one event proves about the attempt (#1653). `delivered` is the recipient's mail server taking the message, never
- * the inbox. No event proves a non-acceptance.
+ * the inbox. No event proves a non-acceptance. A delay or a failure of an unproven reason is said as unqualified evidence.
  */
-const evidenceOf = ({ data, type }: EmailEvent): Option.Option<Evidence> =>
+const qualificationOf = ({ data, type }: EmailEvent): Qualification =>
   Match.value(type).pipe(
-    Match.when('email.sent', () => Option.some<Evidence>({ basis: 'PROVIDER_EVENT', kind: 'ACCEPTANCE_PROVEN' })),
-    Match.when('email.delivered', () => Option.some<Evidence>({ basis: 'PROVIDER_EVENT', kind: 'DELIVERY_PROVEN' })),
-    Match.when('email.bounced', () => bounceEvidenceOf(data.bounce)),
-    Match.when('email.suppressed', () => droppedBySuppressionList),
+    Match.when('email.sent', () =>
+      proven(Option.some<Evidence>({ basis: 'PROVIDER_EVENT', kind: 'ACCEPTANCE_PROVEN' })),
+    ),
+    Match.when('email.delivered', () =>
+      proven(Option.some<Evidence>({ basis: 'PROVIDER_EVENT', kind: 'DELIVERY_PROVEN' })),
+    ),
+    Match.when('email.bounced', () => proven(bounceEvidenceOf(data.bounce))),
+    Match.when('email.suppressed', () => proven(droppedBySuppressionList)),
+    Match.when(DELIVERY_DELAYED, (eventType): Qualification => ({
+      eventType,
+      kind: 'UNQUALIFIED',
+      reason: 'DELIVERY_DELAYED',
+    })),
+    Match.when(FAILED, (eventType): Qualification => {
+      const reason = data.failed?.reason;
+      return reason !== undefined && DROP_AFTER_ACCEPTANCE_REASONS.has(reason)
+        ? proven(failedWith('DROPPED_BY_PROVIDER'))
+        : { eventType, kind: 'UNQUALIFIED', reason: 'FAILURE_REASON_UNPROVEN' };
+    }),
     Match.exhaustive,
   );
 
@@ -268,8 +334,8 @@ const isTenantId = Schema.is(ObservationTenantIdSchema);
 
 const utf8 = new TextDecoder();
 
-const unreadable = ({ _tag }: { readonly _tag: string }) =>
-  new ResendCallbackRejected({ failure: _tag, reason: 'EVENT_UNREADABLE' });
+const unreadable = (failure: string, eventType?: MappedType): ResendCallbackReading =>
+  eventType === undefined ? { failure, kind: 'UNREADABLE' } : { eventType, failure, kind: 'UNREADABLE' };
 
 /**
  * The one attempt the server tagged the submission with, in the route's own Tenant (#1652). A tag never selects a scope,
@@ -279,54 +345,70 @@ const readingOf = (
   event: EmailEvent,
   eventId: string,
   { accountRef, environment, tenantId }: ResendCallbackScope,
-): Effect.Effect<ResendCallbackReading, Rejection> => {
+): ResendCallbackReading => {
   const { tags } = event.data;
   const attemptId = tags?.ontos_attempt?.toLowerCase();
   const intentId = tags?.ontos_intent?.toLowerCase();
   const claimed = tags?.ontos_tenant?.toLowerCase();
   if (!isAttemptId(attemptId) || !isIntentId(intentId) || !isTenantId(claimed)) {
-    return Effect.succeed(ignored('UNCORRELATED'));
+    return ignored('UNCORRELATED');
   }
   if (claimed !== tenantId.toLowerCase()) {
-    return Effect.succeed(ignored('FOREIGN_TENANT'));
+    return ignored('FOREIGN_TENANT');
   }
-  const evidence = evidenceOf(event);
-  if (Option.isNone(evidence)) {
-    return Effect.succeed(ignored('UNQUALIFIED_BOUNCE'));
+  const qualification = qualificationOf(event);
+  if (qualification.kind === 'UNQUALIFIED_BOUNCE') {
+    return ignored('UNQUALIFIED_BOUNCE');
   }
-  // the same function as the receipt of the submission, so both name one e-mail by one reference
-  const providerRef = providerReferenceOf(event.data.email_id);
+  if (qualification.kind === 'UNQUALIFIED') {
+    return { ...qualification, attemptId };
+  }
+  // the same function as the receipt of the submission, so both name one e-mail by one reference; a long id is its hash. An
+  // e-mail id no reference can stand for (empty, or over the bound) names nothing: the tags already name the attempt, so the
+  // event is still its observation, only without a reference
+  const { email_id: emailId } = event.data;
+  const providerRef = emailId === undefined ? Option.none<string>() : providerReferenceOf(emailId);
   const observationKey = providerReferenceOf(eventId);
-  if (Option.isNone(providerRef) || Option.isNone(observationKey)) {
-    return Effect.fail(rejected('EVENT_UNREADABLE'));
+  if (Option.isNone(observationKey)) {
+    return unreadable('REFERENCE_UNREPRESENTABLE', event.type);
   }
-  return Effect.succeed({
+  const observation: ProviderObservationInput = {
+    attemptId,
+    evidence: qualification.evidence,
+    intentId,
+    observationKey: ProviderObservationKeySchema.make(observationKey.value),
+    // when the event was created, never when this delivery of it was signed
+    observedAt: event.created_at,
+    providerKey: providerKeyOf(accountRef, environment),
+    tenantId: claimed,
+  };
+  return {
     kind: 'OBSERVATION',
-    observation: {
-      attemptId,
-      evidence: evidence.value,
-      intentId,
-      observationKey: ProviderObservationKeySchema.make(observationKey.value),
-      // when the event was created, never when this delivery of it was signed
-      observedAt: event.created_at,
-      providerKey: providerKeyOf(accountRef, environment),
-      providerRef: ProviderRefSchema.make(providerRef.value),
-      tenantId: claimed,
-    },
-  });
+    observation: Option.match(providerRef, {
+      onNone: () => observation,
+      onSome: (reference) => ({ ...observation, providerRef: ProviderRefSchema.make(reference) }),
+    }),
+  };
 };
 
-/** What a verified callback says to the owner of the history: one observation, or deliberately nothing. */
-export const readResendCallback = Effect.fnUntraced(function* readCallback(
+/**
+ * What a verified callback says to the owner of the history: one observation, unqualified evidence, deliberately nothing,
+ * or that it cannot be read. Being authentic already, it is never refused.
+ */
+export const readResendCallback = (
   { eventId, rawBody }: VerifiedResendCallback,
   scope: ResendCallbackScope,
-): Effect.fn.Return<ResendCallbackReading, Rejection> {
+): ResendCallbackReading => {
   // the signature covered these very bytes; a parse failure quotes them, so only its tag leaves here
   const text = utf8.decode(rawBody);
-  const { type } = yield* Schema.decodeUnknownEffect(EventTypeSchema)(text).pipe(Effect.mapError(unreadable));
+  const typed = Schema.decodeUnknownResult(EventTypeSchema)(text);
+  if (Result.isFailure(typed)) {
+    return unreadable(typed.failure._tag);
+  }
+  const { type } = typed.success;
   if (!isMappedType(type)) {
     return ignored('UNSUPPORTED_EVENT');
   }
-  const event = yield* Schema.decodeUnknownEffect(EmailEventSchema)(text).pipe(Effect.mapError(unreadable));
-  return yield* readingOf(event, eventId, scope);
-});
+  const event = Schema.decodeUnknownResult(EmailEventSchema)(text);
+  return Result.isFailure(event) ? unreadable(event.failure._tag, type) : readingOf(event.success, eventId, scope);
+};

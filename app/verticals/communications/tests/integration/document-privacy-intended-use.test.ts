@@ -20,7 +20,7 @@ import { decided } from '../support/intake-world.ts';
 import { nativeServices } from '../support/persistence.fixture.ts';
 import { attemptsOf } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, variablesOf } from '../support/resend-adapter-world.ts';
-import { FIXTURE_INTENDED_USE, FIXTURE_RESOLVED_SCOPE, fixtureBindingRef } from '../unit/support/privacy-fixtures.ts';
+import { FIXTURE_INTENDED_USE, sourceProcessingWireAnswer } from '../unit/support/privacy-fixtures.ts';
 import { TEST_GATE_CHECK_TIMEOUT } from '../unit/support/recipient-fixtures.ts';
 
 /**
@@ -31,41 +31,30 @@ import { TEST_GATE_CHECK_TIMEOUT } from '../unit/support/recipient-fixtures.ts';
  * protected release and the provider's HTTP side. Every reference is FICTIONAL.
  */
 
-type Asked = PrivacyOwnerQuestion['request'];
+type Asked = Extract<PrivacyOwnerQuestion, { readonly kind: 'SOURCE_PROCESSING' }>['request'];
 const OutcomeSchema = Schema.Literals(['ALLOWED', 'NOT_ALLOWED']);
-type Outcome = typeof OutcomeSchema.Type;
 
-/** Privacy's published answer about exactly what was asked: the echo and evidence of that scope, with this outcome. */
-const answerAbout = (asked: Asked, outcome: Outcome) => {
-  const { bindingRef, channel, intendedUse, recipientRef, sourcePurposeRef } = asked;
-  const echo = { facts: { bindingRef, channel, recipientRef, sourcePurposeRef }, intendedUse };
-  const evidence = {
-    authoritativeReferences: [{ kind: 'fixture.binding', reference: bindingRef, revision: '1' }],
-    evaluatedScope: { ...FIXTURE_RESOLVED_SCOPE, subjectRef: { resourceId: bindingRef } },
-    outcome,
-    policyRevisions: [{ policyRef: intendedUse.ref, revision: intendedUse.version }],
-    reasonCodes: [`fixture_${outcome.toLowerCase()}`],
-    trustedDecisionTime: '2026-11-19T10:00:00.000Z',
-  };
-  const evaluatedAt = '2026-11-19T10:00:01.000Z';
-  return outcome === 'ALLOWED'
-    ? { ...echo, evaluatedAt, evidence, outcome }
-    : {
-        eligibility: { ...echo, evidence, outcome },
-        evaluatedAt,
-        outcome: 'DENIED',
-        reason: 'PROCESSING_NOT_ALLOWED',
-      };
-};
+/** The Processing Activity the source declares for its Party target. */
+const OPERATION = 'FIXTURE_SEND_MESSAGE';
 
+/**
+ * A LABELLED Privacy owner on the wire. A document recipient is a Party the source already holds, so the adapter asks
+ * Privacy's source-processing Read (AD-1); any other question is a defect of the adapter and is refused.
+ */
 const privacyOwner = () => {
   const asked: Asked[] = [];
   const state = { outcome: OutcomeSchema.make('ALLOWED') };
-  const transport: PrivacyOwnerTransport = ({ request }) =>
-    Effect.sync(() => {
-      asked.push(request);
-      return answerAbout(request, state.outcome);
-    });
+  const transport: PrivacyOwnerTransport = (question) =>
+    question.kind === 'SOURCE_PROCESSING'
+      ? Effect.sync(() => {
+          asked.push(question.request);
+          return sourceProcessingWireAnswer(
+            question.request,
+            question.request.target?.resourceId ?? 'fixture-privacy-subject',
+            state.outcome,
+          );
+        })
+      : Effect.fail(new Error('a Party recipient is never asked as a pre-verification binding'));
   return { asked, state, transport };
 };
 
@@ -101,7 +90,7 @@ const setup = Effect.fnUntraced(function* decide() {
   const [recipient] = request.originalRecipients;
   const published = Schema.decodeSync(CommunicationRecipientPrivacySchema)({
     intendedUse: FIXTURE_INTENDED_USE,
-    subject: { bindingRef: fixtureBindingRef('customer-1'), kind: 'PRIVACY_BINDING' },
+    subject: { kind: 'PARTY_TARGET', operation: OPERATION, partyRef: recipient.recipientRef },
   });
   const run = yield* intakeRunnerOver(world.database, ports).submit(world.tenantId, {
     ...request,
@@ -132,16 +121,19 @@ describe('documents under the intended-use Privacy flow (#1752 AC5)', () => {
       const { adapter, askedAtIntake, handOff, pins, privacy, world } = yield* setup();
       expect((yield* handOff).kind).toBe('HANDED_OFF');
       expect(adapter.requests).toHaveLength(1);
-      // one reading before the documents and one after them, each about the declared use of this recipient
+      // one reading before the documents, one after them and the final one before the permit, each about the declared use
       expect(
         privacy.asked
           .slice(askedAtIntake)
-          .map(({ intendedUse, recipientRef }) => [intendedUse, recipientRef.resourceId]),
+          .map(({ intendedUse, operation, target }) => [intendedUse, operation, target?.resourceId]),
       ).toStrictEqual([
-        [FIXTURE_INTENDED_USE, 'customer-1'],
-        [FIXTURE_INTENDED_USE, 'customer-1'],
+        [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
+        [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
+        [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
       ]);
       expect(world.documents.asked.map(({ subject }) => subject)).toEqual([
+        'LINK:doc-1',
+        'LINK:doc-2',
         'LINK:doc-1',
         'LINK:doc-2',
         'LINK:doc-1',

@@ -14,7 +14,8 @@ import {
   fixtureBinding,
   makeStall,
   PERMIT,
-  refusedEvidence,
+  permitsOf,
+  refusedBy,
   routinesOf,
   setup,
   statesOf,
@@ -67,7 +68,7 @@ describe('what blocks a permit (#1656 M3)', () => {
           ),
         ),
       });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence }, followUp: 'CALL_DUE' });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
       expect(handoff.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
@@ -127,7 +128,7 @@ describe('the intent lock of the permit and of the close (#1656 M3)', () => {
       expect(yield* stillWaiting(calling, stall.release)).toBe(true);
       yield* Fiber.join(ingesting);
       const processing = yield* Fiber.join(calling);
-      expect(processing).toMatchObject({ evidence: { outcome: refusedEvidence } });
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') } });
       expect(handoff.calls).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
@@ -201,6 +202,56 @@ describe('the call is cut at the smaller of the two deadlines (#1656 M3)', () =>
         expect(handoff.calls).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     { timeout: 60_000 },
+  );
+});
+
+describe('no call starts with less time than the transport may take (#1605, #1656 GOLD F5)', () => {
+  it.live(
+    'a slow owner leaves less than the transport timeout: refused NO_TIME_LEFT before any permit, nothing called',
+    () =>
+      Effect.gen(function* slowOwner() {
+        const world = yield* setup();
+        // the labelled transport declares that its one request may take two seconds
+        const handoff = handoffDouble(undefined, undefined, 2000);
+        const { intentId } = yield* decideOne(world);
+        const releasing = yield* makeStall();
+        world.release.state.answer = (request) =>
+          releasing.here.pipe(Effect.as(ProtectedReleaseAnswer.Released(faithfulReleaseOf(request))));
+        const calling = yield* Effect.forkChild(stepOf(world, handoff, intentId, { callLeaseMs: 4000 }));
+        yield* releasing.arrived;
+        yield* Effect.sleep(SLOW_RELEASE);
+        yield* releasing.release;
+        const processing = yield* Fiber.join(calling);
+        expect(processing).toMatchObject({ evidence: { outcome: refusedBy('NO_TIME_LEFT') }, followUp: 'CALL_DUE' });
+        expect(handoff.calls).toEqual([]);
+        expect(yield* permitsOf(world, intentId)).toEqual([]);
+        expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    { timeout: 60_000 },
+  );
+
+  it.live('a lease shorter than the transport timeout never takes a permit', () =>
+    Effect.gen(function* shortLease() {
+      const world = yield* setup();
+      const handoff = handoffDouble(undefined, undefined, 60_000);
+      const { intentId } = yield* decideOne(world);
+      const processing = yield* stepOf(world, handoff, intentId);
+      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('NO_TIME_LEFT') }, followUp: 'CALL_DUE' });
+      expect(handoff.calls).toEqual([]);
+      expect(yield* permitsOf(world, intentId)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('control: a budget that covers the transport timeout calls once', () =>
+    Effect.gen(function* covered() {
+      const world = yield* setup();
+      const handoff = handoffDouble(undefined, undefined, 10_000);
+      const { intentId } = yield* decideOne(world);
+      const processing = yield* stepOf(world, handoff, intentId);
+      expect(processing).toMatchObject({ evidence: { outcome: { kind: 'ACCEPTED' } }, followUp: 'NONE' });
+      expect(handoff.calls).toHaveLength(1);
+      expect(yield* permitsOf(world, intentId)).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
 

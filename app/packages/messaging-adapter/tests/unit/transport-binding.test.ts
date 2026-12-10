@@ -94,7 +94,7 @@ describe('nothing is bound without a usable configuration (#1638)', () => {
         {
           ...identities,
           outcome: {
-            field: 'text',
+            field: 'documents',
             kind: 'MESSAGE_INVALID',
             proof: 'PROVIDER_NOT_ASKED',
             reason: 'invalid_format',
@@ -116,13 +116,34 @@ describe('the binding of one attempt (#1641, #1643)', () => {
         contentDigest: bound.contentDigest,
         digestKeyRef: 'digest-key-1',
         environment: 'production',
-        idempotencyKey: `ontos-attempt-${ATTEMPT}`,
+        idempotencyKey: `ontos-production-attempt-${ATTEMPT}`,
         providerKey: 'resend:account-a:production',
       });
       expect(bound.contentDigest).toMatch(/^hmac-sha256:[0-9a-f]{64}$/u);
       yield* Schema.decodeUnknownEffect(ProviderBindingSchema, { onExcessProperty: 'error' })(bound);
       // binding does no I/O
       expect(provider.requests).toStrictEqual([]);
+    }),
+  );
+
+  // [#1643 GOLD F2] two deployments that share a provider account never send the same key for the same attempt
+  it.effect('gives the same attempt in two environments two keys, on the binding and on the wire', () =>
+    Effect.gen(function* perEnvironment() {
+      const production = providerDouble();
+      const staging = providerDouble();
+      const inProduction = yield* submitted(production, preparedMessage(), twoSenders([senderA]));
+      const inStaging = yield* submitted(
+        staging,
+        preparedMessage(),
+        twoSenders([{ ...senderA, environment: 'staging' }]),
+      );
+      expect([inProduction.binding.idempotencyKey, inStaging.binding.idempotencyKey]).toStrictEqual([
+        `ontos-production-attempt-${ATTEMPT}`,
+        `ontos-staging-attempt-${ATTEMPT}`,
+      ]);
+      expect(
+        [...production.requests, ...staging.requests].map(({ headers }) => headers['idempotency-key']),
+      ).toStrictEqual([inProduction.binding.idempotencyKey, inStaging.binding.idempotencyKey]);
     }),
   );
 
@@ -154,7 +175,8 @@ describe('the binding of one attempt (#1641, #1643)', () => {
 const digestOf = (message: PreparedSubmission, variables?: ProviderVariables) =>
   boundOf(providerDouble(), message, variables).pipe(Effect.map(({ binding }) => binding.contentDigest));
 
-const RELAY_ENDPOINT = 'https://relay.example.test/emails';
+/** Another path of the one allowed origin: an endpoint on any other host is refused when the configuration is read. */
+const RELAY_ENDPOINT = 'https://api.resend.com/relay-path/emails';
 const WITH_DOCUMENT = preparedMessage({ documents: [documentLink()] });
 const { template } = preparedMessage();
 
@@ -182,7 +204,8 @@ describe('the content digest covers what the provider is given (#1643)', () => {
     Effect.gen(function* noHtml() {
       const { html: _html, ...textOnly } = preparedMessage();
       expect(yield* digestOf(textOnly)).not.toBe(yield* digestOf(preparedMessage()));
-      expect(yield* digestOf(textOnly)).not.toBe(yield* digestOf(preparedMessage({ html: Redacted.make('') })));
+      // an empty HTML is refused when it is bound, so the nearest bindable one stands for it
+      expect(yield* digestOf(textOnly)).not.toBe(yield* digestOf(preparedMessage({ html: Redacted.make(' ') })));
     }),
   );
 
@@ -204,7 +227,7 @@ describe('the content digest covers what the provider is given (#1643)', () => {
   const configurations: readonly (readonly [string, ProviderVariables])[] = [
     ['the sender', twoSenders([{ ...senderA, from: 'Other <no-reply@a.example.test>' }])],
     ['the endpoint', twoSenders([{ ...senderA, endpoint: RELAY_ENDPOINT }])],
-    ['the account', twoSenders([{ ...senderA, accountRef: 'account-c' }])],
+    ['the account', twoSenders([{ ...senderA, accountRef: 'account-c', apiKeyAccountRef: 'account-c' }])],
     ['the environment', twoSenders([{ ...senderA, environment: 'staging' }])],
     ['the digest key', twoSenders(undefined, { digestKey: json({ ...digestKeyEntry, key: `${DIGEST_KEY}!` }) })],
   ];
@@ -230,8 +253,8 @@ describe('the content digest covers what the provider is given (#1643)', () => {
         submitted(provider, preparedMessage(), twoSenders([{ ...senderA, endpoint: RELAY_ENDPOINT }])),
       );
       expect(provider.received().map(({ url }) => url)).toStrictEqual([RELAY_ENDPOINT]);
-      expect(inspect([binding, result])).not.toContain('relay.example.test');
-      expect(logs.text()).not.toContain('relay.example.test');
+      expect(inspect([binding, result])).not.toContain('relay-path');
+      expect(logs.text()).not.toContain('relay-path');
     }),
   );
 
@@ -285,7 +308,7 @@ describe('the one authorized call (#1638, #1643)', () => {
           },
           headers: expect.objectContaining({
             authorization: `Bearer ${senderA.apiKey}`,
-            'idempotency-key': `ontos-attempt-${ATTEMPT}`,
+            'idempotency-key': `ontos-production-attempt-${ATTEMPT}`,
           }),
           method: 'POST',
           url: 'https://api.resend.com/emails',
@@ -339,6 +362,15 @@ describe('the one authorized call (#1638, #1643)', () => {
         outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' },
       });
       expect(provider.requests).toStrictEqual([]);
+    }),
+  );
+});
+
+describe('the bound message declares how long its one request may take (#1605)', () => {
+  it.effect('the declared timeout is the one the request is held to', () =>
+    Effect.gen(function* declared() {
+      const bound = yield* boundOf(providerDouble());
+      expect(bound.callTimeoutMs).toBe(10_000);
     }),
   );
 });

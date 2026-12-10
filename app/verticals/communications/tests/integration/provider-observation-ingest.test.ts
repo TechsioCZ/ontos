@@ -1,10 +1,12 @@
+import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { PgClient } from '@effect/sql-pg';
+import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { OutboxPayloadSchema as ProviderObservationRecordedPayloadSchema } from '../../shared/outbox/communications-core-provider-observation-recorded-v1.ts';
@@ -226,17 +228,17 @@ describe('the Messaging Adapter hands a provider observation to the public Actio
   );
 
   it.live(
-    '[HR-35 #1672] a suppression drop recorded before the drop cause existed, delivered again with it, is a duplicate',
+    '[T2-7] a permanent bounce recorded under the earlier mapping as a drop, delivered again as a bounce, is a duplicate',
     () =>
-      Effect.gen(function* preUpgradeReplay() {
+      Effect.gen(function* earlierMapping() {
         const { intentId, target, world } = yield* submitted(answers.accepted);
         const adapter = yield* boundary(world);
-        const details = { key: 'evt-suppressed-1', observedAt: at(10) };
-        // before the upgrade the same Resend event was recorded as any drop by the provider
+        const details = { key: 'evt-noemail-1', observedAt: at(10) };
+        // before T2-7 a Permanent/NoEmail bounce of this very event was recorded as a drop by the provider
         expect(yield* adapter.issue(step22Double.bounced(target, details, 'DROPPED_BY_PROVIDER'))).toEqual({
           outcome: 'RECORDED',
         });
-        expect(yield* adapter.issue(step22Double.droppedBySuppressionList(target, details))).toEqual({
+        expect(yield* adapter.issue(step22Double.bounced(target, details, 'BOUNCED_PERMANENT'))).toEqual({
           outcome: 'DUPLICATE',
         });
         expect(yield* conflictsOf(world, intentId)).toEqual([]);
@@ -244,29 +246,67 @@ describe('the Messaging Adapter hands a provider observation to the public Actio
         expect((yield* observationsOf(world, intentId)).map(({ evidence }) => evidence)).toEqual([
           { basis: 'PROVIDER_EVENT', failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' },
         ]);
-        // anything else that differs is still a conflict: another class, or another time
+        // anything else that differs is still a conflict: another time, or a transient class
         expect(
-          yield* adapter.issue(step22Double.droppedBySuppressionList(target, { ...details, observedAt: at(11) })),
+          yield* adapter.issue(step22Double.bounced(target, { ...details, observedAt: at(11) }, 'BOUNCED_PERMANENT')),
         ).toEqual({ outcome: 'CONFLICT' });
-        expect(yield* adapter.issue(step22Double.bounced(target, details, 'BOUNCED_PERMANENT'))).toEqual({
+        expect(yield* adapter.issue(step22Double.bounced(target, details, 'BOUNCED_TRANSIENT'))).toEqual({
           outcome: 'CONFLICT',
         });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('a drop recorded with its cause and delivered again without it is a conflict, never a quiet loss', () =>
-    Effect.gen(function* lostCause() {
-      const { intentId, target, world } = yield* submitted(answers.accepted);
-      const adapter = yield* boundary(world);
-      const details = { key: 'evt-suppressed-2', observedAt: at(10) };
-      expect(yield* adapter.issue(step22Double.droppedBySuppressionList(target, details))).toEqual({
-        outcome: 'RECORDED',
-      });
-      expect(yield* adapter.issue(step22Double.bounced(target, details, 'DROPPED_BY_PROVIDER'))).toEqual({
-        outcome: 'CONFLICT',
-      });
-      expect(yield* conflictsOf(world, intentId)).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  it.live(
+    'a bounce recorded as BOUNCED_PERMANENT and delivered again as a drop is a conflict: only the old mapping settles',
+    () =>
+      Effect.gen(function* reversed() {
+        const { intentId, target, world } = yield* submitted(answers.accepted);
+        const adapter = yield* boundary(world);
+        const details = { key: 'evt-noemail-2', observedAt: at(10) };
+        expect(yield* adapter.issue(step22Double.bounced(target, details, 'BOUNCED_PERMANENT'))).toEqual({
+          outcome: 'RECORDED',
+        });
+        expect(yield* adapter.issue(step22Double.bounced(target, details, 'DROPPED_BY_PROVIDER'))).toEqual({
+          outcome: 'CONFLICT',
+        });
+        expect(yield* conflictsOf(world, intentId)).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[T3-30 #1652 GOLD F8] a callback for an attempt with no binding, no call permit and no answer is not its authority',
+    () =>
+      Effect.gen(function* authorityless() {
+        const world = yield* setup({ types: [recoverableType()] });
+        const { intentId } = yield* decideOne(world);
+        // an attempt written before the binding and the call permit existed: no provider was ever recorded for it
+        const attemptId = yield* nextId;
+        const admin = yield* loadDatabaseConnectionPair().pipe(
+          Effect.flatMap(({ admin: pair }) => PgClient.makeClient({ url: Redacted.make(pair.connectionString) })),
+        );
+        yield* admin.withTransaction(
+          Effect.gen(function* insertAttempt() {
+            yield* admin.unsafe(`select set_config('ontos.tenant_id', $1, true)`, [world.tenantId]);
+            yield* admin.unsafe(
+              `insert into communications.delivery_attempts (attempt_id, tenant_id, intent_id, attempt_number, state, prepared_at)
+               values ($1, $2, $3, 1, 'PREPARED', now())`,
+              [attemptId, world.tenantId, intentId],
+            );
+          }),
+        );
+        const adapter = yield* boundary(world);
+        const target = targetOf(world, intentId, attemptId);
+        const details = { key: 'evt-first-callback', observedAt: at(10), providerKey: 'resend:account-x:production' };
+        expect(yield* adapter.issue(step22Double.acceptanceProven(target, details, 'PROVIDER_EVENT'))).toEqual({
+          outcome: 'UNBOUND',
+        });
+        expect(
+          yield* adapter.issue(step22Double.delivered(target, { ...details, key: 'evt-second-callback' })),
+        ).toEqual({ outcome: 'UNBOUND' });
+        // nothing about the attempt changed and nothing is recorded that a later callback could be bound to
+        expect(yield* observationsOf(world, intentId)).toEqual([]);
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['PREPARED']);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live('answers UNBOUND for a Tenant it does not belong to and records nothing', () =>
