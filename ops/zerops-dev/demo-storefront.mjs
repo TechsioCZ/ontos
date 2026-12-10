@@ -20,7 +20,7 @@ import { parseArgs } from 'node:util';
 
 import { makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
-import { EXTRA_ACCOUNTS_KIND, REMOTE_PREAMBLE, modulesScript, runRemote } from '../zerops-stable/gha-bootstrap.mjs';
+import { EXTRA_ACCOUNTS_KIND, REMOTE_PREAMBLE, modulesScript, runRemote, workloadsScript } from '../zerops-stable/gha-bootstrap.mjs';
 
 const APP_ROOT = fileURLToPath(new URL('../../app/', import.meta.url));
 export const DEMO_TENANT_SLUG = 'ontos-demo';
@@ -53,7 +53,7 @@ export const demoTenant = (text) => {
   if (owner === undefined) fail(`${DEMO_TENANT_SLUG} has no owner account`);
   return {
     legalEntityId: tenant.legalEntity.legalEntityId,
-    owner: { email: owner.email, password: owner.password },
+    owner: { email: owner.email, password: owner.password, principalId: owner.principalId },
     tenantId: tenant.tenantId,
   };
 };
@@ -266,6 +266,24 @@ export const storefrontClient = async ({ config, demo, log, output, recipient, r
     );
     log('operator key revoked');
   }
+  // Demo's gateway lets a workload subject act only for a company its binding registers (register-stage-workloads.mts),
+  // which the command above does not write: the storefront workload is registered for the selling company here.
+  remote(
+    workloadsScript(
+      {
+        schemaVersion: 1,
+        tenants: [
+          {
+            ownerPrincipalId: demo.owner.principalId,
+            tenantId: demo.tenantId,
+            workloads: [{ legalEntityId: demo.legalEntityId, principalId, workloadKey: 'commerce.storefront-client' }],
+          },
+        ],
+      },
+      true,
+    ),
+  );
+  log('storefront workload registered for the selling company');
   // The secret cannot be read back, so a rerun rotates: the earlier secret is refused from this moment.
   const existing = found[0]?.key;
   const issued =
