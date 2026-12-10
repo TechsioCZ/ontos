@@ -3,8 +3,11 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import { compareCoreSearchText, coreSearchDisplayTitle } from '@app/core-runtime/search/structured/contracts';
-import { STRUCTURED_MAX_FIELD_TEXT_LENGTH } from '@app/core-runtime/search/structured/model';
+import {
+  compareCoreSearchText,
+  coreSearchDisplayTitle,
+  coreSearchFieldTexts,
+} from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 
 /** The staff search unit `projects.project`; Core admits only `projects.core` to write its entries. */
@@ -42,6 +45,8 @@ export interface ProjectStaffIndexValue {
  * same content.
  */
 export interface ProjectStaffIndexEntry {
+  /** When the record leaves the staff corpus on its own, in Unix epoch milliseconds; absent is never. */
+  readonly expiresAtEpochMillis?: number | undefined;
   readonly fields: {
     /** Title text (weight class A) with the owner's grants; never the hit title by itself. */
     readonly name: ProjectStaffIndexValue;
@@ -60,7 +65,7 @@ export interface ProjectStaffIndexEntry {
   /**
    * The hit title: a text the owner authorizes every caller who sees the record (and whose grants
    * do not hide the title) to be shown and to find as the exact title. Never a value the owner
-   * denies MATCH or DISPLAY.
+   * denies MATCH or DISPLAY. A title longer than Core shows is shown shortened at a word boundary.
    */
   readonly title: string;
   readonly version: string;
@@ -83,29 +88,10 @@ const staffIndexField = <Key extends keyof ProjectStaffIndexEntry['fields']>(
   key: Key,
 ): ProjectStaffIndexEntry['fields'][Key] | undefined => (Object.hasOwn(fields, key) ? fields[key] : undefined);
 
-/** Split an unbounded Project name into legal index fields, preserving every character. */
-const projectTextFields = (value: string): readonly string[] => {
-  const fields: string[] = [];
-  let start = 0;
-  while (value.length - start > STRUCTURED_MAX_FIELD_TEXT_LENGTH) {
-    const limit = start + STRUCTURED_MAX_FIELD_TEXT_LENGTH;
-    const prefix = value.slice(start, limit);
-    const boundary = /\s\S*$/u.exec(prefix)?.index;
-    const midpoint = STRUCTURED_MAX_FIELD_TEXT_LENGTH / 2;
-    let end = prefix.isWellFormed() ? limit : limit - 1;
-    if (boundary !== undefined && boundary > midpoint) {
-      end = start + boundary + 1;
-    }
-    fields.push(value.slice(start, end));
-    start = end;
-  }
-  fields.push(value.slice(start));
-  return fields;
-};
-
 /**
- * Text values of one role: each a field of the record with its fact source. A value the owner
- * denies MATCH or an empty one is not indexed; an indexed value keeps its DISPLAY grant.
+ * Text values of one role: each a field of the record with its fact source, a value longer than
+ * one field split into consecutive fields. A value the owner denies MATCH or an empty one is not
+ * indexed; an indexed value keeps its DISPLAY grant.
  */
 const staffIndexTexts = (
   role: string,
@@ -115,7 +101,7 @@ const staffIndexTexts = (
   values.flatMap(([fact, text]) =>
     text === undefined || text.value === '' || !text.grants.match
       ? []
-      : projectTextFields(text.value).map((field) => ({
+      : coreSearchFieldTexts(text.value).map((field) => ({
           role,
           source: { fact, grants: { display: text.grants.display, match: true }, revision },
           text: field,
@@ -199,7 +185,10 @@ const projectStaffIndexUpsert = (entry: ProjectStaffIndexEntry) => {
         title: coreSearchDisplayTitle(entry.title),
         version,
       };
-      return entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+      const revised = entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+      return entry.expiresAtEpochMillis === undefined
+        ? revised
+        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
     },
   );
 };

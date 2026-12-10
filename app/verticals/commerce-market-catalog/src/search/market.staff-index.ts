@@ -3,7 +3,11 @@
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import { compareCoreSearchText, coreSearchDisplayTitle } from '@app/core-runtime/search/structured/contracts';
+import {
+  compareCoreSearchText,
+  coreSearchDisplayTitle,
+  coreSearchFieldTexts,
+} from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
 
 /** The staff search unit `commerce.market-catalog.market`; Core admits only `commerce.market-catalog` to write its entries. */
@@ -40,7 +44,8 @@ export interface MarketStaffIndexValue {
  * same content.
  */
 export interface MarketStaffIndexEntry {
-  readonly expiresAtEpochMillis?: number;
+  /** When the record leaves the staff corpus on its own, in Unix epoch milliseconds; absent is never. */
+  readonly expiresAtEpochMillis?: number | undefined;
   readonly fields: {
     /** Secondary text (weight class B) with the owner's grants; absent or empty is no value. */
     readonly channels?: MarketStaffIndexValue | undefined;
@@ -63,7 +68,7 @@ export interface MarketStaffIndexEntry {
   /**
    * The hit title: a text the owner authorizes every caller who sees the record (and whose grants
    * do not hide the title) to be shown and to find as the exact title. Never a value the owner
-   * denies MATCH or DISPLAY.
+   * denies MATCH or DISPLAY. A title longer than Core shows is shown shortened at a word boundary.
    */
   readonly title: string;
   readonly version: string;
@@ -87,8 +92,9 @@ const staffIndexField = <Key extends keyof MarketStaffIndexEntry['fields']>(
 ): MarketStaffIndexEntry['fields'][Key] | undefined => (Object.hasOwn(fields, key) ? fields[key] : undefined);
 
 /**
- * Text values of one role: each a field of the record with its fact source. A value the owner
- * denies MATCH or an empty one is not indexed; an indexed value keeps its DISPLAY grant.
+ * Text values of one role: each a field of the record with its fact source, a value longer than
+ * one field split into consecutive fields. A value the owner denies MATCH or an empty one is not
+ * indexed; an indexed value keeps its DISPLAY grant.
  */
 const staffIndexTexts = (
   role: string,
@@ -98,7 +104,11 @@ const staffIndexTexts = (
   values.flatMap(([fact, text]) =>
     text === undefined || text.value === '' || !text.grants.match
       ? []
-      : [{ role, source: { fact, grants: { display: text.grants.display, match: true }, revision }, text: text.value }],
+      : coreSearchFieldTexts(text.value).map((field) => ({
+          role,
+          source: { fact, grants: { display: text.grants.display, match: true }, revision },
+          text: field,
+        })),
   );
 
 /** The canonical text of one code occurrence: its grants and its value. */
@@ -154,16 +164,15 @@ const marketStaffIndexUpsert = (entry: MarketStaffIndexEntry) => {
       kinds.flat(),
     ),
     (codes): StaffIndexUpsert => {
-      const baseColumns = {
-        legalEntityId: entry.legalEntityId,
-        listAccess: { recordKey: listAccess.recordKey, teamIds: [] },
-        unit: marketStaffIndexUnit,
-      };
       const upsert: StaffIndexUpsert = {
-        columns:
-          entry.expiresAtEpochMillis === undefined
-            ? baseColumns
-            : { ...baseColumns, expiresAtEpochMillis: entry.expiresAtEpochMillis },
+        columns: {
+          legalEntityId: entry.legalEntityId,
+          listAccess: {
+            recordKey: listAccess.recordKey,
+            teamIds: [],
+          },
+          unit: marketStaffIndexUnit,
+        },
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
@@ -187,7 +196,10 @@ const marketStaffIndexUpsert = (entry: MarketStaffIndexEntry) => {
         title: coreSearchDisplayTitle(entry.title),
         version,
       };
-      return entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+      const revised = entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+      return entry.expiresAtEpochMillis === undefined
+        ? revised
+        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
     },
   );
 };
