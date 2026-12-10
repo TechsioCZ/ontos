@@ -41,7 +41,7 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { PriceGroupCreatedResultSchema } from '@app/price-group-catalog-contracts/price-group';
@@ -954,6 +954,14 @@ const makeTemporalNative = Effect.fn('TemporalNative.make')(function* makeTempor
     }),
     (resource) => Effect.orDie(resource.close()),
   );
+  // Party writes a staff entry for every Party it creates, so the tenant's staff corpus is provisioned for the
+  // Composition as an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+    principalId: fixture.manager.principalId,
+    snapshot,
+    tenantId: fixture.tenantId,
+  });
   yield* diagnosticStage('P_FIXTURE_DONE');
   const actor = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   const authority = yield* makeAuthority(
