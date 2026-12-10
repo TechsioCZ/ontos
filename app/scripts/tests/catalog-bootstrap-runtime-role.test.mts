@@ -45,7 +45,9 @@ for (const actual of [
   it.effect(`rejects gateway audience drift: ${JSON.stringify(actual)}`, () =>
     Effect.gen(function* gatewayAudienceDrift() {
       const failure = yield* assertGatewayAudienceRoles(actual).pipe(Effect.flip);
-      expect(failure.reason).toContain('must exactly match the enrolled gateway identities');
+      expect(failure.reason).toContain('must contain exactly');
+      expect(failure.reason).toContain('assortment -> assortment_runtime');
+      expect(failure.reason).toContain('party-registry -> party_registry_runtime');
     }),
   );
 }

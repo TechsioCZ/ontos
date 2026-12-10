@@ -38,9 +38,11 @@ const TRUST_TABLES = [
   'trust.gateway_scope_grants',
 ] as const;
 const RUNTIME_ROLES = DATABASE_IDENTITIES.map(({ role }) => role);
-const gatewayAudienceRoles = DATABASE_IDENTITIES.flatMap(({ gatewayScopeAudiences, role, scopeAuthority }) =>
-  scopeAuthority === 'gateway_grant' ? gatewayScopeAudiences.map((audience) => ({ audience, role })) : [],
-);
+/** Each gateway audience whose scope grant installs a dedicated login, as the enrolled identities name them. */
+const gatewayAudienceRoles = () =>
+  DATABASE_IDENTITIES.flatMap(({ gatewayScopeAudiences, role, scopeAuthority }) =>
+    scopeAuthority === 'gateway_grant' ? gatewayScopeAudiences.map((audience) => ({ audience, role })) : [],
+  );
 const runtimeRoleList = RUNTIME_ROLES.map(quoteIdentifier).join(', ');
 /** The fence sweep's SECURITY DEFINER read of lapsed holds (tenant ids only); executable by `ontos_runtime` alone. */
 export const ACCESS_FENCE_SWEEP_ROUTINE = 'core.lapsed_access_fence_tenants(integer,interval,uuid[])';
@@ -519,8 +521,9 @@ export const grantTrustAuthority = (client: PgClient.PgClient): Effect.Effect<vo
       { concurrency: 1, discard: true },
     );
     if (yield* exists(client, tableExistsQuery, 'trust.gateway_audience_roles')) {
+      const audienceRoles = gatewayAudienceRoles();
       yield* Effect.forEach(
-        gatewayAudienceRoles,
+        audienceRoles,
         ({ audience, role }) =>
           query(
             client,
@@ -531,7 +534,7 @@ export const grantTrustAuthority = (client: PgClient.PgClient): Effect.Effect<vo
         { concurrency: 1, discard: true },
       );
       yield* query(client, 'delete from trust.gateway_audience_roles where audience <> all($1::text[])', [
-        textArrayLiteral(gatewayAudienceRoles.map(({ audience }) => audience)),
+        textArrayLiteral(audienceRoles.map(({ audience }) => audience)),
       ]);
     }
   });
@@ -858,13 +861,15 @@ export const assertExplicitRole = (
 /** Readiness and bootstrap use the same enrolled gateway identities, with no extra or missing audience. */
 export const assertGatewayAudienceRoles = (
   actual: readonly { readonly audience: string; readonly role_name: string }[],
-): Effect.Effect<void, RuntimeRoleBootstrapError> =>
-  actual.length === gatewayAudienceRoles.length &&
-  gatewayAudienceRoles.every(({ audience, role }) =>
-    actual.some((row) => row.audience === audience && row.role_name === role),
-  )
+): Effect.Effect<void, RuntimeRoleBootstrapError> => {
+  const expected = gatewayAudienceRoles().map(({ audience, role }) => `${audience} -> ${role}`);
+  const observed = new Set(actual.map(({ audience, role_name }) => `${audience} -> ${role_name}`));
+  return observed.size === actual.length &&
+    observed.size === expected.length &&
+    expected.every((row) => observed.has(row))
     ? Effect.void
-    : bootstrapFailure('trust.gateway_audience_roles must exactly match the enrolled gateway identities');
+    : bootstrapFailure(`trust.gateway_audience_roles must contain exactly ${expected.join(', ')}`);
+};
 
 /** Post-migration readiness must reject missing objects that the pre-migration bootstrap may skip. */
 export const assertDatabaseRoleManifestComplete = (
