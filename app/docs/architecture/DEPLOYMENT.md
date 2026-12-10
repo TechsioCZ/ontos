@@ -417,7 +417,7 @@ The bindings pin the release. The Shell accepts a module's call only while `comp
 
 Each module's service references only its own module credential and values as `${migrator_<KEY>}`; the Shell alone references `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/tests/zerops-deployment-contract.test.mts` enforces these holders and derives the module callers from source. A module's Outbox Worker holds that module's credential too: every dedicated worker setup except `inventory-worker`, whose owner has none ([inventory](#outbox-worker-inventory-and-failure-domains)).
 
-**Combined host:** `outbox-worker-host` receives each hosted owner's credential under its own per-unit name, `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>`, for seven owners: `PARTY_REGISTRY`, `COMMERCE_CUSTOMER_CONTEXT`, `PRIVACY`, `COMMERCE_ORDER`, `PAYMENT`, `SYMMY_INTEGRATION` and `COMMUNICATIONS`. It never receives a plain `ONTOS_GATEWAY_MODULE_API_KEY`. The host runtime gives each hosted owner's loop its own configuration overlay that reads the owner's per-unit variable as `ONTOS_GATEWAY_MODULE_API_KEY`; no other owner sees it. `scripts/generate-outbox-worker-deployment.mjs` writes those references and the host entry, and the deployment contract test checks them. The references follow the source inventory, so `zerops.yaml` declares them also for owners that the reviewed release leaves out of the bundle. Stage bootstrap issues none of these keys: that stays a manual operator step (an accepted deviation, first recorded for the Party Registry, Customer Context and Order keys), done with the procedure above.
+**Combined host:** `outbox-worker-host` receives each hosted owner's credential under its own per-unit name, `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>`, for seven owners: `PARTY_REGISTRY`, `COMMERCE_CUSTOMER_CONTEXT`, `PRIVACY`, `COMMERCE_ORDER`, `PAYMENT`, `SYMMY_INTEGRATION` and `COMMUNICATIONS`. It never receives a plain `ONTOS_GATEWAY_MODULE_API_KEY`. The host runtime gives each hosted owner's loop its own configuration overlay that reads the owner's per-unit variable as `ONTOS_GATEWAY_MODULE_API_KEY`; no other owner sees it. `scripts/generate-outbox-worker-deployment.mjs` writes those references and the host entry, and the deployment contract test checks them. The references follow the source inventory, so `zerops.yaml` declares them also for owners that the reviewed release leaves out of the bundle. Stage bootstrap issues none of these keys: that stays a manual operator step, done with the procedure above (recorded as an accepted deviation for the Party Registry, Customer Context and Order keys only).
 
 Create the values before the deploy that first references them. Every module's base is the module's internal address `http://<hostname>:<port>/<unit>-api`, generated from topology. At runtime each module reads its values lazily, so an unusable one fails only the work that needs it. Production stays blocked until the same `migrator` values exist there.
 
@@ -454,13 +454,16 @@ owner. What differs is the process around them.
 
 So `host` mode is one cheap process in which one owner's fatal failure stops all hosted owners, and
 `dedicated` mode costs one service per owner and keeps them apart. A module credential is read per
-delegated call, not while a layer is built, so a missing one fails the work that needs it. Payment's
-reconciliation driver is a maintenance loop that neither rule covers
-([Outbox Worker Architecture](./OUTBOX_WORKERS.md#process-and-dependency-ownership)).
+delegated call, not while a layer is built, so a missing one fails the work that needs it.
+
+Neither rule covers the two maintenance loops: Payment's reconciliation driver and Customer Context's Portal
+Auth relay and sweep ([Outbox Worker Architecture](./OUTBOX_WORKERS.md#process-and-dependency-ownership)). A
+relay that cannot start (incomplete relay configuration, unreadable realm configuration, unreachable Auth
+database) fails closed alone: it is logged once, nothing is relayed, and `/ready` can still answer 200.
 
 Accepted work stays in PostgreSQL while a process is down. A claim held by a stopped process stays until
-its lease expires; a later process of the same owner then reclaims it and runs the handler again, so
-handlers must be idempotent.
+its lease expires; a later process of the same owner then reclaims it and, while attempts remain, runs the
+handler again, so handlers must be idempotent. A claim on its last allowed attempt becomes `dead` instead.
 
 **Health.** `/ready` answers 200 only while every loop in the process has had a recent successful cycle;
 `/live` answers 200 while the loops are not shut down. The readiness and health checks of every worker
