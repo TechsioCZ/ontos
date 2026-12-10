@@ -35,7 +35,7 @@ const relayHead = (response: ServerResponse, ownerStatus = 200) => {
 };
 const relayed = (response: ServerResponse, ownerStatus: number, body: string) => {
   relayHead(response, ownerStatus);
-  response.end(`{"status":${ownerStatus},"body":${body}}`);
+  response.end(body);
 };
 // Managed ownership preserves real partial bodies and client socket cancellation.
 const serveGateway = async () => {
@@ -109,7 +109,7 @@ it("saturation admits no extra owner work, then recovers permits after body abor
   respond = (_, response) => {
     credentials += 1;
     relayHead(response);
-    response.write('{"status":200,"body":{"ok":');
+    response.write('{"ok":');
     if (credentials === REQUEST_LIMIT) {
       started.resolve(null);
     }
@@ -232,13 +232,13 @@ it("charges one request for concurrent derived reads and queues excess fanout wi
     active += 1;
     peak = Math.max(peak, active);
     relayHead(response);
-    response.write('{"status":200,"body":{"ok":');
+    response.write('{"ok":');
     if (active === OWNER_WORK_LIMIT) {
       full.resolve(null);
     }
     void releaseBodies.promise.then(() => {
       active -= 1;
-      return response.end("true}}");
+      return response.end("true}");
     });
   };
   const reads = Array.from({ length: REQUEST_LIMIT + 1 }, () =>

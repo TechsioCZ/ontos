@@ -11,7 +11,7 @@ import { StorefrontChannelBoundary } from '@app/commerce-storefront-api-contract
 import { storefrontProblemSchemas } from '@app/commerce-storefront-api-contracts/problems';
 import { StorefrontIdempotencyKeySchema } from '@app/commerce-storefront-api-contracts/request-headers';
 import { Schema } from 'effect';
-import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from 'effect/http-api';
 
 export const DemoOwnerSchema = Schema.Literals([
   'catalog',
@@ -34,19 +34,19 @@ export const DemoOwnerRequestSchema = Schema.Struct({
 });
 export type DemoOwnerRequest = typeof DemoOwnerRequestSchema.Type;
 
-/** The owner's answer as it was given: its status and JSON body. */
-export const DemoOwnerAnswerSchema = Schema.Struct({
-  /** Absent when the owner answered no JSON. */
-  body: Schema.optionalKey(Schema.Json),
-  location: Schema.optionalKey(Schema.String),
-  retryAfter: Schema.optionalKey(Schema.String),
-  status: Schema.Int,
-});
-
-/** The owner's status, also stated ahead of the body. */
+/*
+ * The relay answers `200` with the owner's own body (its JSON, as the owner sent it) and states the owner's answer
+ * ahead of the body: its status, its portal cookies (never `Set-Cookie`, so no browser applies them to this host), and
+ * its `Location` and `Retry-After`. An answer without `ontos-owner-status` is the edge's own refusal.
+ */
 export const DEMO_OWNER_STATUS_HEADER = 'ontos-owner-status';
 /** The portal realm's `Set-Cookie` values of the answer as a JSON array of strings; `[]` from any other owner. */
 export const DEMO_OWNER_SET_COOKIES_HEADER = 'ontos-owner-set-cookies';
+export const DEMO_OWNER_LOCATION_HEADER = 'ontos-owner-location';
+export const DEMO_OWNER_RETRY_AFTER_HEADER = 'ontos-owner-retry-after';
+
+/** The owner's body, relayed as it came. */
+export const DemoOwnerAnswerSchema = Schema.String.pipe(HttpApiSchema.asText({ contentType: 'application/json' }));
 export type DemoOwnerAnswer = typeof DemoOwnerAnswerSchema.Type;
 
 export const DEMO_OWNER_REQUESTS_PATH = '/storefront-demo/v1/owner-requests';
