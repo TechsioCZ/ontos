@@ -415,11 +415,64 @@ The bindings pin the release. The Shell accepts a module's call only while `comp
 1. Store the module credentials and the other credentials as sensitive `migrator` service secrets, and the per-environment values and `ONTOS_GATEWAY_MODULE_BINDINGS` as `migrator` service variables, under those names.
 2. Add all of them to the cut-over settings file for the Cloudflare Workers (see [Stage cut-over](#stage-cut-over-and-zerops-service-retirement)).
 
-Each module's service references only its own module credential and values as `${migrator_<KEY>}`; the Shell alone references `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/tests/zerops-deployment-contract.test.mts` enforces these holders and derives the module callers from source. A module's Outbox Worker holds that module's credential too (`commerce-customer-context-worker`, `commerce-order-worker`, `party-registry-worker`).
+Each module's service references only its own module credential and values as `${migrator_<KEY>}`; the Shell alone references `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/tests/zerops-deployment-contract.test.mts` enforces these holders and derives the module callers from source. A module's Outbox Worker holds that module's credential too: every dedicated worker setup except `inventory-worker`, whose owner has none ([inventory](#outbox-worker-inventory-and-failure-domains)).
 
-**Stage host:** `outbox-worker-host` runs the Order, Customer Context and Party Registry workers in one process. It receives each hosted owner's credential under its own per-unit name, `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`, `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` and `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`, and never a plain `ONTOS_GATEWAY_MODULE_API_KEY`. The host runtime gives each hosted owner's layer its own configuration overlay that reads the owner's per-unit variable as `ONTOS_GATEWAY_MODULE_API_KEY`; no other owner sees it. `scripts/generate-outbox-worker-deployment.mjs` writes those references and the host entry, and the deployment contract test checks them. Stage bootstrap does not issue these three keys: that stays a manual operator step, an accepted deviation, done with the procedure above and recorded as those three `migrator` secrets.
+**Combined host:** `outbox-worker-host` receives each hosted owner's credential under its own per-unit name, `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>`, for seven owners: `PARTY_REGISTRY`, `COMMERCE_CUSTOMER_CONTEXT`, `PRIVACY`, `COMMERCE_ORDER`, `PAYMENT`, `SYMMY_INTEGRATION` and `COMMUNICATIONS`. It never receives a plain `ONTOS_GATEWAY_MODULE_API_KEY`. The host runtime gives each hosted owner's loop its own configuration overlay that reads the owner's per-unit variable as `ONTOS_GATEWAY_MODULE_API_KEY`; no other owner sees it. `scripts/generate-outbox-worker-deployment.mjs` writes those references and the host entry, and the deployment contract test checks them. The references follow the source inventory, so `zerops.yaml` declares them also for owners that the reviewed release leaves out of the bundle. Stage bootstrap issues none of these keys: that stays a manual operator step (an accepted deviation, first recorded for the Party Registry, Customer Context and Order keys), done with the procedure above.
 
 Create the values before the deploy that first references them. Every module's base is the module's internal address `http://<hostname>:<port>/<unit>-api`, generated from topology. At runtime each module reads its values lazily, so an unusable one fails only the work that needs it. Production stays blocked until the same `migrator` values exist there.
+
+### Outbox Worker inventory and failure domains
+
+The source inventory has eight Outbox Worker owners. Each one has a dedicated `<owner>-worker` setup in
+`zerops.yaml` and an entry in `scripts/outbox-worker-host.generated.mts`. The combined
+`outbox-worker-host` bundle compiles only the owners in the reviewed release intent
+(`topology/application-release-intent.json` unless `COMPOSITION_INTENT_FILE` names another). Registrations
+are listed in each owner's `src/workers/index.ts`.
+
+| Owner                       | Dedicated setup (health port)             | Database URL                         | Module credential | In the default release intent |
+| --------------------------- | ----------------------------------------- | ------------------------------------ | ----------------- | ----------------------------- |
+| `party-registry`            | `party-registry-worker` (4102)            | `PARTY_REGISTRY_WORKER_DATABASE_URL` | yes               | yes                           |
+| `commerce-customer-context` | `commerce-customer-context-worker` (4101) | `DATABASE_URL`                       | yes               | yes                           |
+| `inventory`                 | `inventory-worker` (4110)                 | `DATABASE_URL`                       | none              | yes                           |
+| `privacy`                   | `privacy-worker` (4113)                   | `DATABASE_URL`                       | yes               | yes                           |
+| `commerce-order`            | `commerce-order-worker` (4116)            | `DATABASE_URL`                       | yes               | no                            |
+| `payment`                   | `payment-worker` (4117)                   | `DATABASE_URL`                       | yes               | no                            |
+| `symmy-integration`         | `symmy-integration-worker` (4119)         | `DATABASE_URL`                       | yes               | yes                           |
+| `communications`            | `communications-worker` (4120)            | `DATABASE_URL`                       | yes               | no                            |
+
+The combined host listens on 4100. `zerops.yaml` declares what can run, not what runs: which mode and
+which services an environment actually has is set by its `OUTBOX_WORKER_MODE` and its Zerops project.
+
+**Failure domain.** In both modes each owner has its own runtime, database pool, polling loop and claim
+owner. What differs is the process around them.
+
+| Event                                                                               | `host` mode                                                                       | `dedicated` mode                    |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------- |
+| Typed cycle failure (for example Composition unavailable or owner build unapproved) | That loop logs it and polls again; the others continue; host `/ready` answers 503 | It polls again; its `/ready` is 503 |
+| An owner's layer cannot be built, or a failure escapes a loop                       | The host interrupts every loop, releases every runtime and exits non-zero         | Only that owner's process exits     |
+| The process is killed or crashes                                                    | Every hosted owner stops                                                          | Only that owner stops               |
+
+So `host` mode is one cheap process in which one owner's fatal failure stops all hosted owners, and
+`dedicated` mode costs one service per owner and keeps them apart. A module credential is read per
+delegated call, not while a layer is built, so a missing one fails the work that needs it. Payment's
+reconciliation driver is a maintenance loop that neither rule covers
+([Outbox Worker Architecture](./OUTBOX_WORKERS.md#process-and-dependency-ownership)).
+
+Accepted work stays in PostgreSQL while a process is down. A claim held by a stopped process stays until
+its lease expires; a later process of the same owner then reclaims it and runs the handler again, so
+handlers must be idempotent.
+
+**Health.** `/ready` answers 200 only while every loop in the process has had a recent successful cycle;
+`/live` answers 200 while the loops are not shut down. The readiness and health checks of every worker
+setup in `zerops.yaml`, dedicated and host, call `/live`, so the platform does not react to a stalled
+worker that `/ready` reports. Watch `/ready` and the `Outbox polling cycle failed` log line. This
+repository does not define or test a platform restart policy.
+
+**What is verified.** `scripts/integration/outbox-dedicated-worker-restart.test.mts` kills and restarts
+the dedicated Party Registry worker on a local PostgreSQL while the dedicated Privacy worker keeps
+working. The `host` mode fail-fast and typed-failure behaviour is covered by unit tests
+(`packages/core-runtime/tests/unit/outbox-host.test.ts` and `outbox-poller.test.ts`). Neither is evidence
+about a deployed environment.
 
 ### SpiceDB
 
