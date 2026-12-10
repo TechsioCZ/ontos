@@ -22,6 +22,7 @@ import {
   ownerPlans,
   readDemoEnv,
   readN1LocalEnvironment,
+  readN1SourceRevision,
   StackOptions,
   StackStartupError,
 } from './local-stack-config.mts';
@@ -97,7 +98,10 @@ const up = Effect.gen(function* up() {
   const initialEnvFile = yield* readDemoEnv(app);
   const provider = ConfigProvider.orElse(ConfigProvider.fromEnv(), ConfigProvider.fromUnknown(initialEnvFile));
   const options = yield* StackOptions.parse(provider);
-  const n1 = options.profile === 'n1' ? yield* readN1LocalEnvironment(app, options) : undefined;
+  const n1 =
+    options.profile === 'n1'
+      ? { ...(yield* readN1LocalEnvironment(app, options)), revision: yield* readN1SourceRevision(app) }
+      : undefined;
   yield* processes.run('env-local-ensure', 'pnpm', ['env:local:ensure']);
   const envFile = yield* readDemoEnv(app);
   const password = yield* demoPassword.parse(provider);
@@ -401,7 +405,13 @@ const up = Effect.gen(function* up() {
           '3071',
         ],
         false,
-        { ...n1.storefront, NEXT_TELEMETRY_DISABLED: '1' },
+        {
+          ...n1.storefront,
+          GITHUB_SHA: n1.revision,
+          NEXT_TELEMETRY_DISABLED: '1',
+          NODE_OPTIONS: '--max-old-space-size=1536',
+          PORT: '3071',
+        },
       );
       yield* waitHttp(3071, '/cs', n1Storefront, 180);
     }

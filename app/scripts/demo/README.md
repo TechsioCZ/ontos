@@ -31,6 +31,10 @@ access assignments and portal identities. It runs no Sales fixture, permissions 
 `DEMO_RESET` must be `0`; another value is rejected before the existing stack is stopped. `DEMO_VERTICALS` adds
 owners to N1's required set. The normal Sales profile keeps its existing behavior.
 
+The frontend receives the actual Git HEAD for observability and a 1.5 GiB JavaScript heap budget to leave room
+for the backend services on a small WSL VM. Run the profile from a Git checkout; an unavailable revision fails
+before stopping the existing stack.
+
 Prepare two private, gitignored files before starting. The profile does not create a tenant, issue credentials,
 or import a catalog. Missing configuration fails before stopping the existing stack.
 

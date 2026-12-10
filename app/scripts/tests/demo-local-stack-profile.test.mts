@@ -1,8 +1,9 @@
 import { NodeServices } from '@effect/platform-node';
 import { ConfigProvider, Effect, Exit, FileSystem, Path } from 'effect';
+import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
-import { readN1LocalEnvironment, StackOptions } from '../demo/local-stack-config.mts';
+import { readN1LocalEnvironment, readN1SourceRevision, StackOptions } from '../demo/local-stack-config.mts';
 
 const optionsFrom = (settings: Readonly<Record<string, string>>) =>
   StackOptions.parse(ConfigProvider.fromUnknown(settings));
@@ -116,5 +117,31 @@ it.effect('fails without an environment file before the stack can stop or reset 
     const { app, files } = yield* environmentFixture('http://localhost:3020');
     const error = yield* readN1LocalEnvironment(app, { ...files, n1BackendEnvPath: 'missing.env' }).pipe(Effect.flip);
     expect(error.message).toContain('backend environment is missing or invalid');
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect('reads a real checkout revision for storefront observability', () =>
+  Effect.gen(function* checkoutRevision() {
+    const path = yield* Path.Path;
+    const app = yield* path.fromFileUrl(new URL('../../', import.meta.url));
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const expected = yield* spawner.string(
+      ChildProcess.make('git', ['log', '-1', '--format=%H'], {
+        cwd: app,
+        env: { GIT_CEILING_DIRECTORIES: '' },
+        extendEnv: true,
+      }),
+    );
+    const revision = yield* readN1SourceRevision(app);
+    expect(revision).toBe(expected.trim());
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect('refuses to start storefront observability without a real Git revision', () =>
+  Effect.gen(function* missingCheckoutRevision() {
+    const fs = yield* FileSystem.FileSystem;
+    const app = yield* fs.makeTempDirectoryScoped({ prefix: 'n1-no-revision-' });
+    const error = yield* readN1SourceRevision(app).pipe(Effect.flip);
+    expect(error.message).toContain('Git HEAD');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

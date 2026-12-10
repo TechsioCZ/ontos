@@ -3,6 +3,7 @@ import path from 'node:path';
 import { parseEnv } from 'node:util';
 
 import { Config, Effect, FileSystem, Option, Schema } from 'effect';
+import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 export class StackStartupError extends Schema.TaggedError<StackStartupError>()('StackStartupError', {
   message: Schema.String,
@@ -155,6 +156,27 @@ export const readDemoEnv = Effect.fn('Demo.readDemoEnv')(function* readDemoEnv(a
 });
 
 const configuredText = Schema.Trim.check(Schema.isMinLength(1));
+const sourceRevision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
+
+/** Frontend observability needs the actual checkout SHA, independently of demo backend build identities. */
+export const readN1SourceRevision = Effect.fn('Demo.readN1SourceRevision')(function* readN1SourceRevision(app: string) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  return yield* spawner
+    .string(
+      ChildProcess.make('git', ['rev-parse', 'HEAD'], {
+        cwd: app,
+        env: { GIT_CEILING_DIRECTORIES: '' },
+        extendEnv: true,
+        stderr: 'pipe',
+      }),
+    )
+    .pipe(
+      Effect.map((revision) => revision.trim()),
+      Effect.flatMap(Schema.decodeUnknownEffect(sourceRevision)),
+      Effect.mapError(() => new StackStartupError({ message: 'N1 frontend requires a real Git HEAD revision' })),
+    );
+});
+
 const n1BackendEnvironment = Schema.Struct({
   COMMERCE_CORE_IDENTITY_BASE_URL: configuredText,
   COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS: configuredText,
