@@ -8,6 +8,7 @@ import {
   AgentProposalCommandPreparationLive,
   AgentProposalQueueModuleReview,
   ContextAccess,
+  CoreSearchProjectionStore,
   loadDatabaseConnectionPair,
   makeActionRuntimeLive,
   makeContextAccessLive,
@@ -40,7 +41,7 @@ import {
   OperationalScopeResolverLive,
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { PgClient } from '@effect/sql-pg';
 import {
@@ -71,12 +72,8 @@ import {
   admitPeopleSystemSearch,
   PeopleSearchReadLive,
 } from '../../../../packages/core-runtime/src/people/system-search-provider.ts';
-import { deriveCoreSearchRepresentation } from '../../../../packages/core-runtime/src/search/evidence-codec.ts';
-import {
-  coreSearchDocumentBodyText,
-  coreSearchDocumentPayload,
-  CoreSearchProjectionStoreLive,
-} from '../../../../packages/core-runtime/src/search/persistence.ts';
+import { CoreSearchProjectionStoreLive } from '../../../../packages/core-runtime/src/search/persistence.ts';
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { enginePortOf } from '../../../../packages/core-runtime/src/access/enforcement/enforcement-live.ts';
 import { ActiveApplicationCompositionSource } from '../../../../packages/core-runtime/src/modules/active-application-composition-source-service.ts';
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '../../../../packages/core-runtime/src/modules/module-dependency-contracts.ts';
@@ -550,7 +547,7 @@ const hidingReview = (proposalId: string): (typeof AgentProposalQueueModuleRevie
 
 /**
  * Opens the case's runtime database as stage's Shell opens it: over the process-shared pool registry
- * (`ONTOS_DATABASE_POOL_SHARED=true`), capped at stage's six connections, every checkout recorded as a lease span.
+ * (`ONTOS_DATABASE_POOL_SHARED=true`), capped at this case's six connections, every checkout recorded as a lease span.
  */
 const sharedPoolDatabase = Effect.fn('test.sharedPoolDatabase')(function* sharedPoolDatabase(
   runtime: DatabaseConnectionPair['runtime'],
@@ -559,7 +556,7 @@ const sharedPoolDatabase = Effect.fn('test.sharedPoolDatabase')(function* shared
     yield* Layer.build(DatabasePoolRegistryLive.pipe(Layer.provide(Reactivity.layer))),
     DatabasePools,
   );
-  return yield* makeCoreDatabase({ ...runtime, maxConnections: 10 }).pipe(
+  return yield* makeCoreDatabase(runtime, DATABASE_POOLS.shellRuntime).pipe(
     Effect.provideService(DatabasePools, recordingPoolRegistry(registry)),
     Effect.provideService(
       ConfigProvider.ConfigProvider,
@@ -640,13 +637,9 @@ const shellLayer = (input: {
       );
       // The Shell's People branch of `/shell/search` (api/index.ts): the system search over the one Read runtime and
       // the Core search index.
+      const projection = CoreSearchProjectionStoreLive.pipe(Layer.provide(base));
       const peopleSearch = ShellPeopleSystemSearchLive.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            readRuntime,
-            PeopleSearchReadLive.pipe(Layer.provide(CoreSearchProjectionStoreLive.pipe(Layer.provide(base)))),
-          ),
-        ),
+        Layer.provide(Layer.mergeAll(readRuntime, PeopleSearchReadLive.pipe(Layer.provide(projection)))),
         Layer.provide(authority),
       );
       return Layer.mergeAll(
@@ -654,6 +647,7 @@ const shellLayer = (input: {
         actionRuntime,
         preparation,
         peopleSearch,
+        projection,
         visibleEverywhere,
         ShellInstalledModuleCatalogLive.pipe(Layer.provide(composition)),
         shared,
@@ -1420,10 +1414,13 @@ const personName = (index: number) =>
   }`;
 
 /**
- * `PEOPLE` active people of the company and their People index rows, written as the people projection writes them
- * (`buildPeopleSearchDocuments`, then the store's insert of each document).
+ * `PEOPLE` active people of the company, indexed through the actual People document builder and Core store.
  */
-const seedPeople = Effect.fn('test.seedPeople')(function* seedPeople(stageCase: StageCase) {
+const seedPeople = Effect.fn('test.seedPeople')(function* seedPeople(
+  stageCase: StageCase,
+  store: typeof CoreSearchProjectionStore.Service,
+  compositionRevision: string,
+) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { admin, companyId, tenantId } = stageCase;
   const people = yield* Effect.forEach(
@@ -1451,30 +1448,22 @@ const seedPeople = Effect.fn('test.seedPeople')(function* seedPeople(stageCase: 
     [jsonText(people)],
   );
   const documents = yield* buildPeopleSearchDocuments({ people, projectionVersion: '1', tenantId });
-  const rows = yield* Effect.forEach(
-    documents,
-    (document) =>
-      Effect.fromResult(coreSearchDocumentBodyText(document)).pipe(
-        Effect.map((bodyText) => ({
-          bodyText,
-          facets: coreSearchDocumentPayload(document),
-          legalEntityId: document.selectedLegalEntityId ?? null,
-          resourceId: document.ref.resourceId,
-          searchFormatVersion: deriveCoreSearchRepresentation(document).searchFormatVersion,
-          searchTextV1: deriveCoreSearchRepresentation(document).searchTextV1,
-          title: document.title,
-        })),
-      ),
-    { concurrency: 1 },
-  );
-  yield* admin.unsafe(
-    `insert into core.search_index_entries
-       (tenant_id, legal_entity_id, source_module_key, source_resource_type, source_resource_id, title, body_text,
-        search_text_v1, search_format_version, search_source_version, deleted, facets_json, projection_version)
-     select '${tenantId}', (r->>'legalEntityId')::uuid, 'core.identity', 'core.identity.person', r->>'resourceId',
-            r->>'title', r->>'bodyText', r->>'searchTextV1', (r->>'searchFormatVersion')::int, 1, false, r->'facets', 1
-       from jsonb_array_elements($1::jsonb) r`,
-    [jsonText(rows)],
+  yield* store.replace(
+    { documents, moduleId: 'core.identity', rebuildVersion: '1', resourceType: 'core.identity.person', tenantId },
+    attestOutboxWorkerHandlerContext({
+      attemptNumber: 1,
+      claimId: 'stage-shape-people-claim',
+      compositionRevision,
+      consumerModuleKey: 'core.identity',
+      deliveryId: 'stage-shape-people-delivery',
+      domainEventId: 'stage-shape-people-event',
+      messageId: 'stage-shape-people-message',
+      producerModuleKey: 'core.identity',
+      tenantId,
+      tenantSequenceNo: 1n,
+      topic: 'core.identity.people-search-rebuild-requested.v1',
+      workerKey: 'core.identity.rebuild-people-search',
+    }),
   );
   return people.filter(({ displayName }) => displayName.endsWith(SURNAME)).map(({ principalId }) => principalId);
 });
@@ -1488,8 +1477,12 @@ const measurePeopleSearch = Effect.fn('test.measurePeopleSearch')(function* meas
      on conflict (authority_key) do update set revision = excluded.revision, phase = 'active',
        valid_until = excluded.valid_until`,
   );
-  const zelenkas = yield* seedPeople(stageCase);
   const context = yield* Layer.build(shellLayer({ authorityCalls, runtime: stageCase.runtime, snapshot }));
+  const zelenkas = yield* seedPeople(
+    stageCase,
+    Context.get(context, CoreSearchProjectionStore),
+    snapshot.composition.revision,
+  );
   const { admin, companyId, owner, ownerBinding, tenantId } = stageCase;
   const ownerPrincipal = yield* sessionPrincipal({
     bindingId: ownerBinding,
