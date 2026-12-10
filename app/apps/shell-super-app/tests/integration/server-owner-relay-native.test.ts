@@ -1286,7 +1286,8 @@ const exerciseMarketBootstrap = Effect.fn('ServerOwnerRelayNative.exerciseMarket
         storefrontId,
         'B2C',
         DateTime.formatIso(response.evaluatedAt),
-        'all-sellers',
+        // A storefront client reads Markets for its signed seller only, never every seller of the Storefront.
+        core.legalEntityId,
         'guest-or-unrestricted',
         'none',
         'none',
