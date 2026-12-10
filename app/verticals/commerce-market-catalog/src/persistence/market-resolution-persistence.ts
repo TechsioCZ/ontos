@@ -10,6 +10,7 @@ import {
 import type { GuestProjectionMarketTupleRequest } from '../../shared/apis/guest-projection-market-tuple.ts';
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
 import {
+  EligibleMarketSchema,
   EligibleMarketTupleSchema,
   MarketLifecycleSchema,
   MarketSupportedLocalesSchema,
@@ -38,10 +39,13 @@ const StoredFactSchema = Schema.Struct({
   associationId: AssociationIdSchema,
   associationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   lifecycle: MarketLifecycleSchema,
+  marketCode: nonEmpty,
   marketDefinitionRevisionId: DefinitionRevisionIdSchema,
   marketId: MarketIdSchema,
   sellingLegalEntityId: SellingLegalEntityIdSchema,
   supportedLocales: MarketSupportedLocalesSchema,
+  validFrom: nonEmpty,
+  validUntil: Schema.OptionFromNullOr(nonEmpty),
 });
 const SnapshotPayloadSchema = Schema.Struct({
   facts: Schema.Array(StoredFactSchema),
@@ -146,7 +150,18 @@ const decodeFact = (
     },
     supportedLocales: fact.supportedLocales,
   }).pipe(
-    Effect.map((tuple) => ({ lifecycle: fact.lifecycle, tuple })),
+    Effect.zip(
+      Schema.decodeEffect(EligibleMarketSchema)({
+        lifecycle: fact.lifecycle,
+        marketCode: fact.marketCode,
+        marketRef: ownerReference(tenantId, fact.marketId, 'commerce.market-catalog.market'),
+        supportedLocales: fact.supportedLocales,
+        validity: Option.isNone(fact.validUntil)
+          ? { from: fact.validFrom }
+          : { from: fact.validFrom, until: fact.validUntil.value },
+      }),
+    ),
+    Effect.map(([tuple, market]) => ({ lifecycle: fact.lifecycle, market, tuple })),
     Effect.mapError(unavailable),
   );
 

@@ -121,6 +121,7 @@ import {
   CommercePortalAuthEnrollmentNotFoundProblemSchema,
   CommercePortalAuthEnrollmentJourneyUnavailableProblemSchema,
   CommercePortalAuthEnrollmentConflictProblemSchema,
+  CommercePortalAuthEnrollmentIdempotencyConflictProblemSchema,
   CommercePortalAuthEnrollmentRateLimitedProblemSchema,
   CommercePortalAuthEnrollmentUnavailableProblemSchema,
 } from '../../shared/portal-auth/enrollment-api.ts';
@@ -204,6 +205,7 @@ const publishedEnrollmentProblemSchema = Schema.Union([
   CommercePortalAuthEnrollmentNotFoundProblemSchema,
   CommercePortalAuthEnrollmentJourneyUnavailableProblemSchema,
   CommercePortalAuthEnrollmentConflictProblemSchema,
+  CommercePortalAuthEnrollmentIdempotencyConflictProblemSchema,
   CommercePortalAuthEnrollmentRateLimitedProblemSchema,
   CommercePortalAuthEnrollmentUnavailableProblemSchema,
 ]);
@@ -332,10 +334,12 @@ const failureHttpStatusSchema = Schema.Literals([400, 401, 403, 404, 409, 422, 4
 const failureProblemCodeSchema = Schema.Literals([
   'invalid_request',
   'authentication_required',
+  'session_required',
   'enrollment_rejected',
   'origin_not_trusted',
   'attempt_not_found',
   'enrollment_journey_unavailable',
+  'idempotency_key_reused',
   'enrollment_binding_pending',
   'rate_limited',
   'enrollment_unavailable',

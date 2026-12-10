@@ -55,6 +55,7 @@ const storefrontRequest = Schema.decodeUnknownSync(CurrentStorefrontApplicationR
 const storefrontResponse = Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
   ...storefrontRequest,
   allowedChannels: ['B2C'],
+  allowedOrigins: [],
   effectiveInterval: { effectiveFrom: '2026-09-01T00:00:00.000Z' },
   lifecycle: 'ACTIVE',
   nextApplicabilityBoundary: '2026-11-01T00:00:00.000Z',

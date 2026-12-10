@@ -32,6 +32,7 @@ const routinePayload = (ownerTenantId = tenantId): RoutinePayload => ({
   applications: [
     {
       allowedChannels: ['B2C', 'B2B'],
+      allowedOrigins: ['https://shop.example.cz'],
       effectiveInterval: { effectiveFrom: '2026-09-01T00:00:00.000Z' },
       lifecycle: 'ACTIVE',
       revision: 2,
@@ -40,6 +41,7 @@ const routinePayload = (ownerTenantId = tenantId): RoutinePayload => ({
     },
     {
       allowedChannels: ['B2C'],
+      allowedOrigins: [],
       effectiveInterval: { effectiveFrom: '2026-09-01T00:00:00.000Z', effectiveTo: '2027-01-01T00:00:00.000Z' },
       lifecycle: 'SUSPENDED',
       revision: 1,
@@ -71,9 +73,11 @@ describe('Storefront applications governed owner read', () => {
       );
       expect(calls).toEqual([[{ at: '2026-11-01T10:00:00.000Z' }]]);
       expect(output.evidence.resultCount).toBe(2);
-      expect(output.result.applications.map((application) => application.storefrontAppId)).toEqual([
-        'akros-storefront',
-        'kavarna-doma-eshop',
+      expect(
+        output.result.applications.map(({ allowedOrigins, storefrontAppId }) => ({ allowedOrigins, storefrontAppId })),
+      ).toEqual([
+        { allowedOrigins: ['https://shop.example.cz'], storefrontAppId: 'akros-storefront' },
+        { allowedOrigins: [], storefrontAppId: 'kavarna-doma-eshop' },
       ]);
       expect(Schema.is(StorefrontApplicationsResponseSchema)(output.result)).toBe(true);
     }),

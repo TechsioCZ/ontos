@@ -307,6 +307,7 @@ const ensureStorefront = ({ client, company, report, write }: Step) =>
         Schema.toEncoded(RegisterStorefrontApplicationPayloadSchema),
         {
           allowedChannels: company.storefront.channels,
+          allowedOrigins: [],
           effectiveInterval: { effectiveFrom },
           lifecycle: 'ACTIVE',
           reason: 'E-shop markets demo registration',

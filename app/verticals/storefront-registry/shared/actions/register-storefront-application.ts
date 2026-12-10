@@ -1,4 +1,4 @@
-import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts';
+import { StorefrontAllowedOriginsSchema, StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts';
 import { Schema } from 'effect';
 import {
   StorefrontAdministrationReasonSchema,
@@ -10,6 +10,8 @@ import { StorefrontApplicationRefSchema } from '../resources/storefront-applicat
 
 export const RegisterStorefrontApplicationPayloadSchema = Schema.Struct({
   allowedChannels: StorefrontApplicationChannelsSchema,
+  /** The browser origins the first revision admits; empty admits no browser, servers are unaffected. */
+  allowedOrigins: StorefrontAllowedOriginsSchema,
   effectiveInterval: StorefrontApplicationEffectiveIntervalSchema,
   lifecycle: Schema.Literals(['DRAFT', 'ACTIVE']),
   reason: StorefrontAdministrationReasonSchema,

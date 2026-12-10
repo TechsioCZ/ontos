@@ -19,6 +19,7 @@ import { storefrontApplicationResourceDescriptor } from './shared/resources/stor
 import { StorefrontApplicationsApi } from './shared/apis/storefront-applications.ts';
 import { storefrontRegistryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
+import { storefrontApplicationsRead } from './src/api/storefront-applications.read.ts';
 // </generated-module-manifest-imports>
 import { storefrontRegistryMcpContribution } from './shared/mcp/contribution.ts';
 
@@ -90,6 +91,11 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
         apiKey: 'resolve-storefront-client-binding',
         operationKey: 'resolveStorefrontClientBinding.execute',
         registration: resolveStorefrontClientBindingRead,
+      },
+      {
+        apiKey: 'storefront-applications',
+        operationKey: 'storefrontApplications.execute',
+        registration: storefrontApplicationsRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],

@@ -263,7 +263,13 @@ const copyStorefrontAndMarkets = (client: CopyClient, snapshot: CopySnapshot) =>
         registryAudience,
         `/${registryAudience}/actions/register-storefront-application`,
         Schema.toEncoded(RegisterStorefrontApplicationPayloadSchema),
-        { ...appFields(application), lifecycle: 'ACTIVE', reason, storefrontAppId: application.storefrontAppId },
+        {
+          ...appFields(application),
+          allowedOrigins: [],
+          lifecycle: 'ACTIVE',
+          reason,
+          storefrontAppId: application.storefrontAppId,
+        },
         Schema.toEncoded(RegisterStorefrontApplicationResultSchema),
         true,
       );

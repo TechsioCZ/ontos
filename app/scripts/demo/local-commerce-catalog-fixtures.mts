@@ -276,6 +276,7 @@ const seedMarket = (client: SeedClient) =>
         RegisterStorefrontApplicationPayloadSchema,
         {
           allowedChannels: ['B2C'],
+          allowedOrigins: [],
           effectiveInterval: { effectiveFrom },
           lifecycle: 'ACTIVE',
           reason,

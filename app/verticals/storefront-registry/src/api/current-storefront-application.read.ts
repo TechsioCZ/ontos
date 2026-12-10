@@ -100,6 +100,7 @@ const resolveSnapshot = (
   const response: CurrentStorefrontApplicationResponse = {
     ...request,
     allowedChannels: current.allowedChannels,
+    allowedOrigins: current.allowedOrigins,
     effectiveInterval,
     lifecycle: 'ACTIVE',
     observedAt: current.observedAt,

@@ -2526,6 +2526,12 @@ export const searchStructuredOccurrences = enableCoreGovernedRls(
         columns: [table.entryId, table.occurrenceOrdinal],
       }),
       index('core_search_structured_occurrences_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      index('core_search_structured_occurrences_member_field_idx')
+        .on(table.entryId, table.memberFrom)
+        .where(sql`${table.targetKind} = 'field' and ${table.fieldLevel} = 'member'`),
+      index('core_search_structured_occurrences_code_presence_idx')
+        .on(table.entryId)
+        .where(sql`${table.targetKind} = 'code'`),
       structuredEntryForeignKey(
         'core_search_structured_occurrences_tenant_entry_fk',
         table.tenantId,
@@ -2659,7 +2665,15 @@ export const searchStructuredValueSegments = enableCoreGovernedRls(
           table.firstSlot,
         ],
       }),
-      index('core_search_structured_value_segments_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      index('core_search_structured_value_segments_scope_idx').on(
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+        table.valueLevel,
+        table.memberOrdinal,
+        table.valueKind,
+        table.facetKey,
+      ),
       structuredEntryForeignKey(
         'core_search_structured_value_segments_tenant_entry_fk',
         table.tenantId,

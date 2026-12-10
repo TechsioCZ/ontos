@@ -120,6 +120,12 @@ export const prepareStartPortalEnrollment = Effect.fn('StartPortalEnrollmentActi
 
 export const startPortalEnrollmentAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays the Storefront client that starts an enrollment for a visitor',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.portal-enrollment.start',
       kind: 'action',

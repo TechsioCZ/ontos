@@ -1,0 +1,2 @@
+ALTER TABLE "storefront_registry"."storefront_application_revisions" ADD COLUMN "allowed_origins" jsonb DEFAULT '[]' NOT NULL;--> statement-breakpoint
+ALTER TABLE "storefront_registry"."storefront_application_revisions" ADD CONSTRAINT "storefront_registry_revisions_origins_ck" CHECK (jsonb_typeof("allowed_origins") = 'array' and jsonb_array_length("allowed_origins") <= 20);

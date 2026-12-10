@@ -35,7 +35,9 @@ describe('Commerce Storefront API definition', () => {
     expect(annotations.audience.channels).toStrictEqual(route.channels);
     expect(annotations.ownerOperations).toStrictEqual(route.ownerCalls);
     expect(annotations.audience.actors).toStrictEqual(
-      route.form === 'publicRead' ? ['guest'] : route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b')),
+      route.form === 'publicRead' || route.form === 'publicAction'
+        ? ['guest']
+        : route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b')),
     );
   });
 
@@ -54,7 +56,7 @@ describe('Commerce Storefront API definition', () => {
       if (form === 'publicRead') {
         expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual([]);
       }
-      if (form === 'customerAction') {
+      if (form === 'customerAction' || form === 'publicAction') {
         expect(codes.filter((code) => answersOnlyChanges.has(code))).toStrictEqual([]);
       } else {
         expect(codes.filter((code) => code.startsWith('ACTION_'))).toStrictEqual([]);

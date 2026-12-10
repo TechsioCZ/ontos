@@ -1047,7 +1047,9 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           PAGE: (value) =>
             (value.items.length === 0
               ? requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
-              : Effect.forEach(value.items, (item) => projectPageItem(item, false), { concurrency: 1 })
+              : Effect.forEach(value.items, (item) => projectPageItem(item, false), {
+                  concurrency: SOURCE_PAGE_ITEM_CONCURRENCY,
+                })
             ).pipe(Effect.map((items) => ({ ...value, items }))),
           RECEIPT: Effect.fn('CustomerProfileSourceRead.recover')(function* checkReceipt({
             current,
