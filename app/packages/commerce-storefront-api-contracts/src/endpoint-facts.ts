@@ -202,12 +202,13 @@ interface CustomerEndpoint {
 export const publicRead = (entry: {
   readonly audience: StorefrontAudienceFacts;
   readonly errorCodes: readonly StorefrontProblemCode[];
+  readonly negative?: readonly StorefrontAcceptanceTest[];
   readonly ownerOperations: readonly string[];
   readonly positive: readonly StorefrontAcceptanceTest[];
   readonly purpose: string;
   readonly waitingComponents?: readonly StorefrontWaitingComponent[];
 }): StorefrontEndpointFacts => ({
-  acceptance: { negative: refusals(false), positive: entry.positive },
+  acceptance: { negative: entry.negative ?? refusals(false), positive: entry.positive },
   audience: entry.audience,
   errorCodes: entry.errorCodes,
   ownerIssues: [],
@@ -224,12 +225,13 @@ export const publicRead = (entry: {
 export const publicAction = (entry: {
   readonly audience: StorefrontAudienceFacts;
   readonly errorCodes: readonly StorefrontProblemCode[];
+  readonly negative?: readonly StorefrontAcceptanceTest[];
   readonly ownerOperations: readonly string[];
   readonly permission: string;
   readonly positive: readonly StorefrontAcceptanceTest[];
   readonly purpose: string;
 }): StorefrontEndpointFacts => ({
-  acceptance: { negative: refusals(false), positive: entry.positive },
+  acceptance: { negative: entry.negative ?? refusals(false), positive: entry.positive },
   audience: entry.audience,
   errorCodes: entry.errorCodes,
   ownerIssues: [],

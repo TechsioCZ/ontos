@@ -116,6 +116,7 @@ export const CustomerEnrollmentsChannelApi = HttpApi.make('CustomerEnrollmentsCh
         start: publicAction({
           audience: { actors: ['guest'], channels: ['B2C'] },
           errorCodes: startCodes,
+          negative: [edgeTest('storefront-registered-access', 'ID-03', 'RD-08')],
           ownerOperations: [PORTAL_ENROLLMENT_START],
           permission: enrollmentPermission,
           positive: [

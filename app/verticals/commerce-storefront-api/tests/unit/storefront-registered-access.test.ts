@@ -336,6 +336,25 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
     }),
   );
 
+  it.live('refuses all registered-access routes without a token or with an unlisted origin', () =>
+    Effect.gen(function* unauthorizedRegisteredAccess() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const routes = [
+        { channel: 'B2C', method: 'GET', path: '/markets' },
+        { channel: 'B2C', method: 'GET', path: `/customer-enrollments/${attemptId}` },
+        enrollment,
+      ] as const;
+      for (const route of routes) {
+        const headers = { 'idempotency-key': 'refused-registration' };
+        const missing = yield* wire.send({ ...route, headers: { ...headers, authorization: null } });
+        const refused = yield* wire.send({ ...route, headers: { ...headers, origin: 'https://evil.example' } });
+        expect([missing.status, refused.status]).toStrictEqual([401, 403]);
+        expect(refused.headers['access-control-allow-origin']).toBeUndefined();
+      }
+      expect(wire.calls).toStrictEqual([]);
+    }),
+  );
+
   it.live('refuses an enrollment without an Idempotency-Key or without an origin before the realm is asked', () =>
     Effect.gen(function* refusedEnrollment() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);

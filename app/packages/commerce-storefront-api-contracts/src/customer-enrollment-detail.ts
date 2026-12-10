@@ -41,6 +41,7 @@ export const CustomerEnrollmentDetailChannelApi = HttpApi.make('CustomerEnrollme
         read: publicRead({
           audience: { actors: ['guest'], channels: ['B2C'] },
           errorCodes: readCodes,
+          negative: [edgeTest('storefront-registered-access', 'ID-03', 'RD-08')],
           ownerOperations: [PORTAL_ENROLLMENT_READ],
           positive: [edgeTest('storefront-registered-access', 'RD-09')],
           purpose:

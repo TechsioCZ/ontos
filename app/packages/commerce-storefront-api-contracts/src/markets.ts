@@ -10,7 +10,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
-import { CUSTOMER_CONTEXT, STOREFRONT_PURCHASING_CONTEXT, composed, publicRead } from './endpoint-facts.ts';
+import { CUSTOMER_CONTEXT, STOREFRONT_PURCHASING_CONTEXT, edgeTest, publicRead } from './endpoint-facts.ts';
 import { StorefrontCurrencyCodeSchema } from './price.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 import { StorefrontChannelSchema } from './request-headers.ts';
@@ -82,8 +82,9 @@ export const MarketsChannelApi = HttpApi.make('MarketsChannelApi').add(
             'STOREFRONT_NOT_CURRENT',
             'STOREFRONT_NOT_PERMITTED',
           ],
+          negative: [edgeTest('storefront-registered-access', 'ID-03', 'RD-08')],
           ownerOperations: [MARKET_BOOTSTRAP_RESOLUTION, STOREFRONT_PURCHASING_CONTEXT],
-          positive: [composed('price', 'ID-09')],
+          positive: [edgeTest('storefront-registered-access', 'ID-09')],
           purpose:
             'The Current Markets of the storefront for its Channel and Selling Legal Entity, each once, ordered by `marketId`, with their locales (primary first), display currency, state and validity. An empty list means the storefront sells in no Market now; `GET /context?marketId=` selects one of them. A Market without `currencyCode` has no Current Purchase Currency yet. Customer Context decides each Market’s currency in its own call, so a storefront of more than 10 Current Markets is answered `503` `STOREFRONT_CONFIGURATION_UNAVAILABLE`.',
         }),

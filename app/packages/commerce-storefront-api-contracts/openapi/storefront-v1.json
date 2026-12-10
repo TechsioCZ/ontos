@@ -27381,7 +27381,7 @@
         "x-ontos-acceptance": {
           "negative": [
             {
-              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts",
               "rows": [
                 "ID-03",
                 "RD-08"
@@ -27390,7 +27390,7 @@
           ],
           "positive": [
             {
-              "file": "apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts",
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts",
               "rows": [
                 "ID-09"
               ]
@@ -27866,7 +27866,7 @@
         "x-ontos-acceptance": {
           "negative": [
             {
-              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts",
               "rows": [
                 "ID-03",
                 "RD-08"
@@ -28193,7 +28193,7 @@
         "x-ontos-acceptance": {
           "negative": [
             {
-              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts",
               "rows": [
                 "ID-03",
                 "RD-08"
