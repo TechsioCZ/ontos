@@ -1,12 +1,5 @@
-import type { DatabaseConnectionPair } from '@app/core-runtime';
-import { Reactivity } from 'effect/reactivity';
-import { PgClient } from '@effect/sql-pg';
-import { makeLiveOperationFixture, makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
-import { createPrivacyDeniedAccess } from '../support/live-access-authority.ts';
-import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
-import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
+  ActionAlreadyCommitted,
   loadDatabaseConfig,
   loadDatabaseConnectionPair,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -18,6 +11,14 @@ import {
   TrustedPrincipalContextSchema,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
+import type { DatabaseConnectionPair } from '@app/core-runtime';
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
+import { makeLiveOperationFixture, makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
+import { createPrivacyDeniedAccess } from '../support/live-access-authority.ts';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { CreatePartyPayloadSchema } from '@app/party-registry/api';
 import {
@@ -39,6 +40,7 @@ import {
   Layer,
   Option,
   Redacted,
+  Result,
   Schema,
   Stream,
 } from 'effect';
@@ -669,7 +671,7 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
           purposeVersionRef: ref('privacy.core.processing-purpose-version', version.versionId),
           tenantId: fixture.tenantId,
         });
-        const applicability = yield* runAction({
+        const recordApplicability = runAction({
           payload: {
             decisionId: yield* nextId(),
             proposedActivity: true,
@@ -702,6 +704,14 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
           }),
           Effect.provideContext(context),
         );
+        // Two concurrent submissions of one intent commit exactly one decision, and a replay is told so.
+        const raced = yield* Effect.all([Effect.result(recordApplicability), Effect.result(recordApplicability)], {
+          concurrency: 2,
+        });
+        const [accepted, ...furtherAccepted] = raced.filter(Result.isSuccess);
+        expect(furtherAccepted).toHaveLength(0);
+        const applicability = Option.getOrThrow(Option.fromUndefinedOr(accepted?.success));
+        expect(Schema.is(ActionAlreadyCommitted)(yield* Effect.flip(recordApplicability))).toBe(true);
         expect(applicability.outcome).toBe('APPLICABLE');
         expect(applicability.authority?.controllerRef).toEqual(controller);
         decisions.push(applicability);

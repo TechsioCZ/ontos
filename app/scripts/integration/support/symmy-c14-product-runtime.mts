@@ -149,6 +149,45 @@ export const symmyOwnerProviderContractProof = (contracts: readonly OntosModuleD
   return { checked: requirements.length, missing: missing.map(({ provider }) => provider.entrypointKey) };
 };
 
+export const publishedOwnerContracts = (owners: readonly string[]) =>
+  Effect.forEach(owners, derivePublishedContract, { concurrency: 3 });
+
+/** The admitted Composition of exactly these published owner contracts and the published Shell. */
+export const publishedComposition = Effect.fn('SymmyC14ProductFixture.publishedComposition')(
+  function* publishedComposition(
+    contracts: readonly OntosModuleDeploymentContract[],
+    backends: Readonly<Record<string, string>>,
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const runtimeDocument = yield* fs.readFileString(
+      `${c14AppRoot}/apps/shell-super-app/dist/public/.well-known/ontos-shell-runtime.json`,
+    );
+    const runtime = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(
+      runtimeDocument,
+    );
+    const base = yield* makePublishedApplicationCompositionSnapshotFixture({
+      contractInputs: contracts,
+      publishedShellRuntime: { document: runtimeDocument, receiverDeployment: runtime.deployment },
+      validityMs: Duration.toMillis(Duration.minutes(30)),
+    }).pipe(Effect.mapError(compositionFailure));
+    const composition = {
+      ...base.composition,
+      modules: base.composition.modules.map((module) => ({
+        ...module,
+        backend: {
+          baseUrl: backends[module.deployment.appId] ?? `https://${module.deployment.appId}.example.test/`,
+          transport: 'node-http' as const,
+        },
+      })),
+    };
+    const snapshot = yield* validateActiveApplicationCompositionSnapshot({
+      ...base,
+      composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
+    }).pipe(Effect.mapError(compositionFailure));
+    return { contracts, snapshot };
+  },
+);
+
 export const productComposition = Effect.fn('SymmyC14ProductFixture.composition')(function* productComposition(
   backends: Readonly<Record<string, string>>,
   fixtureOwners: readonly C14PolicyFixtureOwner[] = [],
@@ -179,33 +218,7 @@ export const productComposition = Effect.fn('SymmyC14ProductFixture.composition'
       `Published Symmy owner operation contracts are incomplete: checked ${providerProof.checked}; missing ${providerProof.missing.join(', ')}`,
     );
   }
-  const fs = yield* FileSystem.FileSystem;
-  const runtimeDocument = yield* fs.readFileString(
-    `${c14AppRoot}/apps/shell-super-app/dist/public/.well-known/ontos-shell-runtime.json`,
-  );
-  const runtime = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(
-    runtimeDocument,
-  );
-  const base = yield* makePublishedApplicationCompositionSnapshotFixture({
-    contractInputs: contracts,
-    publishedShellRuntime: { document: runtimeDocument, receiverDeployment: runtime.deployment },
-    validityMs: Duration.toMillis(Duration.minutes(30)),
-  }).pipe(Effect.mapError(compositionFailure));
-  const composition = {
-    ...base.composition,
-    modules: base.composition.modules.map((module) => ({
-      ...module,
-      backend: {
-        baseUrl: backends[module.deployment.appId] ?? `https://${module.deployment.appId}.example.test/`,
-        transport: 'node-http' as const,
-      },
-    })),
-  };
-  const snapshot = yield* validateActiveApplicationCompositionSnapshot({
-    ...base,
-    composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
-  }).pipe(Effect.mapError(compositionFailure));
-  return { contracts, snapshot };
+  return yield* publishedComposition(contracts, backends);
 });
 
 const command = Effect.fn('SymmyC14ProductFixture.command')(function* command(args: readonly string[], cwd: string) {
@@ -378,7 +391,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/storefront-registry-api'
     | '/commerce-storefront-api-api'
     | '/payment-term-catalog-api'
-    | '/content-api';
+    | '/content-api'
+    | '/communications-api';
 }) {
   const started = yield* Clock.monotonicTimeNanos;
   // Unless a fixture brings its own realm, owners run native business routes against a clone without Portal Auth.

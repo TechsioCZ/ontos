@@ -539,6 +539,21 @@ const processingInterventionAuthorityMatches = (
     authorityResult.intervention.currentness.authoritative,
   ].every(Boolean);
 
+/** A later trusted decision, owner task or delivery proof supersedes a response given before it. */
+const dsrResponseIsSuperseded = (
+  response: DsrResponse,
+  later: {
+    readonly laterDecisions: readonly { readonly decidedAt: Date }[];
+    readonly laterEvidence: readonly DsrDeliveryEvidence[];
+    readonly laterTasks: readonly { readonly updatedAt: Date }[];
+  },
+): boolean =>
+  [
+    ...later.laterDecisions.map(({ decidedAt }) => decidedAt),
+    ...later.laterTasks.map(({ updatedAt }) => updatedAt),
+  ].some((at) => isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(at)), response.createdAt)) ||
+  later.laterEvidence.some((evidence) => isDsrDeliveryEvidenceNewerThanResponse(response, evidence));
+
 const dsrFinalResponseIsCurrent = (input: {
   readonly caseRecord: DsrCase;
   readonly decisions: readonly DsrSubstantiveDecision[];
@@ -550,15 +565,7 @@ const dsrFinalResponseIsCurrent = (input: {
   readonly response: DsrResponse;
   readonly tasks: readonly DsrOwnerTask[];
 }): boolean =>
-  [
-    !input.laterDecisions.some(({ decidedAt }) =>
-      isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(decidedAt)), input.response.createdAt),
-    ),
-    !input.laterTasks.some(({ updatedAt }) =>
-      isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(updatedAt)), input.response.createdAt),
-    ),
-    !input.laterEvidence.some((candidate) => isDsrDeliveryEvidenceNewerThanResponse(input.response, candidate)),
-  ].every(Boolean) &&
+  !dsrResponseIsSuperseded(input.response, input) &&
   canFinalizeDsrResponse({
     caseRecord: input.caseRecord,
     decisions: input.decisions,
@@ -1732,7 +1739,16 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         return yield* conflict(inventoryError);
       }
       const workflow = yield* listDsrWorkflow(tenantId, legalEntityId, caseRecord.caseRef);
-      const finalResponse = workflow.responses.find(({ final }) => final);
+      // Superseded final responses stay in the history; closure rests on the latest one.
+      let finalResponse: DsrResponse | undefined;
+      for (const response of workflow.responses) {
+        if (
+          response.final &&
+          (finalResponse === undefined || isPrivacyInstantAfter(response.createdAt, finalResponse.createdAt))
+        ) {
+          finalResponse = response;
+        }
+      }
       if (finalResponse === undefined || Option.isNone(finalResponse.deliveryEvidenceRef)) {
         return yield* conflict(DSR_CASE_INCOMPLETE_MESSAGE);
       }
@@ -2832,18 +2848,22 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             laterEvidenceRows.map(({ record }) => record),
             DSR_DELIVERY_EVIDENCE_LABEL,
           );
-          if (
-            laterDecisionRows.some(({ decidedAt }) =>
-              isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(decidedAt)), response.createdAt),
-            ) ||
-            laterTaskRows.some(({ updatedAt }) =>
-              isPrivacyInstantAfter(DateTime.formatIso(DateTime.fromDateUnsafe(updatedAt)), response.createdAt),
-            ) ||
-            laterEvidence.some((evidence) => isDsrDeliveryEvidenceNewerThanResponse(response, evidence))
-          ) {
+          const later = { laterDecisions: laterDecisionRows, laterEvidence, laterTasks: laterTaskRows };
+          if (dsrResponseIsSuperseded(response, later)) {
             return yield* conflict(
               'DSR final response is stale after a later trusted decision, owner task, or delivery evidence',
             );
+          }
+          // The locked Case row serializes resolvers: only one of them can give the current final response.
+          if (
+            workflow.responses.some(
+              (earlier) =>
+                earlier.final &&
+                earlier.responseRef !== response.responseRef &&
+                !dsrResponseIsSuperseded(earlier, later),
+            )
+          ) {
+            return yield* conflict('DSR Case already has a current final response');
           }
         }
         if (response.final && Option.isNone(response.deliveryEvidenceRef)) {

@@ -15,6 +15,8 @@ class PrivacyReportRelayUnavailable extends Schema.TaggedError<PrivacyReportRela
  * of an outcome report is dropped after Privacy has answered it, so the report is committed and unacknowledged.
  */
 export const startPrivacyReportRelay = Effect.fn('PrivacyReportRelay.start')(function* startRelay(input: {
+  /** The one path whose answer may be dropped; every other request is only forwarded. */
+  readonly lossPath?: string;
   readonly ownerOrigin: string;
   readonly port: number;
 }) {
@@ -37,7 +39,7 @@ export const startPrivacyReportRelay = Effect.fn('PrivacyReportRelay.start')(fun
         catch: () => new PrivacyReportRelayUnavailable({ message: 'The Privacy owner did not answer the relay' }),
         try: async () => await fetch(new Request(`${input.ownerOrigin}${pathname}${search}`, init)),
       });
-      if (!pathname.endsWith(reportPath)) {
+      if (!pathname.endsWith(input.lossPath ?? reportPath)) {
         return HttpServerResponse.fromWeb(response);
       }
       const lost = yield* Ref.get(losing);

@@ -349,6 +349,33 @@ const racesOnOneRevision = Effect.fn(function* racesOnOneRevision(
   ]);
 });
 
+/**
+ * Privacy cannot read the customer's current binding from Customer Context: the withdrawal answers `503` and appends
+ * nothing, and the same request is committed once the read is back.
+ */
+const recoversFromABindingReadOutage = Effect.fn(function* recoversFromABindingReadOutage(
+  world: World,
+  session: Session,
+  { consentId, subjectId }: { readonly consentId: string; readonly subjectId: string },
+) {
+  const withdraw = {
+    body: { state: 'WITHDRAWN' },
+    consentId,
+    idempotencyKey: yield* uuid,
+    ifMatch: '"3"',
+    profileId: world.customer.profileId,
+  };
+  const before = yield* history(world, subjectId);
+  yield* world.shellOutage.failing((pathname) => pathname.includes(`/module-api/${customerContext}/`));
+  const refused = yield* change(world, session, withdraw);
+  yield* world.shellOutage.restored;
+  expect(refused.status, refused.text).toBe(503);
+  expect(yield* history(world, subjectId)).toStrictEqual(before);
+  const withdrawn = yield* change(world, session, withdraw);
+  expect(yield* decoded(world, withdrawn, ChangedSchema)).toMatchObject({ consentId, state: 'WITHDRAWN' });
+  expect(yield* history(world, subjectId)).toStrictEqual([...before, { decision: 'WITHDRAWN' }]);
+});
+
 /** A profile of the company the customer is not bound to is refused, before any Consent is looked at. */
 const refusesAForeignProfile = Effect.fn(function* refusesAForeignProfile(
   world: World,
@@ -423,6 +450,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const decided = yield* givesAndWithdrawsOwnConsent(world, session, subjectId);
               yield* racesOnOneRevision(world, session, subjectId, decided);
               yield* refusesAForeignProfile(world, session, { consentId: decided.consentId, subjectId });
+              yield* recoversFromABindingReadOutage(world, session, { consentId: decided.consentId, subjectId });
 
               const correlationId = yield* followedCorrelationId('consent');
               yield* expectStatus(
