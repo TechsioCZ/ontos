@@ -342,10 +342,12 @@ const nativeIdentity = (
  * from Core's `db/client.ts` at `<workspace root>/packages/core-runtime/src/db/`, never by name or path suffix.
  */
 const coreDatabaseClient = 'client.ts';
+const reviewedCorePoolConfigurationModule = 'pool-configuration.ts';
 const coreDatabaseExports = new Map([
-  ['configureDatabasePool', 'pool-configuration.ts'],
+  ['configureDatabasePool', reviewedCorePoolConfigurationModule],
   ['guardPoolAcquisition', transactionIoGuardModule],
   ['openDatabaseClient', 'database-client.ts'],
+  ['observeDatabasePool', reviewedCorePoolConfigurationModule],
   ['refuseInsideDatabaseTransaction', transactionIoGuardModule],
   ['verifySessionRoleOnFirstUse', 'session-identity.ts'],
 ]);
@@ -365,7 +367,6 @@ const reviewedCoreDatabaseGuardModules = new Map([
  * deadlines, sizes and the `startupParameters` sent in each connection's startup packet), so it is trusted only as
  * the exact reviewed source too. Unlike the guard modules its own code is still proved like any other Core module.
  */
-const reviewedCorePoolConfigurationModule = 'pool-configuration.ts';
 const reviewedCorePoolConfigurationDigest = '32609dae05e6e3ce3222c3338c69537efeebb1546140e00c8917007289cda4ba';
 const reviewedCoreDatabaseModules = new Map([
   ...reviewedCoreDatabaseGuardModules,
@@ -1116,6 +1117,7 @@ const soleConstIdentifier = (statement: Statement | undefined) =>
  * source yields cannot stand in for it).
  */
 const guardedPoolConfigKeys = new Set([
+  'acquireTimeout',
   'url',
   'connectTimeout',
   'idleTimeout',
@@ -1243,8 +1245,8 @@ const isReactivityMake = (
   const origin = owner?.type === 'Identifier' ? bindingAt(environment, program.file, owner)?.origin : undefined;
   return origin?.source === 'effect/reactivity' && origin.imported === 'Reactivity';
 };
-/** The acquired client is read once in the layer body: by the guard that returns it. */
-const readOnceByGuard = (
+/** The acquired client is read only by its native statistics sampler and the guard that returns it. */
+const readByGuardAndSampler = (
   environment: NativeSqlProofEnvironment,
   program: NativeSqlSourceReference,
   returned: Statement | undefined,
@@ -1267,7 +1269,35 @@ const readOnceByGuard = (
       }
     },
   }).visit(module.program);
-  return uses === 1;
+  return uses === 2;
+};
+
+const delegatedStatementCall = (statement: Statement | undefined) => {
+  const expression = statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
+  const yielded = expression?.type === 'YieldExpression' && expression.delegate ? expression.argument : undefined;
+  return yielded?.type === 'CallExpression' && !yielded.optional ? yielded : undefined;
+};
+
+/** The reviewed sampler receives only the acquired client's native statistics Effect, never its SQL executor. */
+const isCorePoolObservation = (
+  environment: NativeSqlProofEnvironment,
+  program: NativeSqlSourceReference,
+  statement: Statement | undefined,
+  client: Span,
+): boolean => {
+  const call = delegatedStatementCall(statement);
+  const statistics = plainArgument(call, 0);
+  return (
+    call !== undefined &&
+    call.arguments.length === 1 &&
+    coreCallOf(environment, program, call.callee, 'observeDatabasePool', 1) !== undefined &&
+    statistics?.type === 'MemberExpression' &&
+    !statistics.computed &&
+    !statistics.optional &&
+    memberName(statistics) === 'poolStats' &&
+    statistics.object.type === 'Identifier' &&
+    bindingAt(environment, program.file, statistics.object)?.node === client
+  );
 };
 /** The body of Core's guarded layer: exactly the transaction I/O guards around one pool acquisition. */
 const guardedLayerAcquisitions = (
@@ -1277,10 +1307,10 @@ const guardedLayerAcquisitions = (
   const fn = program.expression;
   const plain = fn.type === 'FunctionExpression' && fn.generator && !fn.async && fn.params.length === 0;
   const statements = plain ? fn.body?.body : undefined;
-  if (statements?.length !== 5) {
+  if (statements?.length !== 6) {
     return undefined;
   }
-  const [refusal, configured, reactive, acquired, returned] = statements;
+  const [refusal, configured, reactive, acquired, observed, returned] = statements;
   const configuration = soleConstIdentifier(configured);
   const reactivity = soleConstIdentifier(reactive);
   const client = soleConstIdentifier(acquired);
@@ -1288,11 +1318,12 @@ const guardedLayerAcquisitions = (
     refusal?.type !== 'ExpressionStatement' ||
     !isDelegatedCoreCall(environment, program, refusal.expression, 'refuseInsideDatabaseTransaction', 2) ||
     configuration === undefined ||
-    !isDelegatedCoreCall(environment, program, configuration.init, 'configureDatabasePool', 3) ||
+    !isDelegatedCoreCall(environment, program, configuration.init, 'configureDatabasePool', 2) ||
     reactivity === undefined ||
     !isReactivityMake(environment, program, reactivity.init) ||
     client === undefined ||
-    !readOnceByGuard(environment, program, returned, client.id)
+    !isCorePoolObservation(environment, program, observed, client.id) ||
+    !readByGuardAndSampler(environment, program, returned, client.id)
   ) {
     return undefined;
   }

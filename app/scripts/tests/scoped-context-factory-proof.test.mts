@@ -3403,6 +3403,18 @@ const guardedPoolEdits = {
       guardImport,
       "import { refuseInsideDatabaseTransaction } from './transaction-io-guard.ts';import { guardPoolAcquisition } from './foreign-guard.ts';",
     ),
+  'foreign pool observer': (source: string) =>
+    replaceOnce(
+      source,
+      'observeDatabasePool(session.pool)(client.poolStats)',
+      'foreignObserver(session.pool)(client.poolStats)',
+    ),
+  'foreign pool statistics': (source: string) =>
+    replaceOnce(
+      source,
+      'observeDatabasePool(session.pool)(client.poolStats)',
+      'observeDatabasePool(session.pool)(foreign.poolStats)',
+    ),
   'injected codec options': (source: string) =>
     replaceOnce(
       source,
