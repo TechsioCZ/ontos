@@ -248,6 +248,7 @@ const harness = ({
         const response = {
           ...request,
           allowedChannels: [tuple.channel],
+          allowedOrigins: [],
           effectiveInterval: {
             effectiveFrom: '1970-01-01T00:00:00.000Z',
             effectiveTo: registryReads > 1 ? (changedRegistryEnd ?? registryEnd) : registryEnd,
