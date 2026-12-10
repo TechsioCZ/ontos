@@ -305,6 +305,10 @@ const decidesThroughPricing = withAccessAdminCase((accessCase) =>
           partyAuthorityRef: world.customer.partyId,
           subjectAuthorityRef: world.customer.profileId,
         });
+        // Both revisions are the profile record's own, never a constant.
+        const subject = evidence?.subjectAuthority;
+        expect(subject?.['partyAuthorityRevisionRef']).toMatch(/^[1-9]\d*$/u);
+        expect(subject?.['subjectAuthorityRevisionRef']).toBe(subject?.['partyAuthorityRevisionRef']);
       }
 
       // A hidden Product is priced for nobody, and another person's profile is not the customer's.
