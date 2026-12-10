@@ -11740,8 +11740,8 @@ const nativeServiceSelectionKey = (pipeline: ReturnType<typeof outputPipeExpress
   const mapper =
     pipeline?.transforms.length === 1 ? callArgument(pipeline.transforms[0] ?? '', /^Effect\.map\(/u) : undefined;
   const selection =
-    /^\(\s*\{\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*\}\s*\)\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*\s*=>\s*(?<result>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(
-      mapper ?? '',
+    /^\(\s*\{\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\s*\}\s*\)\s*=>\s*(?<result>[A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(
+      (mapper ?? '').replace(/\)\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*\s*=>/u, ') =>'),
     )?.groups;
   return selection?.['binding'] !== undefined && selection['binding'] === selection['result']
     ? selection['binding']
@@ -25627,40 +25627,62 @@ const hasGuardedGuestServiceReadLoad = (owner: ReadPhaseOwner, source: string, p
   });
 };
 
-/** A readonly zero-argument member can only be invoked through the verified scoped factory. */
-const hasZeroArgumentReadContract = (source: string, parameters: readonly string[], member: string): boolean => {
+/** A readonly member can only be invoked through the verified scoped factory, with its declared arity. */
+const hasScopedEvidenceReadContract = (
+  owner: ReadPhaseOwner,
+  source: string,
+  parameters: readonly string[],
+  member: string,
+  arity: number,
+): boolean => {
   const serviceType = readLoadContextServicesType(parameters[1] ?? '');
-  const contract = serviceType === undefined ? undefined : curriedOwnerServiceContract(source, serviceType);
+  if (serviceType === undefined) {
+    return false;
+  }
+  const contract =
+    namedSourceImport(source, serviceType, true) === undefined
+      ? curriedOwnerServiceContract(source, serviceType)
+      : ownerLocalScopedServiceContract(owner, source, serviceType);
   return (
     contract !== undefined &&
-    new RegExp(`\\breadonly\\s+${escapeRegExp(member)}\\s*:\\s*\\(\\s*\\)\\s*=>\\s*Effect\\.Effect<`, 'u').test(
+    readInterfaceMethodParameters(contract.text, member)?.length === arity &&
+    new RegExp(`\\breadonly\\s+${escapeRegExp(member)}\\s*:\\s*\\([\\s\\S]*?\\)\\s*=>\\s*Effect\\.Effect<`, 'u').test(
       contract.text,
     ) &&
     hasRuntimeNamedSourceImport(source, 'Effect', 'Effect', 'effect')
   );
 };
 
+const scopedEvidenceServiceCall = (parameters: readonly string[], pipeline: OutputPipeExpression | undefined) => {
+  const [input, context] = phaseParameterNames(parameters) ?? [];
+  const callee = new RegExp(
+    `^${escapeRegExp(context ?? '')}\\s*\\.\\s*services\\s*\\.\\s*(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(`,
+    'u',
+  );
+  const member = callee.exec(pipeline?.base ?? '')?.groups?.['method'];
+  const args = wholeCallArguments(pipeline?.base ?? '', callee, true);
+  return context !== undefined &&
+    member !== undefined &&
+    args !== undefined &&
+    (args.length === 0 || (args.length === 1 && args[0] === input))
+    ? { args, member }
+    : undefined;
+};
+
 /** Only the loaded result and pure owner-local computations may form this read's evidence record. */
-const hasScopedZeroArgumentEvidenceRead = (owner: ReadPhaseOwner, source: string, phaseSource: string): boolean => {
+const hasScopedServiceEvidenceRead = (owner: ReadPhaseOwner, source: string, phaseSource: string): boolean => {
   const parameters = readCallableParameters(phaseSource) ?? [];
-  const [, context] = phaseParameterNames(parameters) ?? [];
   const returned = callbackReturnedExpressionStaged(phaseSource);
   const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
-  const member =
-    context === undefined
-      ? undefined
-      : new RegExp(
-          `^${escapeRegExp(context)}\\s*\\.\\s*services\\s*\\.\\s*(?<method>[A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(\\s*\\)$`,
-          'u',
-        ).exec(pipeline?.base ?? '')?.groups?.['method'];
+  const call = scopedEvidenceServiceCall(parameters, pipeline);
   const transform = pipeline?.transforms.length === 1 ? pipeline.transforms[0] : undefined;
   const callback = transform === undefined ? undefined : nativeReadEvidenceCallback(transform);
   return (
     returned !== undefined &&
-    member !== undefined &&
+    call !== undefined &&
     transform !== undefined &&
     callback !== undefined &&
-    hasZeroArgumentReadContract(source, parameters, member) &&
+    hasScopedEvidenceReadContract(owner, source, parameters, call.member, call.args.length) &&
     hasStablePhaseReferences(source, returned, parameters, 'load', owner) &&
     hasNativeReadEvidenceMap(transform) &&
     readValueProvenance.projection(owner, source, callback.returned, new Set(), new Set([callback.result]))
@@ -25675,7 +25697,7 @@ const hasNativeScopedReadLoad = (
   emptyServiceFactory: boolean,
 ): boolean =>
   hasNativeEmptyReadLoad(source, phaseSource, scopedServiceFactory || emptyServiceFactory) ||
-  (scopedServiceFactory && hasScopedZeroArgumentEvidenceRead(owner, source, phaseSource)) ||
+  (scopedServiceFactory && hasScopedServiceEvidenceRead(owner, source, phaseSource)) ||
   (scopedServiceFactory && hasPreloadedAssociationReadPhase(owner, source, phaseSource)) ||
   hasPortalScopedReadPhase(owner, source, phaseSource) ||
   hasContextScopedReadPhase(owner, source, phaseSource) ||

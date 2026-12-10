@@ -3794,6 +3794,9 @@ const reachedHelperIdentity = 'reached helper identity';
 const reachedDeferredOverride = 'reached helper deferred override';
 const editedPoolConfiguration = 'pool configuration with a search_path startup parameter';
 const sqlRootConfigSource = (source: string, name: string, variant: string): string => {
+  if (name === 'client' && ['foreign pool observer', 'foreign pool statistics'].includes(variant)) {
+    return guardedPoolEdit(variant)?.(source) ?? source;
+  }
   if (name === 'pool-configuration' && variant === editedPoolConfiguration) {
     return poolConfigurationEdits[editedPoolConfiguration](source);
   }
@@ -3811,6 +3814,8 @@ const sqlRootConfigSource = (source: string, name: string, variant: string): str
 
 it.effect.each([
   'native',
+  'foreign pool observer',
+  'foreign pool statistics',
   'cycle',
   'fake Schema',
   'foreign pipe',
@@ -3864,14 +3869,14 @@ it.effect.each([
       .replace("import { Layer } from 'effect';", "import {Effect,Layer} from 'effect';")
       .replace(
         "import {provider} from '../src/producer.ts';",
-        `import {CoreDatabaseLive,CoreDatabase,CoreDatabasePool,DATABASE_POOLS} from '${relativeClient}';import {DatabaseConfig} from '${relativeClient.replace('client.ts', 'config.ts')}';const fixtureConfig=Layer.mergeAll(Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit'}),Layer.succeed(CoreDatabasePool,DATABASE_POOLS.ownerRequest));`,
+        `import {CoreDatabaseLive,CoreDatabase,CoreDatabasePool,DATABASE_POOLS} from '${relativeClient}';import {DatabaseConfig} from '${relativeClient.replace('client.ts', 'config.ts')}';const fixtureConfig=Layer.mergeAll(Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit',expectedRole:'ontos_runtime'}),Layer.succeed(CoreDatabasePool,DATABASE_POOLS.ownerRequest));`,
       )
       .replace('Layer.provide(provider)', 'Layer.provide(CoreDatabaseLive.pipe(Layer.provide(fixtureConfig)))');
     snapshot.set(
       rootFile,
       variant === 'cycle'
         ? composed.replace(
-            "Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit'})",
+            "Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit',expectedRole:'ontos_runtime'})",
             'Layer.effect(DatabaseConfig,Effect.gen(function*(){return yield* CoreDatabase}))',
           )
         : composed,

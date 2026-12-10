@@ -63,9 +63,31 @@ const customerContext = (name: string): OwnerRead => ({
 const customerProfile = customerContext('customer-profile-read');
 const portalSubjects = customerContext('portal-access-subjects');
 const portalCounterparties = customerContext('portal-counterparty-subjects');
+const retailConsent = customerContext('retail-consent-binding');
 const configuration = assortment('configuration');
 const configurationLoadCall = 'context.services.configuration.read(input)';
 const purchase = assortment('purchase');
+
+it('proves an imported readonly retail consent service selected with inferred return type', () => {
+  const diagnostics: string[] = [];
+  expect(accepts(retailConsent, readSource(retailConsent), diagnostics), diagnostics.join('\n')).toBe(true);
+});
+
+it('refuses substituted retail consent input, service and result projections', () => {
+  const original = readSource(retailConsent);
+  for (const [before, after] of [
+    ['.readConsentBinding(input)', '.readConsentBinding(foreign)'],
+    ['context.services', 'foreign.services'],
+    ['({ retailConsentBinding }) => retailConsentBinding', '({ retailConsentBinding }) => foreign'],
+    ["from '../persistence/profile-persistence.ts'", "from '../../../foreign/profile-persistence.ts'"],
+    ['resultCount: 1 }, result', 'resultCount: 1 }, result: input'],
+  ] as const) {
+    const invalid = original.replace(before, after);
+    expect(invalid).not.toBe(original);
+    expect(parseSync(readFile(retailConsent), invalid).errors).toEqual([]);
+    expect(accepts(retailConsent, invalid)).toBe(false);
+  }
+});
 
 it('proves an owner-local scoped routine record wrapped in the native Effect factory', () => {
   const diagnostics: string[] = [];
