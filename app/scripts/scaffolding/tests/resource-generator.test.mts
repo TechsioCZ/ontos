@@ -11,7 +11,7 @@ import { Cause, Effect, Fiber, FileSystem, Schema } from 'effect';
 import { afterEach, expect, it, rs } from 'effect-rstest';
 
 import { runScaffoldEffect, ScaffoldingError } from '../cli.mts';
-import { applyMutationPlanEffect } from '../shared.mts';
+import { applyMutationPlanEffect } from '../generator-adapter.mts';
 import { snapshotTree, write } from './fixture-files.mts';
 import { linkFixtureDependencies, withCreatedFixture } from './fixture-ownership.mts';
 

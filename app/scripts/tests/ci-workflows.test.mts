@@ -1725,11 +1725,44 @@ const shardFamilies = (tasks: readonly string[]) => {
   return families;
 };
 
-it('names each root integration file outside whole-owner proofs exactly once', () => {
-  const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
-  expect(sorted(tasks.filter((task) => task.startsWith('root:')))).toEqual(
-    sorted(familyFiles('root').map((file) => `root:${file}`)),
+/** The scheduler's root:k/n tasks are hash partitions of the selected root files, not filenames. */
+const completeRootPartitions = (tasks: readonly string[], files: number): boolean => {
+  const parsed = tasks.map((task) => /^root:(?<index>[1-9]\d*)\/(?<count>[1-9]\d*)$/u.exec(task)?.groups);
+  const count = Number(parsed[0]?.['count']);
+  return (
+    parsed.length > 0 &&
+    count <= files &&
+    parsed.length === count &&
+    parsed.every((part) => part?.['count'] === String(count) && Number(part['index']) <= count) &&
+    new Set(parsed.map((part) => part?.['index'])).size === count
   );
+};
+
+it('covers every root integration file outside whole-owner proofs through complete bounded partitions', () => {
+  const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
+  expect(
+    completeRootPartitions(
+      tasks.filter((task) => task.startsWith('root:')),
+      familyFiles('root').length,
+    ),
+  ).toBe(true);
+});
+
+it('refuses missing, duplicate, inconsistent, empty and out-of-range root partitions', () => {
+  expect(completeRootPartitions(['root:1/2', 'root:2/2'], 3)).toBe(true);
+  for (const tasks of [
+    [],
+    ['root:1/2'],
+    ['root:1/2', 'root:1/2'],
+    ['root:1/2', 'root:2/3'],
+    ['root:1/2', 'root:3/2'],
+    ['root:0/2', 'root:2/2'],
+    ['root:1/0'],
+    ['root:scripts/integration/example.test.mts'],
+  ]) {
+    expect(completeRootPartitions(tasks, 3), tasks.join(',')).toBe(false);
+  }
+  expect(completeRootPartitions(['root:1/2', 'root:2/2'], 1)).toBe(false);
 });
 
 // Rstest sorts a family's files by hash and gives shard k of n its k-th slice. A row list that misses a
@@ -3521,10 +3554,13 @@ it.effect('executes the composite lint action itself and reports findings for ev
         { cwd: directory },
       );
       mkdirSync(path.join(directory, 'app/node_modules/.bin'), { recursive: true });
-      symlinkSync(
-        path.join(sourceRepository, 'app/node_modules/.bin/lefthook'),
-        path.join(directory, 'app/node_modules/.bin/lefthook'),
-      );
+      // The fixture has no toolchain config. Link the installed native hook binary so its mise
+      // invocation cannot accidentally select a different Node from the operator's PATH.
+      const hookBinary = execFileSync(process.execPath, ['-p', "require('lefthook/get-exe.js').getExePath()"], {
+        cwd: path.join(sourceRepository, 'app'),
+        encoding: 'utf-8',
+      }).trim();
+      symlinkSync(hookBinary, path.join(directory, 'app/node_modules/.bin/lefthook'));
       const changedPaths = path.join(directory, CHANGED_PATHS_FILE);
       writeFileSync(changedPaths, 'app/docs/README.md\0deleted.md\0');
       for (const shard of ['1', '2', '3', 'docs', 'proof']) {
@@ -3553,7 +3589,7 @@ it.effect('executes the composite lint action itself and reports findings for ev
           }
         }
         expect(status, `shard ${shard}: ${output}`).toBe(1);
-        expect(output.match(/GLOBAL_FINDING/gu)).toHaveLength(1);
+        expect(output.match(/GLOBAL_FINDING/gu), output).toHaveLength(1);
         if (shard === 'proof') {
           expect(output).not.toContain('FILE_FINDING');
         } else {

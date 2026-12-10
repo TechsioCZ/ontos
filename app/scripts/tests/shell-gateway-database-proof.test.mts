@@ -63,6 +63,17 @@ const proveFixture = (sources: ReadonlyMap<string, string>) =>
     return [...provedShellGatewayDatabaseSources(sources, fixtureRoot, path, fixtureExports)];
   }).pipe(Effect.provide(Path.layer));
 
+it.effect.each([false, true])('checks large consumers without a spread-argument overflow (escape=%s)', (escapes) => {
+  const sources = fixtureSources();
+  sources.set(
+    `${fixtureRoot}/apps/shell-super-app/api/large-consumer.ts`,
+    `import { evidence } from './auth/evidence.ts';\nconst marker = 1;\n${'void marker;\n'.repeat(150_000)}${
+      escapes ? 'export const leaked = evidence;' : ''
+    }`,
+  );
+  return proveFixture(sources).pipe(Effect.map((result) => expect(result).toEqual(escapes ? [] : [helperFile])));
+});
+
 it.effect('proves the actual registered issuer role rather than an auth directory', () =>
   proveFixture(fixtureSources()).pipe(Effect.map((result) => expect(result).toEqual([helperFile]))),
 );

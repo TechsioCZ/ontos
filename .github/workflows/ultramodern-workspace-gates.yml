@@ -285,7 +285,7 @@ jobs:
           - { shard: 1, units: apps/shell-super-app verticals/commerce-customer-context verticals/catalog }
           - {
               shard: 2,
-              units: verticals/legal-agreements verticals/sales-insights verticals/tagging verticals/merchandise verticals/payment-term-catalog verticals/availability,
+              units: verticals/legal-agreements verticals/sales-insights verticals/tagging verticals/merchandise verticals/payment-term-catalog verticals/availability verticals/commerce-search,
             }
           - {
               shard: 3,
