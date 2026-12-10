@@ -356,7 +356,13 @@ it.layer(
             .from(partyOfficialIdentifiers)
             .where(eq(partyOfficialIdentifiers.tenantId, fixture.tenantId)),
           decisions: admin.select().from(partyMatchDecisions).where(eq(partyMatchDecisions.tenantId, fixture.tenantId)),
-          parties: admin.select().from(parties).where(eq(parties.tenantId, fixture.tenantId)),
+          // The owner's Party facts; the staff entry revision is OntOS Search bookkeeping, which create-party
+          // advances whenever it refreshes the entry of the Party it created or matched.
+          parties: admin
+            .select()
+            .from(parties)
+            .where(eq(parties.tenantId, fixture.tenantId))
+            .pipe(Effect.map((rows) => rows.map(({ staffEntryRevision: _staffEntryRevision, ...party }) => party))),
         });
       yield* Effect.logInfo('1239 stage replay');
       const beforeReplay = yield* ownerSnapshot();
@@ -393,12 +399,7 @@ it.layer(
         );
       }
       expect((yield* ownerSnapshot()).cases).toEqual(beforeReplay.cases);
-      // A matched Party's staff entry is refreshed (a match may add identifiers), so only its entry revision moves.
-      const withoutStaffRevision = (rows: typeof beforeReplay.parties) =>
-        rows.map(({ staffEntryRevision: _staffEntryRevision, ...party }) => party);
-      expect(withoutStaffRevision((yield* ownerSnapshot()).parties)).toEqual(
-        withoutStaffRevision(beforeReplay.parties),
-      );
+      expect((yield* ownerSnapshot()).parties).toEqual(beforeReplay.parties);
       expect((yield* ownerSnapshot()).decisions).toHaveLength(beforeReplay.decisions.length + 2);
 
       yield* Effect.logInfo('1239 stage rollback');
