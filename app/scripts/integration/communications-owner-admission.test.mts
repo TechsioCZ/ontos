@@ -138,6 +138,11 @@ import {
 import { commerceCustomerContextRegistration } from '../../verticals/commerce-customer-context/vertical.registration.ts';
 import { counterpartyInvitationAssessmentRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-assessment.read.ts';
 import { counterpartyInvitationReleaseRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-release.read.ts';
+import { invitationRecipientDigest } from '../../verticals/commerce-customer-context/src/invitation-acceptance/recipient-digest.ts';
+import {
+  CommerceAuthSha256,
+  commerceAuthSha256Live,
+} from '../../verticals/commerce-customer-context/src/portal-auth/sha256.ts';
 import { invitationDeliveryRequestedPayload } from '../../verticals/commerce-customer-context/src/actions/invitation-action-support.ts';
 import { OutboxPayloadSchema as DeliveryReferenceSchema } from '../../verticals/commerce-customer-context/shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
 import { counterpartyInvitationCommunicationRequest } from '../../verticals/commerce-customer-context/src/invitation-communications/communication-request.ts';
@@ -1598,7 +1603,11 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         }
         const environment = ConfigProvider.fromUnknown({
           [INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
-            { legalEntityId: company, template: `${CLAIM_PAGE}#{proof}`, tenantId: w.tenantId },
+            {
+              legalEntityId: company,
+              template: `${CLAIM_PAGE}/{invitationId}#reference={proofReference}&proof={proof}`,
+              tenantId: w.tenantId,
+            },
           ]),
           [INVITATION_COMPANY_NAMES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
             { displayName: COMPANY_DISPLAY_NAME, legalEntityId: company, tenantId: w.tenantId },
@@ -1606,7 +1615,12 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           ONTOS_GATEWAY_MODULE_API_KEY: 'l2-customer-context-module-api-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: `http://127.0.0.1:${server.address.port}/shell-super-app-api`,
         });
-        const facts = yield* Layer.build(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer)));
+        // the release records the recipient digest with the owner's SHA-256, as the deployment's platform crypto gives it
+        const facts = yield* Layer.build(
+          Layer.merge(counterpartyInvitationMessageFactsLive, commerceAuthSha256Live).pipe(
+            Layer.provide(NodeCrypto.layer),
+          ),
+        );
         const invitationServices = w.customerContext.pipe(
           Context.merge(yield* Layer.build(c.capture.live)),
           Context.merge(facts),
@@ -1744,8 +1758,25 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           return yield* Effect.die('The Current proof was not released');
         }
         expect(Redacted.value(released.endpoint)).toBe(INVITEE_ADDRESS);
-        expect(Redacted.value(released.claimLink)).toBe(`${CLAIM_PAGE}#${encodeURIComponent(c.secret)}`);
+        expect(Redacted.value(released.claimLink)).toBe(
+          `${CLAIM_PAGE}/${c.assessmentInput.invitationId}#reference=${c.assessmentInput.proofReference}&proof=${encodeURIComponent(c.secret)}`,
+        );
         expect(released.invitingCompanyName).toBe(COMPANY_DISPLAY_NAME);
+        // the release recorded the recipient digest a signed-in customer's acceptance is compared with (8 December 2026)
+        const recorded = yield* Effect.gen(function* storedRecipient() {
+          const sql = yield* PgClient.PgClient;
+          return yield* sql<{ readonly recipient_digest: string | null }>`select recipient_digest
+            from commerce_customer_context.counterparty_invitation_claim_proofs
+            where invitation_id = ${c.assessmentInput.invitationId}
+              and proof_reference = ${c.assessmentInput.proofReference}`;
+        }).pipe(Effect.provide(w.admin));
+        const invitee = yield* CommerceAuthSha256.pipe(
+          Effect.flatMap((digest) =>
+            invitationRecipientDigest(digest, Redacted.make(c.secret), Redacted.make(INVITEE_ADDRESS)),
+          ),
+          Effect.provide(facts),
+        );
+        expect(recorded.map(({ recipient_digest }) => recipient_digest)).toStrictEqual([invitee]);
         const handoffEligibility = yield* observed(w.handoffAsk('eligibility', handoff.prepare, inCompany));
         const eligible = yield* w.received(PRIVACY_APP, handoffEligibility.token);
         expect(yield* askEligibility(eligible, bound.bindingRef, bindPayload)).toMatchObject({ outcome: 'ALLOWED' });

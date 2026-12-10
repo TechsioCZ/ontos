@@ -224,7 +224,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 idempotencyKey: `defect-${marker}`,
                 path: base,
               });
-              expect({ status: added.status, text: added.text }).toMatchObject({ status: 200 });
+              expect({ status: added.status, text: added.text }).toMatchObject({ status: 201 });
               // The owner's own row now holds a value its published result cannot carry: its real code, with its real
               // validation, fails. Nothing is substituted.
               const corrupt = '9'.repeat(500);
@@ -239,10 +239,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const readAnswer = yield* world.storefrontCall({ bearer, cookie, path: base, ...trace(read) });
               const changeAnswer = yield* world.storefrontCall({
                 bearer,
-                body: { expectedRevision: 1, label: 'Zmena' },
+                body: { label: 'Zmena' },
                 cookie,
                 idempotencyKey: `defect-change-${marker}`,
-                method: 'PUT',
+                ifMatch: '"1"',
+                method: 'PATCH',
                 path: `${base}/${address.addressId}`,
                 ...trace(change),
               });
@@ -297,9 +298,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 failedOwner: 'commerce-customer-context',
                 outcomeClass: 'defect',
                 outcomeCode: 'INTERNAL_ERROR',
-                ownerCapability: 'commerce.customer-context.update-saved-address',
                 status: '500',
               });
+              // The change also reads Customer Context's record of it, so the record names the owner, not a capability.
+              expect(edgeChange).not.toHaveProperty('ownerCapability');
               keepsSecretsOutOfLogs(ledger, logs, [edge]);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),

@@ -296,7 +296,16 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           expect(state.assertions.length).toBe(1);
           expect(state.core.events.length).toBe(1);
           expect(state.core.outbox.length).toBe(1);
-          expect(state.core.audits.length).toBe(3);
+          // Three creations, each with the check of createParty's shop-customer refusal Policy (ADR-0035, amendment of
+          // 8 December 2026) beside its execution.
+          expect(state.core.audits.map((audit) => audit.eventType).toSorted()).toEqual([
+            'action.executed',
+            'action.executed',
+            'action.executed',
+            'action.policy_checked',
+            'action.policy_checked',
+            'action.policy_checked',
+          ]);
           assert.isOk(state.core.invocations.every((invocation) => invocation.status === 'succeeded'));
           assert.isOk(state.assertions[0]?.evidenceEvaluation?.subjectEligible);
 

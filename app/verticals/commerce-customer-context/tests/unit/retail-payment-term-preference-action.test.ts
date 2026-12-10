@@ -1,14 +1,17 @@
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { expect, it } from 'effect-rstest';
-import { Effect, Schema } from 'effect';
+import { Effect, Match, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import {
   getActionOwnerFactsResolver,
   getActionHandler,
 } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { changeRetailPaymentTermPreferenceAction } from '../../src/actions/change-retail-payment-term-preference.action.ts';
+import type { RetailPaymentTermPreferenceActionServices } from '../../src/actions/change-retail-payment-term-preference.action.ts';
 import { ChangeRetailPaymentTermPreferencePayloadSchema } from '../../shared/actions/change-retail-payment-term-preference.ts';
 import type { CustomerPaymentTermsState } from '../../shared/domain/payment-term-contracts.ts';
+import { settlePreferenceChange } from '../../shared/domain/payment-terms.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const profileRef = {
@@ -113,6 +116,7 @@ it.effect('delegates entitlement validation atomically and records a changed pre
       changeRetailPaymentTermPreferenceAction.descriptor.auditEvidenceSchema,
     );
     let delegatedPayload: unknown;
+    yield* TestClock.setTime(Date.parse('2026-09-10T08:00:00.000Z'));
     const result = yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(payload, {
       actionInvocationId: '77777777-7777-4777-8777-777777777777',
       addDomainEvent: collector.addDomainEvent,
@@ -122,13 +126,15 @@ it.effect('delegates entitlement validation atomically and records a changed pre
       recordDataAccess: collector.recordDataAccess,
       scope,
       services: {
-        changePreference: (received) => {
+        changePreference: (received, attribution) => {
           delegatedPayload = received;
+          expect(attribution.committedAt).toBe('2026-09-10T08:00:00.000Z');
           return Effect.succeed({ changed: true, state });
         },
       },
     });
 
+    // An instant the caller stated is the change's, not the commit's.
     expect(delegatedPayload).toEqual(payload);
     expect(result).toEqual({ changed: true, state });
     const evidence = collector.snapshot();
@@ -166,3 +172,116 @@ it.effect('delegates entitlement validation atomically and records a changed pre
     // The handler shares its Requirements with the service factory, which acquires the catalog port with Crypto.
   }).pipe(Effect.provide(nodeCryptoLayer)),
 );
+
+const collectorOf = () =>
+  createActionCollector(
+    changeRetailPaymentTermPreferenceAction.descriptor.domainEvents,
+    'commerce.customer-context',
+    changeRetailPaymentTermPreferenceAction.descriptor.accessEvidencePolicy,
+    changeRetailPaymentTermPreferenceAction.descriptor.auditEvidenceSchema,
+  );
+
+const handlerContext = (
+  collector: ReturnType<typeof collectorOf>,
+  changePreference: RetailPaymentTermPreferenceActionServices['changePreference'],
+) => ({
+  actionInvocationId: '77777777-7777-4777-8777-777777777777',
+  addDomainEvent: collector.addDomainEvent,
+  addOutboxMessage: collector.addOutboxMessage,
+  compositionRevision: 'a'.repeat(64),
+  recordAuditEvidence: collector.recordAuditEvidence,
+  recordDataAccess: collector.recordDataAccess,
+  scope,
+  services: { changePreference },
+});
+
+/** The instant a settled change takes effect at, and the term a set names. */
+const settledAt = (change: ReturnType<typeof settlePreferenceChange>) =>
+  Match.value(change).pipe(
+    Match.tag('SET_PREFERENCE', ({ effectiveFrom, paymentTermRef: term }) => ({ at: effectiveFrom, term })),
+    Match.tag('CLEAR_PREFERENCE', ({ effectiveAt }) => ({ at: effectiveAt, term: null })),
+    Match.exhaustive,
+  );
+
+it('accepts a set and a clear that leave their instant to the owner', () => {
+  const { effectiveFrom: _stated, ...setFromCommit } = payload.change;
+  expect(Schema.is(ChangeRetailPaymentTermPreferencePayloadSchema)({ ...payload, change: setFromCommit })).toBe(true);
+  expect(
+    Schema.is(ChangeRetailPaymentTermPreferencePayloadSchema)({ ...payload, change: { _tag: 'CLEAR_PREFERENCE' } }),
+  ).toBe(true);
+});
+
+it.effect('states a set without an instant from the commit instant, which the result and the evidence carry', () =>
+  Effect.gen(function* setFromCommit() {
+    const committedAt = '2026-09-10T08:00:00.000Z';
+    yield* TestClock.setTime(Date.parse(committedAt));
+    const collector = collectorOf();
+    const { effectiveFrom: _stated, ...change } = payload.change;
+    let settled: ReturnType<typeof settledAt> | undefined;
+    const result = yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(
+      { ...payload, change },
+      handlerContext(collector, (received, attribution) => {
+        // The owner's persistence settles the instant against the stored preferences at the same commit instant.
+        settled = settledAt(settlePreferenceChange(received.change, attribution.committedAt, []));
+        return Effect.succeed({
+          changed: true,
+          state: { ...state, preferences: [{ effectiveFrom: committedAt, paymentTermRef }] },
+        });
+      }),
+    );
+    expect(settled).toStrictEqual({ at: committedAt, term: paymentTermRef });
+    expect(result).toMatchObject({ state: { preferences: [{ effectiveFrom: committedAt, paymentTermRef }] } });
+    const evidence = collector.snapshot();
+    expect(evidence.auditEvidence).toMatchObject({ effectiveAt: committedAt });
+    expect(evidence.domainEvents[0]?.payloadJson).toMatchObject({ action: 'SET_PREFERENCE', effectiveAt: committedAt });
+  }).pipe(Effect.provide(nodeCryptoLayer)),
+);
+
+it.effect('states a clear without an instant at the commit instant', () =>
+  Effect.gen(function* clearAtCommit() {
+    const committedAt = '2026-09-10T08:00:00.000Z';
+    yield* TestClock.setTime(Date.parse(committedAt));
+    const collector = collectorOf();
+    yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(
+      { ...payload, change: { _tag: 'CLEAR_PREFERENCE' } },
+      handlerContext(collector, () =>
+        Effect.succeed({
+          changed: true,
+          state: {
+            ...state,
+            preferences: [{ effectiveFrom: '2026-09-09T12:00:00.000Z', effectiveTo: committedAt, paymentTermRef }],
+          },
+        }),
+      ),
+    );
+    expect(collector.snapshot().auditEvidence).toMatchObject({
+      changeType: 'CLEAR_PREFERENCE',
+      effectiveAt: committedAt,
+    });
+  }).pipe(Effect.provide(nodeCryptoLayer)),
+);
+
+it('settles an instant left to the owner, keeping the open preference of the same term', () => {
+  const at = '2026-09-10T08:00:00.000Z';
+  const open = { effectiveFrom: '2026-09-09T12:00:00.000Z', paymentTermRef };
+  const otherTerm = { ...paymentTermRef, resourceId: '88888888-8888-4888-8888-888888888888' };
+  const { effectiveFrom: _stated, ...setFromCommit } = payload.change;
+  const settle = (
+    change: Parameters<typeof settlePreferenceChange>[0],
+    stored: CustomerPaymentTermsState['preferences'],
+  ) => settledAt(settlePreferenceChange(change, at, stored));
+  expect(settle(setFromCommit, [open])).toStrictEqual({ at: open.effectiveFrom, term: paymentTermRef });
+  expect(settle({ ...setFromCommit, paymentTermRef: otherTerm }, [open])).toStrictEqual({ at, term: otherTerm });
+  // A preference that ends is not the open one: the set starts again at the commit instant.
+  expect(settle(setFromCommit, [{ ...open, effectiveTo: '2026-12-31T00:00:00.000Z' }])).toStrictEqual({
+    at,
+    term: paymentTermRef,
+  });
+  expect(settle({ _tag: 'CLEAR_PREFERENCE' }, [open])).toStrictEqual({ at, term: null });
+  expect(settle({ _tag: 'CLEAR_PREFERENCE', effectiveAt: open.effectiveFrom }, [])).toStrictEqual({
+    at: open.effectiveFrom,
+    term: null,
+  });
+  // A stated instant is kept as stated.
+  expect(settle(payload.change, [open])).toStrictEqual({ at: payload.change.effectiveFrom, term: paymentTermRef });
+});

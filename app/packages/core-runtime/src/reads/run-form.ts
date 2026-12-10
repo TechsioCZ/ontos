@@ -32,6 +32,7 @@ import {
   ReadHandlerExecutionError,
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
+  ReadInputValidationError,
   ReadPermissionDenied,
   ReadPermissionUnavailable,
   ReadResultValidationError,
@@ -53,7 +54,8 @@ export const preserveFailureCause = <Failure extends object>(failure: Failure, c
 
 /**
  * What a read's own code may answer the caller: Core's not found, unavailable and denied answers pass;
- * a failure the descriptor's `domainErrorSchema` declares passes decoded; anything else is a generic
+ * a refusal of the input passes as Core's own generic invalid input, without the owner's reason; a
+ * failure the descriptor's `domainErrorSchema` declares passes decoded; anything else is a generic
  * execution failure, so no owner detail crosses the Core Read boundary.
  */
 export const sanitizeReadHandlerFailure = <
@@ -67,6 +69,7 @@ export const sanitizeReadHandlerFailure = <
   | ReadHandlerExecutionError
   | ReadHandlerNotFound
   | ReadHandlerUnavailable
+  | ReadInputValidationError
   | ReadPermissionDenied => {
   if (
     Schema.is(ReadHandlerUnavailable)(failure) ||
@@ -74,6 +77,9 @@ export const sanitizeReadHandlerFailure = <
     Schema.is(ReadPermissionDenied)(failure)
   ) {
     return failure;
+  }
+  if (Schema.is(ReadInputValidationError)(failure)) {
+    return new ReadInputValidationError({ code: 'read_input_invalid', reason: 'The read input is invalid' });
   }
   if (domainErrorSchema !== undefined) {
     const decoded = Schema.decodeUnknownOption(domainErrorSchema)(failure);

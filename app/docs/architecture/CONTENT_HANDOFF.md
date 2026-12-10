@@ -22,7 +22,7 @@ What Content (D23, #1448) hands to the Commerce Storefront API (D24), Storefront
 
 **Which client to call.** Only the `execute<Name>WithAuthorization` functions, with `Bearer <assertion>` obtained by the caller's own API key, as [Content](CONTENT.md#calling-content) describes. The functions without that suffix use a browser session's assertion, which Content refuses ([D23-G51](CONTENT_GAPS.md)). The composed run calls all 19 authorised clients (8 Actions and 11 reads) against the built server. Action payload and result schemas are in `verticals/content/shared/action-contracts.ts`, which is not an exported subpath: a consumer derives the types from the client functions.
 
-**The storefront client is relayed by the edge** ([D23-G53](CONTENT_GAPS.md)). The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`; no Action admits a module. The client's own API key is accepted only by the Shell token endpoint, so the edge takes the client's token, delegates a gateway assertion for audience `content` under its own module credential and calls Content with it. **No edge route to Content exists yet**: the edge owner adds it. Other modules are not admitted.
+**The storefront client is relayed by the edge** ([D23-G53](CONTENT_GAPS.md)). The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`; no Action admits a module. The client's own API key is accepted only by the Shell token endpoint, so the edge takes the client's token, delegates a gateway assertion for audience `content` under its own module credential and calls Content with it. Since 2026-12-07 the edge serves five anonymous `B2C` Content routes for the Tenant context and withholds every unit that names a Product or Variant the storefront does not show ([Commerce Storefront API](COMMERCE_STOREFRONT_API.md#content)). Other modules are not admitted.
 
 ## Permissions
 
@@ -74,17 +74,17 @@ Content filters nothing and never reads prose to find products. Products are dec
 
 ## D24 Commerce Storefront API (#1412 tracking, #1422, #1427)
 
-| Item                                                                                                       | State                                                                                                                                                                    |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Published read, set and change feed for the Tenant context under the storefront client                     | Done (composed cases C4-01, C4-04, C4-10)                                                                                                                                |
-| Channel and Storefront contexts for the storefront client                                                  | Blocked: the relayed client is refused them with `403` before the owner is asked ([D23-G16](CONTENT_GAPS.md)); acceptance is `BLOCKED_UPSTREAM`, not `PASS`              |
-| Storefront targets, and Storefront contexts for staff, with the owner's boundary in the completeness proof | Done (composed case C4-03s). A Storefront must be registered, and no deployed way to register one exists ([D23-G55](CONTENT_GAPS.md))                                    |
-| Product bindings per block, table row, collection item, test and question                                  | Done (composed case C4-06)                                                                                                                                               |
-| Bindings per table column, title, SEO entry, attribution and top-level `subject`                           | Done at module level (`production-http-collections.test.ts`, `production-http-seo.test.ts`, `production-http-marketing.test.ts`); the composed case does not assert them |
-| Filtering a comparison or collection by `VISIBILITY`, counts and cursors                                   | Missing: D24 (#1422), and Assortment's decision source and batch read ([D23-G05, G48](CONTENT_GAPS.md))                                                                  |
-| Price, availability, first-visit product outcomes                                                          | Blocked: Pricing #895 and #896, Availability #874 ([D23-G06, G07, G46](CONTENT_GAPS.md))                                                                                 |
-| Reading Catalog, Pricing and other owners as the storefront client                                         | Missing ([D23-G46](CONTENT_GAPS.md))                                                                                                                                     |
-| A module identity for D24 server-side reads                                                                | Missing ([D23-G53](CONTENT_GAPS.md))                                                                                                                                     |
+| Item                                                                                                       | State                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Published read, set and change feed for the Tenant context under the storefront client                     | Done (composed cases C4-01, C4-04, C4-10)                                                                                                                                         |
+| Channel and Storefront contexts for the storefront client                                                  | Blocked: the relayed client is refused them with `403` before the owner is asked ([D23-G16](CONTENT_GAPS.md)); acceptance is `BLOCKED_UPSTREAM`, not `PASS`                       |
+| Storefront targets, and Storefront contexts for staff, with the owner's boundary in the completeness proof | Done (composed case C4-03s). A Storefront must be registered, and no deployed way to register one exists ([D23-G55](CONTENT_GAPS.md))                                             |
+| Product bindings per block, table row, collection item, test and question                                  | Done (composed case C4-06)                                                                                                                                                        |
+| Bindings per table column, title, SEO entry, attribution and top-level `subject`                           | Done at module level (`production-http-collections.test.ts`, `production-http-seo.test.ts`, `production-http-marketing.test.ts`); the composed case does not assert them          |
+| Filtering a comparison or collection by `VISIBILITY`, counts and cursors                                   | Missing: D24 (#1422), and Assortment's decision source and batch read ([D23-G05, G48](CONTENT_GAPS.md))                                                                           |
+| Price, availability, first-visit product outcomes                                                          | Blocked: Pricing #895 and #896, Availability #874 ([D23-G06, G07, G46](CONTENT_GAPS.md))                                                                                          |
+| Reading Catalog, Pricing and other owners as the storefront client                                         | Missing ([D23-G46](CONTENT_GAPS.md))                                                                                                                                              |
+| A module identity for D24 server-side reads                                                                | Built 2026-12-07: the edge relays the storefront client ([D23-G53](CONTENT_GAPS.md)); composed through the real Shell, edge, Content, Storefront Registry, Assortment and Catalog |
 
 ## D25 Storefront Application
 
@@ -156,13 +156,13 @@ A repeat of a committed Action by a caller who has lost the permission answers `
 
 ## Open behaviour the consumers should know
 
-| Gap                             | What it means                                                                            | Class and state                         |
-| ------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------- |
-| [D23-G01](CONTENT_GAPS.md)      | a broader selection does not cover a narrower context                                    | `HITL_PO`, accepted as built 2026-12-02 |
-| [D23-G16](CONTENT_GAPS.md)      | the storefront client reads the Tenant context only                                      | `HITL_PO`, accepted as built 2026-12-02 |
-| [D23-G17](CONTENT_GAPS.md)      | history is append-only; a revision with personal data cannot be erased                   | `HITL_PO`, accepted as built 2026-12-02 |
-| [D23-G21, G24](CONTENT_GAPS.md) | restricted-editor visibility of other records; wording of placed blocks through the page | `HITL_PO`, accepted as built 2026-12-02 |
-| [D23-G51](CONTENT_GAPS.md)      | a Shell browser session cannot operate Content                                           | `HITL_PO`, accepted as built 2026-12-02 |
-| [D23-G31, G38](CONTENT_GAPS.md) | a block that grows after pages placing it were published can make them unreadable        | `DEV_DECISION`, accepted                |
-| [D23-G52](CONTENT_GAPS.md)      | refused reads state no reason code                                                       | `DEV_DECISION`, stated in the contract  |
-| [D23-G53, G55](CONTENT_GAPS.md) | no edge route to Content; no way to register a Storefront in a deployed environment      | `OWNER_HANDOFF`, open                   |
+| Gap                             | What it means                                                                                   | Class and state                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| [D23-G01](CONTENT_GAPS.md)      | a broader selection does not cover a narrower context                                           | `HITL_PO`, accepted as built 2026-12-02               |
+| [D23-G16](CONTENT_GAPS.md)      | the storefront client reads the Tenant context only                                             | `HITL_PO`, accepted as built 2026-12-02               |
+| [D23-G17](CONTENT_GAPS.md)      | history is append-only; a revision with personal data cannot be erased                          | `HITL_PO`, accepted as built 2026-12-02               |
+| [D23-G21, G24](CONTENT_GAPS.md) | restricted-editor visibility of other records; wording of placed blocks through the page        | `HITL_PO`, accepted as built 2026-12-02               |
+| [D23-G51](CONTENT_GAPS.md)      | a Shell browser session cannot operate Content                                                  | `HITL_PO`, accepted as built 2026-12-02               |
+| [D23-G31, G38](CONTENT_GAPS.md) | a block that grows after pages placing it were published can make them unreadable               | `DEV_DECISION`, accepted                              |
+| [D23-G52](CONTENT_GAPS.md)      | refused reads state no reason code                                                              | `DEV_DECISION`, stated in the contract                |
+| [D23-G53, G55](CONTENT_GAPS.md) | edge Content routes built 2026-12-07; no way to register a Storefront in a deployed environment | G53 built, acceptance open; G55 `OWNER_HANDOFF`, open |

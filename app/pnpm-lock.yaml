@@ -2250,6 +2250,9 @@ importers:
       '@app/commerce-storefront-api-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-storefront-api-contracts
+      '@app/content-contracts':
+        specifier: workspace:*
+        version: link:../../packages/content-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -2262,6 +2265,9 @@ importers:
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts
+      '@app/privacy-contracts':
+        specifier: workspace:*
+        version: link:../../packages/privacy-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

@@ -633,6 +633,8 @@ it.live(
             sourceModuleId: 'commerce.customer-context',
             status: 'CURRENT',
           },
+          // The answer names the profile's own Party, with or without an expected one in the request (#332).
+          partyRef: fourth.partyRef,
           principalRef: {
             moduleId: 'core.identity',
             resourceId: customer.principalId,

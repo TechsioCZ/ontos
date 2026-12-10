@@ -166,6 +166,11 @@ const ownerCodeCauses = {
   administrative_scope_exceeded: permissionDenied,
   grantor_not_authorized: permissionDenied,
   privacy_action_rejected: { code: 'CONSENT_UPDATE_REJECTED' },
+  /** Privacy's refusals of a customer's own Consent change (#332); a stale revision stays the conflict it is. */
+  privacy_own_consent_denied: permissionDenied,
+  privacy_own_consent_not_found: { code: 'CONSENT_NOT_FOUND' },
+  privacy_own_consent_notice_invalid: { code: 'CONSENT_NOTICE_INVALID' },
+  privacy_own_consent_stale: revisionConflict,
   saved_address_reconciliation_required: { code: 'SAVED_ADDRESS_RECONCILIATION_REQUIRED' },
 } as const satisfies Record<string, StorefrontProblemCause>;
 
@@ -177,9 +182,23 @@ const invitationCodeCauses = {
   permission_not_delegable: { code: 'INVITATION_NOT_AUTHORIZED' },
 } as const satisfies Record<string, StorefrontProblemCause>;
 
+/**
+ * The acceptance's own wording on top of the invitation's. An invitation the administering customer names but the
+ * owner does not find stays `CUSTOMER_DATA_NOT_FOUND` on a create, delivery or revoke.
+ */
+const acceptanceCodeCauses = {
+  ...invitationCodeCauses,
+  /** The secret is right, but the customer has no verified address to compare with the invited one. */
+  invitation_email_unverified: { code: 'INVITATION_EMAIL_UNVERIFIED' },
+  /** Every invitation an accepting customer's secret does not open: one answer, whatever the reason. */
+  invitation_not_found: { code: 'INVITATION_NOT_FOUND' },
+  invitation_recipient_mismatch: { code: 'INVITATION_RECIPIENT_MISMATCH' },
+} as const satisfies Record<string, StorefrontProblemCause>;
+
 const isDefiniteCategory = Schema.is(Schema.Literals(Struct.keys(definiteCategoryCauses)));
 const isOwnerCode = Schema.is(Schema.Literals(Struct.keys(ownerCodeCauses)));
 const isInvitationCode = Schema.is(Schema.Literals(Struct.keys(invitationCodeCauses)));
+const isAcceptanceCode = Schema.is(Schema.Literals(Struct.keys(acceptanceCodeCauses)));
 
 /** Unavailability codes that prove nothing was committed. Any other one leaves the commit unknown. */
 const uncommittedUnavailableCodes: ReadonlySet<string> = new Set([
@@ -191,6 +210,7 @@ const uncommittedUnavailableCodes: ReadonlySet<string> = new Set([
   'counterparty_access_unavailable',
   'module_state_check_unavailable',
   'operation_context_unavailable',
+  'privacy_own_consent_unavailable',
 ]);
 
 type OwnerActionProblem =
@@ -209,7 +229,7 @@ type OwnerActionProblem =
  */
 export const mapOwnerActionProblem = (
   problem: OwnerActionProblem,
-  operation: 'invitation' | 'other',
+  operation: 'invitation' | 'invitation-acceptance' | 'other',
 ): StorefrontProblemCause => {
   if (problem.category === 'already_committed') {
     return { code: 'ACTION_ALREADY_COMMITTED', invocationId: problem.invocationId };
@@ -229,6 +249,9 @@ export const mapOwnerActionProblem = (
   }
   if (!isDefiniteCategory(category)) {
     return unconfirmed;
+  }
+  if (operation === 'invitation-acceptance' && isAcceptanceCode(code)) {
+    return acceptanceCodeCauses[code];
   }
   if (operation === 'invitation' && isInvitationCode(code)) {
     return invitationCodeCauses[code];
@@ -297,7 +320,10 @@ const OwnerChangeProblemSchema = Schema.Struct({
  * The public meaning of a change the edge already sent. Only the owner's own typed problem proves what happened; a
  * transport failure, an undecodable answer or an unknown tag leaves the commit unconfirmed.
  */
-export const mapOwnerChangeFailure = <Failure>(failure: Failure): OwnerCause => {
+export const mapOwnerChangeFailure = <Failure>(
+  failure: Failure,
+  operation: 'invitation' | 'invitation-acceptance' | 'other' = 'other',
+): OwnerCause => {
   const problem = Option.getOrUndefined(Schema.decodeUnknownOption(OwnerChangeProblemSchema)(failure));
   if (problem === undefined) {
     return unconfirmed;
@@ -310,7 +336,56 @@ export const mapOwnerChangeFailure = <Failure>(failure: Failure): OwnerCause => 
   if (category === 'commit_indeterminate') {
     return commitUnconfirmed(invocationId);
   }
-  return withOwnerDelay(mapOwnerActionProblem({ category, code, retryable }, 'other'), failure);
+  return withOwnerDelay(mapOwnerActionProblem({ category, code, retryable }, operation), failure);
+};
+
+/**
+ * What the owner recorded for an earlier send of the same change under the same key, as `customer-change-commit` answers
+ * it. `UNRECORDED` is its not-found: no such change, or the key was used for other content, which the owner Action
+ * then refuses as an idempotency conflict without running it.
+ */
+export const ChangeRecordSchema = Schema.Literals(['COMMITTED', 'OPEN', 'REJECTED', 'UNRECORDED']);
+export type ChangeRecord = typeof ChangeRecordSchema.Type;
+
+/** The lookup's refusals that state something definite about the caller or the request. */
+const changeRecordStatusCauses = new Map<number, StorefrontProblemCause>([
+  [400, invalidRequest],
+  [401, assertionRefused],
+  [403, permissionDenied],
+  [429, { code: 'ACTION_RATE_LIMITED', retryable: true }],
+]);
+
+/**
+ * A change record the owner could not answer. Nothing was sent in this request, so the storefront may repeat it, but
+ * the change is never forwarded on an unknown record: an earlier send may still be running or have committed (ACT-05).
+ */
+export const mapChangeRecordFailure = <Failure>(failure: Failure): OwnerCause => {
+  const status = isStatusProblem(failure) ? failure.status : undefined;
+  const definite = status === undefined ? undefined : changeRecordStatusCauses.get(status);
+  if (definite !== undefined) {
+    return withOwnerDelay(definite, failure);
+  }
+  // A typed 503 or no typed answer at all is an outage; any other declared answer will not change on a repeat.
+  const retryable = status === undefined || status === 503;
+  return withOwnerDelay({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable, status: 503 }, failure);
+};
+
+/**
+ * The REST answer of a change refusal (ADR-0037 decision 2): another body under a used key is `422`, and a revision
+ * the storefront stated in `If-Match` that is no longer current is `412`. A repeat of a refused change keeps `409` for
+ * a conflict: its owner restates a terminal invocation, never a revision it compared again.
+ */
+export const restChangeCause = (
+  cause: OwnerCause,
+  { record, versioned }: { readonly record: ChangeRecord; readonly versioned: boolean },
+): OwnerCause => {
+  if (cause.code === 'ACTION_IDEMPOTENCY_CONFLICT') {
+    return { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 };
+  }
+  if (cause.code === 'ACTION_REVISION_CONFLICT' && versioned && record !== 'REJECTED') {
+    return { code: 'ACTION_REVISION_CONFLICT', status: 412 };
+  }
+  return cause;
 };
 
 /** The refusals of a Product owner read that mean the same at every owner; anything else leaves the fact unknown. */

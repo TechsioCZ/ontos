@@ -25,6 +25,10 @@ const variableCauses: readonly StorefrontProblemCause[] = [
   { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 504 },
   { code: 'ACTION_RATE_LIMITED', retryable: true },
   { code: 'ACTION_RATE_LIMITED', retryable: false },
+  { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 409 },
+  { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 },
+  { code: 'ACTION_REVISION_CONFLICT', status: 409 },
+  { code: 'ACTION_REVISION_CONFLICT', status: 412 },
 ];
 const fixedCauses = Struct.keys(
   Struct.omit(storefrontProblemCatalogue, [
@@ -38,6 +42,16 @@ const fixedCauses = Struct.keys(
 const everyCause: readonly StorefrontProblemCause[] = [...variableCauses, ...fixedCauses];
 
 const problemJson = Schema.fromJsonString(StorefrontProblemSchema);
+
+/** The status, tag and retry marker a cause is answered with; `null` where the answer carries no marker. */
+const answerOf = (cause: StorefrontProblemCause) =>
+  makeStorefrontProblem(cause, correlationId).pipe(
+    Effect.map((problem) => ({
+      retryable: 'retryable' in problem ? problem.retryable : null,
+      status: problem.status,
+      tag: problem._tag,
+    })),
+  );
 
 describe('Commerce Storefront Problem Details', () => {
   it.effect('builds a declared, catalogue-consistent problem for every code and status', () =>
@@ -87,10 +101,34 @@ describe('Commerce Storefront Problem Details', () => {
       );
       expect(unconfirmed).toMatchObject({
         invocationId: 'invocation-1',
-        resolution: 'RESOLVE_COMMIT',
-        retryCommand: false,
+        resolution: 'RETRY_READ',
+        retryable: true,
+        retryCommand: true,
         status: 503,
       });
+    }),
+  );
+
+  it.effect('answers the REST change refusals with their own status and retry marker', () =>
+    Effect.gen(function* restChangeRefusals() {
+      expect(yield* answerOf({ code: 'ACTION_REVISION_CONFLICT', status: 412 })).toEqual({
+        retryable: null,
+        status: 412,
+        tag: 'StorefrontPreconditionFailedProblem',
+      });
+      expect(yield* answerOf({ code: 'ACTION_REVISION_REQUIRED' })).toEqual({
+        retryable: null,
+        status: 428,
+        tag: 'StorefrontPreconditionProblem',
+      });
+      expect(yield* answerOf({ code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 })).toEqual({
+        retryable: null,
+        status: 422,
+        tag: 'StorefrontIneligibleProblem',
+      });
+      // Without a stated status the routes srest-03 has not reshaped keep their first answer.
+      expect(yield* answerOf({ code: 'ACTION_IDEMPOTENCY_CONFLICT' })).toMatchObject({ status: 409 });
+      expect(yield* answerOf({ code: 'ACTION_REVISION_CONFLICT' })).toMatchObject({ status: 409 });
     }),
   );
 
@@ -134,6 +172,7 @@ describe('Commerce Storefront Problem Details', () => {
       '403',
       '404',
       '409',
+      '412',
       '413',
       '422',
       '428',

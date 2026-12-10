@@ -50,10 +50,11 @@ const alreadyHeld = (payload: OutboxPayload) =>
   );
 
 /**
- * What Communications decided about this proof's request, as the invitation owner learns it (#1405, INV-COM-12). The owner
- * keeps no record of message outcomes, so the closed decision is logged and nothing of the invitation changes: no
- * rollback, no new proof, no resend. An answer under which nothing will be sent is a warning. Later stops and delivery
- * results are readable in Communications' published outcome feed; this module has no reader of it yet.
+ * What Communications decided about this proof's request, as the invitation owner learns it (#1405, INV-COM-12). The
+ * decision itself is only logged and nothing of the invitation changes: no rollback, no new proof, no resend. An answer
+ * under which nothing will be sent is a warning. Later stops and results are recorded by the outcome observer worker
+ * (`record_invitation_communication_outcome`) and read through the invitation Read as its delivery state; the record
+ * states at most that the provider accepted the message, never a delivery.
  */
 const decided = (payload: OutboxPayload, submission: PortalAuthSubmission) => {
   if (submission.outcome === 'CONFLICT') {

@@ -73,7 +73,8 @@
         "./verticals/commerce-customer-context#31/56",
         "root:25/39",
         "root:30/39",
-        "./apps/shell-super-app#18/21"
+        "./apps/shell-super-app#18/24",
+        "./apps/shell-super-app#22/24"
       ]
     },
     {
@@ -98,7 +99,8 @@
         "root:20/39",
         "root:29/39",
         "root:35/39",
-        "./apps/shell-super-app#19/21"
+        "./apps/shell-super-app#19/24",
+        "./apps/shell-super-app#23/24"
       ]
     },
     {
@@ -107,7 +109,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#3/21",
+        "./apps/shell-super-app#3/24",
         "whole:organization",
         "root:12/39",
         "./verticals/commerce-customer-context#56/56",
@@ -116,8 +118,8 @@
         "./verticals/commerce-order#2/2",
         "./verticals/commerce-customer-context#8/56",
         "./verticals/commerce-customer-context#20/56",
-        "./apps/shell-super-app#13/21",
-        "./apps/shell-super-app#14/21",
+        "./apps/shell-super-app#13/24",
+        "./apps/shell-super-app#14/24",
         "./verticals/privacy#7/8",
         "./verticals/price-group-catalog#1/4",
         "./verticals/commerce-customer-context#7/56",
@@ -126,7 +128,8 @@
         "./verticals/content",
         "whole:content-acceptance",
         "root:28/39",
-        "./apps/shell-super-app#17/21"
+        "./apps/shell-super-app#17/24",
+        "./apps/shell-super-app#24/24"
       ]
     },
     {
@@ -151,8 +154,8 @@
         "root:24/39",
         "root:31/39",
         "root:34/39",
-        "./apps/shell-super-app#20/21",
-        "./apps/shell-super-app#21/21"
+        "./apps/shell-super-app#20/24",
+        "./apps/shell-super-app#21/24"
       ]
     },
     {
@@ -197,18 +200,18 @@
       "lanes": 2,
       "tasks": [
         "whole:privacy",
-        "./apps/shell-super-app#5/21",
-        "./apps/shell-super-app#6/21",
+        "./apps/shell-super-app#5/24",
+        "./apps/shell-super-app#6/24",
         "./packages/core-runtime#2/4",
         "./verticals/party-registry#1/4",
-        "./apps/shell-super-app#1/21",
-        "./apps/shell-super-app#2/21",
+        "./apps/shell-super-app#1/24",
+        "./apps/shell-super-app#2/24",
         "./verticals/symmy-integration#2/4",
         "./verticals/pricing#1/4",
         "./verticals/tax#2/4",
         "root:11/39",
-        "./apps/shell-super-app#7/21",
-        "./apps/shell-super-app#8/21",
+        "./apps/shell-super-app#7/24",
+        "./apps/shell-super-app#8/24",
         "./verticals/catalog#4/4",
         "./verticals/privacy#8/8",
         "./verticals/commerce-customer-context#45/56",
@@ -265,8 +268,8 @@
         "root:18/39",
         "./verticals/commerce-market-catalog#3/4",
         "./verticals/commerce-customer-context#5/56",
-        "./apps/shell-super-app#15/21",
-        "./apps/shell-super-app#16/21",
+        "./apps/shell-super-app#15/24",
+        "./apps/shell-super-app#16/24",
         "./verticals/pricing#2/4",
         "./verticals/commerce-customer-context#23/56",
         "./verticals/promotion",
@@ -300,8 +303,8 @@
         "root:3/39",
         "./verticals/commerce-customer-context#29/56",
         "./verticals/payment#3/4",
-        "./apps/shell-super-app#9/21",
-        "./apps/shell-super-app#10/21",
+        "./apps/shell-super-app#9/24",
+        "./apps/shell-super-app#10/24",
         "./verticals/party-registry#3/4",
         "./verticals/commerce-customer-context#46/56",
         "./verticals/commerce-customer-context#50/56",
@@ -322,15 +325,15 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#4/21",
+        "./apps/shell-super-app#4/24",
         "whole:pricing",
         "root:1/39",
         "root:2/39",
         "root:23/39",
         "root:7/39",
         "./verticals/catalog#3/4",
-        "./apps/shell-super-app#11/21",
-        "./apps/shell-super-app#12/21",
+        "./apps/shell-super-app#11/24",
+        "./apps/shell-super-app#12/24",
         "./verticals/symmy-integration#1/4",
         "root:8/39",
         "root:36/39",

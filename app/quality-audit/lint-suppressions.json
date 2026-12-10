@@ -26,7 +26,7 @@
     "effect-native/no-manual-tag-comparison": 34,
     "effect-native/no-native-error-construction": 8,
     "effect-native/no-native-json-stringify": 1,
-    "effect-native/no-nullable-schema-field": 63,
+    "effect-native/no-nullable-schema-field": 65,
     "effect-native/no-nullable-service-outcome": 3,
     "effect-native/no-per-operation-http-api-client": 22,
     "effect-native/no-promise-shaped-port": 3,
