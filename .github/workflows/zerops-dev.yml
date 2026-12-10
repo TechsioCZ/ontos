@@ -557,10 +557,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install the app workspace dependencies
+      # The whole workspace: the storefront step imports the owners' contract packages.
+      - name: Install the app workspace
         uses: ./.github/actions/install-app
         with:
-          install-args: --trust-lockfile --filter app
+          install-args: --trust-lockfile
       - name: Write the sales-stable config outside the repository
         env:
           STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
