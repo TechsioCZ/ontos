@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { fixtureCategories, fixtureProducts } from "../support/catalog-fixture";
 import { serveHttp } from "../support/http";
+import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const product = fixtureProducts.find((candidate) => candidate.detail.variants.length > 1);
@@ -70,64 +71,62 @@ let runtime: Awaited<ReturnType<typeof setup>>;
 const setup = async () => {
   const reads: Schema.Schema.Type<typeof CatalogRead>[] = [];
   let detailName = product.name;
-  const network = await serveHttp(async (request) => {
-    if (
-      new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read" ||
-      request.method !== "POST" ||
-      request.headers.get("x-api-key") !== "product-news-test-key"
-    ) {
-      return new Response("Unexpected gateway request", { status: 404 });
-    }
-    const body = Schema.decodeUnknownSync(GatewayRead)(await request.json());
-    const headers = {
-      "x-ontos-gateway-context": JSON.stringify({
-        apiBaseUrl: "/shell-super-app-api/product-news",
-        compositionRevision: "a".repeat(64),
-        expiresAt: Date.now() + 60_000,
-        token: "product-news-test-assertion",
-      }),
-    };
-    if (body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog") {
-      return Response.json({ associations: [], markets: [] }, { headers });
-    }
-    if (body.audience !== "merchandise" || body.readName !== "records") {
-      return new Response("Unexpected owner read", { status: 404 });
-    }
-    const query = Schema.decodeUnknownSync(MerchandiseRead, { onExcessProperty: "error" })(
-      body.query,
-    ).view.storefrontCatalog;
-    reads.push(query);
-    if (failFlagged && query.label !== undefined) {
-      return Response.json({ code: "flagged_read_failed" }, { headers, status: 400 });
-    }
-    let products: CatalogProduct[] = [];
-    if (query.slug !== undefined && query.slug !== "") {
-      products = [product].filter((candidate) => candidate.slug === query.slug);
-    } else if (query.label !== undefined) {
-      products = sale;
-    }
-    return Response.json(
-      {
-        categories: query.includeCategories ? fixtureCategories : [],
-        homepageFeaturedProductIds: [],
-        page: 1,
-        pageSize: query.pageSize ?? products.length,
-        products: products.map((candidate) =>
-          ownerProduct(
-            query.slug !== undefined && query.slug !== ""
-              ? { ...candidate, name: detailName }
-              : candidate,
-            query.fields === "full",
+  const network = await serveHttp(
+    ownerDouble(async (owner) => {
+      if (owner.method !== "POST" || owner.authorization !== `Bearer ${TEST_ACCESS_TOKEN}`) {
+        return new Response("Unexpected owner request", { status: 404 });
+      }
+      const body = Schema.decodeUnknownSync(GatewayRead)({
+        audience: owner.owner,
+        query: owner.query,
+        readName: owner.readName,
+      });
+      const headers = {};
+      if (
+        body.audience === "commerce-market-catalog" &&
+        body.readName === "current-market-catalog"
+      ) {
+        return Response.json({ associations: [], markets: [] }, { headers });
+      }
+      if (body.audience !== "merchandise" || body.readName !== "records") {
+        return new Response("Unexpected owner read", { status: 404 });
+      }
+      const query = Schema.decodeUnknownSync(MerchandiseRead, { onExcessProperty: "error" })(
+        body.query,
+      ).view.storefrontCatalog;
+      reads.push(query);
+      if (failFlagged && query.label !== undefined) {
+        return Response.json({ code: "flagged_read_failed" }, { headers, status: 400 });
+      }
+      let products: CatalogProduct[] = [];
+      if (query.slug !== undefined && query.slug !== "") {
+        products = [product].filter((candidate) => candidate.slug === query.slug);
+      } else if (query.label !== undefined) {
+        products = sale;
+      }
+      return Response.json(
+        {
+          categories: query.includeCategories ? fixtureCategories : [],
+          homepageFeaturedProductIds: [],
+          page: 1,
+          pageSize: query.pageSize ?? products.length,
+          products: products.map((candidate) =>
+            ownerProduct(
+              query.slug !== undefined && query.slug !== ""
+                ? { ...candidate, name: detailName }
+                : candidate,
+              query.fields === "full",
+            ),
           ),
-        ),
-        revision: 1,
-        total: products.length,
-      },
-      { headers },
-    );
-  });
+          revision: 1,
+          total: products.length,
+        },
+        { headers },
+      );
+    }),
+  );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "product-news-test-key");
+  stubStorefrontClient();
   vi.stubEnv("STOREFRONT_BRAND", "akros");
   const request = nextRequest(`${network.origin}/cs`, {
     headers: { "x-akros-market-locale": "cs" },

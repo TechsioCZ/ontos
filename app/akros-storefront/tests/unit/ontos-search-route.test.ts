@@ -9,6 +9,7 @@ import type { POST, dynamic, fetchCache } from "@/app/api/ontos/search/route";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
 import { cs } from "@/i18n/cs";
 import { serveHttp } from "../support/http";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 import type { nextRequest } from "../support/next-request";
 
 // The full record of p1 (search variant routing): two variants, one with an exact SKU.
@@ -116,7 +117,6 @@ const marketId = "71000000-0000-4000-8000-000000000025";
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const ownerRequestSchema = Schema.Struct({
   audience: Schema.String,
-  legalEntityId: Schema.String,
   query: Schema.Struct({
     view: Schema.Struct({
       storefront: Schema.Boolean,
@@ -251,119 +251,118 @@ beforeEach(async () => {
   hideProduct = false;
   returnedVariantCount = 2;
   productDelayMs = 0;
-  network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read") {
-      return new Response("Unknown gateway path", { status: 404 });
-    }
-    const rawPayload = await request.json();
-    const { audience } = parseAudience(rawPayload);
-    const headers = {
-      "x-ontos-gateway-context": JSON.stringify({
-        apiBaseUrl: "/shell-super-app-api/merchandise",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 1_800_000_000_000,
-        token: "test-only-redeemed-assertion",
-      }),
-    };
-    if (audience === "commerce-market-catalog") {
-      const marketRef = { resourceId: marketId };
-      const sellingLegalEntityRef = { resourceId: legalEntityId };
-      const effectivePeriod = { startsAt: "2020-01-01T00:00:00Z" };
-      return Response.json(
-        {
-          associations: [
-            {
-              channel: "B2C",
-              effectivePeriod,
-              marketRef,
-              sellingLegalEntityRef,
-              storefrontRef: { appId: "akros-storefront", tenantId: "search-test-tenant" },
-            },
-          ],
-          markets: [
-            {
-              effectivePeriod,
-              lifecycle: "ACTIVE",
-              marketCode: "CZ",
-              marketRef,
-              sellingLegalEntityRef,
-              supportedLocales: ["cs-CZ"],
-            },
-          ],
-        },
-        { headers },
-      );
-    }
-    const payload = parseOwnerRequest(rawPayload);
-    if (payload.audience !== "merchandise" || payload.readName !== "records") {
-      return new Response("Unknown owner read", { status: 404 });
-    }
-    requests.push(payload);
-    const query = payload.query.view.storefrontCatalog;
-    const categoriesOnly = query.mode === "categories";
-    if (!categoriesOnly && productDelayMs > 0) {
-      await delay(productDelayMs);
-    }
-    const navigation = categoriesOnly && query.includeCategories !== false;
-    const market = {
-      configured: true,
-      currency: "CZK",
-      marketCode: "CZ",
-      marketId,
-    };
-    const source = query.fields === "full" ? fullP1Body : listingBody;
-    const publicControl = query.q === "10799700" || query.q === "10799700035016";
-    if (categoriesOnly) {
-      if (navigation) {
-        return Response.json({ categories, market, products: [] }, { headers });
+  network = await serveHttp(
+    ownerDouble(async (owner) => {
+      const rawPayload = {
+        audience: owner.owner,
+        query: owner.query,
+        readName: owner.readName,
+      };
+      const { audience } = parseAudience(rawPayload);
+      const headers = {};
+      if (audience === "commerce-market-catalog") {
+        const marketRef = { resourceId: marketId };
+        const sellingLegalEntityRef = { resourceId: legalEntityId };
+        const effectivePeriod = { startsAt: "2020-01-01T00:00:00Z" };
+        return Response.json(
+          {
+            associations: [
+              {
+                channel: "B2C",
+                effectivePeriod,
+                marketRef,
+                sellingLegalEntityRef,
+                storefrontRef: { appId: "akros-storefront", tenantId: "search-test-tenant" },
+              },
+            ],
+            markets: [
+              {
+                effectivePeriod,
+                lifecycle: "ACTIVE",
+                marketCode: "CZ",
+                marketRef,
+                sellingLegalEntityRef,
+                supportedLocales: ["cs-CZ"],
+              },
+            ],
+          },
+          { headers },
+        );
       }
-      return Response.json(unavailable ? { code: "forbidden" } : { market, products: [] }, {
-        headers,
-        status: unavailable ? 403 : 200,
-      });
-    }
-    const total = returnedTotal(source.total, publicControl);
-    const products = hideProduct
-      ? []
-      : Array.from({ length: returnedGroups }, (_, index) => {
-          const [product] = source.products;
-          const selected = publicControl
-            ? { ...exactOffer(revision), id: "item-6692", sku: "10799700035016" }
-            : { ...exactOffer(revision), id: returnedGroups > 1 ? `fixture-leaf-${index}` : "v2" };
-          const productEvidence =
-            returnedVariantCount === 1
-              ? { kind: "product", onlyVariant: selected }
-              : { kind: "product" };
-          const evidence =
-            query.q === "933a2m8" || query.q === "10799700035016" || returnedGroups > 1
-              ? { kind: "single", variant: selected }
-              : productEvidence;
-          const result: Omit<typeof product, "searchMatch"> & {
-            searchMatch?: typeof evidence | (typeof malformedEvidence)[number];
-          } = {
-            ...product,
-            id: returnedGroups > 1 ? `fixture-product-${index}` : product.id,
-            sku: publicControl ? "10799700" : product.sku,
-            variantSummary: {
-              ...product.variantSummary,
-              count: publicControl ? 47 : returnedVariantCount,
-              minGrossPriceMinor: revision === 1 ? 121 : 242,
-            },
-          };
-          delete result.searchMatch;
-          if (!omitEvidence && query.q !== undefined && query.q !== "") {
-            result.searchMatch = matchOverride ?? evidence;
-          }
-          return result;
+      const payload = parseOwnerRequest(rawPayload);
+      if (payload.audience !== "merchandise" || payload.readName !== "records") {
+        return new Response("Unknown owner read", { status: 404 });
+      }
+      requests.push(payload);
+      const query = payload.query.view.storefrontCatalog;
+      const categoriesOnly = query.mode === "categories";
+      if (!categoriesOnly && productDelayMs > 0) {
+        await delay(productDelayMs);
+      }
+      const navigation = categoriesOnly && query.includeCategories !== false;
+      const market = {
+        configured: true,
+        currency: "CZK",
+        marketCode: "CZ",
+        marketId,
+      };
+      const source = query.fields === "full" ? fullP1Body : listingBody;
+      const publicControl = query.q === "10799700" || query.q === "10799700035016";
+      if (categoriesOnly) {
+        if (navigation) {
+          return Response.json({ categories, market, products: [] }, { headers });
+        }
+        return Response.json(unavailable ? { code: "forbidden" } : { market, products: [] }, {
+          headers,
+          status: unavailable ? 403 : 200,
         });
-    const body = { ...source, market, products, revision, total };
-    return Response.json(unavailable && !navigation ? { code: "forbidden" } : body, {
-      headers,
-      status: unavailable && !navigation ? 403 : 200,
-    });
-  });
+      }
+      const total = returnedTotal(source.total, publicControl);
+      const products = hideProduct
+        ? []
+        : Array.from({ length: returnedGroups }, (_, index) => {
+            const [product] = source.products;
+            const selected = publicControl
+              ? { ...exactOffer(revision), id: "item-6692", sku: "10799700035016" }
+              : {
+                  ...exactOffer(revision),
+                  id: returnedGroups > 1 ? `fixture-leaf-${index}` : "v2",
+                };
+            const productEvidence =
+              returnedVariantCount === 1
+                ? { kind: "product", onlyVariant: selected }
+                : { kind: "product" };
+            const evidence =
+              query.q === "933a2m8" || query.q === "10799700035016" || returnedGroups > 1
+                ? { kind: "single", variant: selected }
+                : productEvidence;
+            const result: Omit<typeof product, "searchMatch"> & {
+              searchMatch?: typeof evidence | (typeof malformedEvidence)[number];
+            } = {
+              ...product,
+              id: returnedGroups > 1 ? `fixture-product-${index}` : product.id,
+              sku: publicControl ? "10799700" : product.sku,
+              variantSummary: {
+                ...product.variantSummary,
+                count: publicControl ? 47 : returnedVariantCount,
+                minGrossPriceMinor: revision === 1 ? 121 : 242,
+              },
+            };
+            delete result.searchMatch;
+            if (!omitEvidence && query.q !== undefined && query.q !== "") {
+              result.searchMatch = matchOverride ?? evidence;
+            }
+            return result;
+          });
+      const body = { ...source, market, products, revision, total };
+      return Response.json(unavailable && !navigation ? { code: "forbidden" } : body, {
+        headers,
+        status: unavailable && !navigation ? 403 : 200,
+      });
+    }),
+  );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "test-only-storefront-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   server = await import("@/ontos/catalog-server");
@@ -469,7 +468,7 @@ describe("header search BFF", () => {
     const response = await ask("š");
     expect(await response.json()).toEqual({ categories: [], items: [], total: 0 });
     await network.idle();
-    expect(network.requests).toHaveLength(0);
+    expect(await relayedCalls(network.requests)).toHaveLength(0);
   });
   it("refuses cross-origin calls", async () => {
     const response = await ask("šroub", "https://evil.example");

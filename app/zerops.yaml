@@ -81,7 +81,7 @@ zerops:
         httpGet:
           port: 3070
           path: /robots.txt
-      start: sh -c 'test -n "$ONTOS_AKROS_STOREFRONT_API_KEY" || { echo "ONTOS_AKROS_STOREFRONT_API_KEY is required" >&2; exit 1; }; cd app/.zerops/runtime/akros-storefront && HOSTNAME=0.0.0.0 exec node akros-storefront/server.js'
+      start: sh -c 'test -n "$ONTOS_STOREFRONT_CLIENT_ID" && test -n "$ONTOS_STOREFRONT_CLIENT_SECRET" || { echo "ONTOS_STOREFRONT_CLIENT_ID and ONTOS_STOREFRONT_CLIENT_SECRET are required" >&2; exit 1; }; cd app/.zerops/runtime/akros-storefront && HOSTNAME=0.0.0.0 exec node akros-storefront/server.js'
   # The N1 e-shop (ontos-stage-n1): its own Next storefront, with no AKROS or shop identity, database or provider
   # credential. Its tenant, seller and image host are declared below; only the storefront key is a service variable
   # (ONTOS_N1_STOREFRONT_API_KEY, synced from a stage-edge secret). N1 reaches the Shell over the internal origin

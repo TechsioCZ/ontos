@@ -6,9 +6,9 @@ import { POST } from "@/app/api/ontos/search/route";
 import { clearSharedReads } from "@/ontos/shared-read";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const searchPath = "/api/ontos/search";
-const gatewayPath = "/shell-super-app-api/auth/api-key/gateway-read";
 const gatewayRead = Schema.Struct({ audience: Schema.String, query: Schema.Unknown });
 const catalogQuery = Schema.Struct({
   view: Schema.Struct({
@@ -25,14 +25,25 @@ const ask = (body: string, locale = "cs") =>
     method: "POST",
   });
 
-const ownerRequests = () =>
-  network.requests.filter((request) => new URL(request.url).pathname === gatewayPath);
+const ownerRequests = async () => await relayedCalls(network.requests);
+
+/** Merchandise and the Market catalog, as the edge relays them. */
+const owners = ownerDouble((owner) => {
+  const read = Schema.decodeUnknownSync(gatewayRead)({ audience: owner.owner, query: owner.query });
+  if (read.audience !== "commerce-market-catalog" && read.audience !== "merchandise") {
+    return new Response("Unknown owner", { status: 404 });
+  }
+  return Response.json(
+    read.audience === "commerce-market-catalog"
+      ? { associations: [], markets: [] }
+      : { categories: [], page: 1, pageSize: 6, products: [], total: 0 },
+  );
+});
 
 const productQueries = async () => {
-  const reads = await Promise.all(
-    ownerRequests().map(async (request) =>
-      Schema.decodeUnknownSync(gatewayRead)(await request.json()),
-    ),
+  const readsSource = await ownerRequests();
+  const reads = readsSource.map((owner) =>
+    Schema.decodeUnknownSync(gatewayRead)({ audience: owner.owner, query: owner.query }),
   );
   return reads
     .filter((read) => read.audience === "merchandise")
@@ -56,32 +67,11 @@ beforeEach(async () => {
         await context.close();
       }
     }
-    if (path === gatewayPath) {
-      const read = Schema.decodeUnknownSync(gatewayRead)(await request.json());
-      if (read.audience !== "commerce-market-catalog" && read.audience !== "merchandise") {
-        return new Response("Unknown owner", { status: 404 });
-      }
-      return Response.json(
-        read.audience === "commerce-market-catalog"
-          ? { associations: [], markets: [] }
-          : { categories: [], page: 1, pageSize: 6, products: [], total: 0 },
-        {
-          headers: {
-            "x-ontos-gateway-context": JSON.stringify({
-              apiBaseUrl: `/shell-super-app-api/${read.audience}`,
-              compositionRevision: "a".repeat(64),
-              expiresAt: Date.now() + 60_000,
-              token: "search-request-test-assertion",
-            }),
-          },
-        },
-      );
-    }
-    return new Response("Not found", { status: 404 });
+    return await owners(request);
   });
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "search-request-test-key");
+  stubStorefrontClient();
 });
 
 afterEach(async () => {
@@ -106,7 +96,7 @@ describe("public storefront search query ingress", () => {
       expect(response.status).toBe(400);
       expect(await response.json()).not.toHaveProperty("items");
       await network.idle();
-      expect(ownerRequests()).toEqual([]);
+      expect(await ownerRequests()).toEqual([]);
     },
   );
   it.each([
@@ -122,7 +112,7 @@ describe("public storefront search query ingress", () => {
     const response = await POST(request);
     expect(response.status).toBe(413);
     expect(await response.json()).not.toHaveProperty("items");
-    expect(ownerRequests()).toEqual([]);
+    expect(await ownerRequests()).toEqual([]);
   });
   it("does not turn browser cancellation into a successful empty result", async () => {
     const caller = new AbortController();
@@ -137,7 +127,7 @@ describe("public storefront search query ingress", () => {
     );
     expect(response.status).toBe(499);
     expect(await response.json()).toMatchObject({ code: "cancelled" });
-    expect(ownerRequests()).toEqual([]);
+    expect(await ownerRequests()).toEqual([]);
   });
   it("preserves the operation deadline at the permissive JSON boundary", async () => {
     const runtime = ManagedRuntime.make(Layer.empty);
@@ -161,7 +151,7 @@ describe("public storefront search query ingress", () => {
     } finally {
       await runtime.dispose();
     }
-    expect(ownerRequests()).toEqual([]);
+    expect(await ownerRequests()).toEqual([]);
   });
   it.each([[], "scalar", null].map((body) => [body]))(
     "keeps object-shaped endpoint validation strict for %j",
@@ -245,6 +235,6 @@ describe("public storefront search query ingress", () => {
     expect(
       network.requests.filter((request) => new URL(request.url).pathname === searchPath),
     ).toHaveLength(1);
-    expect(ownerRequests()).toEqual([]);
+    expect(await ownerRequests()).toEqual([]);
   });
 });

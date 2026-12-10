@@ -11,6 +11,12 @@ import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
 import { testMarket } from "../support/market-fixture";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import {
+  TEST_ACCESS_TOKEN,
+  ownerDouble,
+  relayedCalls,
+  stubStorefrontClient,
+} from "../support/owner-relay";
 
 const product = (
   variant: Partial<typeof VariantRecordSchema.Encoded>,
@@ -99,46 +105,36 @@ interface QuoteOwnerFixture {
 let catalog: QuoteCatalogFixture;
 let ownerAnswer: QuoteOwnerFixture;
 let network: Awaited<ReturnType<typeof serveHttp>>;
-const actionPath = "/shell-super-app-api/quote/merchandise/actions/place-storefront-order";
-const actionRequests = () =>
-  network.requests.filter((request) => new URL(request.url).pathname === actionPath);
-const contextBody = {
-  apiBaseUrl: "/shell-super-app-api/quote",
-  compositionRevision: "a".repeat(64),
-  expiresAt: 4_102_444_800_000,
-  token: "quote-owner-assertion",
-};
+const actionPath = "/merchandise/actions/place-storefront-order";
+/** The Action requests merchandise received, as the edge sent them. */
+const actionSent: Request[] = [];
+const actionRequests = () => actionSent;
 
 beforeAll(async () => {
-  network = await serveHttp(async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/ontos/cart") {
-      const context = nextRequest(request.url, { headers: request.headers });
-      try {
-        return await context.run(() => quoteRoute(request));
-      } finally {
-        await context.close();
-      }
-    }
-    if (request.method !== "POST") {
-      throw new Error(`Unexpected method: ${request.method}`);
-    }
-    if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
-      const body = await request.json();
-      assert.equal(body.audience, "merchandise");
-      return Response.json(contextBody);
-    }
-    if (path === actionPath) {
-      assert.equal(request.headers.get("authorization"), `Bearer ${contextBody.token}`);
-      assert.match(request.headers.get("idempotency-key") ?? "", /^sf-quote-/u);
+  // The owners as the edge relays them: the Market catalog and merchandise.
+  const owners = ownerDouble(async (owner) => {
+    assert.equal(owner.authorization, `Bearer ${TEST_ACCESS_TOKEN}`);
+    if (owner.path === actionPath) {
+      assert.equal(owner.owner, "merchandise");
+      assert.match(owner.idempotencyKey ?? "", /^sf-quote-/u);
+      actionSent.push(
+        new Request(`http://owner.test${owner.path}`, {
+          body: JSON.stringify(owner.query),
+          method: "POST",
+        }),
+      );
       return Response.json(ownerAnswer);
     }
-    if (path !== "/shell-super-app-api/auth/api-key/gateway-read") {
-      throw new Error(`Unexpected path: ${path}`);
+    if (owner.readName === undefined) {
+      throw new Error(`Unexpected path: ${owner.path}`);
     }
-    assert.equal(request.headers.get("x-api-key"), "quote-http-test-key");
-    const body = await request.json();
-    const headers = { "x-ontos-gateway-context": JSON.stringify(contextBody) };
+    // The read as JSON, as the owner parses it.
+    const body = await Response.json({
+      audience: owner.owner,
+      query: owner.query,
+      readName: owner.readName,
+    }).json();
+    const headers = {};
     if (body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog") {
       return Response.json(
         {
@@ -170,9 +166,24 @@ beforeAll(async () => {
       { headers },
     );
   });
+  network = await serveHttp(async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/ontos/cart") {
+      const context = nextRequest(request.url, { headers: request.headers });
+      try {
+        return await context.run(() => quoteRoute(request));
+      } finally {
+        await context.close();
+      }
+    }
+    if (request.method !== "POST") {
+      throw new Error(`Unexpected method: ${request.method}`);
+    }
+    return await owners(request);
+  });
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "quote-http-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller.resourceId);
 });
@@ -187,6 +198,7 @@ beforeEach(async () => {
   await network.idle();
   clearSharedReads();
   network.requests.length = 0;
+  actionSent.length = 0;
   catalog = { products: [product({})], revision: 3 };
   ownerAnswer = {
     storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 54_500, totalVatMinor: 9459 },
@@ -326,10 +338,14 @@ describe("server cart quote", () => {
   it("resolves one directory and selected offer for the entire quote", async () => {
     const quote = await quoteInRequest(cart(5, 121));
     expect(quote.canCheckout).toBe(true);
+    const relayedReads = await relayedCalls(
+      network.requests,
+      (owner) => owner.readName !== undefined,
+    );
     const reads = await Promise.all(
-      network.requests
-        .filter((request) => new URL(request.url).pathname.endsWith("/gateway-read"))
-        .map((request) => request.json()),
+      relayedReads.map((owner) =>
+        Response.json({ audience: owner.owner, query: owner.query }).json(),
+      ),
     );
     expect(reads.filter((read) => read.audience === "commerce-market-catalog")).toHaveLength(1);
     expect(
