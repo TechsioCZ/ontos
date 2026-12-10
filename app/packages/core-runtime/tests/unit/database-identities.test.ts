@@ -2,6 +2,7 @@ import { Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   BEARER_ASSERTION_ROLE_SETTINGS,
   DatabaseIdentityEnrollmentError,
   defineDatabaseIdentityEnrollment,
@@ -32,9 +33,9 @@ it('declares unique roles, URL keys, and Hyperdrive bindings', () => {
   expect(identities.map((identity) => identity.role)).toEqual([
     'ontos_runtime',
     'shell_gateway_issuer',
+    'assortment_runtime',
     'party_registry_runtime',
     'party_registry_worker',
-    'assortment_runtime',
   ]);
 });
 
@@ -45,7 +46,11 @@ it('lets exactly one identity register gateway scope grants', () => {
 
 it('runs protected Actions only on the request identities', () => {
   const runners = identities.filter((identity) => identity.runsActions);
-  expect(runners.map((identity) => identity.role)).toEqual(['ontos_runtime', 'party_registry_runtime']);
+  expect(runners.map((identity) => identity.role)).toEqual([
+    'ontos_runtime',
+    'assortment_runtime',
+    'party_registry_runtime',
+  ]);
   for (const identity of runners) {
     expect(identity.scopeAuthority).not.toBe('none');
     expect(identity.registersGatewayScopeGrants).toBe(false);
@@ -128,6 +133,7 @@ it('enrolls unrelated owners and derives their audience and trust-routine author
   expect(enrollment.identities).toEqual([
     SHARED_RUNTIME_IDENTITY,
     SHELL_GATEWAY_ISSUER_IDENTITY,
+    ASSORTMENT_REQUEST_IDENTITY,
     ledger.request,
     ledger.worker,
     warehouse.request,
@@ -148,19 +154,27 @@ it('enrolls unrelated owners and derives their audience and trust-routine author
     expect(routine.executableBy).not.toContain(ledger.worker.role);
     expect(routine.executableBy).not.toContain(warehouse.worker.role);
     if (routine.signature === 'trust.establish_gateway_scope(text)') {
-      expect(routine.executableBy).toEqual([ledger.request.role, warehouse.request.role]);
+      expect(routine.executableBy).toEqual([
+        ASSORTMENT_REQUEST_IDENTITY.role,
+        ledger.request.role,
+        warehouse.request.role,
+      ]);
       expect(routine.securityDefiner).toBe(true);
     }
   }
   const platformOnly = defineDatabaseIdentityEnrollment([]);
-  expect(platformOnly.identities).toEqual([SHARED_RUNTIME_IDENTITY, SHELL_GATEWAY_ISSUER_IDENTITY]);
+  expect(platformOnly.identities).toEqual([
+    SHARED_RUNTIME_IDENTITY,
+    SHELL_GATEWAY_ISSUER_IDENTITY,
+    ASSORTMENT_REQUEST_IDENTITY,
+  ]);
   expect(platformOnly.owners).toEqual([]);
   expect(platformOnly.dedicatedModuleKeys).toEqual([]);
   expect(Option.isNone(gatewayScopeGrantRoleForAudience(platformOnly, 'ledger-api'))).toBe(true);
   expect(
     platformOnly.trustRoutines.find(({ signature }) => signature === 'trust.establish_gateway_scope(text)')
       ?.executableBy,
-  ).toEqual([]);
+  ).toEqual([ASSORTMENT_REQUEST_IDENTITY.role]);
 });
 
 it('copies and deeply freezes the enrollment so later caller mutations cannot change authority', () => {

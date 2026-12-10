@@ -1191,17 +1191,24 @@ const matchDocument = (
   const visibleText = [
     ...(hiddenTextFields.has('title') ? [] : [document.title]),
     ...(hiddenTextFields.has('searchableText') ? [] : document.searchableText),
-    ...(hiddenTextFields.has('temporalSearchableText') ? [] : activeValues(document.temporalSearchableText)),
   ];
   if (matches(visibleText)) {
     return hit;
   }
-  const alias = document.aliases?.find((candidate) =>
-    matches([
-      ...(hiddenTextFields.has('searchableText') ? [] : candidate.searchableText),
-      ...(hiddenTextFields.has('temporalSearchableText') ? [] : activeValues(candidate.temporalSearchableText)),
-    ]),
-  );
+  if (
+    !hiddenTextFields.has('temporalSearchableText') &&
+    matches([...visibleText, ...activeValues(document.temporalSearchableText)])
+  ) {
+    return hit;
+  }
+  const alias = document.aliases?.find((candidate) => {
+    const visibleAliasText = hiddenTextFields.has('searchableText') ? [] : candidate.searchableText;
+    return (
+      matches(visibleAliasText) ||
+      (!hiddenTextFields.has('temporalSearchableText') &&
+        matches([...visibleAliasText, ...activeValues(candidate.temporalSearchableText)]))
+    );
+  });
   if (alias === undefined) {
     return undefined;
   }

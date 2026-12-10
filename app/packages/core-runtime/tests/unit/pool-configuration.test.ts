@@ -1,5 +1,5 @@
 import type { Pool } from 'effect';
-import { Duration, Effect, Fiber, Metric, Predicate, Redacted } from 'effect';
+import { Cause, Duration, Effect, Exit, Fiber, Metric, Predicate, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
@@ -14,10 +14,26 @@ import {
   verifyDatabaseConnectionCapacity,
 } from '../../src/db/pool-configuration.ts';
 import type { DatabaseConnectionTopology, DatabasePoolSettings } from '../../src/db/pool-configuration.ts';
+import { insideDatabaseTransaction, IoInsideDatabaseTransaction } from '../../src/db/transaction-io-guard.ts';
 import { serveScriptedPostgres } from '../support/native-postgres-wire.ts';
 
 const runtimeUrl = 'postgresql://runtime:secret@localhost:5432/ontos';
 const ownerPool = DATABASE_POOLS.ownerRequest;
+
+it.effect('refuses opening an owner pool inside a governed transaction before connection acquisition', () =>
+  Effect.gen(function* rejectNestedOwnerPool() {
+    const reactivity = yield* Reactivity.make;
+    const result = yield* openDatabasePool(Redacted.make(runtimeUrl), ownerPool).pipe(
+      Effect.provideService(Reactivity.Reactivity, reactivity),
+      insideDatabaseTransaction('test.owner-pool'),
+      Effect.exit,
+    );
+    if (!Exit.isFailure(result)) {
+      expect.unreachable('A transaction cannot open another owner pool');
+    }
+    expect(Cause.squash(result.cause)).toBeInstanceOf(IoInsideDatabaseTransaction);
+  }),
+);
 const invalidSizeReason = 'Database pools must set maxConnections to a positive integer';
 const invalidAcquireReason = 'Database pools must set acquireTimeoutMillis to a positive 32-bit millisecond integer';
 const ownerSettings = (overrides: Partial<DatabasePoolSettings>): DatabasePoolSettings => ({

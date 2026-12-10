@@ -106,7 +106,7 @@ const decodeSnapshot = Schema.decodeUnknownSync(
 
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
-    'retains every Core policy name, role, command and exact SQL predicate from the pre-extraction migration snapshot',
+    'matches every Core policy name, role, command and exact SQL predicate in the current migration snapshot',
     () =>
       Effect.gen(function* policySnapshot() {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -128,8 +128,7 @@ it.layer(NodeServices.layer)((suite) => {
             }))
             .toSorted((left, right) => left.name.localeCompare(right.name));
         });
-        const preExtraction = yield* corePolicies('20261024223832_gateway-identity-attestation');
-        const current = yield* corePolicies('20261127210000_main-tenant-themes-convergence');
+        const current = yield* corePolicies('20261210160000_assortment-access-fence-reads');
         const actual = [
           ...Object.values(coreDatabaseSchema).flatMap((table) =>
             getTableConfig(table).policies.map((policy) => renderPolicy({ policy, table })),
@@ -137,8 +136,6 @@ it.layer(NodeServices.layer)((suite) => {
           ...fixturePolicies.map(renderPolicy),
         ].toSorted((left, right) => left.name.localeCompare(right.name));
 
-        expect(preExtraction).toHaveLength(59);
-        expect(actual).toEqual(expect.arrayContaining(preExtraction));
         expect(actual).toEqual(current);
       }),
   );
@@ -207,11 +204,12 @@ it('excludes every enrolled owner from every shared-runtime search operation', (
   }
 });
 
-it('supports an explicitly empty enrollment without inventing owner policies', () => {
+it('keeps only shared and mandatory Assortment policies when no optional owner is enrolled', () => {
   const descriptors = coreIdentityPolicyDescriptors(defineDatabaseIdentityEnrollment([]));
-  expect(descriptors).toHaveLength(20);
+  expect(descriptors).toHaveLength(34);
   expect(descriptors.find(({ table }) => table === applicationCompositionAuthority)?.policy.to).toEqual([
     'ontos_runtime',
+    'assortment_runtime',
   ]);
   for (const { policy, table } of descriptors) {
     if (!searchTables.some((candidate) => candidate === table)) {

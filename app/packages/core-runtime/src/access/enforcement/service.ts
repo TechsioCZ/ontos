@@ -2226,10 +2226,8 @@ export const makeAccessDecisionService = (
    * Many list units of ordinary request scopes. The seam half is the batched one `decideMany` uses
    * (one actor read per scope, one scope read per company context), the engine half is the engine's
    * own list path per unit over one shared engine snapshot, and the evidence rows follow in input
-   * order under the batch-seam rule: a delegated subject that is an agent or has no kind
-   * (`deny.actor_subject_invalid`) and a company-required unit without a selected company
-   * (`deny.scope_mismatch`) leave no row where `list` writes one in the tenant scope; every other
-   * answer is evidenced exactly as `list` evidences it, and an unrecordable one is UNAVAILABLE.
+   * order. Delegated subject and missing-company refusals use the tenant refusal scope,
+   * exactly as `list` does; an answer whose required evidence cannot be recorded is UNAVAILABLE.
    */
   const listManyBatch = Effect.fn('AccessDecisionGate.listMany')(function* listManyGate(input: readonly GateInput[]) {
     const groups = gateGroupsOf(input);
