@@ -87,7 +87,7 @@ export interface PricingOrdinaryCurrentExternalOwnerEvidenceHandoff {
   readonly promotion:
     | { readonly kind: 'PROMOTION_NOT_SELECTED' }
     | {
-        readonly evidence: PricingExternalOwnerEvidenceAccepted<PricingPromotionEvidenceValidationInput['outcome']>;
+        readonly evidence: PricingExternalOwnerEvidenceAccepted<PricingPromotionEvidenceValidationInput['composition']>;
         readonly kind: 'PROMOTION_SELECTED';
       };
   readonly subject: PricingCurrencySubject;
@@ -208,10 +208,10 @@ const evidenceInputBindsCommercialResult = (request: PricingOrdinaryCurrentPubli
   if (retainedPromotion.kind !== 'PROMOTION_SELECTED') {
     return false;
   }
-  const promotionRequest = external.promotion.validation.outcome.request;
+  const { composition } = external.promotion.validation;
   return (
-    promotionRequest.candidate.candidateRef === commercialTotal.candidateRef &&
-    samePricingDecision(promotionRequest.candidate.decision, decision) &&
+    composition.candidateRef === commercialTotal.candidateRef &&
+    samePricingDecision(composition.decision, decision) &&
     sameSourceEvidence(external.promotion.validation.sourceEvidence, retainedPromotion.sourceEvidence)
   );
 };

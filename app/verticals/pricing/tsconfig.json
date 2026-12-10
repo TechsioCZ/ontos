@@ -28,6 +28,7 @@
     { "path": "../catalog" },
     { "path": "../commerce-customer-context" },
     { "path": "../commerce-market-catalog" },
+    { "path": "../promotion" },
     { "path": "../../packages/commerce-cart-finalization-contracts" },
     { "path": "../../packages/commerce-order-contracts" },
     { "path": "../../packages/core-runtime" },

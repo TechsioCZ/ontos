@@ -38,7 +38,6 @@
     "./domain/pricing-commercial-scope": "./src/domain/pricing-commercial-scope.ts",
     "./domain/pricing-owner-handoff": "./src/domain/pricing-owner-handoff.ts",
     "./domain/promotion-application-set": "./src/domain/promotion-application-set.ts",
-    "./domain/promotion-contribution": "./src/domain/promotion-contribution.ts",
     "./domain/quotation": "./src/domain/quotation.ts",
     "./domain/promotion-composition": "./src/domain/promotion-composition.ts",
     "./domain/quantity-tier": "./src/domain/quantity-tier.ts",

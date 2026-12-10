@@ -388,6 +388,20 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         },
       },
       {
+        condition: 'commerce.pricing.condition.promotion-installed',
+        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.pricing.evidence.promotion.current-application-set',
+          'commerce.pricing.evidence.promotion.exact-owner-revision',
+        ],
+        key: 'commerce.pricing.requirement.current-pricing-decision-promotion-replay',
+        provider: {
+          entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
+          moduleId: 'commerce.promotion',
+          schemaVersion: '1',
+        },
+      },
+      {
         condition: 'commerce.pricing.condition.trusted-pricing-purchasing-context',
         entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
         evidence: [
@@ -468,6 +482,20 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         provider: {
           entrypointKey: 'commerce.market-catalog.api.pricing-current-market-evidence',
           moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: 'commerce.pricing.condition.promotion-installed',
+        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.pricing.evidence.promotion.current-application-set',
+          'commerce.pricing.evidence.promotion.exact-owner-revision',
+        ],
+        key: 'commerce.pricing.requirement.manage-quotation-promotion-replay',
+        provider: {
+          entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
+          moduleId: 'commerce.promotion',
           schemaVersion: '1',
         },
       },

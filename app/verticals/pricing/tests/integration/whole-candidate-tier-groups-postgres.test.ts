@@ -648,7 +648,6 @@ const evaluateNativeWhole1225 = Effect.fn('WholeCandidate.joinedConsumer')(funct
           })),
         ),
     },
-    promotionEvaluation: { evaluate: () => Effect.die('No Promotion is selected by this composition') },
     tierReader: nativeTier,
   });
   const result = yield* whole.loadFresh(
@@ -1296,6 +1295,7 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
           execute: executeCustomer,
         },
         market: { acquire: unavailableMarketAcquire, execute: executeMarket },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation,
       },
     );
@@ -1426,7 +1426,6 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
             ];
           }).pipe(Effect.orDie),
       },
-      promotionEvaluation: { evaluate: () => Effect.die('No Promotion contribution was selected') },
       tierReader: {
         loadCurrent: () =>
           Effect.succeed({
@@ -2327,6 +2326,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
             }),
           execute: (payload) => declaredMarketPrerequisite1225(payload, nativeClock),
         },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation: makePricingExternalOwnerEvidenceValidationService(),
       },
     );

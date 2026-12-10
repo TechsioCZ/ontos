@@ -26,10 +26,6 @@ import { ScheduledPriceRevisionSchema } from '@app/pricing-contracts/domain/pric
 import { ExactPriceLookupFoundSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { PRICING_CZK_PUBLICATION_PROFILE_VERSION } from '@app/pricing-contracts/domain/exact-decimal';
-import type {
-  PromotionContributionRequest,
-  PromotionContributionApplied,
-} from '@app/pricing-contracts/domain/promotion-contribution';
 import { NodeCrypto, NodeServices, NodeChildProcessSpawner } from '@effect/platform-node';
 import { DateTime, Effect, Layer, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -48,15 +44,14 @@ import { calculatePricingCommercialTotals } from '../../src/services/commercial-
 import { publishPricingLineValues } from '../../src/services/line-value-publication.service.ts';
 import { composePricingDiscounts } from '../../src/services/discount-composition.service.ts';
 import { composePricingDiscountFeeAllocations } from '../../src/services/discount-fee-allocation-composition.service.ts';
-import { makePricingPromotionCompositionService } from '../../src/services/promotion-contribution-composition.service.ts';
-import { makePricingPromotionCurrentEvaluationService } from '../../src/services/promotion-current-evaluation.service.ts';
-import { publishPricingPromotionCurrentEvaluation } from '../../src/services/promotion-composition-result.service.ts';
+import { evaluatePricingPromotion } from '../../src/services/promotion-application.service.ts';
 import { contractualDiscountPersistenceForScope } from '../../src/services/contractual-discount-persistence.service.ts';
 import {
   authorizationSetFor,
   firstRawLine,
   makeIssue779Scenario,
 } from '../unit/support/issue-779-line-value.fixture.ts';
+import { promotionOwnerFixture } from '../unit/support/promotion-application-set.fixture.ts';
 
 const FixtureValueSchema = Schema.Union([
   Schema.ObjectKeyword,
@@ -508,81 +503,21 @@ const produceMixedCandidate = Effect.fn('test.produceMixedPromotionCandidate')(f
     '100',
     '-100',
   ]);
-  const nativeCurrency = firstRawLine(native.lines).unitPriceCalculation.input.exactPrice.currencySupport;
-  const subjectEvidence = {
-    evidenceRef: 'native-1249:subject',
-    observedAt: native.decision.operationTime,
-    ownerModuleId: 'commerce.customer-context',
-    ownerRevision: 'native-1249:subject-precondition',
-    provenanceRef: 'native-1249:subject-precondition',
-    revalidatedAt: native.decision.operationTime,
-    subject: { guestEvidenceRef: 'native-1249:guest', kind: 'GUEST' as const, tenantId: scope.tenantId },
-  };
-  const ownerOutcome = (ownerRequest: PromotionContributionRequest): PromotionContributionApplied => ({
-    _tag: 'PROMOTION_CONTRIBUTION_APPLIED',
-    allocations: [
-      {
-        amount: money('-10'),
-        catalogSelection: firstRawLine(native.lines).line.catalog.selection,
-        occurrenceId: 'line-a',
-        recipientKind: 'MERCHANDISE',
-      },
-    ],
-    applicationIdentity: {
-      applicationKind: 'PROMOTION_APPLICATION',
-      applicationRef: 'native-1249:application',
-      applicationRevision: 'native-1249:application-r1',
-      originalApplicationRef: ownerRequest.applicationRequestRef,
-    },
-    contribution: money('-10'),
-    ownerEvidence: {
-      completenessEvidence: {
-        observedAt: native.decision.operationTime,
-        ownerRevision: 'native-1249:injected-promotion-r1',
-        scope: { kind: 'EXACT_PREDICATE', predicateRef: ownerRequest.exactPredicateRef },
-      },
-      currentness: {
-        evaluatedAt: native.decision.operationTime,
-        observedAt: native.decision.operationTime,
-        revalidatedAt: native.decision.operationTime,
-        status: 'CURRENT',
-      },
-      exactPredicateRef: ownerRequest.exactPredicateRef,
-      ownerModuleId: 'commerce.promotion',
-      ownerRevision: 'native-1249:injected-promotion-r1',
-      provenanceRef: 'native-1249:injected-owner-proof',
-    },
-    request: ownerRequest,
-    target: { kind: 'MERCHANDISE_ONLY', occurrenceIds: ['line-a'] },
-  });
-  const composition = makePricingPromotionCompositionService({
-    evaluate: (ownerRequest) => Effect.succeed(ownerOutcome(ownerRequest)),
-  });
-  const evaluation = yield* makePricingPromotionCurrentEvaluationService(composition.compose, {
-    revalidate: ({ expectedOwnerEvidence }) =>
-      Effect.succeed({ _tag: 'PROMOTION_OWNER_EVIDENCE_CURRENT', ownerEvidence: expectedOwnerEvidence }),
-  }).evaluate({
-    loadFresh: () =>
-      Effect.succeed({
-        applicationRequestRef: 'native-1249:request',
-        candidateRef: native.candidateRef,
-        currencyCompatibility: {
-          currencyCode: 'CZK',
-          evidenceRef: nativeCurrency.verificationRef,
-          observedAt: nativeCurrency.observedAt,
-          ownerRevision: nativeCurrency.supportRevisionRef.resourceId,
-          status: 'SUPPORTED_CURRENT',
-          tenantId: scope.tenantId,
+  const published = yield* evaluatePricingPromotion({
+    allocation,
+    candidate: { candidateRef: native.candidateRef, decision: native.decision },
+    owner: promotionOwnerFixture({
+      applications: [
+        {
+          allocations: [{ amount: '10', occurrenceId: 'line-a' }],
+          applicationId: '00000000-0000-4000-8000-000000000901',
+          appliedBenefit: '10',
+          layer: 'PRODUCT',
+          promotionId: '00000000-0000-4000-8000-000000000902',
         },
-        decision: native.decision,
-        exactPredicateRef: 'native-1249:exact-promotion',
-        pricingComposition: allocation,
-        pricingCompositionRef: 'native-1249:pricing-composition',
-        pricingCompositionRevision: 'native-1249:pricing-composition-r1',
-        subjectEvidence,
-      }),
+      ],
+    }),
   });
-  const published = yield* publishPricingPromotionCurrentEvaluation(evaluation);
   expect(published.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['90', '-100']);
   const finalRaw = yield* composePricingRawLines({
     candidateRef: native.candidateRef,
@@ -701,7 +636,7 @@ const governedReadOwner = defineVerticalRuntimeRegistration({
 });
 
 it.live(
-  'retains the complete native Discount candidate, applies the exact injected Promotion subset once, and publishes floor-governed total 90',
+  'retains the complete native Discount candidate, applies the substituted owner application set once, and publishes floor-governed total 90',
   () =>
     Effect.scoped(
       Effect.gen(function* nativeTestBoundary() {

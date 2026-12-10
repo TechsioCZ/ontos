@@ -89,7 +89,7 @@ import type {
   QuantityTierPersistence,
   QuantityTierSetProofPersistence,
 } from '../services/quantity-tier-persistence.service.ts';
-import { promotionModuleNotInstalledFinalFenceLive } from './promotion-module-not-installed-final-fence.ts';
+import { pricingPromotionOwnerFinalFenceLive } from './promotion-owner-final-fence.ts';
 import {
   PriceGroupAssignmentProfileSchema,
   PriceGroupAssignmentResolutionSchema,
@@ -2308,8 +2308,7 @@ const missingAuthorityReason = {
     'Commerce Market has no published owner endpoint that rebinds an opaque Market proof and confirms its generation through the aggregate fence',
   'commerce.pricing':
     'Pricing has scoped Current and generation verifiers, but no deployed resolver for original opaque set and fact proofs across every material family',
-  'commerce.promotion':
-    'Promotion has no deployed owner endpoint for opaque contribution-proof verification and generation confirmation',
+  'commerce.promotion': 'No Promotion owner final fence is composed',
 } satisfies Readonly<Record<PricingMaterialEvidenceOwnerModule, string>>;
 
 const unavailableGateway = (
@@ -2361,14 +2360,14 @@ export const makePricingCurrentDecisionOwnerFinalFenceGatewaysLive = (
       ? pricingCurrentDecisionCustomerContextOwnerFinalFenceLive
       : Layer.succeed(PricingCustomerContextMaterialEvidenceFenceGateway, gateways.customerContext),
     gateways.promotion === undefined
-      ? promotionModuleNotInstalledFinalFenceLive
+      ? pricingPromotionOwnerFinalFenceLive
       : Layer.succeed(PricingPromotionMaterialEvidenceFenceGateway, gateways.promotion),
   );
 
 /**
  * Complete production dependency graph for the current owner capabilities. It deliberately makes
- * unsupported owner paths typed fail-closed and proves the source-free Promotion path through
- * authoritative active Application Composition. Deployments can replace each provider through
+ * unsupported owner paths typed fail-closed. Promotion is replayed at its owner, or proven absent
+ * through authoritative active Application Composition. Deployments can replace each provider through
  * the factory above when that owner exposes the exact verification authority.
  */
 export const pricingCurrentDecisionOwnerFinalFenceGatewaysLive =

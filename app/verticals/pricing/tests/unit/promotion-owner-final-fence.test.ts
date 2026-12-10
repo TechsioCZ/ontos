@@ -1,0 +1,400 @@
+import {
+  ActiveApplicationCompositionSnapshotSchema,
+  ActiveApplicationCompositionUnavailableError,
+} from '@app/core-runtime';
+import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
+import type { PricingOwnerMaterialEvidenceFenceGatewayRequest as PricingTypedOwnerFenceRequest } from '@app/pricing-contracts/domain/material-evidence';
+import { PricingSetBackedMaterialEvidenceFenceSourceSchema } from '@app/pricing-contracts/domain/material-evidence';
+import { VerifiedPromotionApplicationSetSchema } from '@app/pricing-contracts/domain/promotion-application-set';
+import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
+import { Effect, Schema } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import { PricingOwnerMaterialEvidenceFenceGatewayUnavailable } from '../../src/integrations/material-evidence-owner-final-fence.ts';
+import type { PricingOwnerMaterialEvidenceFenceGatewayRequest } from '../../src/integrations/material-evidence-owner-final-fence.ts';
+import { makePricingPromotionOwnerFinalFenceGateway } from '../../src/integrations/promotion-owner-final-fence.ts';
+import type { PricingPromotionReplayForRequest } from '../../src/integrations/promotion-owner-final-fence.ts';
+import { promotionOwnerMaterial } from '../../src/integrations/promotion-source-evidence.ts';
+import { PricingPromotionOwnerEvidenceChanged } from '../../src/services/promotion-application.service.ts';
+import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
+import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
+
+const revision = 'a'.repeat(64);
+const observedAt = '2026-09-28T12:00:00.000Z';
+const evaluatedAt = '2026-09-28T12:00:10.000Z';
+const validUntil = '2026-09-28T12:01:00.000Z';
+
+const promotionModule = {
+  allowedContributions: [],
+  backend: { baseUrl: 'https://promotion.example.test/', transport: 'node-http' as const },
+  contract: { sha256: 'b'.repeat(64), url: 'https://promotion.example.test/contract.json' },
+  contractDocument: '{}',
+  dependencies: [],
+  deployment: { appId: 'promotion', buildMarker: 'promotion-build-1' },
+  federation: {
+    execution: 'browser' as const,
+    exposes: [],
+    manifest: { sha256: 'c'.repeat(64), url: 'https://promotion.example.test/mf-manifest.json' },
+    remoteName: 'promotion',
+  },
+  moduleId: 'commerce.promotion',
+  publicContract: { id: 'commerce.promotion', sha256: 'd'.repeat(64), version: '1' },
+  requiredCoreCapabilities: [],
+  requiredShellAbi: { id: 'ontos.shell-contributions', version: '1' },
+  sharedSingletons: [],
+};
+
+const snapshot = (
+  modules: readonly (typeof promotionModule)[] = [],
+  observed = observedAt,
+  until = validUntil,
+): ActiveApplicationCompositionSnapshot =>
+  Schema.decodeSync(ActiveApplicationCompositionSnapshotSchema)({
+    composition: {
+      modules,
+      revision,
+      schemaVersion: '2',
+      shell: {
+        contributionAbi: { id: 'ontos.shell-contributions', version: '1' },
+        coreCapabilities: [],
+        deployment: { appId: 'shell-super-app', buildMarker: 'shell-build-1' },
+        federationManifest: {
+          sha256: 'e'.repeat(64),
+          url: 'https://shell.example.test/mf-manifest.json',
+        },
+        runtimeContract: {
+          sha256: 'f'.repeat(64),
+          url: 'https://shell.example.test/.well-known/ontos-shell-runtime.json',
+        },
+        sharedSingletons: [],
+      },
+    },
+    observedAt: observed,
+    validUntil: until,
+  });
+
+const subjectScope = verifiedTestScope({
+  correlationId: 'promotion-absence-790',
+  legalEntityId: '33333333-3333-4333-8333-333333333333',
+  principalId: '44444444-4444-4444-8444-444444444444',
+  tenantId: '22222222-2222-4222-8222-222222222222',
+});
+const candidateRef = 'candidate:790:promotion-absence';
+const selectedPromotionExpectation = {
+  currentFacts: [],
+  evidenceObservedAt: observedAt,
+  evidenceVerificationRef: 'promotion-proof:790',
+  family: 'PROMOTION' as const,
+  ownerModuleId: 'commerce.promotion' as const,
+  ownerRootRef: 'promotion-root:790',
+  ownerSetRevisionRef: 'promotion-revision:790',
+  predicateRef: 'promotion-predicate:790',
+  tenantId: '10000000-0000-4000-8000-000000000001',
+};
+
+const absentGateway = (load: Parameters<typeof makePricingPromotionOwnerFinalFenceGateway>[0]) =>
+  makePricingPromotionOwnerFinalFenceGateway(load, () => () => Effect.die('Absence never replays an owner proof'));
+
+const verificationContext = (decision: PricingDecision): Omit<PricingTypedOwnerFenceRequest, 'sources'> => ({
+  candidateRef,
+  decision,
+  effectiveAt: decision.operationTime,
+  evaluatedAt,
+  requestedAt: observedAt,
+  subject: {
+    guestEvidenceRef: 'guest-evidence:promotion-absence:790',
+    guestSessionRef: 'guest-session:promotion-absence:790',
+    kind: 'GUEST',
+  },
+});
+
+const makeVerifyRequest = Effect.gen(function* makePromotionVerifyRequest() {
+  const { compositionRequest } = yield* makeIssue779Scenario();
+  return {
+    candidateRef,
+    compositionRevision: revision,
+    scope: subjectScope,
+    sources: [],
+    verificationContext: verificationContext(compositionRequest.decision),
+  } satisfies PricingOwnerMaterialEvidenceFenceGatewayRequest;
+});
+
+describe('Promotion owner final fence without selected material (#790)', () => {
+  it.effect('proves only the source-free path against the governed active composition revision', () => {
+    const gateway = absentGateway(Effect.succeed(snapshot()));
+    return Effect.gen(function* provesAbsentModule() {
+      const verifyRequest = yield* makeVerifyRequest;
+      const verification = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest);
+      expect(verification).toEqual({ completedAt: observedAt, observations: [] });
+
+      const generation = yield* gateway.confirmObservedGenerationsThrough({
+        candidateRef: verifyRequest.candidateRef,
+        compositionRevision: revision,
+        observations: verification.observations,
+        scope: subjectScope,
+        through: evaluatedAt,
+        typedSources: [],
+      });
+      expect(generation).toEqual({ confirmations: [], verifiedThrough: '2026-09-28T12:00:59.999Z' });
+    });
+  });
+
+  it.effect('fails closed when Promotion is installed and no contribution proof was selected', () => {
+    const gateway = absentGateway(Effect.succeed(snapshot([promotionModule])));
+    return Effect.gen(function* rejectsInstalledPromotion() {
+      const verifyRequest = yield* makeVerifyRequest;
+      const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
+      expect(failure.reason).toMatch(/installed.*needs its owner proof/iu);
+      expect(failure).not.toHaveProperty('observations');
+    });
+  });
+
+  it.effect('never reclassifies selected Promotion material as a module-absence proof', () => {
+    const gateway = absentGateway(Effect.succeed(snapshot()));
+    return Effect.gen(function* rejectsSelectedMaterial() {
+      const verifyRequest = yield* makeVerifyRequest;
+      const failure = yield* gateway
+        .verifyOpaqueProofsAgainstCurrentState({
+          ...verifyRequest,
+          sources: [selectedPromotionExpectation],
+        })
+        .pipe(Effect.flip);
+      expect(failure.reason).toMatch(/exact typed Promotion authority/iu);
+      expect(failure).not.toHaveProperty('completedAt');
+    });
+  });
+
+  it.effect('fails closed for unavailable, future-observed, and expired composition authority', () =>
+    Effect.gen(function* rejectsUntrustedCompositionEvidence() {
+      const verifyRequest = yield* makeVerifyRequest;
+      const unavailableGateway = absentGateway(
+        Effect.fail(
+          new ActiveApplicationCompositionUnavailableError({ reason: 'Active revision source is unavailable' }),
+        ),
+      );
+      const unavailableFailure = yield* unavailableGateway
+        .verifyOpaqueProofsAgainstCurrentState(verifyRequest)
+        .pipe(Effect.flip);
+      expect(unavailableFailure.reason).toMatch(/authoritative.*unavailable/iu);
+
+      for (const staleSnapshot of [
+        snapshot([], '2026-09-28T12:00:11.000Z', validUntil),
+        snapshot([], observedAt, evaluatedAt),
+      ]) {
+        const gateway = absentGateway(Effect.succeed(staleSnapshot));
+        const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
+        expect(failure.reason).toMatch(/not Current/iu);
+      }
+    }),
+  );
+  it.effect('rejects a different captured revision in both final-fence phases', () =>
+    Effect.gen(function* rejectsCrossRevisionAbsence() {
+      const gateway = absentGateway(Effect.succeed(snapshot()));
+      const request = yield* makeVerifyRequest;
+      const mismatchedRevision = 'e'.repeat(64);
+      const first = yield* gateway
+        .verifyOpaqueProofsAgainstCurrentState({
+          ...request,
+          compositionRevision: mismatchedRevision,
+          scope: subjectScope,
+        })
+        .pipe(Effect.flip);
+      const second = yield* gateway
+        .confirmObservedGenerationsThrough({
+          candidateRef,
+          compositionRevision: mismatchedRevision,
+          observations: [],
+          scope: subjectScope,
+          through: evaluatedAt,
+        })
+        .pipe(Effect.flip);
+      expect(first.reason).toMatch(/different composition revision/u);
+      expect(second.reason).toMatch(/different composition revision/u);
+    }),
+  );
+});
+
+const verifiedAt = '2026-09-28T12:00:00.000Z';
+const confirmedAt = '2026-09-28T12:00:01.000Z';
+const currentThrough = '2026-09-28T12:00:30.000Z';
+
+const selectedMaterial = Effect.gen(function* selectedPromotionMaterial() {
+  const { compositionRequest } = yield* makeIssue779Scenario({ promotionAmount: '-10' });
+  const selection = compositionRequest.promotionComposition;
+  if (selection.kind !== 'PROMOTION_SELECTED') {
+    return yield* Effect.die('Expected a selected Promotion composition');
+  }
+  const { currentnessEvidence, decision, promotion } = selection.composition;
+  const ownerAnswer = (input: { readonly at: string; readonly revision: string }) =>
+    Schema.decodeUnknownEffect(VerifiedPromotionApplicationSetSchema)({
+      applicationSet: promotion.applicationSet,
+      claim: 'CURRENT',
+      completenessEvidence: {
+        nextApplicabilityBoundary: currentThrough,
+        observedAt: input.at,
+        ownerRevision: input.revision,
+        scope: promotion.ownerEvidence.completenessEvidence.scope,
+      },
+      currentThrough,
+      issuedAt: verifiedAt,
+      ownerModuleId: 'commerce.promotion',
+      ownerRevision: input.revision,
+      proofId: currentnessEvidence.replay.proofId,
+      verifiedAt: input.at,
+    }).pipe(Effect.orDie);
+  const calculated = yield* ownerAnswer({ at: verifiedAt, revision: promotion.ownerDecisionRevision });
+  const material = promotionOwnerMaterial({
+    application: promotion,
+    currentness: currentnessEvidence,
+    verified: calculated,
+  });
+  if (material === undefined) {
+    return yield* Effect.die('Expected unchanged owner material');
+  }
+  const ownerScope = {
+    ownerModuleId: 'commerce.promotion',
+    ownerRootRef: material.ownerRootRef,
+    predicateRef: material.predicateRef,
+    tenantId: decision.tenantId,
+  };
+  const temporal = {
+    effectiveAt: decision.operationTime,
+    evaluatedAt: verifiedAt,
+    evaluationMode: 'CURRENT_AT_OWNER_EVALUATION',
+    nextMaterialBoundary: currentThrough,
+    observedAt: verifiedAt,
+    requestedAt: verifiedAt,
+  };
+  const source = yield* Schema.decodeUnknownEffect(PricingSetBackedMaterialEvidenceFenceSourceSchema)({
+    sourceEvidence: {
+      _tag: 'VERIFIED_PRESENT',
+      completeness: {
+        completenessEvidence: {
+          nextApplicabilityBoundary: currentThrough,
+          observedAt: verifiedAt,
+          ownerRevision: calculated.ownerRevision,
+          scope: promotion.ownerEvidence.completenessEvidence.scope,
+        },
+        family: 'PROMOTION',
+        ownerScope,
+        ownerSetRevisionRef: calculated.ownerRevision,
+        temporal,
+        verification: { kind: 'OWNER_VERIFIABLE_OPAQUE_REFERENCE', verificationRef: material.verificationRef },
+      },
+      currentFacts: material.currentFacts.map((fact) => ({
+        effectivePeriod: { effectiveFrom: fact.effectiveFrom, effectiveTo: fact.effectiveTo },
+        factRef: fact.factRef,
+        factRevisionRef: fact.factRevisionRef,
+        family: 'PROMOTION',
+        ownerScope,
+        temporal,
+        verification: { kind: 'OWNER_VERIFIABLE_OPAQUE_REFERENCE', verificationRef: fact.verificationRef },
+      })),
+      request: { effectiveAt: decision.operationTime, family: 'PROMOTION', ownerScope, requestedAt: verifiedAt },
+    },
+    verificationMaterial: {
+      application: promotion,
+      currentness: currentnessEvidence,
+      kind: 'PROMOTION_APPLICABILITY_AUTHORITY',
+    },
+  });
+  const request = {
+    candidateRef,
+    compositionRevision: revision,
+    scope: subjectScope,
+    sources: [
+      {
+        currentFacts: material.currentFacts.map(({ factRef, factRevisionRef, verificationRef }) => ({
+          factRef,
+          factRevisionRef,
+          verificationRef,
+        })),
+        evidenceObservedAt: verifiedAt,
+        evidenceVerificationRef: material.verificationRef,
+        family: 'PROMOTION' as const,
+        ownerModuleId: 'commerce.promotion' as const,
+        ownerRootRef: material.ownerRootRef,
+        ownerSetRevisionRef: calculated.ownerRevision,
+        predicateRef: material.predicateRef,
+        tenantId: decision.tenantId,
+      },
+    ],
+    typedSources: [source],
+    verificationContext: verificationContext(decision),
+  } satisfies PricingOwnerMaterialEvidenceFenceGatewayRequest;
+  return { calculatedRevision: promotion.ownerDecisionRevision, ownerAnswer, request };
+});
+
+/** Answers the owner replays in order, so a change can land between the two fence phases. */
+const replaying = (answers: readonly ReturnType<ReturnType<PricingPromotionReplayForRequest>>[]) => {
+  let next = 0;
+  return () => () =>
+    Effect.suspend(() => {
+      const answer = answers[next] ?? Effect.die('Unexpected owner replay');
+      next += 1;
+      return answer;
+    });
+};
+
+describe('Promotion owner final fence with selected material (#1808)', () => {
+  const installed = Effect.succeed(snapshot([promotionModule]));
+
+  it.effect('confirms the very material the price was calculated from in both phases', () =>
+    Effect.gen(function* confirmsUnchangedMaterial() {
+      const { calculatedRevision, ownerAnswer, request } = yield* selectedMaterial;
+      const gateway = makePricingPromotionOwnerFinalFenceGateway(
+        installed,
+        replaying([
+          ownerAnswer({ at: verifiedAt, revision: calculatedRevision }),
+          ownerAnswer({ at: confirmedAt, revision: calculatedRevision }),
+        ]),
+      );
+      const verification = yield* gateway.verifyOpaqueProofsAgainstCurrentState(request);
+      expect(verification.observations).toMatchObject([
+        {
+          currentOwnerSetRevisionRef: calculatedRevision,
+          evidenceVerificationRef: request.sources[0]?.evidenceVerificationRef,
+          ownerModuleId: 'commerce.promotion',
+        },
+      ]);
+      const generation = yield* gateway.confirmObservedGenerationsThrough({
+        ...request,
+        observations: verification.observations,
+        through: verification.completedAt,
+      });
+      expect(generation).toMatchObject({
+        confirmations: [{ currentOwnerSetRevisionRef: calculatedRevision }],
+        verifiedThrough: confirmedAt,
+      });
+    }),
+  );
+
+  it.effect('refuses publication when the owner changes before or between the fence reads', () =>
+    Effect.gen(function* refusesChangedMaterial() {
+      const { calculatedRevision, ownerAnswer, request } = yield* selectedMaterial;
+      const changed = ownerAnswer({ at: confirmedAt, revision: 'promotion-tenant-generation:99' });
+      const stale = Effect.fail(
+        new PricingPromotionOwnerEvidenceChanged({ reason: 'No longer Current', retryable: true }),
+      );
+      for (const answer of [changed, stale]) {
+        const gateway = makePricingPromotionOwnerFinalFenceGateway(installed, replaying([answer]));
+        const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(request).pipe(Effect.flip);
+        expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
+      }
+      const gateway = makePricingPromotionOwnerFinalFenceGateway(
+        installed,
+        replaying([ownerAnswer({ at: verifiedAt, revision: calculatedRevision }), changed]),
+      );
+      const verification = yield* gateway.verifyOpaqueProofsAgainstCurrentState(request);
+      const failure = yield* gateway
+        .confirmObservedGenerationsThrough({
+          ...request,
+          observations: verification.observations,
+          through: verification.completedAt,
+        })
+        .pipe(Effect.flip);
+      expect(failure.reason).toMatch(/changed after the price was calculated/u);
+    }),
+  );
+});

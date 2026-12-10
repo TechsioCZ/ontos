@@ -3122,6 +3122,9 @@ importers:
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts
+      '@app/promotion':
+        specifier: workspace:*
+        version: link:../promotion
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

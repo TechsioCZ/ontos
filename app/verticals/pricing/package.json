@@ -50,6 +50,7 @@
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/price-group-catalog-contracts": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
+    "@app/promotion": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@effect/platform-node": "4.1.4",
     "@effect/sql-pg": "4.1.4",

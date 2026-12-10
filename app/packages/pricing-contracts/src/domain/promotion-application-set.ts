@@ -2,9 +2,8 @@
  * The Pricing x Promotion application-set seam of #1171, adopted by Pricing under #894.
  *
  * Dependency direction: Pricing consumes Promotion. Promotion never calls Pricing; Pricing hands its
- * owner basis to Promotion inside the request, and both sides share only these values. It supersedes
- * the single-contribution PRE_TAX shape of `promotion-contribution.ts` (#775/#776) as the C18 public
- * shape, and says nothing about Shipping entitlement, Delivery charge, Tax or the payable amount.
+ * owner basis to Promotion inside the request, and both sides share only these values. It replaced
+ * the single-contribution PRE_TAX shape of #775/#776 as the C18 public shape, and says nothing about Shipping entitlement, Delivery charge, Tax or the payable amount.
  */
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { Schema } from 'effect';

@@ -96,11 +96,8 @@ import type { QuantityTierSetAuthority } from './quantity-tier-persistence.servi
 import type { ZeroFloorAuthorizationSetAuthority } from './zero-floor-authorization-persistence.service.ts';
 import { assemblePricingMaterialEvidence } from './material-evidence-assembly.service.ts';
 import type { PricingOrdinaryCurrentExternalOwnerEvidenceInput } from './ordinary-current-pricing-publication.service.ts';
-import { publishPricingPromotionCurrentEvaluation } from './promotion-composition-result.service.ts';
-import type {
-  PricingPromotionCurrentEvaluationService,
-  PricingPromotionFreshAttemptSource,
-} from './promotion-current-evaluation.service.ts';
+import type { PricingPromotionFailure } from './promotion-application.service.ts';
+import type { PricingPromotionCompositionReady } from '@app/pricing-contracts/domain/promotion-composition';
 import { PricingPromotionUnavailable } from './pricing-promotion-unavailable.ts';
 import type { QuantityTierSelectionRequest } from './quantity-tier-selection.service.ts';
 import { selectQuantityTier } from './quantity-tier-selection.service.ts';
@@ -293,15 +290,15 @@ export class CurrentPricingDecisionExternalOwnerEvidence extends Context.Service
 ) {}
 
 /**
- * Promotion participates only when an upstream application has selected a material contribution.
- * `PROMOTION_NOT_SELECTED` describes this Pricing request; it makes no claim about Promotion
- * deployment, campaign applicability, or a zero-valued contribution.
+ * Promotion participates whenever it is in the admitted Application Composition.
+ * `PROMOTION_NOT_SELECTED` describes this Pricing request; it makes no claim about campaign
+ * applicability or a zero-valued contribution, and external owner evidence still proves absence.
  */
 export type CurrentPricingDecisionPromotionRequirement =
   | { readonly kind: 'PROMOTION_NOT_SELECTED' }
   | {
+      readonly evaluate: Effect.Effect<PricingPromotionCompositionReady, PricingPromotionFailure>;
       readonly kind: 'PROMOTION_SELECTED';
-      readonly source: PricingPromotionFreshAttemptSource;
     };
 
 export interface CurrentPricingDecisionWholeCompositionPort {
@@ -857,7 +854,6 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
       readonly externalOwnerEvidence: CurrentPricingDecisionExternalOwnerEvidencePort;
       readonly feeReader: CurrentPricingDecisionFeeSetReaderPort;
       readonly floorReader: CurrentPricingDecisionZeroFloorSetReaderPort;
-      readonly promotionEvaluation: PricingPromotionCurrentEvaluationService;
       readonly tierReader: CurrentPricingDecisionTierSetReaderPort;
     },
     request: CurrentPricingDecisionRequest,
@@ -1134,21 +1130,15 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
     if (promotionRequirement.success.kind === 'PROMOTION_NOT_SELECTED') {
       promotionSelection = promotionRequirement.success;
     } else {
-      const promotionEvaluation = yield* dependencies.promotionEvaluation
-        .evaluate(promotionRequirement.success.source)
-        .pipe(effectEither);
-      if (promotionEvaluation.failed) {
+      const promotion = yield* promotionRequirement.success.evaluate.pipe(effectEither);
+      if (promotion.failed) {
         return yield* closeFailure(
           sourceFailure(
-            Schema.is(PricingPromotionUnavailable)(promotionEvaluation.failure) ? 'UNAVAILABLE' : 'UNVERIFIABLE',
+            Schema.is(PricingPromotionUnavailable)(promotion.failure) ? 'UNAVAILABLE' : 'UNVERIFIABLE',
             requiredOwnerRefs,
-            promotionEvaluation.failure.reason,
+            promotion.failure.reason,
           ),
         );
-      }
-      const promotion = yield* publishPricingPromotionCurrentEvaluation(promotionEvaluation.success).pipe(effectEither);
-      if (promotion.failed) {
-        return yield* closeFailure(malformed(requiredOwnerRefs, promotion.failure.reason));
       }
       promotionSelection = { composition: promotion.success, kind: 'PROMOTION_SELECTED' };
     }
@@ -1288,7 +1278,6 @@ export const makeCurrentPricingDecisionWholeEvaluationService = (dependencies: {
   readonly externalOwnerEvidence: CurrentPricingDecisionExternalOwnerEvidencePort;
   readonly feeReader: CurrentPricingDecisionFeeSetReaderPort;
   readonly floorReader: CurrentPricingDecisionZeroFloorSetReaderPort;
-  readonly promotionEvaluation: PricingPromotionCurrentEvaluationService;
   readonly tierReader: CurrentPricingDecisionTierSetReaderPort;
 }): CurrentPricingDecisionWholeEvaluationPort => ({
   loadFresh: (request, trustedScope, ordinal) => evaluateWholeAttempt(dependencies, request, trustedScope, ordinal),

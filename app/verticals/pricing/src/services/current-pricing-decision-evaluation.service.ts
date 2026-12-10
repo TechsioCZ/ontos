@@ -26,6 +26,7 @@ import {
   PricingMarketMaterialEvidenceFenceGateway,
   PricingPromotionMaterialEvidenceFenceGateway,
   makePricingMaterialEvidenceOwnerFinalFenceFromGateways,
+  PricingOwnerMaterialEvidenceFenceGatewayUnavailable,
 } from '../integrations/material-evidence-owner-final-fence.ts';
 import type { PricingOwnerMaterialEvidenceFenceGateway } from '../integrations/material-evidence-owner-final-fence.ts';
 
@@ -46,7 +47,10 @@ import {
   publishOrdinaryCurrentPricingForCustomer,
 } from './ordinary-current-pricing-publication.service.ts';
 import type { CurrentPricingDecisionSubjectAuthorityEvidence } from './current-pricing-decision-subject-authority.service.ts';
-import { requirePricingMarketFenceOperation } from '../integrations/pricing-operation-requirements.ts';
+import {
+  requirePricingMarketFenceOperation,
+  requirePricingPromotionOperation,
+} from '../integrations/pricing-operation-requirements.ts';
 import type { PricingWholeEvaluationRequirements } from '../integrations/pricing-operation-requirements.ts';
 
 export type CurrentPricingDecisionRequiredOwnerRefs = readonly [string, ...string[]];
@@ -504,6 +508,22 @@ const publishResolvedWithOwners = (
   return publishResolved;
 };
 
+/** Replaying selected material calls the owner, so the admitted composition must provide that operation. */
+const requirePromotionFenceOperation = (key: PricingWholeEvaluationRequirements['promotionReplay']) =>
+  requirePricingPromotionOperation(key).pipe(
+    Effect.mapError((cause) =>
+      Object.defineProperty(
+        new PricingOwnerMaterialEvidenceFenceGatewayUnavailable({
+          ownerModuleId: 'commerce.promotion',
+          reason: cause.reason,
+          retryable: true,
+        }),
+        'cause',
+        { configurable: true, value: cause },
+      ),
+    ),
+  );
+
 export const currentPricingDecisionEvaluationFactoryLive = Layer.effect(
   CurrentPricingDecisionEvaluationFactory,
   Effect.gen(function* makeLiveFactory() {
@@ -537,7 +557,24 @@ export const currentPricingDecisionEvaluationFactoryLive = Layer.effect(
                         ),
                     },
               'commerce.pricing': pricing,
-              'commerce.promotion': promotion,
+              'commerce.promotion':
+                requirements === undefined
+                  ? promotion
+                  : {
+                      // Without selected material the gateway proves absence, which calls no owner operation.
+                      confirmObservedGenerationsThrough: (input) =>
+                        input.observations.length === 0
+                          ? promotion.confirmObservedGenerationsThrough(input)
+                          : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
+                              Effect.andThen(() => promotion.confirmObservedGenerationsThrough(input)),
+                            ),
+                      verifyOpaqueProofsAgainstCurrentState: (input) =>
+                        input.sources.length === 0
+                          ? promotion.verifyOpaqueProofsAgainstCurrentState(input)
+                          : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
+                              Effect.andThen(() => promotion.verifyOpaqueProofsAgainstCurrentState(input)),
+                            ),
+                    },
             },
             compositionRevision,
           ),
