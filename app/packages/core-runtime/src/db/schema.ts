@@ -2617,7 +2617,15 @@ export const searchStructuredValueSegments = enableCoreGovernedRls(
           table.firstSlot,
         ],
       }),
-      index('core_search_structured_value_segments_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      index('core_search_structured_value_segments_scope_idx').on(
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+        table.valueLevel,
+        table.memberOrdinal,
+        table.valueKind,
+        table.facetKey,
+      ),
       structuredEntryForeignKey(
         'core_search_structured_value_segments_tenant_entry_fk',
         table.tenantId,
