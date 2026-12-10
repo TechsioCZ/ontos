@@ -417,8 +417,8 @@ describe('effective policy readiness', () => {
       expect((yield* effectiveCapabilityRequirements(disabled)).requirements).toStrictEqual(requirements);
       yield* Effect.forEach(
         [
-          { capability: 'catalog.category-public', field: 'CATEGORY_DESCRIPTION', group: 'categories' },
-          { capability: 'content.publication', field: 'CONTENT_TEXT', group: 'content' },
+          { capability: 'catalog.category-public', field: 'CATEGORY_TITLE', group: 'categories' },
+          { capability: 'content.publication', field: 'CONTENT_TITLE', group: 'content' },
         ],
         ({ capability, field, group }) =>
           Effect.gen(function* checkGroup() {
@@ -436,6 +436,17 @@ describe('effective policy readiness', () => {
             expect(autocomplete.requirements).toContainEqual({ capability, path: ['fields', field, 'enabled'] });
           }),
       );
+      // No group owner matches the Category description or the Content text: enabling them is refused.
+      const texts = yield* assess({
+        fields: [
+          { enabled: true, key: { kind: 'CATEGORY_DESCRIPTION' } },
+          { enabled: true, key: { kind: 'CONTENT_TEXT' } },
+        ],
+      }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
+      expect(texts.problems).toEqual([
+        { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CATEGORY_DESCRIPTION', 'enabled'] },
+        { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CONTENT_TEXT', 'enabled'] },
+      ]);
     }),
   );
 
@@ -572,8 +583,8 @@ describe('index-time discovery profile', () => {
       expect(discoveryFieldRole(field.key)).toBe('a.abcdefabcdef');
       const category = yield* discoveryStructuredProfile({ ...profileInput(policy.options), group: 'CATEGORIES' });
       const content = yield* discoveryStructuredProfile({ ...profileInput(policy.options), group: 'CONTENT' });
-      expect(category.roles.map(({ key }) => key)).toStrictEqual(['c', 'd']);
-      expect(content.roles.map(({ key }) => key)).toStrictEqual(['t', 'd']);
+      expect(category.roles.map(({ key }) => key)).toStrictEqual(['c']);
+      expect(content.roles.map(({ key }) => key)).toStrictEqual(['t']);
       const collision = yield* resolve([
         {
           kind: 'TENANT',

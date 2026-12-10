@@ -14,6 +14,7 @@ export const ValidationProblemCodeSchema = Schema.Literals([
   INVALID_OPTIONS,
   NO_ACTIVE_SLICE,
   'PROFILE_GENERATION_REQUIRED',
+  'UNSUPPORTED_FIELD',
   'UNSUPPORTED_SORT',
 ]);
 export const ValidationWarningCodeSchema = Schema.Never;

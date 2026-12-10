@@ -21,7 +21,11 @@ describe('published Content search', () => {
       page(4, 'Podmínky', 'terms-short'),
       page(5, null, 'untitled'),
     ];
-    const { hits } = rankPublishedPages(pages, { language: 'cs', limit: 2, query: 'podminky' }, tenantId);
+    const { hits } = rankPublishedPages(
+      pages,
+      { language: 'cs', limit: 2, query: 'podminky', wordPrefix: true },
+      tenantId,
+    );
     expect(hits).toEqual([
       {
         contentRef: {
@@ -38,6 +42,8 @@ describe('published Content search', () => {
       },
       expect.objectContaining({ title: 'Podmínky reklamace', useKey: 'complaints' }),
     ]);
-    expect(rankPublishedPages(pages, { language: 'cs', limit: 24, query: 'kontakt' }, tenantId).hits).toEqual([]);
+    expect(
+      rankPublishedPages(pages, { language: 'cs', limit: 24, query: 'kontakt', wordPrefix: true }, tenantId).hits,
+    ).toEqual([]);
   });
 });

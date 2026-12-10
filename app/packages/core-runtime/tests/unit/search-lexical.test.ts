@@ -723,9 +723,12 @@ it.effect('preserves typed dictionary adapter failures and their original causes
 );
 
 it('ranks an owner text by folded token prefixes: exact, leading, anywhere, or no answer', () => {
-  expect(lexicalPrefixMatchRank('Židle', 'židle')).toBe(0);
-  expect(lexicalPrefixMatchRank('kancelářské ži', 'Kancelářské židle')).toBe(1);
-  expect(lexicalPrefixMatchRank('zid', 'Kancelářské židle')).toBe(2);
-  expect(lexicalPrefixMatchRank('stůl', 'Kancelářské židle')).toBeUndefined();
-  expect(lexicalPrefixMatchRank(' ', 'Kancelářské židle')).toBeUndefined();
+  expect(lexicalPrefixMatchRank('Židle', 'židle', true)).toBe(0);
+  expect(lexicalPrefixMatchRank('kancelářské ži', 'Kancelářské židle', true)).toBe(1);
+  expect(lexicalPrefixMatchRank('zid', 'Kancelářské židle', true)).toBe(2);
+  expect(lexicalPrefixMatchRank('stůl', 'Kancelářské židle', true)).toBeUndefined();
+  expect(lexicalPrefixMatchRank(' ', 'Kancelářské židle', true)).toBeUndefined();
+  // Without word-prefix matching every query token is a whole token of the text.
+  expect(lexicalPrefixMatchRank('zid', 'Kancelářské židle', false)).toBeUndefined();
+  expect(lexicalPrefixMatchRank('kancelářské židle', 'Kancelářské židle', false)).toBe(0);
 });

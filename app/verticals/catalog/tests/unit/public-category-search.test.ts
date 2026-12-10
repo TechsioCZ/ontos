@@ -27,6 +27,7 @@ const scope = {
 
 interface Fixture {
   readonly grants: readonly { readonly field: string; readonly id: string; readonly use: string }[];
+  /** The labels that answer the query, in the order the database ranks them. */
   readonly labels: readonly { readonly id: string; readonly label: string }[];
 }
 
@@ -61,13 +62,17 @@ const familyOf = (sql: string) => /\/\* catalog-search-source (?<family>[\w.-]+)
 
 const search = (fixture: Fixture, query: string, limit = 24) => {
   const families: string[] = [];
-  const rowsOf = (family: string): readonly object[] => {
-    if (family === 'category-labels') {
-      return fixture.labels.map(({ id, label }) => ({ categoryId: id, label }));
+  const rowsOf = (family: string, params: readonly unknown[]): readonly object[] => {
+    if (family === 'category-candidates') {
+      // The candidate statement ends with its page: `limit $n offset $m`.
+      const [pageSize, offset] = params.slice(-2).map(Number);
+      return fixture.labels
+        .map(({ id, label }, index) => ({ categoryId: id, label, position: index + 1 }))
+        .slice(offset, (offset ?? 0) + (pageSize ?? 0));
     }
     return family === 'category-grants' ? fixture.grants.map(grantRow) : fixture.labels.map(labelHead);
   };
-  const execute = (sql: string) => {
+  const execute = (sql: string, params: readonly unknown[]) => {
     const text = sql.replaceAll(/\s+/gu, ' ');
     if (!text.includes('"catalog"') && !text.includes('clock_timestamp')) {
       if (text.includes('current_setting')) {
@@ -78,7 +83,7 @@ const search = (fixture: Fixture, query: string, limit = 24) => {
     const family = familyOf(text);
     if (family !== undefined) {
       families.push(family);
-      return Effect.succeed(rowsOf(family).map((row) => positional([row])));
+      return Effect.succeed(rowsOf(family, params).map((row) => positional([row])));
     }
     return Effect.succeed(
       text.includes('search_source_basis')
@@ -94,7 +99,7 @@ const search = (fixture: Fixture, query: string, limit = 24) => {
     const matches = yield* db.transaction((transaction) =>
       installOperationalScope(transaction, scope).pipe(
         Effect.flatMap((executor: ScopedTransactionExecutor) =>
-          readPublicCategoryMatches(executor, { limit, locale: 'cs', query }),
+          readPublicCategoryMatches(executor, { limit, locale: 'cs', query, wordPrefix: true }),
         ),
       ),
     );
@@ -126,11 +131,10 @@ describe('public Category search', () => {
             ...published(category(5)),
           ],
           labels: [
-            { id: category(1), label: 'Kancelářské židle' },
-            { id: category(2), label: 'Jídelní židle' },
-            { id: category(3), label: 'Zahradní židle' },
-            { id: category(4), label: 'Stoly' },
             { id: category(5), label: 'Židle' },
+            { id: category(2), label: 'Jídelní židle' },
+            { id: category(1), label: 'Kancelářské židle' },
+            { id: category(3), label: 'Zahradní židle' },
           ],
         },
         'zidle',
@@ -139,23 +143,44 @@ describe('public Category search', () => {
         { categoryId: category(5), title: 'Židle' },
         { categoryId: category(1), title: 'Kancelářské židle' },
       ]);
-      expect(families).toEqual(['category-labels', 'category-grants', 'category-label-heads']);
+      expect(families).toEqual(['category-candidates', 'category-grants', 'category-label-heads']);
     }),
   );
 
-  it.effect('reads no authority when no label answers the query, and keeps the limit', () =>
-    Effect.gen(function* boundedAnswer() {
-      const fixture = {
-        grants: [...published(category(1)), ...published(category(2))],
-        labels: [
-          { id: category(1), label: 'Židle' },
-          { id: category(2), label: 'Židle kancelářské' },
-        ],
-      };
-      const none = yield* search(fixture, 'stůl');
-      expect(none).toEqual({ families: ['category-labels'], matches: [] });
-      const one = yield* search(fixture, 'židle', 1);
-      expect(one.matches).toEqual([{ categoryId: category(1), title: 'Židle' }]);
+  it.effect('reads no authority when no label answers the query', () =>
+    Effect.gen(function* noAnswer() {
+      expect(yield* search({ grants: published(category(1)), labels: [] }, 'stůl')).toEqual({
+        families: ['category-candidates'],
+        matches: [],
+      });
+    }),
+  );
+
+  it.effect('decides only the candidate pages a short answer needs, and keeps the limit', () =>
+    Effect.gen(function* pagedAnswer() {
+      // Twenty matching labels: a two-item typeahead reads one page of eight and decides only those.
+      const ids = Array.from({ length: 20 }, (_, index) => category(index + 1));
+      const labels = ids.map((id, index) => ({ id, label: `Židle ${String(index + 1)}` }));
+      const everyone = yield* search({ grants: ids.flatMap(published), labels }, 'židle', 2);
+      expect(everyone.matches).toEqual([
+        { categoryId: category(1), title: 'Židle 1' },
+        { categoryId: category(2), title: 'Židle 2' },
+      ]);
+      expect(everyone.families).toEqual(['category-candidates', 'category-grants', 'category-label-heads']);
+      // When the first page publishes too few, the next page is read until the limit is met.
+      const late = yield* search({ grants: ids.slice(9).flatMap(published), labels }, 'židle', 2);
+      expect(late.matches).toEqual([
+        { categoryId: category(10), title: 'Židle 10' },
+        { categoryId: category(11), title: 'Židle 11' },
+      ]);
+      expect(late.families).toEqual([
+        'category-candidates',
+        'category-grants',
+        'category-label-heads',
+        'category-candidates',
+        'category-grants',
+        'category-label-heads',
+      ]);
     }),
   );
 });

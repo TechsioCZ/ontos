@@ -9,6 +9,7 @@ import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/re
 import { Effect, Match, Schema } from 'effect';
 
 import type { DiscoveryGroupCallSet } from '../requirements/query-calls.ts';
+import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import type { OptionalGroupReaders } from './full-search.ts';
 import { unavailableCoreQuery } from './order.ts';
 
@@ -42,27 +43,39 @@ export const contentHits = ({ hits }: PublishedContentSearchResponse) =>
     })),
   ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(unavailableCoreQuery())));
 
+/** Whether the effective policy matches the group's title; with it off the group has no text to match. */
+const titleMatched = (binding: DiscoveryQueryBinding, kind: 'CATEGORY_TITLE' | 'CONTENT_TITLE') =>
+  binding.configuration.options.fields.some(({ enabled, key }) => enabled && key.kind === kind);
+
 /**
  * The Category and Content groups of Full Search and suggestions, read from their owners' public searches in the
- * admitted Guest's actual language. Each is one owner call made with no transaction open.
+ * admitted Guest's actual language with the effective word-prefix setting. Each owner matches its public title only;
+ * policy validation refuses the description and text fields no owner matches. Each is one owner call made with no
+ * transaction open, and none while the group's title is not matched.
  */
 export const storefrontGroupReaders = (
   context: GroupCallContext,
 ): OptionalGroupReaders<ReturnType<typeof unavailableCoreQuery>, never> => ({
   categories: (intent, binding, limit) =>
-    context
-      .call('categories', {
-        limit: Math.min(limit, PUBLIC_CATEGORY_SEARCH_LIMIT),
-        locale: binding.discovery.guest.languageTag,
-        query: intent.query,
-      })
-      .pipe(Effect.flatMap(answered), Effect.map(categoryHits)),
+    titleMatched(binding, 'CATEGORY_TITLE')
+      ? context
+          .call('categories', {
+            limit: Math.min(limit, PUBLIC_CATEGORY_SEARCH_LIMIT),
+            locale: binding.discovery.guest.languageTag,
+            query: intent.query,
+            wordPrefix: binding.configuration.options.wordPrefixEnabled,
+          })
+          .pipe(Effect.flatMap(answered), Effect.map(categoryHits))
+      : Effect.succeed([]),
   content: (intent, binding, limit) =>
-    context
-      .call('content', {
-        language: binding.discovery.guest.languageTag,
-        limit: Math.min(limit, PUBLISHED_CONTENT_SEARCH_LIMIT),
-        query: intent.query,
-      })
-      .pipe(Effect.flatMap(answered), Effect.flatMap(contentHits)),
+    titleMatched(binding, 'CONTENT_TITLE')
+      ? context
+          .call('content', {
+            language: binding.discovery.guest.languageTag,
+            limit: Math.min(limit, PUBLISHED_CONTENT_SEARCH_LIMIT),
+            query: intent.query,
+            wordPrefix: binding.configuration.options.wordPrefixEnabled,
+          })
+          .pipe(Effect.flatMap(answered), Effect.flatMap(contentHits))
+      : Effect.succeed([]),
 });

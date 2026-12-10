@@ -1309,6 +1309,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   return {
     calls: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
     context: { call: standIn.call, scope: pipelineScope, transaction: standIn.transaction },
+    inputs: (name: string) =>
+      standIn.steps.flatMap((step) => (step.kind === 'call' && step.name === name ? [step.input] : [])),
     provide: <A, E, R>(read: Effect.Effect<A, E, R>) =>
       read.pipe(
         Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
@@ -1449,6 +1451,20 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
       expect(pipeline.calls()).toEqual(['guest', 'categories', 'content', 'coverage']);
     }),
+  );
+
+  it.effect(
+    'asks the group owners with the effective word-prefix setting, and no owner whose title is not matched',
+    () =>
+      Effect.gen(function* groupMatchingPolicy() {
+        const pipeline = yield* storefrontPipeline(fullSearchKey, {
+          patch: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }], wordPrefixEnabled: false },
+        });
+        const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
+        expect(pipeline.inputs('categories')).toEqual([expect.objectContaining({ query: 'table', wordPrefix: false })]);
+        expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
+        expect(pipeline.calls()).toEqual(['guest', 'categories', 'coverage']);
+      }),
   );
 
   it.effect('answers default suggestions with every group in the configured order', () =>

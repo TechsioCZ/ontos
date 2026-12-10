@@ -15,13 +15,15 @@ export const PUBLISHED_CONTENT_SEARCH_LIMIT = 24;
 
 /**
  * Published pages a storefront visitor may find by a typed query in one actual language. The query is matched by
- * folded token prefixes against the published title. Only the Tenant context is read: the storefront client is
- * answered for the Tenant context alone, as by the other published reads.
+ * folded tokens against the published title; with `wordPrefix` a query token may be a prefix of a title token, as the
+ * storefront's word-prefix matching allows. Only the Tenant context is read: the storefront client is answered for the
+ * Tenant context alone, as by the other published reads.
  */
 export const PublishedContentSearchRequestSchema = Schema.Struct({
   language: ContentLanguageSchema,
   limit: Schema.Int.check(Schema.isBetween({ maximum: PUBLISHED_CONTENT_SEARCH_LIMIT, minimum: 1 })),
   query: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  wordPrefix: Schema.Boolean,
 });
 export type PublishedContentSearchRequest = typeof PublishedContentSearchRequestSchema.Type;
 

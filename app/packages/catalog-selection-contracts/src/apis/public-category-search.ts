@@ -12,12 +12,14 @@ export const PUBLIC_CATEGORY_SEARCH_LIMIT = 24;
 
 /**
  * Product Categories a storefront visitor may find by a typed query in one exact locale. The query is matched by folded
- * token prefixes against the Category's public label in `locale`.
+ * tokens against the Category's public label in `locale`; with `wordPrefix` a query token may be a prefix of a label
+ * token, as the storefront's word-prefix matching allows.
  */
 export const PublicCategorySearchRequestSchema = Schema.Struct({
   limit: Schema.Int.check(Schema.isBetween({ maximum: PUBLIC_CATEGORY_SEARCH_LIMIT, minimum: 1 })),
   locale: CatalogSearchLocaleSchema,
   query: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  wordPrefix: Schema.Boolean,
 });
 export type PublicCategorySearchRequest = typeof PublicCategorySearchRequestSchema.Type;
 

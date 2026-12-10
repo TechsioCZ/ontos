@@ -8,6 +8,42 @@ export const normalizeLexicalText = (value: string): string =>
     .toLocaleLowerCase('und')
     .normalize('NFC');
 
+const regexEscape = (codePoint: number): string =>
+  codePoint > 0xff_ff
+    ? `\\U${codePoint.toString(16).padStart(8, '0')}`
+    : `\\u${codePoint.toString(16).padStart(4, '0')}`;
+
+/** Unicode assigns combining marks only in the Basic and Supplementary Multilingual and the Supplementary Special planes. */
+const markPlanes = [
+  [0, 0x1_ff_ff],
+  [0xe_00_00, 0xe_ff_ff],
+] as const;
+
+const markRanges = (): string => {
+  const ranges: (readonly [number, number])[] = [];
+  const mark = /^\p{M}$/u;
+  for (const [first, last] of markPlanes) {
+    for (let codePoint = first; codePoint <= last; codePoint += 1) {
+      if (mark.test(String.fromCodePoint(codePoint))) {
+        const previous = ranges.at(-1);
+        if (previous?.[1] === codePoint - 1) {
+          ranges[ranges.length - 1] = [previous[0], codePoint];
+        } else {
+          ranges.push([codePoint, codePoint]);
+        }
+      }
+    }
+  }
+  const bracket = ranges.map(([from, to]) => (from === to ? [from] : [from, to]).map(regexEscape).join('-')).join('');
+  return `[${bracket}]`;
+};
+
+/**
+ * Every combining mark `normalizeLexicalText` removes, as one PostgreSQL regular-expression bracket, so an owner can fold
+ * its stored texts in SQL as Search folds a query: NFKD, these marks removed, lowercase, NFC.
+ */
+export const LEXICAL_MARK_PATTERN = markRanges();
+
 export const LexicalTokenSchema = Schema.Struct({
   end: Schema.Int,
   expandable: Schema.Boolean,
@@ -139,22 +175,23 @@ const foldedTokens = (text: string): readonly string[] => tokenizeLexicalText(te
 
 /**
  * How well an owner's public text answers a typed query, both folded: 0 when the text is the query, 1 when it begins
- * with it (the last query token may be a prefix), 2 when every query token begins some token of the text. Undefined
- * when the text does not answer the query. Owners that serve a small public set without a Core index rank it by this.
+ * with it, 2 when every query token is some token of the text. With `wordPrefix` a query token may also be a prefix of
+ * the text token it answers, as the storefront's word-prefix matching allows. Undefined when the text does not answer
+ * the query. Owners that serve a small public set without a Core index rank it by this.
  */
-export const lexicalPrefixMatchRank = (query: string, text: string): 0 | 1 | 2 | undefined => {
+export const lexicalPrefixMatchRank = (query: string, text: string, wordPrefix: boolean): 0 | 1 | 2 | undefined => {
   const wanted = foldedTokens(query);
   const offered = foldedTokens(text);
-  if (wanted.length === 0 || !wanted.every((token) => offered.some((candidate) => candidate.startsWith(token)))) {
+  const answers = (token: string, candidate: string | undefined) =>
+    candidate === token || (wordPrefix && candidate?.startsWith(token) === true);
+  if (wanted.length === 0 || !wanted.every((token) => offered.some((candidate) => answers(token, candidate)))) {
     return undefined;
   }
   if (wanted.length === offered.length && wanted.every((token, index) => offered[index] === token)) {
     return 0;
   }
   const last = wanted.length - 1;
-  return wanted.every((token, index) =>
-    index === last ? offered[index]?.startsWith(token) === true : offered[index] === token,
-  )
+  return wanted.every((token, index) => (index === last ? answers(token, offered[index]) : offered[index] === token))
     ? 1
     : 2;
 };

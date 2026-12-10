@@ -155,7 +155,10 @@ describe('Commerce Search business defaults v1', () => {
       'CONTENT_TITLE',
       'CONTENT_TEXT',
     ]);
-    expect(options.fields.every(({ enabled }) => enabled)).toBe(true);
+    expect(options.fields.filter(({ enabled }) => !enabled).map(({ key }) => key.kind)).toStrictEqual([
+      'CATEGORY_DESCRIPTION',
+      'CONTENT_TEXT',
+    ]);
   });
 
   it('offers Category, Brand and Variant Axis facets, in that order, and no attribute facet', () => {
@@ -211,7 +214,7 @@ describe('Commerce Search option layers', () => {
   it('overrides Category description and Content title and text independently', () => {
     const fieldOf = (kind: string) => options.fields.find(({ key }) => key.kind === kind);
 
-    expect(fieldOf('CATEGORY_DESCRIPTION')?.enabled).toBe(true);
+    expect(fieldOf('CATEGORY_DESCRIPTION')?.enabled).toBe(false);
     expect(fieldOf('CATEGORY_TITLE')?.enabled).toBe(true);
     expect(fieldOf('CONTENT_TITLE')?.weightClass).toBe('A');
     expect(fieldOf('CONTENT_TEXT')?.weightClass).toBe('D');

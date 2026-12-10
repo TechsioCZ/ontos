@@ -52,12 +52,12 @@ type Page = Effect.Success<ReturnType<PublishedContentQueries['searchablePages']
 /** The published pages whose title answers the query, best first: rank, then title, then use. */
 export const rankPublishedPages = (
   pages: readonly Page[],
-  { language, limit, query }: PublishedContentSearchRequest,
+  { language, limit, query, wordPrefix }: PublishedContentSearchRequest,
   tenantId: string,
 ): PublishedContentSearchResponse => ({
   hits: pages
     .flatMap(({ title, ...page }) => {
-      const rank = title === null ? undefined : lexicalPrefixMatchRank(query, title);
+      const rank = title === null ? undefined : lexicalPrefixMatchRank(query, title, wordPrefix);
       return title === null || rank === undefined ? [] : [{ ...page, rank, title }];
     })
     .toSorted(
