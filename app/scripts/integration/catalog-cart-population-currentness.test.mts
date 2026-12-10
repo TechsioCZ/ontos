@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { ActionRuntime } from '@app/core-runtime';
+import { ActionPermissionDenied, ActionRuntime } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture, makeLiveOperationFixtureRuntime } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -33,7 +33,12 @@ import {
   CreateCartDraftResultSchema,
 } from '../../verticals/commerce-cart/shared/actions/create-cart-draft.ts';
 import { InitializePopulationAuthorityResultSchema } from '../../verticals/commerce-cart/shared/actions/initialize-population-authority.ts';
+import {
+  ReviseCartDraftPayloadSchema,
+  ReviseCartDraftResultSchema,
+} from '../../verticals/commerce-cart/shared/actions/revise-cart-draft.ts';
 import { createCartDraftAction } from '../../verticals/commerce-cart/src/actions/create-cart-draft.action.ts';
+import { reviseCartDraftAction } from '../../verticals/commerce-cart/src/actions/revise-cart-draft.action.ts';
 import { initializePopulationAuthorityAction } from '../../verticals/commerce-cart/src/actions/initialize-population-authority.action.ts';
 import { CartOwnerAuthorizationOverlayLive } from '../../verticals/commerce-cart/src/policies/cart-draft-authority.policy.ts';
 import { cartPopulationService } from '../../verticals/commerce-cart/src/services/cart-population.service.ts';
@@ -129,6 +134,7 @@ it.live(
             changeVariantAction.descriptor.actionKey,
             initializePopulationAuthorityAction.descriptor.actionKey,
             createCartDraftAction.descriptor.actionKey,
+            reviseCartDraftAction.descriptor.actionKey,
           ],
           adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
           allowedAudiences: ['catalog'],
@@ -272,7 +278,7 @@ it.live(
       /** Cart's public draft Action: the supported way an open selection appears. */
       const addOpenCart = Effect.fn('Patch1804.addOpenCart')(function* addOpenCart(target: Target) {
         const payload = yield* draftPayload(target);
-        const created = yield* requireExecutionResult(
+        return yield* requireExecutionResult(
           CreateCartDraftResultSchema,
           cartRuntime.runAction({
             payload,
@@ -281,7 +287,34 @@ it.live(
             transport: transport(),
           }),
         ).pipe(Effect.provideService(AuthenticationNamespaceRegistry, cartAdmission));
-        return created.populationGeneration;
+      });
+      type Draft = Effect.Success<ReturnType<typeof addOpenCart>>['cart'];
+      /** Cart's public revise Action: keeps every held entry and adds one for `target`. */
+      const reviseOpenCart = Effect.fn('Patch1804.reviseOpenCart')(function* reviseOpenCart(
+        cart: Draft,
+        target: Target,
+        principal = companyActor,
+      ) {
+        const added = yield* draftPayload(target);
+        const payload = yield* Schema.decodeUnknownEffect(ReviseCartDraftPayloadSchema)(
+          yield* Schema.encodeEffect(ReviseCartDraftPayloadSchema)({
+            cartRef: cart.cartRef,
+            entries: [
+              ...cart.entries.map(({ selectionId }) => ({ kind: 'RETAIN' as const, selectionId })),
+              ...added.entries,
+            ],
+            expectedRevision: cart.revisionRef.revision,
+          }),
+        );
+        return yield* requireExecutionResult(
+          ReviseCartDraftResultSchema,
+          cartRuntime.runAction({
+            payload,
+            principal,
+            registration: reviseCartDraftAction,
+            transport: transport(),
+          }),
+        ).pipe(Effect.provideService(AuthenticationNamespaceRegistry, cartAdmission));
       });
       /** The same Cart service write without the Action lifecycle around it; no production caller does this. */
       const writeCartServiceOnly = Effect.fn('Patch1804.writeCartServiceOnly')(function* writeCartServiceOnly(
@@ -381,9 +414,11 @@ it.live(
       ).pipe(Effect.map(([row]) => row?.waiting === true));
 
       /** Submits Cart's Action while Catalog holds, and proves it has not committed. */
-      const submitHeldCartAction = (target: Target) =>
+      const submitHeldCartAction = <Value, Failure, Requirements>(
+        action: Effect.Effect<Value, Failure, Requirements>,
+      ) =>
         Effect.gen(function* submitWhileCatalogHolds() {
-          const write = yield* addOpenCart(target).pipe(Effect.forkScoped);
+          const write = yield* action.pipe(Effect.forkScoped);
           yield* eventually(waitsOnTenantRow);
           expect(write.pollUnsafe()).toBeUndefined();
           return { generationWhileHeld: (yield* readCart).generation, write };
@@ -414,7 +449,8 @@ it.live(
       expect(initialized.generation).toBe('0');
       // A complete empty population is Cart's own attestation, distinct from the unavailable one above.
       expect(yield* readCart).toMatchObject({ complete: true, entries: [], generation: '0', selectionCount: 0 });
-      expect(yield* addOpenCart(unrelated)).toBe('1');
+      const unrelatedCart = yield* addOpenCart(unrelated);
+      expect(unrelatedCart.populationGeneration).toBe('1');
 
       // Control: with an unmoved generation the authorized change completes.
       observedGenerations.length = 0;
@@ -425,12 +461,12 @@ it.live(
 
       // Public path: Catalog observes g, Cart's Action for the same Product cannot commit before Catalog does.
       observedGenerations.length = 0;
-      const held = yield* interleave(changed, 2, submitHeldCartAction(changed));
+      const held = yield* interleave(changed, 2, submitHeldCartAction(addOpenCart(changed)));
       expect(observedGenerations).toEqual(['1']);
       expect(held.value.generationWhileHeld).toBe('1');
       expect(held.stateBeforeRelease).toEqual({ current: 2, history: [1, 2] });
       expect(held.result.variant.variantRef).toEqual(changed.variantRef);
-      expect(yield* Fiber.join(held.value.write)).toBe('2');
+      expect((yield* Fiber.join(held.value.write)).populationGeneration).toBe('2');
       expect(yield* variantState(changed)).toEqual({ current: 3, history: [1, 2, 3] });
       const afterCart = yield* readCart;
       expect(afterCart.generation).toBe('2');
@@ -442,8 +478,8 @@ it.live(
       yield* expectRefused(changed, 3, /affected open Catalog selection is not Current-VALID/u);
 
       // An unrelated Cart Action waits the same way; neither owner refuses it or the Catalog change.
-      const unrelatedHeld = yield* interleave(quiet, 1, submitHeldCartAction(unrelated));
-      expect(yield* Fiber.join(unrelatedHeld.value.write)).toBe('3');
+      const unrelatedHeld = yield* interleave(quiet, 1, submitHeldCartAction(addOpenCart(unrelated)));
+      expect((yield* Fiber.join(unrelatedHeld.value.write)).populationGeneration).toBe('3');
       expect(yield* variantState(quiet)).toEqual({ current: 2, history: [1, 2] });
 
       // Control without Cart's Action lifecycle: nothing in either owner keeps g, and Catalog commits on it.
@@ -543,6 +579,27 @@ it.live(
       yield* Fiber.join(holder);
       yield* Fiber.join(blocked);
       expect((yield* variantState(quiet)).current).toBe(3);
+
+      // A revision of an existing Cart is held the same way, and it keeps the held selection as it was.
+      const revised = yield* createProduct('Product added by a Cart revision');
+      const beforeRevision = Number((yield* readCart).generation);
+      const revision = yield* interleave(revised, 1, submitHeldCartAction(reviseOpenCart(unrelatedCart.cart, revised)));
+      expect(revision.value.generationWhileHeld).toBe(String(beforeRevision));
+      const afterRevision = yield* Fiber.join(revision.value.write);
+      expect(afterRevision.populationGeneration).toBe(String(beforeRevision + 1));
+      expect(afterRevision.cart.cartRef).toEqual(unrelatedCart.cart.cartRef);
+      expect(afterRevision.cart.entries).toHaveLength(2);
+      expect(afterRevision.cart.entries[0]).toEqual(unrelatedCart.cart.entries[0]);
+      // The committed revision is material for the next change of that Product.
+      yield* expectRefused(revised, 2, /affected open Catalog selection is not Current-VALID/u);
+
+      // Another Principal of the same Tenant and Legal Entity, past the scripted gate, cannot revise this Cart.
+      const otherActor = { ...fixture.reader, legalEntityId: fixture.legalEntityId };
+      const foreignRevision = yield* reviseOpenCart(afterRevision.cart, quiet, otherActor).pipe(Effect.flip);
+      assert(Schema.is(ActionPermissionDenied)(foreignRevision), 'Expected the owner rule to deny the other Principal');
+      expect((yield* readCart).generation).toBe(String(beforeRevision + 1));
+      // Control: the preparation Principal revises that same Cart.
+      expect((yield* reviseOpenCart(afterRevision.cart, quiet)).populationGeneration).toBe(String(beforeRevision + 2));
     }).pipe(Effect.provide(nativeServices)),
   120_000,
 );
