@@ -18,13 +18,22 @@ mkdir -p "$OUT/ssh"
 ssh-keygen -q -t ed25519 -N '' -C ontos-dev-diagnose -f "$ssh_key"
 remote() {
   ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$ssh_key" -o StrictHostKeyChecking=accept-new \
-    -o UserKnownHostsFile="$OUT/ssh/known_hosts" -o ConnectTimeout=30 -o ServerAliveInterval=30 app 'sh -l -s'
+    -o UserKnownHostsFile="$OUT/ssh/known_hosts" -o ConnectTimeout=30 -o ServerAliveInterval=30 "${1:-app}" 'sh -l -s'
+}
+host_stats() {
+  for host in app db18; do
+    echo "## $host $1"
+    printf '%s\n' 'nproc; cat /proc/loadavg; cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu.stat 2>/dev/null | tr "\n" " "; echo' |
+      remote "$host" 2>&1 | tail -n 4 || true
+  done
 }
 
 echo '### PostgreSQL settings'
 psqlq -c "select name, setting, coalesce(unit, '') from pg_settings where name in ('max_connections',
   'shared_buffers', 'work_mem', 'jit', 'effective_cache_size', 'random_page_cost', 'shared_preload_libraries',
   'max_parallel_workers_per_gather', 'track_io_timing', 'ssl') order by name"
+# The library is preloaded; the bootstrap already revokes PUBLIC SELECT on its views (bootstrap-runtime-role).
+psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -q -c 'create extension if not exists pg_stat_statements'
 statements="$(psqlq -c "select count(*) from pg_extension where extname = 'pg_stat_statements'")"
 echo "pg_stat_statements installed: $statements"
 echo '### Client connections by login and state (before)'
@@ -41,11 +50,13 @@ snapshot() {
   fi
 }
 
-# Connection activity every 250 ms for the whole load, in one session.
-psqlq -c "select extract(epoch from clock_timestamp()), usename, coalesce(state, '-'),
-  coalesce(wait_event_type, '-'), coalesce(wait_event, '-'), count(*) from pg_stat_activity
-  where backend_type = 'client backend' and pid <> pg_backend_pid() group by 1, 2, 3, 4, 5" -c '\watch 0.25' \
-  >"$OUT/activity.tsv" 2>/dev/null &
+# Connection activity about every 300 ms for the whole load.
+while :; do
+  psqlq -c "select extract(epoch from clock_timestamp()), usename, coalesce(state, '-'),
+    coalesce(wait_event_type, '-'), coalesce(wait_event, '-'), count(*) from pg_stat_activity
+    where backend_type = 'client backend' and pid <> pg_backend_pid() group by 1, 2, 3, 4, 5" 2>/dev/null || true
+  sleep 0.3
+done >"$OUT/activity.tsv" &
 sampler=$!
 
 sign_in() {
@@ -80,6 +91,7 @@ full() { printf '{"compositionRevision":"%s","query":"%s"}' "$1" "$2"; }
 suggest() { printf '{"compositionRevision":"%s","purpose":"suggestions","query":"%s"}' "$1" "$2"; }
 
 snapshot start
+host_stats before
 shell_pid="$(printf '%s\n' "ps -o pid,args | awk '/serve-units[.]mts shell-super-app\$/ {print \"SHELL_PID=\" \$1}'" |
   remote | sed -n 's/^SHELL_PID=//p')"
 [[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no single Shell process: $shell_pid" >&2; exit 1; }
@@ -101,6 +113,7 @@ phase owner-composition-seq owner /shell/composition '' 15 1
 phase owner-full-burst50 owner /shell/search "$(full "$owner_rev" alfazkfmieldejnaca)" 50 50
 phase owner-suggest-burst50 owner /shell/search-suggestions "$(suggest "$owner_rev" alfazkfmieldejnac)" 50 50
 kill "$sampler" 2>/dev/null || true
+host_stats after
 wait "$sampler" 2>/dev/null || true
 echo 'cat /tmp/ontos-shell.cpuprofile && rm -f /tmp/ontos-shell.cpuprofile /tmp/ontos-shell-profile.mjs /tmp/ontos-profile-stop' |
   remote >"$OUT/shell.cpuprofile" || true
