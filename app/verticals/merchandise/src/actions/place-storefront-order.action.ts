@@ -14,6 +14,12 @@ import { persistenceService } from '../services/persistence.service.ts';
 export { prepareApplyCommandServices } from './command-execution.ts';
 export const placeStorefrontOrderAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays a registered Storefront client within its selling company',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'demo.merchandise.storefront-order.place',
       kind: 'action',

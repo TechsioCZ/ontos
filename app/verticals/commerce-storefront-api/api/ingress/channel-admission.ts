@@ -4,8 +4,8 @@ import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
 
-import { channelRoutes, isChangeForm } from './channel-routes.ts';
-import type { ChannelRouteKey } from './channel-routes.ts';
+import { edgeRoute, isChangeForm } from './channel-routes.ts';
+import type { EdgeRouteKey } from './channel-routes.ts';
 
 /** A request refused before any owner is called; `code` is its public code. */
 export class ChannelAdmissionRejected extends Schema.TaggedError<ChannelAdmissionRejected>()(
@@ -35,13 +35,13 @@ const admitIfMatch = (supplied: string | undefined) =>
 
 /** The Channel is mandatory and must be one the route declares; a change also needs its key. */
 export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(function* admitHeaders(
-  routeKey: ChannelRouteKey,
+  routeKey: EdgeRouteKey,
   headers: Headers.Headers,
 ) {
   const channel = yield* Schema.decodeUnknownEffect(StorefrontChannelSchema)(headers['ontos-channel']).pipe(
     Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
   );
-  const route = channelRoutes[routeKey];
+  const route = edgeRoute(routeKey);
   const channels: readonly string[] = route.channels;
   if (!channels.includes(channel)) {
     return yield* reject('STOREFRONT_CHANNEL_FORBIDDEN');

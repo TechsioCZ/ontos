@@ -1,7 +1,24 @@
 import { Result } from 'effect';
-import { decodeAccessWorkload, decodeAccessDeclarationOrThrow } from '@app/core-runtime';
+import { decodeAccessActor, decodeAccessWorkload, decodeAccessDeclarationOrThrow } from '@app/core-runtime';
 
 const moduleKey = 'demo.merchandise';
+const merchandiseStorefrontActor = {
+  callers: ['commerce-storefront-api'],
+  reason: 'The Storefront API edge relays a registered Storefront client within its selling company',
+  subject: 'identity',
+  subjectWorkloads: ['commerce.storefront-client'],
+} as const;
+
+const storefrontActor = (access: 'read' | 'write') =>
+  Result.getOrThrow(
+    decodeAccessActor(merchandiseStorefrontActor, {
+      access,
+      authorization: { kind: 'protected' },
+      moduleKey,
+      role: access === 'read' ? 'api' : 'action',
+    }),
+  );
+
 const decodedStorefrontWorkload = Result.getOrThrow(
   decodeAccessWorkload(
     {
@@ -18,6 +35,7 @@ const decodedStorefrontWorkload = Result.getOrThrow(
 );
 
 export const recordsCarrier = {
+  accessActor: storefrontActor('read'),
   accessDeclaration: decodeAccessDeclarationOrThrow(
     {
       key: 'demo.merchandise.api-records.read',
@@ -171,6 +189,7 @@ export const changeOrderStatusCarrier = {
 };
 
 export const placeStorefrontOrderCarrier = {
+  accessActor: storefrontActor('write'),
   accessDeclaration: decodeAccessDeclarationOrThrow(
     {
       key: 'demo.merchandise.storefront-order.place',

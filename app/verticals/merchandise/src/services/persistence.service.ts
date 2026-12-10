@@ -3923,7 +3923,8 @@ export const merchandiseRecordsGrants = Effect.fn('Merchandise.recordsGrants')(f
     });
   }
   // A workload admission grants only its native Storefront protocol. It can never become staff rights.
-  if (isStorefrontAdmission(read) && staff) {
+  const relayed = read.reasons.some(({ code }) => code === 'allow.actor_identity');
+  if ((isStorefrontAdmission(read) && staff) || (relayed && !storefrontCatalogView(request))) {
     return yield* new MerchandisePermissionDenied({
       code: 'merchandise_permission_denied',
       reason: 'The registered Storefront workload may only read its own Storefront view',

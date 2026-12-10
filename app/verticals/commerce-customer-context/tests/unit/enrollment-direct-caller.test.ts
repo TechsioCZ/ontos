@@ -14,8 +14,8 @@ import { expect, it } from 'effect-rstest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import {
-  authenticateEnrollmentCaller,
-  verifyEnrollmentCallerWithoutRedemption,
+  authenticateStorefrontRealmCaller,
+  verifyStorefrontRealmCallerWithoutRedemption,
 } from '../../api/auth/action-principal.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -100,12 +100,12 @@ it.live('admits the Storefront client and the Storefront API edge relaying it, n
     const consumed: string[] = [];
     const outcomes = Effect.gen(function* askEveryGate() {
       return {
-        directGate: yield* answer(verifyEnrollmentCallerWithoutRedemption(bearer(direct), problems)),
-        directRoute: yield* answer(authenticateEnrollmentCaller(bearer(direct), problems)),
-        edgeGate: yield* answer(verifyEnrollmentCallerWithoutRedemption(bearer(edge), problems)),
-        edgeRoute: yield* answer(authenticateEnrollmentCaller(bearer(edge), problems)),
-        otherModuleGate: yield* answer(verifyEnrollmentCallerWithoutRedemption(bearer(otherModule), problems)),
-        otherModuleRoute: yield* answer(authenticateEnrollmentCaller(bearer(otherModule), problems)),
+        directGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(direct), problems)),
+        directRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(direct), problems)),
+        edgeGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(edge), problems)),
+        edgeRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(edge), problems)),
+        otherModuleGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(otherModule), problems)),
+        otherModuleRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(otherModule), problems)),
       };
     });
     const result = yield* outcomes.pipe(

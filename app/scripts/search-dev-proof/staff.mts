@@ -133,21 +133,43 @@ export const signInAll = (config: DevProofConfig) =>
 const DEMO_ACCOUNTS = ['owner', 'sales', 'finance', 'warehouse'] as const;
 type DemoAccountKey = (typeof DEMO_ACCOUNTS)[number];
 
-/** Account → capability key → whether the Shell says the person may run it. */
+/** Account → access question → whether the Shell says the person may run it. */
 export type AccessOracle = ReadonlyMap<DemoAccountKey, ReadonlyMap<string, boolean>>;
+
+/** One record staff search is judged on. */
+interface SearchedRecord {
+  readonly resourceId: string;
+  readonly resourceType: string;
+}
+
+/** One access question: the capability alone, or, when it selects records, the capability on one record. */
+interface AccessQuestion {
+  readonly access: ListAccess;
+  readonly key: string;
+  readonly resourceId?: string;
+}
+
+const questionOf = (access: ListAccess, resourceId: string): AccessQuestion =>
+  access.recordModuleKey === undefined
+    ? { access, key: access.capabilityKey }
+    : { access, key: `${access.capabilityKey} on ${resourceId}`, resourceId };
 
 const explainOne = (
   owner: StaffBrowser,
   account: ProofAccount,
-  access: ListAccess,
+  { access, resourceId }: AccessQuestion,
   legalEntityId: string,
   self: boolean,
 ) => {
-  const question = {
+  const capability = {
     capabilityKey: access.capabilityKey,
     mode: 'run',
     scope: access.scope === 'tenant' ? { kind: 'tenant' } : { kind: 'company', legalEntityId },
   };
+  const question =
+    access.recordModuleKey === undefined || resourceId === undefined
+      ? capability
+      : { ...capability, target: { moduleKey: access.recordModuleKey, recordKey: resourceId } };
   // Absent, the subject is the asker; naming another person needs demo-owner's read-subject capability.
   return shellPost(
     owner.browser,
@@ -157,34 +179,43 @@ const explainOne = (
 };
 
 /**
- * Asks the Shell, as demo-owner, whether each Demo account holds each LIST capability. A capability whose answer is not
- * a decodable 200 stays unknown, and every check that needs it is BLOCKED rather than guessed.
+ * Asks the Shell, as demo-owner, whether each Demo account holds each LIST capability: a capability that selects
+ * records on each searched record of its type. A question whose answer is not a decodable 200 stays unknown, and
+ * every check that needs it is BLOCKED rather than guessed.
  */
 export const explainListAccess = (
   config: DevProofConfig,
   owner: StaffBrowser,
+  records: readonly SearchedRecord[],
 ): Effect.Effect<AccessOracle, never, HttpClient.HttpClient | ProofRecorder> =>
   Effect.gen(function* explain() {
     const oracle = new Map<DemoAccountKey, Map<string, boolean>>();
-    const accesses = [...new Map([...LIST_ACCESS.values()].map((access) => [access.capabilityKey, access])).values()];
+    const unselected = [...LIST_ACCESS.values()]
+      .filter((access) => access.recordModuleKey === undefined)
+      .map((access) => questionOf(access, ''));
+    const perRecord = records.flatMap(({ resourceId, resourceType }) => {
+      const access = LIST_ACCESS.get(resourceType);
+      return access?.recordModuleKey === undefined ? [] : [questionOf(access, resourceId)];
+    });
+    const questions = [...new Map([...unselected, ...perRecord].map((question) => [question.key, question])).values()];
     for (const key of DEMO_ACCOUNTS) {
       const account = config.accounts[key];
       const answers = new Map<string, boolean>();
       const fields: Record<string, string> = {};
       let worstStatus: number | null = 200;
-      for (const access of accesses) {
-        const answer = yield* explainOne(owner, account, access, config.demoTenant.legalEntityId, key === 'owner');
+      for (const question of questions) {
+        const answer = yield* explainOne(owner, account, question, config.demoTenant.legalEntityId, key === 'owner');
         const decoded = decodeAnswer(ExplainAccessResponseSchema, answer);
         if (Option.isSome(decoded)) {
-          answers.set(access.capabilityKey, decoded.value.outcome === 'ALLOWED');
-          fields[access.capabilityKey] = decoded.value.outcome;
+          answers.set(question.key, decoded.value.outcome === 'ALLOWED');
+          fields[question.key] = decoded.value.outcome;
         } else {
           worstStatus = answer.status;
-          fields[access.capabilityKey] = `unknown (${problemOf(answer)})`;
+          fields[question.key] = `unknown (${problemOf(answer)})`;
         }
       }
       oracle.set(key, answers);
-      const complete = answers.size === accesses.length;
+      const complete = answers.size === questions.length;
       yield* record(
         check(ACCESS, `LIST access of ${account.email}`, complete ? 'PASS' : 'FAIL', {
           expected: 'an explanation of every LIST capability',
@@ -281,13 +312,13 @@ export const typedPrefix = (word: string) => word.slice(0, -1);
 const expectationOf = (
   oracle: AccessOracle,
   key: ProofAccountKey,
-  resourceType: string,
+  { resourceId, resourceType }: SearchedRecord,
 ): Option.Option<Expectation> => {
   if (key === 'otherTenant' || key === 'norole') {
     return Option.some(NOT_VISIBLE);
   }
   const access = LIST_ACCESS.get(resourceType);
-  const allowed = access === undefined ? undefined : oracle.get(key)?.get(access.capabilityKey);
+  const allowed = access === undefined ? undefined : oracle.get(key)?.get(questionOf(access, resourceId).key);
   return allowed === undefined ? Option.none() : Option.some(allowed ? VISIBLE : NOT_VISIBLE);
 };
 
@@ -309,7 +340,7 @@ const visibilityChecks = (input: VisibilityInput) =>
   Effect.gen(function* visibility() {
     for (const key of PROOF_ACCOUNT_KEYS) {
       const staff = input.signedIn[key];
-      const expectation = expectationOf(input.oracle, key, input.resourceType);
+      const expectation = expectationOf(input.oracle, key, input);
       const who = staff?.account.email ?? key;
       if (staff === undefined || Option.isNone(expectation)) {
         yield* record(
@@ -342,18 +373,18 @@ const visibilityChecks = (input: VisibilityInput) =>
     }
   });
 
+/** One record already in the OntOS Demo tenant: demo-owner's first hit of the query. */
+interface ExistingRecord extends SearchedRecord {
+  readonly query: string;
+}
+
 /**
  * Records that already exist in the OntOS Demo tenant: demo-owner's first hit of each query is the record, and every
- * other account is then judged on that record. A query without a hit is a FAIL: DEV lacks the record.
+ * other account is later judged on that record. A query without a hit is a FAIL: DEV lacks the record.
  */
-const existingChecks = (
-  queries: readonly string[],
-  signedIn: Partial<Record<ProofAccountKey, StaffBrowser>>,
-  owner: StaffBrowser,
-  ownerRevision: string,
-  oracle: AccessOracle,
-) =>
+const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevision: string) =>
   Effect.gen(function* existing() {
+    const found: ExistingRecord[] = [];
     for (const query of queries) {
       const answer = yield* search(owner, ownerRevision, query);
       const decoded = decodeAnswer(OntosSearchResponseSchema, answer);
@@ -369,16 +400,7 @@ const existingChecks = (
         }),
       );
       if (Option.isSome(first)) {
-        yield* visibilityChecks({
-          exactCount: false,
-          label: `existing ${first.value.ref.resourceType} "${query}"`,
-          oracle,
-          ownerRevision,
-          query,
-          resourceId: first.value.ref.resourceId,
-          resourceType: first.value.ref.resourceType,
-          signedIn,
-        });
+        found.push({ query, resourceId: first.value.ref.resourceId, resourceType: first.value.ref.resourceType });
       }
     }
     if (queries.length === 0) {
@@ -392,6 +414,7 @@ const existingChecks = (
           'find them, passed as --existing-query; the Demo tenant today runs only the demo modules.',
       );
     }
+    return found;
   });
 
 export interface StaffProofInput {
@@ -441,8 +464,20 @@ export const runStaffProof = (input: StaffProofInput) =>
     if (seeded.records.length < 4) {
       yield* needOnDev(MODULE_ACTIVATION_NEED);
     }
-    const oracle = yield* explainListAccess(input.config, owner);
-    yield* existingChecks(input.existingQueries, input.signedIn, owner, revision, oracle);
+    const existing = yield* findExisting(input.existingQueries, owner, revision);
+    const oracle = yield* explainListAccess(input.config, owner, [...existing, ...seeded.records]);
+    for (const existingRecord of existing) {
+      yield* visibilityChecks({
+        exactCount: false,
+        label: `existing ${existingRecord.resourceType} "${existingRecord.query}"`,
+        oracle,
+        ownerRevision: revision,
+        query: existingRecord.query,
+        resourceId: existingRecord.resourceId,
+        resourceType: existingRecord.resourceType,
+        signedIn: input.signedIn,
+      });
+    }
     for (const proofRecord of seeded.records) {
       yield* visibilityChecks({
         exactCount: false,
