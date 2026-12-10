@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from 'effect';
+import type { Scope } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
@@ -74,7 +76,9 @@ import { reconcileStageContextBootstraps } from '../../src/install/stage-context
 import type { StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
 import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
 import { insertMembership, insertRoleWithCells, tenantScopeIdOf } from '../support/access-scenarios/scenario.ts';
-import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
+import { makeTestDatabaseFromClient, makeTestPgClient, makeTestPgSession } from '../support/database.ts';
+import { startPostgresFaultProxy } from '../support/postgres-fault-proxy.ts';
+import type { PostgresFaultProxy } from '../support/postgres-fault-proxy.ts';
 
 /*
  * A tenant that existed before Core Media, against the stage bootstrap path (lane d20-08, fnd-bootstrap-existing-tenants).
@@ -278,7 +282,11 @@ interface Stage {
 /** What a case may ask of the platform beside the installation: files and processes of its own. */
 type PlatformServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner;
 
-const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, Failure, PlatformServices>) =>
+const withStage = <Value, Failure>(
+  run: (stage: Stage) => Effect.Effect<Value, Failure, PlatformServices>,
+  /** Puts something between the installation's runtime role and PostgreSQL, as a fault case does. */
+  route: (runtimeUrl: string) => Effect.Effect<string, never, Scope.Scope> = Effect.succeed,
+) =>
   Effect.gen(function* stageScenario() {
     const crypto = yield* SecureRandom.SecureRandom;
     const [connections, spiceDb] = yield* Effect.all([loadDatabaseConnectionPair(), loadSpiceDbConfig()], {
@@ -296,9 +304,10 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
     // The whole committed schema; the stage bootstrap creates the tenant's identity rows itself, so the suite
     // seeds nothing.
     yield* createTemplateDatabase(admin);
-    const runtime = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
-      maxConnections: 2,
-    });
+    const runtime = yield* makeTestPgClient(
+      yield* route(replacedDatabase(connections.runtime.connectionString, database)),
+      { maxConnections: 2 },
+    );
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
     // The suite owns the engine's schema, so it starts from exactly the v2 definitions Core serves.
     yield* Effect.acquireUseRelease(
@@ -365,6 +374,24 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
       uuid: crypto.uuidV4().pipe(Effect.orDie),
     });
   }).pipe(Effect.scoped);
+
+/** A case whose installation reaches PostgreSQL through the fault proxy. */
+const withFaultyStage = <Value, Failure>(
+  run: (stage: Stage, proxy: PostgresFaultProxy) => Effect.Effect<Value, Failure, PlatformServices>,
+) =>
+  Effect.gen(function* faultyStage() {
+    let proxy: PostgresFaultProxy | undefined;
+    return yield* withStage(
+      (stage) => (proxy === undefined ? Effect.die(new Error('No proxy was started')) : run(stage, proxy)),
+      (url) =>
+        startPostgresFaultProxy(url).pipe(
+          Effect.map((started) => {
+            proxy = started;
+            return started.url;
+          }),
+        ),
+    );
+  });
 
 /** A release's Core Media module: the real upload, confirm, rename and metadata read declarations. */
 const mediaModule: AccessCatalogModule = {
@@ -658,8 +685,8 @@ interface PublishRun {
   readonly stdout: string;
 }
 
-/** The publish command as the promotion runs it: its own process, over this case's database and a build's artifact. */
-const runPublishCommand = Effect.fnUntraced(function* runPublishCommandEffect(
+/** Starts the publish command in its own process, over this case's database and a build's artifact. */
+const spawnPublishCommand = Effect.fnUntraced(function* spawnPublishCommandEffect(
   stage: Stage,
   build: readonly AccessCatalogModule[],
   args: readonly string[],
@@ -673,12 +700,21 @@ const runPublishCommand = Effect.fnUntraced(function* runPublishCommandEffect(
     path.join(root, 'topology', 'authorization-catalog.json'),
     jsonOf({ modules: build, schemaVersion: 1 }),
   );
-  const handle = yield* spawner.spawn(
+  return yield* spawner.spawn(
     ChildProcess.make(process.execPath, [PUBLISH_COMMAND, ...args, '--root', root], {
       env: { DATABASE_ADMIN_URL: stage.adminUrl },
       stdin: 'ignore',
     }),
   );
+});
+
+/** The publish command as the promotion runs it, to its end. */
+const runPublishCommand = Effect.fnUntraced(function* runPublishCommandEffect(
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  args: readonly string[],
+) {
+  const handle = yield* spawnPublishCommand(stage, build, args);
   const [stdout, stderr, status] = yield* Effect.all(
     [
       Stream.mkString(handle.stdout.pipe(Stream.decodeText())),
@@ -855,6 +891,35 @@ const undo = Effect.fnUntraced(function* undoEffect(
     previewToken: preview.token,
   });
 });
+
+/** The publisher's backend waiting for the lock a test holds, once the run has reached that insert. */
+const heldPublisher = `select pid from pg_stat_activity where datname = current_database() and wait_event = 'advisory'`;
+
+/** Runs the publish command and kills its process while it records the items of `tenantId`. */
+const killPublisherAtTenant = Effect.fnUntraced(function* killPublisherAtTenantEffect(
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  tenantId: string,
+) {
+  yield* stage.admin.unsafe(
+    `create function public.hold_item() returns trigger language plpgsql as
+       $$ begin if new.tenant_id = '${tenantId}' then perform pg_advisory_xact_lock(4217); end if; return new; end $$`,
+  );
+  yield* stage.admin.unsafe(
+    'create trigger hold_item before insert on core.access_change_items for each row execute function public.hold_item()',
+  );
+  const holder = yield* makeTestPgSession(stage.adminUrl);
+  yield* holder.unsafe('select pg_advisory_lock(4217)');
+  const handle = yield* spawnPublishCommand(stage, build, ['--application-live']);
+  yield* Effect.sleep('100 millis').pipe(
+    Effect.andThen(() => stage.admin.unsafe(heldPublisher)),
+    Effect.repeat({ until: (rows) => rows.length > 0 }),
+    TestClock.withLive,
+  );
+  yield* handle.kill({ killSignal: 'SIGKILL' });
+  // The orphaned backend is ended before the lock is released, as a lost client's would be.
+  yield* stage.admin.unsafe(`select pg_terminate_backend(held.pid) from (${heldPublisher}) held`);
+}, Effect.scoped);
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release on existing tenants', (suite) => {
   suite.effect(
@@ -1488,6 +1553,128 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           ).toBe('published');
           // Not by its template key: the role holds nothing of the module's editor row any more.
           expect(itemOf(yield* viewOf(stage, tenant), NOTE_ADD, 'new').suggestedRoleIds).toEqual([]);
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'answers unavailable while the store is down and finishes the same requests once it is back',
+    () =>
+      withFaultyStage((stage, proxy) =>
+        Effect.gen(function* storeOutage() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const nextBuild = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          const store = yield* storeOf(stage);
+
+          proxy.setOutage(true);
+          const unpublished = yield* Effect.flip(publish(stage, nextBuild));
+          expect(unpublished.code).toBe('access_catalog_release_store_refused');
+          proxy.setOutage(false);
+          expect(yield* store.loadReleaseHistory()).toHaveLength(1);
+
+          yield* publish(stage, nextBuild);
+          const view = yield* viewOf(stage, tenant);
+          const item = itemOf(view, NOTE_ADD, 'new');
+          const commands = yield* commandsOf(stage);
+          const preview = yield* commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' });
+          const request = {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'adopt-through-outage',
+            itemIds: [item.id],
+            namedEffect: item.namedEffect ?? '',
+            previewToken: preview.token,
+          };
+
+          proxy.setOutage(true);
+          for (const refused of [
+            yield* Effect.flip(commands.read(tenant.scope)),
+            yield* Effect.flip(commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' })),
+            yield* Effect.flip(commands.adopt(tenant.scope, request)),
+            yield* Effect.flip(commands.decline(tenant.scope, { idempotencyKey: 'no', itemIds: [item.id] })),
+          ]) {
+            expect(refused.code).toBe('access_changes_command_unavailable');
+          }
+          proxy.setOutage(false);
+
+          // The outage wrote nothing: the item is still pending and the person's request still stands.
+          expect(itemOf(yield* viewOf(stage, tenant), NOTE_ADD, 'new').status).toBe('pending');
+          yield* commands.adopt(tenant.scope, request);
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('ALLOWED');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'resumes an adoption whose commit reply was lost with the connection, without a second decision',
+    () =>
+      withFaultyStage((stage, proxy) =>
+        Effect.gen(function* lostReply() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]));
+          const view = yield* viewOf(stage, tenant);
+          const item = itemOf(view, NOTE_ADD, 'new');
+          const commands = yield* commandsOf(stage);
+          const preview = yield* commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' });
+          const request = {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'adopt-lost-reply',
+            itemIds: [item.id],
+            namedEffect: item.namedEffect ?? '',
+            previewToken: preview.token,
+          };
+          const before = (yield* fullAccessRole(stage, tenant)).revisions;
+
+          proxy.dropReplyToCommitAfter('insert into "core"."access_change_decisions"');
+          const lost = yield* Effect.flip(commands.adopt(tenant.scope, request));
+          expect(proxy.dropped()).toBe(1);
+          expect(lost.code).toBe('access_changes_command_unavailable');
+          // PostgreSQL committed the decision the caller never heard about.
+          const committed = yield* viewOf(stage, tenant);
+          expect(itemOf(committed, NOTE_ADD, 'new').status).toBe('adopted');
+          expect(committed.decisions).toHaveLength(1);
+
+          const retried = yield* commands.adopt(tenant.scope, request);
+          expect(retried.decisionIds).toEqual(committed.decisions.map(({ id }) => id));
+          expect((yield* viewOf(stage, tenant)).decisions).toHaveLength(1);
+          expect((yield* fullAccessRole(stage, tenant)).revisions).toBe(before + 1);
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('ALLOWED');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'finishes a publication whose process was killed between two tenants, recording each item once',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* killedPublisher() {
+          // Tenants are planned in id order, so the second one is the one the run is stopped at.
+          const [firstId = '', secondId = ''] = [yield* stage.uuid, yield* stage.uuid].toSorted();
+          const first = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: firstId });
+          const second = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 100, tenantId: secondId });
+          const nextBuild = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          const store = yield* storeOf(stage);
+          const items = (tenantId: string) =>
+            stage.admin.unsafe<{ readonly capability_key: string }>(
+              `select capability_key from core.access_change_items where tenant_id = '${tenantId}' order by 1`,
+            );
+          yield* killPublisherAtTenant(stage, nextBuild, secondId);
+
+          // The release and the first tenant's items stand; the second tenant has nothing and nothing was granted.
+          expect(yield* store.loadReleaseHistory()).toHaveLength(2);
+          expect(yield* items(first.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
+          expect(yield* items(second.tenantId)).toEqual([]);
+          expect(yield* gateOutcome(stage, first, NOTE_ADD)).toBe('DENIED');
+
+          const rerun = yield* runPublishCommand(stage, nextBuild, ['--application-live']);
+          expect([rerun.status, printedBy(rerun)]).toEqual([0, expect.stringContaining('unchanged')]);
+          expect(printedBy(rerun)).toContain('newItems=1');
+          expect(yield* store.loadReleaseHistory()).toHaveLength(2);
+          expect(yield* items(first.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
+          expect(yield* items(second.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
+          expect(yield* gateOutcome(stage, second, NOTE_ADD)).toBe('DENIED');
         }),
       ),
     { timeout: 120_000 },
