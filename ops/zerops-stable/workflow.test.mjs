@@ -26,7 +26,7 @@ test('every demo push pins its exact commit and deploys DEV without path filteri
 test('release dispatch modes pin a release while power controls do not build or deploy', () => {
   const { ref, mode } = workflow.on.workflow_dispatch.inputs;
   assert.equal(ref.default, 'demo/sales-crm');
-  assert.deepEqual(mode.options, ['build', 'deploy', 'verify', 'start', 'stop', 'accounts-plan', 'accounts', 'inspect', 'demo-modules', 'demo-storefront-client', 'diagnose-search', 'storefront-access']);
+  assert.deepEqual(mode.options, ['build', 'deploy', 'verify', 'start', 'stop', 'accounts-plan', 'accounts', 'inspect', 'demo-modules', 'demo-storefront-client', 'storefront-access']);
   assert.equal(mode.default, 'build', 'manual runs must explicitly select a live deployment');
   assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && (github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy' || inputs.mode == 'verify')");
   assert.equal(workflow.jobs.build.if, "github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'");
