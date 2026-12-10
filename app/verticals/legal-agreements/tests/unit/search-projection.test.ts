@@ -178,6 +178,7 @@ it.effect('query honors caller archive filter and rejects other readable compani
           expect(input).toMatchObject({ includeArchived: true, selectedLegalEntityId: legalEntityId, tenantId });
           return Effect.succeed([hit]);
         },
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
     );
     expect(result).toHaveLength(1);
@@ -187,6 +188,7 @@ it.effect('query honors caller archive filter and rejects other readable compani
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, selectedLegalEntityId: otherCompany },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
       Effect.flip,
     );
@@ -197,6 +199,7 @@ it.effect('query honors caller archive filter and rejects other readable compani
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, ref: { ...hit.ref, tenantId: otherCompany } },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
       Effect.flip,
     );
@@ -301,6 +304,7 @@ it.effect('default search excludes ended contracts while includeArchived finds t
     const unexpectedArchive = yield* loadSearchHits(scope, 'legal.agreements.contract', { query: 'pronajem' }).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(documents),
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
       Effect.flip,
     );
@@ -433,6 +437,7 @@ it.effect('full replacements converge on update and deletion after the snapshot 
           }),
       }),
       Effect.provideService(CoreSearchProjectionStore, {
+        ...makeInMemoryCoreSearchProjectionStore(),
         apply: () => Effect.void,
         queryCandidates: () => Effect.succeed([]),
         replace: (replacement) => {

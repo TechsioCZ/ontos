@@ -44,6 +44,7 @@ for (const resource of ['unit', 'asset'] as const) {
             observations += 1;
             return Effect.succeed([stale]);
           },
+          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
         }),
       );
       expect(result).toEqual([]);
@@ -92,6 +93,7 @@ const currentSearch = (
           }
           return Effect.succeed(hits ?? []);
         },
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
       Effect.exit,
     );
@@ -263,7 +265,10 @@ it.effect('rejects missing predicate and unavailable or denied search-field meta
       searchState,
       [],
     ).pipe(
-      Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.die('Missing predicate must not search') }),
+      Effect.provideService(CoreSearchQueryRuntime, {
+        search: () => Effect.die('Missing predicate must not search'),
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+      }),
       Effect.flip,
     );
     expect(Schema.is(CoreSearchProjectionInvalid)(noPredicate)).toBe(true);
@@ -278,6 +283,7 @@ it.effect('rejects missing predicate and unavailable or denied search-field meta
       ).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.die('Denied or missing fields must not search'),
+          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
         }),
         Effect.flip,
       );

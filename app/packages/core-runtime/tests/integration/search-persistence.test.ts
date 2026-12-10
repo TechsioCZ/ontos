@@ -179,13 +179,13 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search persistence', 
         {
           executor: yield* makeTestDatabaseFromClient(worker, coreRelations),
         },
-        FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+        { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
       );
       const queryStore = makePostgresCoreSearchProjectionStore(
         {
           executor: yield* makeTestDatabaseFromClient(partyRequest, coreRelations),
         },
-        FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+        { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
       );
       const search = yield* createCoreSearchQueryRuntime.pipe(
         Effect.provideService(CoreSearchProjectionStore, queryStore),
@@ -366,7 +366,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search persistence', 
         {
           executor: yield* makeTestDatabaseFromClient(worker, coreRelations),
         },
-        FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+        { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
       );
       const restartedSearch = yield* createCoreSearchQueryRuntime.pipe(
         Effect.provideService(
@@ -375,7 +375,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search persistence', 
             {
               executor: yield* makeTestDatabaseFromClient(partyRequest, coreRelations),
             },
-            FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+            { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
           ),
         ),
       );

@@ -1,5 +1,6 @@
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Schema, Stdio, Stream } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { GatewayScopeGrantRegistrar, GatewayScopeGrantRegistrarLive } from '../../src/auth/gateway-scope-grant.ts';
 import { PrincipalIdSchema, TenantIdSchema } from '../../src/auth/external-identity-contracts.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
@@ -60,7 +61,11 @@ NodeRuntime.runMain(
       // an empty enrollment would acknowledge registration without persisting the assertion's grant.
       const enrollment = Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
       const services = yield* Layer.build(
-        GatewayScopeGrantRegistrarLive.pipe(Layer.provide(enrollment), Layer.provideMerge(NodeServices.layer)),
+        GatewayScopeGrantRegistrarLive.pipe(
+          Layer.provide(enrollment),
+          Layer.provide(Reactivity.layer),
+          Layer.provideMerge(NodeServices.layer),
+        ),
       );
       yield* serve.pipe(
         Effect.catchCause(() =>

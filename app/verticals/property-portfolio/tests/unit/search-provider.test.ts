@@ -179,6 +179,7 @@ const run = (resource: Resource, options: Scenario = {}) =>
                       )
                     : Effect.succeed([hitFor(resource, 1)]);
                 },
+                searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
               }),
             ),
       );

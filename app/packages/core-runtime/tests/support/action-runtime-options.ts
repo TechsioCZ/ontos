@@ -48,17 +48,10 @@ export const openActionRuntimeOptions = {
   databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
   moduleEntrypointGateway: openModuleEntrypointGateway,
   moduleStateGate: openModuleStateGate,
-  // These fixtures test unrelated Action boundaries. Composition fencing has its own native
-  // PostgreSQL suite; the fixture authority must never become the production default.
-  lockCompositionAuthority: () => Effect.succeed([]),
   resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),
 } satisfies Pick<
   ActionRuntimeOptions,
-  | 'databaseIdentities'
-  | 'moduleEntrypointGateway'
-  | 'moduleStateGate'
-  | 'lockCompositionAuthority'
-  | 'resolveCompositionRevision'
+  'databaseIdentities' | 'moduleEntrypointGateway' | 'moduleStateGate' | 'resolveCompositionRevision'
 >;
 
 /** Exact TEST registrations and their truthful published projection; never a Core-operation brand. */
@@ -97,7 +90,7 @@ export const makeTestOperationOwner = ({
   // `base` is a decoded deployment contract, so its `publicSurface` carries the serialized `mcp`
   // contribution, which is not an authored `OntosMcpContributionInput`. These fixtures test Action
   // mechanics, so the serialized contribution is dropped rather than re-authored.
-  const { mcp: _serializedMcp, ...baseSurface } = base.manifest.publicSurface;
+  const { mcp: _serializedMcp, staffSearch: _serializedStaffSearch, ...baseSurface } = base.manifest.publicSurface;
   // Its `systemWorkloads` are the published keys, not authored registrations, so they are dropped the same way.
   const { systemWorkloads: _serializedSystemWorkloads, ...baseManifest } = base.manifest;
   const authored = {
@@ -111,6 +104,7 @@ export const makeTestOperationOwner = ({
       operationContracts: [],
       reports: [],
       search: [],
+      staffSearch: [],
     },
   };
   const manifest =

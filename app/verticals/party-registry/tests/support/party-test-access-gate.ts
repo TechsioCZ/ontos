@@ -4,6 +4,7 @@ import {
   AccessIntent,
   AccessPrincipalKindSource,
   LegalEntityCandidates,
+  listManyOverList,
 } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, GateInput } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -71,7 +72,8 @@ export const partyTestAccessGate = (): PartyTestAccessGate => {
     decide: (input) => Effect.succeed(answerOf(input)),
     decideMany: (input) => Effect.succeed(input.map((one) => answerOf(one))),
     list: (input) => Effect.succeed(listOf(input)),
-    listMany: (input) => Effect.succeed(input.map(listOf)),
+    listMany: listManyOverList((input) => Effect.succeed(listOf(input))),
+    listResolutions: (input) => Effect.succeed(input.map(listOf)),
     // The trusted scope resolver asks the same seam which companies this actor may select (O28). The
     // fixture creates its companies at runtime, so the answer echoes the company the request named.
     selectableLegalEntities: ({ scope }) =>

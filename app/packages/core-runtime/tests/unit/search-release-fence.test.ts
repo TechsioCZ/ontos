@@ -69,7 +69,10 @@ it.effect('native projection writes retain the worker release fence through each
       }
       return Effect.succeed([]);
     });
-    const store = makePostgresCoreSearchProjectionStore({ executor }, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+    const store = makePostgresCoreSearchProjectionStore(
+      { executor },
+      { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
+    );
     yield* store.apply({ document, kind: 'upsert' }, context);
     yield* store.replace(
       {

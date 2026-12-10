@@ -12,7 +12,7 @@ import {
   References,
   Schema,
 } from 'effect';
-import { constVoid } from 'effect/Function';
+import { constVoid, identity } from 'effect/Function';
 import { expect, it } from 'effect-rstest';
 
 import type { OwnerAuthorizationDecision } from '../../src/access/enforcement/owner-overlay.ts';
@@ -118,7 +118,17 @@ interface TestServices {
 /** Statements the scripted database answers; everything else answers no rows. */
 const scriptedRows = (statement: string): readonly object[] => {
   if (statement.includes('statement_timestamp()')) {
-    return [{ operation_at: DateTime.toDateUtc(operationTime) }];
+    return [
+      {
+        legal_entity_id: '',
+        operation_at: DateTime.toDateUtc(operationTime),
+        role: 'ontos_runtime',
+        tenant_id: tenantId,
+      },
+    ];
+  }
+  if (statement === 'select current_user::text as role') {
+    return [{ role: 'ontos_runtime' }];
   }
   // A session-setting role installs its scope and reads back the connected role in one statement.
   if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
@@ -201,8 +211,8 @@ const standInOwner: OwnerBinding<StandInServices, never> = {
 };
 
 /**
- * Sessions over a stand-in opener that runs the body directly on a scripted scoped executor, without a
- * driver transaction, so only the session's own admission bookkeeping is between two transactions.
+ * Sessions over a stand-in opener with a scripted transaction, so only the session's own admission
+ * bookkeeping is between two transactions.
  */
 const makeStandInSessions = Effect.fn('ExecutionRunnerTest.standInSessions')(function* makeStandInSessions() {
   const executor = yield* makeTestDatabase((statement) => Effect.succeed(scriptedRows(statement)));
@@ -210,13 +220,21 @@ const makeStandInSessions = Effect.fn('ExecutionRunnerTest.standInSessions')(fun
   const transactions = KernelTransactions.of({
     checkOwner: () => Effect.void,
     open: (request, owner, body) =>
-      installOperationalScope(executor, request.execution.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
-        Effect.flatMap((transaction) =>
-          owner.build(transaction, request.execution.scope, request.execution.facts.compositionRevision),
-        ),
-        Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })),
-        Effect.flatMap((services) => body(services, { operationAt: operationTime, sequence: request.sequence })),
-      ),
+      executor
+        .transaction((rawTransaction) =>
+          installOperationalScope(rawTransaction, request.execution.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
+            Effect.flatMap((transaction) =>
+              owner.build(transaction, request.execution.scope, request.execution.facts.compositionRevision, {
+                operationAt: operationTime,
+                transaction: rawTransaction,
+                whileOpen: identity,
+              }),
+            ),
+            Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })),
+            Effect.flatMap((services) => body(services, { operationAt: operationTime, sequence: request.sequence })),
+          ),
+        )
+        .pipe(Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' }))),
   });
   const callsService: KernelCallsService = {
     execute: (request) => okExecution(request).pipe(Effect.tap(() => recordRequest(callRequests, request))),

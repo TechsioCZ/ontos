@@ -1,3 +1,21 @@
+import {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  ContextAccessLive,
+  CorePersistenceLive,
+  DatabaseConfig,
+  DatabaseIdentityEnrollmentContext,
+  ReadRuntime,
+  makeReadRuntimeLive,
+  decodeDatabaseDriverFailure,
+  findPostgresFailure,
+  OntosModuleDeploymentContractSchema,
+  TenantModuleStateServiceLive,
+  TrustedPrincipalContextSchema,
+  defineDatabaseIdentityEnrollment,
+  makeContextPermissionRelationshipMutationLive,
+  parseDatabaseConfig,
+} from '@app/core-runtime';
 import type { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts';
 import type { CurrentPricingDecisionEvaluationFactoryService } from '../../src/services/current-pricing-decision-evaluation.service.ts';
 import type { PricingOwnerMaterialEvidenceFenceGateway } from '../../src/integrations/material-evidence-owner-final-fence.ts';
@@ -45,22 +63,6 @@ import type { ValidatePriceGroupCompatibilityRequest } from '@app/price-group-ca
 import { pricingExternalOwnerEvidenceValidationService } from '../../src/services/external-owner-evidence-validation.service.ts';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
-import {
-  ContextAccessLive,
-  CorePersistenceLive,
-  DatabaseConfig,
-  DatabaseIdentityEnrollmentContext,
-  ReadRuntime,
-  makeReadRuntimeLive,
-  decodeDatabaseDriverFailure,
-  findPostgresFailure,
-  OntosModuleDeploymentContractSchema,
-  TenantModuleStateServiceLive,
-  TrustedPrincipalContextSchema,
-  defineDatabaseIdentityEnrollment,
-  makeContextPermissionRelationshipMutationLive,
-  parseDatabaseConfig,
-} from '@app/core-runtime';
 import type { OperationalScope, ReadEvidencePersistenceError, ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   ModuleEntrypointGatewayLive,
@@ -801,7 +803,10 @@ const productionReadRuntime = (
   deployment: { readonly appId: string; readonly buildMarker: string },
 ) => {
   const database = Layer.effect(DatabaseConfig, parseDatabaseConfig({ DATABASE_URL: runtimeConnectionString }));
-  const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(database),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -2521,7 +2526,11 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     const withAdmin = <Success, Failure, Requirements>(
       use: (executor: AdminExecutor) => Effect.Effect<Success, Failure, Requirements>,
     ) =>
-      Effect.scoped(makeCoreDatabase(isolated.connections.admin).pipe(Effect.flatMap(({ executor }) => use(executor))));
+      Effect.scoped(
+        makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator).pipe(
+          Effect.flatMap(({ executor }) => use(executor)),
+        ),
+      );
     const FLOOR_FAULT_NAME = 'test_1277_fail_zero_floor_proof_receipt_write';
     const CommittedReceiptRowsSchema = Schema.Array(
       Schema.Struct({

@@ -1,4 +1,6 @@
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 import {
+  DatabaseConfig,
   loadDatabaseIdentityConnections,
   makeActiveApplicationCompositionLayer,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -7,6 +9,10 @@ import {
   runAction,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
+import {
+  gatewayAssertionRedemptionPgClient,
+  makeGatewayAssertionRedemption,
+} from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
   PARTY_REGISTRY_REQUEST_IDENTITY,
@@ -29,13 +35,13 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { partyDetailRead } from '../../src/api/party-detail.read.ts';
 import { counterpartyReadRead } from '../../src/api/counterparty-read.read.ts';
-import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
-import { makePartyDatabase } from '../../src/db/client.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.mergeAll(NodeCrypto.layer, Reactivity.layer, UnrecordedPartyStaffWritersLive), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'tenant Party detail checks independent native tenant and module grants without selected Legal Entity',
     () =>
@@ -88,8 +94,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const adminClient = Context.get(adminContext, PgClient.PgClient);
         yield* Effect.addFinalizer(() => deleteTestCoreOutbox(adminClient, fixture.tenantId).pipe(Effect.orDie));
         yield* addTestGatewayScopeGrantCleanup(adminClient, [fixture.tenantId]);
-        const partyDatabase = yield* makePartyDatabase(partyConfiguration);
-        const redemption = makeGatewayAssertionRedemption(partyDatabase.executor);
+        const redemptionClient = yield* gatewayAssertionRedemptionPgClient.pipe(
+          Effect.provideService(DatabaseConfig, partyConfiguration),
+        );
+        const redemption = makeGatewayAssertionRedemption(redemptionClient);
         const registrar = makeGatewayScopeGrantRegistrar(
           Context.get(issuerContext, PgClient.PgClient),
           PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
