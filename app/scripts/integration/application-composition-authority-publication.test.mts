@@ -158,6 +158,14 @@ const initialCutoverProvider = (nodeStatus: string | undefined, workerPresent: b
   };
 };
 
+/**
+ * A concurrent publisher is another process with its own administrative pool, as every deployed publisher
+ * is: one publisher holds its whole operator pool (the publication session and its transaction) while it
+ * waits, so publishers sharing a pool would wait on each other's checkout instead of PostgreSQL's lock.
+ */
+const asSeparatePublisher = <A, E, R>(publication: Effect.Effect<A, E, R>) =>
+  publication.pipe(Effect.provide(ApplicationCompositionAuthorityAdminDatabaseLive, { local: true }));
+
 const rejectUnexpectedProof = Effect.die('Renewals and rejected requests must not repeat provider quiescence');
 
 const snapshot = Effect.fn(function* snapshot(label: string, freshenByMs: number) {
@@ -536,7 +544,7 @@ it.live(
         second,
         Ref.update(pointerCalls, (calls) => calls + 1),
         rejectUnexpectedProof,
-      ).pipe(Effect.forkChild);
+      ).pipe(asSeparatePublisher, Effect.forkChild);
       // Observing PostgreSQL's own wait state proves the second publisher is fenced while pointer I/O runs.
       yield* observer.executor
         .execute<{ readonly waiting: boolean }>(
@@ -582,7 +590,7 @@ it.live(
         third,
         Ref.update(thirdCalls, (calls) => calls + 1),
         transitionProvider.proof,
-      ).pipe(Effect.forkChild);
+      ).pipe(asSeparatePublisher, Effect.forkChild);
       yield* observer.executor
         .execute<{ readonly waiting: boolean }>(
           sql`select true as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory' limit 1`,
@@ -891,7 +899,7 @@ it.live(
         fifth,
         Ref.update(afterMigrationPointerCalls, (calls) => calls + 1),
         rejectUnexpectedProof,
-      ).pipe(Effect.flip, Effect.forkChild);
+      ).pipe(asSeparatePublisher, Effect.flip, Effect.forkChild);
       yield* observer.executor
         .execute<{ readonly waiting: boolean }>(
           sql`select true as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory' limit 1`,

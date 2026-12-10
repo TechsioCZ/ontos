@@ -907,7 +907,13 @@ const summaryRequests: readonly CoreSearchStructuredPageRequestInput[] = [
   summaryRequestOf({ filters: [{ facet: 'category', kind: 'terms', values: ['c65'] }] }),
   summaryRequestOf({ order: { direction: 'asc', kind: 'metric', members: 'all', metric: 'price' } }),
   summaryRequestOf({ order: { direction: 'desc', kind: 'metric', members: 'all', metric: 'price' } }),
+  // Every use of one metric shares its member policy, so the price count also reads the matching members.
   summaryRequestOf({
+    counts: [
+      { facet: 'color', kind: 'terms', limit: 10 },
+      { buckets: ['2'], facet: 'weight', kind: 'range', unit: KG_M2 },
+      { buckets: ['100'], kind: 'metric-range', members: 'matching', metric: 'price' },
+    ],
     filters: [{ facet: 'color', kind: 'terms', values: ['red'] }],
     order: { direction: 'asc', kind: 'metric', members: 'matching', metric: 'price' },
   }),
