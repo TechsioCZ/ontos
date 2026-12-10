@@ -20805,6 +20805,7 @@ const NATIVE_READ_PROGRAM_EFFECT_MEMBERS = new Set([
   'fail',
   'flatMap',
   'flip',
+  'fn',
   'forEach',
   'gen',
   'ignore',
@@ -20814,6 +20815,7 @@ const NATIVE_READ_PROGRAM_EFFECT_MEMBERS = new Set([
   'provide',
   'provideService',
   'provideServiceEffect',
+  'reduce',
   'retry',
   'sandbox',
   'succeed',
@@ -20844,7 +20846,7 @@ const NATIVE_READ_PROGRAM_GLOBAL_MEMBERS = new Map<string, ReadonlySet<string>>(
 ]);
 
 /** Pure global constructors a program body may instantiate. */
-const NATIVE_READ_PROGRAM_GLOBAL_CONSTRUCTORS = new Set(['Set']);
+const NATIVE_READ_PROGRAM_GLOBAL_CONSTRUCTORS = new Set(['Map', 'Set']);
 
 /** Pure global coercions a program body may call directly. */
 const NATIVE_READ_PROGRAM_GLOBAL_FUNCTIONS = new Set(['Boolean', 'Number', 'String']);
@@ -20886,6 +20888,7 @@ const NATIVE_READ_PROGRAM_VALUE_MEMBERS = new Set([
   'toISOString',
   'toLowerCase',
   'toPrecision',
+  'toSorted',
   'toString',
   'toUpperCase',
   'trim',
@@ -20894,6 +20897,9 @@ const NATIVE_READ_PROGRAM_VALUE_MEMBERS = new Set([
   'valueOf',
   'values',
 ]);
+
+/** Local collections in a pure owner projection carry data, never an executable Effect or scoped service. */
+const NATIVE_READ_PROGRAM_COLLECTION_MEMBERS = new Set(['add', 'get', 'has', 'push', 'set']);
 
 /** Execution escapes and eager schedulers: a program body must never reference one. */
 const NATIVE_READ_PROGRAM_FORBIDDEN_MEMBERS = new Set([
@@ -20912,7 +20918,7 @@ const NATIVE_READ_PROGRAM_FORBIDDEN_MEMBERS = new Set([
   'unsafeRun',
 ]);
 
-const NATIVE_READ_PROGRAM_FORBIDDEN_IDENTIFIERS = new Set(['eval', 'globalThis', 'process', 'require']);
+const NATIVE_READ_PROGRAM_FORBIDDEN_IDENTIFIERS = new Set(['eval', 'fetch', 'globalThis', 'process', 'require']);
 
 /** A program body may only import the `effect` runtime, Core, another `@app` package, or an owner-local file. */
 const isNativeReadProgramModule = (modulePath: string): boolean =>
@@ -21126,10 +21132,14 @@ const nativeReadProgramResolvedCallable = (
   owner: ReadPhaseOwner,
   source: string,
   binding: string,
-): { readonly initializer: string; readonly source: string } | undefined => {
+): { readonly file: string; readonly initializer: string; readonly source: string } | undefined => {
   const local = originalReadCallable(owner, source, binding);
   if (local !== undefined) {
-    return { initializer: local.initializer, source: local.source };
+    return {
+      file: readCallableOwner(owner, source, binding).readFile,
+      initializer: local.initializer,
+      source: local.source,
+    };
   }
   const imported = namedSourceImport(source, binding);
   if (imported === undefined) {
@@ -21149,7 +21159,7 @@ const nativeReadProgramResolvedCallable = (
   for (let hop = 0; hop < 4 && module !== undefined; hop += 1) {
     const initializer = constInitializerStaged(module.source, name);
     if (initializer !== undefined) {
-      return { initializer, source: module.source };
+      return { file: module.file, initializer, source: module.source };
     }
     const reexport = new RegExp(
       `\\bexport\\s+(?:\\*|\\{[^}]*\\b${escapeRegExp(name)}\\b[^}]*\\})\\s+from\\s*['"](?<module>[^'"]+)['"]`,
@@ -21365,18 +21375,96 @@ const hasBalancedReadProgramOperand = (tokens: readonly ReadFactoryToken[], oper
   return false;
 };
 
+const hasStableNativeReadProgramService = (
+  tokens: readonly ReadFactoryToken[],
+  service: string | undefined,
+): boolean => {
+  if (service === undefined) {
+    return true;
+  }
+  const bindings = new Map([[service, 0]]);
+  return tokens.every((token, index) => {
+    if (
+      readFactoryDestructuredDeclaration(tokens, index, bindings) ||
+      readFactoryDestructuredAssignment(tokens, index, bindings)
+    ) {
+      return false;
+    }
+    if (token.kind === SyntaxKind.OpenParenToken && readFactoryShadowsParameters(tokens, index, bindings)) {
+      return false;
+    }
+    return (
+      token.kind !== SyntaxKind.Identifier ||
+      token.value !== service ||
+      READ_FACTORY_MEMBER_SELECTORS.has(tokens[index - 1]?.kind ?? SyntaxKind.Unknown) ||
+      !(
+        readFactoryDeclaredBinding(tokens, index) ||
+        readFactoryIllegalProtectedReference(tokens, index, undefined, new Set())
+      )
+    );
+  });
+};
+
+const isPureNativeReadProgramBody = (body: string): boolean => !/\b(?:Effect|yield|await)\b/u.test(maskNonCode(body));
+
+const hasNativeReadPureCall = (
+  input: NativeReadProgramInput,
+  name: string,
+  args: readonly string[] | undefined,
+): boolean => {
+  const pure = inventoryReadPureKind(input.owner, input.owner.readFile, input.source, name);
+  return pure !== undefined && pure.arity === args?.length;
+};
+
+const hasNativeReadPureRevisit = (initializer: string, pureProjection: boolean): boolean => {
+  const body = readCallableBlock(initializer) ?? callbackReturnedExpressionStaged(initializer);
+  return pureProjection && body !== undefined && isPureNativeReadProgramBody(body);
+};
+
+const nativeReadProgramTokenFailure = (
+  tokens: readonly ReadFactoryToken[],
+  index: number,
+  pureProjection: boolean,
+): string | undefined => {
+  const current = tokens[index];
+  if (current === undefined) {
+    return undefined;
+  }
+  if (current.kind === SyntaxKind.Identifier && NATIVE_READ_PROGRAM_FORBIDDEN_IDENTIFIERS.has(current.value)) {
+    return `forbidden identifier ${current.value}`;
+  }
+  if (
+    NATIVE_READ_PROGRAM_FORBIDDEN_MEMBERS.has(current.value) &&
+    READ_FACTORY_MEMBER_SELECTORS.has(tokens[index - 1]?.kind ?? SyntaxKind.Unknown)
+  ) {
+    return `execution member ${current.value}`;
+  }
+  if (current.kind === SyntaxKind.AwaitKeyword || current.kind === SyntaxKind.ThrowKeyword) {
+    return `statement ${current.value}`;
+  }
+  return current.kind === SyntaxKind.VarKeyword || (current.kind === SyntaxKind.LetKeyword && !pureProjection)
+    ? `mutable binding ${current.value}`
+    : undefined;
+};
+
 const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
   if (input.depth > NATIVE_READ_PROGRAM_MAX_DEPTH) {
     return false;
   }
+  const pureProjection = input.services === undefined && isPureNativeReadProgramBody(input.body);
   const nested = (name: string, callArguments: readonly string[] | undefined): boolean => {
+    if (hasNativeReadPureCall(input, name, callArguments)) {
+      return true;
+    }
     const resolved = nativeReadProgramResolvedCallable(input.owner, input.source, name);
     if (resolved === undefined) {
       return false;
     }
-    const key = `${readCallableOwner(input.owner, input.source, name).readFile}:${name}`;
+    const nestedOwner = { ...input.owner, readFile: resolved.file };
+    const key = `${resolved.file}:${name}`;
     if (input.ancestors.has(key)) {
-      return false;
+      // Reusing an already walked pure value projection closes its graph; Effect/service recursion stays refused.
+      return hasNativeReadPureRevisit(resolved.initializer, pureProjection);
     }
     const ancestors = new Set([...input.ancestors, key]);
     if (!isExecutableCallback(resolved.initializer)) {
@@ -21386,7 +21474,7 @@ const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
         body: resolved.initializer,
         depth: input.depth + 1,
         locals: new Set(),
-        owner: input.owner,
+        owner: nestedOwner,
         source: resolved.source,
       });
     }
@@ -21422,7 +21510,7 @@ const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
       body,
       depth: input.depth + 1,
       locals: new Set([...names, ...nativeReadProgramLocalNames(body)]),
-      owner: input.owner,
+      owner: nestedOwner,
       source: resolved.source,
       ...forwarded,
     });
@@ -21462,7 +21550,10 @@ const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
       );
     }
     if (input.locals.has(root)) {
-      return NATIVE_READ_PROGRAM_VALUE_MEMBERS.has(member);
+      return (
+        NATIVE_READ_PROGRAM_VALUE_MEMBERS.has(member) ||
+        (pureProjection && NATIVE_READ_PROGRAM_COLLECTION_MEMBERS.has(member))
+      );
     }
     input.owner.diagnostics?.push(`native read program: member call on unknown root ${root}`);
     return false;
@@ -21548,16 +21639,9 @@ const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
     if (current === undefined) {
       return true;
     }
-    if (current.kind === SyntaxKind.Identifier && NATIVE_READ_PROGRAM_FORBIDDEN_IDENTIFIERS.has(current.value)) {
-      input.owner.diagnostics?.push(`native read program: forbidden identifier ${current.value}`);
-      return false;
-    }
-    if (current.kind === SyntaxKind.AwaitKeyword || current.kind === SyntaxKind.ThrowKeyword) {
-      input.owner.diagnostics?.push(`native read program: statement ${current.value}`);
-      return false;
-    }
-    if (current.kind === SyntaxKind.LetKeyword || current.kind === SyntaxKind.VarKeyword) {
-      input.owner.diagnostics?.push(`native read program: mutable binding ${current.value}`);
+    const failure = nativeReadProgramTokenFailure(tokens, index, pureProjection);
+    if (failure !== undefined) {
+      input.owner.diagnostics?.push(`native read program: ${failure}`);
       return false;
     }
     if (current.kind === SyntaxKind.YieldKeyword) {
@@ -21569,8 +21653,21 @@ const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
     }
     return current.kind !== SyntaxKind.Identifier || identifier(tokens, index);
   };
-  const tokens = tokenizeGovernedClient(input.body);
-  return tokens.every((_current, index) => token(tokens, index));
+  // Source is a contextual keyword in the pinned TS scanner, and an ordinary binding in a program body.
+  const tokens = tokenizeGovernedClient(input.body).map((current) =>
+    current.kind === SyntaxKind.SourceKeyword ? { ...current, kind: SyntaxKind.Identifier } : current,
+  );
+  if (!hasStableNativeReadProgramService(tokens, input.services)) {
+    input.owner.diagnostics?.push('native read program: scoped service binding is not immutable');
+    return false;
+  }
+  const failed = tokens.findIndex((_current, index) => !token(tokens, index));
+  if (failed !== -1) {
+    input.owner.diagnostics?.push(
+      `native read program: unsupported ${SyntaxKind[tokens[failed]?.kind ?? SyntaxKind.Unknown]} ${tokens[failed]?.value ?? ''}`,
+    );
+  }
+  return failed === -1;
 };
 
 /** The load forwards only the request input and the trusted tenant projection plus the scoped service. */
@@ -21580,9 +21677,12 @@ const hasTenantQualifiedReadArguments = (parameters: readonly string[], args: re
   return (
     input !== undefined &&
     context !== undefined &&
-    (args.length === 2 || args.length === 3) &&
-    args[0] === input &&
+    (args.length === 2 || args.length === 3 || args.length === 4) &&
+    (args[0] === input ||
+      (args.length === 3 &&
+        new RegExp(`^${escapeRegExp(input)}\\.[A-Za-z_$][A-Za-z0-9_$]*$`, 'u').test(args[0] ?? ''))) &&
     args.at(-1) === `${context}.services` &&
+    (args.length !== 4 || (args[1] === `${context}.scope.tenantId` && args[2] === `${context}.scope.legalEntityId`)) &&
     middle.every((argument) => tenantQualifiedReadProjection(argument, context) !== undefined)
   );
 };
@@ -21591,10 +21691,17 @@ const hasTenantQualifiedReadProjection = (
   parameters: readonly string[],
   invocation: NonNullable<ReturnType<typeof originalReadInvocation>>,
   source: string,
+  owner: ReadPhaseOwner,
 ): boolean => {
-  const transform = invocation.pipeline?.transforms.length === 1 ? invocation.pipeline.transforms[0] : undefined;
+  const transforms = invocation.pipeline?.transforms ?? [];
+  const transform = transforms.at(-1);
+  const errorMapping =
+    transforms.length === 2 &&
+    isWholeCallExpression(transforms[0] ?? '', /^Effect\.mapError\(/u) &&
+    hasNativePhaseTransforms(owner, source, invocation.pipeline);
   return (
     transform !== undefined &&
+    (transforms.length === 1 || errorMapping) &&
     hasTenantQualifiedReadArguments(parameters, invocation.args) &&
     hasNativeReadEvidenceMap(transform) &&
     hasNativeReadProgramImports(source)
@@ -21667,7 +21774,10 @@ const tenantQualifiedReadHelper = (
   const { target } = invocation;
   const parameters = readCallableParameters(target.initializer);
   const names = nativeReadDeclaredNames(parameters);
-  const body = readCallableBlock(target.initializer) ?? nativePhaseGeneratorBody(target.initializer);
+  const body =
+    readCallableBlock(target.initializer) ??
+    nativePhaseGeneratorBody(target.initializer) ??
+    callbackReturnedExpressionStaged(target.initializer);
   if (names === undefined || parameters === undefined || body === undefined || servicesType === undefined) {
     return undefined;
   }
@@ -21683,7 +21793,8 @@ const tenantQualifiedReadHelper = (
     optionalTail &&
     names[serviceIndex] !== undefined &&
     names[serviceIndex] !== input &&
-    isEffectFnCallbackStaged(target.initializer)
+    (isEffectFnCallbackStaged(target.initializer) ||
+      (!/^async\s/u.test(target.initializer.trim()) && hasBalancedArrowCallbackStaged(target.initializer)))
     ? { body, contract, names, parameters, serviceIndex, servicesType }
     : undefined;
 };
@@ -21765,7 +21876,7 @@ const hasTenantQualifiedReadProgram = (
   }
   const projected = deferred
     ? hasDeferredReadProgramProjection(parameters, resolved)
-    : hasTenantQualifiedReadProjection(parameters, resolved, source);
+    : hasTenantQualifiedReadProjection(parameters, resolved, source, owner);
   if (!projected) {
     return false;
   }
@@ -21773,7 +21884,7 @@ const hasTenantQualifiedReadProgram = (
   const servicesType = readLoadContextServicesType(parameters[1] ?? '');
   const helper =
     input === undefined ? undefined : tenantQualifiedReadHelper(owner, source, resolved, input, servicesType);
-  const scoped = resolved.args.length === 3;
+  const scoped = resolved.args.length >= 3;
   if (helper === undefined || !hasTenantQualifiedReadHelperGuard(scoped, helper)) {
     return false;
   }
@@ -21785,18 +21896,17 @@ const hasTenantQualifiedReadProgram = (
   if (!deferred) {
     protectedNames.set(input ?? '', 0);
   }
+  const helperOwner = readCallableOwner(owner, source, resolved.binding);
   return (
     hasStableReadFactoryBindingsStaged(helper.body, protectedNames, '') &&
     (!deferred || hasStableProgramInput(helper.body, input ?? '')) &&
     hasNativeReadProgram({
-      ancestors: new Set([
-        `${readCallableOwner(owner, source, resolved.target.binding).readFile}:${resolved.target.binding}`,
-      ]),
+      ancestors: new Set([`${helperOwner.readFile}:${resolved.target.binding}`]),
       body: helper.body,
       contract: helper.contract,
       depth: 0,
       locals: new Set([...helper.names, ...nativeReadProgramLocalNames(helper.body)]),
-      owner,
+      owner: helperOwner,
       services: servicesName,
       servicesType: helper.servicesType,
       source: resolved.target.source,
@@ -27982,6 +28092,26 @@ const hasNativeSearchQueryInjection = (
   );
 };
 
+/** A host-selected owner request pool still builds the original public Core persistence service. */
+const hasNativeSearchPersistencePool = (source: string): boolean =>
+  ['CoreDatabasePool', 'DATABASE_POOLS'].every((name) =>
+    hasRuntimeNamedSourceImport(source, name, name, CORE_RUNTIME_MODULE),
+  ) &&
+  hasExactSourceTokens(
+    tokenizeGovernedClient(constInitializer(source, 'corePersistenceLive') ?? ''),
+    'CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)))',
+  ) &&
+  hasStableReadFactoryBindings(
+    source,
+    new Map([
+      ['corePersistenceLive', 1],
+      ['CoreDatabasePool', 0],
+      ['DATABASE_POOLS', 0],
+      ['Layer', 0],
+    ]),
+    '',
+  );
+
 /** The additional search service is the actual public Core query layer with its explicit database enrollment. */
 const hasNamedNativeSearchQueryProvision = (source: string, expression: string): boolean => {
   const match = /^(?<layer>[A-Za-z_$][A-Za-z0-9_$]*)\.provide\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\)$/u.exec(
@@ -28011,7 +28141,7 @@ const hasNamedNativeSearchQueryProvision = (source: string, expression: string):
   ];
   const expected = `CoreSearchQueryRuntimeLive.pipe(
     Layer.provide(CoreSearchProjectionStoreLive),
-    Layer.provide(CorePersistenceLive),
+    Layer.provide(${hasNativeSearchPersistencePool(source) ? 'corePersistenceLive' : 'CorePersistenceLive'}),
     Layer.provide(DatabaseConfigLive),
     Layer.provide(databaseIdentitiesLive),
   )`;

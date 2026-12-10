@@ -23,6 +23,7 @@ for (const directory of [
   'verticals/commerce-market-catalog',
   'verticals/catalog',
   'packages/catalog-selection-contracts',
+  'packages/catalog-customer-product-contracts',
   // The provider whose operation Market Catalog's `{ run }` reads declare as a call.
   'packages/customer-market-retirement-contracts',
   // Whole-entry composition follows the real runtime and client library exports.
@@ -115,6 +116,9 @@ it('proves only the actual Core search query dependency, not a foreign, unbound,
       'const productionMarketSearchQueryRuntimeLive = ForeignSearchQueryRuntimeLive.pipe(',
     ),
     original.replace('Layer.provide(CoreSearchProjectionStoreLive)', 'Layer.provide(OtherProjectionStoreLive)'),
+    original.replace('DATABASE_POOLS.ownerRequest', 'DATABASE_POOLS.foreignPool'),
+    original.replace('CoreDatabasePool,', 'ForeignDatabasePool as CoreDatabasePool,'),
+    `${original}\ncorePersistenceLive = replacement;\n`,
     `${original}\nproductionMarketSearchQueryRuntimeLive = replacement;\n`,
     `${original}\nfunction shadow(GovernedReadLayer) {}\n`,
   ]) {

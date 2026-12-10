@@ -52,19 +52,58 @@ const accepts = (read: OwnerRead, source: string, diagnostics?: string[]): boole
   );
 
 const assortmentClassification = catalog('assortment-product-classification-v1');
+const assortmentClassificationBatch = catalog('assortment-product-classification-batch-v1');
+const customerProductPage = catalog('customer-product-page');
 const assortmentSetComposition = catalog('assortment-set-composition-v1');
+const customerProfile: OwnerRead = {
+  moduleId: 'commerce.customer-context',
+  name: 'customer-profile-read',
+  owner: 'verticals/commerce-customer-context',
+};
 const configuration = assortment('configuration');
 const configurationLoadCall = 'context.services.configuration.read(input)';
 const purchase = assortment('purchase');
 
 it('proves the real owner-dependency and typed-services native scoped Read loads', () => {
-  for (const read of [assortmentClassification, assortmentSetComposition, configuration, purchase]) {
+  for (const read of [
+    assortmentClassification,
+    assortmentClassificationBatch,
+    customerProductPage,
+    assortmentSetComposition,
+    configuration,
+    purchase,
+    customerProfile,
+  ]) {
     const diagnostics: string[] = [];
     expect(accepts(read, readSource(read), diagnostics), `${readFile(read)}\n${diagnostics.join('\n')}`).toBe(true);
   }
 });
 
 for (const [name, read, before, after] of [
+  ['foreign nested request', assortmentClassificationBatch, 'input.request,', 'foreign.request,'],
+  ['foreign batch tenant', assortmentClassificationBatch, 'context.scope.tenantId,', 'input.tenantId,'],
+  ['foreign batch services', assortmentClassificationBatch, 'context.services,', 'foreign.services,'],
+  ['swapped seller context', customerProfile, 'context.scope.legalEntityId,', 'context.scope.principalId,'],
+  ['request-owned tenant', customerProfile, 'context.scope.tenantId,', 'input.profileRef.tenantId,'],
+  [
+    'foreign page services',
+    customerProductPage,
+    'readCustomerProductPage(input, context.services)',
+    'readCustomerProductPage(input, foreign.services)',
+  ],
+  [
+    'async page dispatcher',
+    customerProductPage,
+    'readCustomerProductPage = (input:',
+    'readCustomerProductPage = async (input:',
+  ],
+  ['foreign Effect reduce', customerProductPage, 'yield* Effect.reduce(', 'yield* foreign.reduce('],
+  [
+    'foreign nested Effect factory',
+    customerProductPage,
+    "Effect.fn('CustomerProductPageRead.item')",
+    "foreign.fn('CustomerProductPageRead.item')",
+  ],
   // The pipeline may only start from the owner-local read dependency, not from any other callee.
   [
     'foreign read dependency',
@@ -94,3 +133,50 @@ for (const [name, read, before, after] of [
     expect(accepts(read, invalid), name).toBe(false);
   });
 }
+
+it('keeps contextual source bindings immutable and refuses hidden I/O in pure owner helper graphs', () => {
+  const file = 'verticals/catalog/src/persistence/assortment-product-classification-batch-v1.ts';
+  const original = sources.get(file) ?? '';
+  const load = 'const snapshot = yield* source.read(productIds);';
+  for (const invalid of [
+    original.replace(load, 'const snapshot = yield* source.forged(productIds);'),
+    original.replace(load, `source = foreign; ${load}`),
+    original.replace(load, 'const alias = source; const snapshot = yield* alias.read(productIds);'),
+    original.replace(load, `const run = Effect.runPromise; run(Effect.void); ${load}`),
+    original.replace(
+      'return parent === undefined ? [] : [parent, ...chainOf(parent, parents)];',
+      "fetch('/private'); return parent === undefined ? [] : [parent, ...chainOf(parent, parents)];",
+    ),
+  ]) {
+    expect(invalid).not.toBe(original);
+    expect(
+      hasCompleteGeneratedModuleRead(
+        new Map([...sources, [file, invalid]]),
+        readFile(assortmentClassificationBatch),
+        assortmentClassificationBatch.owner,
+        assortmentClassificationBatch.moduleId,
+        assortmentClassificationBatch.name,
+      ),
+    ).toBe(false);
+  }
+  const domainFile = 'verticals/catalog/shared/domain/category-classification.ts';
+  const domain = sources.get(domainFile) ?? '';
+  for (const invalid of [
+    `${domain}\nclass Map {}\n`,
+    domain.replace(
+      'const direct: CategoryKey[] = [];',
+      "const run = fetch; run('/private'); const direct: CategoryKey[] = [];",
+    ),
+  ]) {
+    expect(invalid).not.toBe(domain);
+    expect(
+      hasCompleteGeneratedModuleRead(
+        new Map([...sources, [domainFile, invalid]]),
+        readFile(assortmentClassificationBatch),
+        assortmentClassificationBatch.owner,
+        assortmentClassificationBatch.moduleId,
+        assortmentClassificationBatch.name,
+      ),
+    ).toBe(false);
+  }
+});
