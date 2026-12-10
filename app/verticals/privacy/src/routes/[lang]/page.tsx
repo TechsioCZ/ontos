@@ -16,7 +16,7 @@ const PrivacyHome = () => {
             className="rounded-full border border-border-primary bg-surface px-200 py-150 text-sm font-bold text-fg-primary no-underline"
             key={code}
             params={{ lang: code }}
-            to="/$lang/"
+            to="/$lang"
           >
             {t(`privacy.language.${code}`)}
           </Link>
