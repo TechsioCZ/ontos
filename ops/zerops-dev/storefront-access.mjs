@@ -191,7 +191,8 @@ export const relayFrom = async (shell, token, origin) => {
   return {
     allowOrigin: response.headers.get('access-control-allow-origin'),
     code: body.code,
-    ownerStatus: body.status,
+    // The edge states the owner's own status ahead of the owner's body; an edge refusal has none.
+    ownerStatus: response.headers.get('ontos-owner-status'),
     status: response.status,
   };
 };
@@ -340,7 +341,12 @@ const main = async () => {
   }
   process.stdout.write(`${JSON.stringify({ results }, null, 2)}\n`);
   const proven = (result) =>
-    result.token === 200 && result.registeredOrigin?.status === 200 && result.unregisteredOrigin?.status === 403;
+    result.token === 200 &&
+    result.registeredOrigin?.status === 200 &&
+    result.registeredOrigin.ownerStatus === '200' &&
+    result.registeredOrigin.allowOrigin === result.origin &&
+    result.unregisteredOrigin?.status === 403 &&
+    result.unregisteredOrigin.allowOrigin === null;
   if (!results.every(proven)) process.exitCode = 1;
 };
 
