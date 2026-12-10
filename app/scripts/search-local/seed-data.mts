@@ -1,7 +1,7 @@
 /*
  * The data of one harness run: realistic records for every contributing owner, and the worst case of the
  * performance rulings (P-3, G-BOUND): one Product with 1,000 Variants and 4,000 codes (per Variant a current and a
- * historical SKU, a current and a historical GTIN) and long multi-locale texts at the owners' own length bounds.
+ * historical SKU, a current and a retired GTIN) and long multi-locale texts at the owners' own length bounds.
  * Every searchable title carries the run token, so one run's records never collide with an earlier run's in the same
  * Tenant and every check can ask for exactly its own records.
  */

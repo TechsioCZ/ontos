@@ -566,7 +566,7 @@ const seedMemberCodes = (context: SeedContext, member: number, variantId: string
       step: `${prefix} gtin`,
     });
     // A GTIN correction moves one code to another target; the member's current GTIN is a second confirmed code, and
-    // the first one is retired, so it stays as the member's historical GTIN.
+    // the first one is retired, so it stays in the member's GTIN history and leaves search.
     yield* governedAction({
       audience: CATALOG,
       candidate: {

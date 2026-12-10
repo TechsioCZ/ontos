@@ -227,23 +227,30 @@ export const runStorefrontChecks = (
       return;
     }
     const codes = worstCaseCodes(input.token, WORST_CASE_STOREFRONT_MEMBER, tokenSeed(input.token) % 10_000);
-    for (const [label, code] of [
-      ['current SKU', codes.currentSku],
-      ['historical SKU', codes.historicalSku],
-      ['current GTIN', codes.currentGtin],
-      ['historical GTIN', codes.historicalGtin],
+    // Catalog's search source keeps a renamed SKU as a historical code, but drops a retired GTIN: it no longer
+    // identifies the Product, so the storefront must not find the Product by it.
+    for (const [label, code, findsProduct] of [
+      ['current SKU', codes.currentSku, true],
+      ['historical SKU', codes.historicalSku, true],
+      ['current GTIN', codes.currentGtin, true],
+      ['retired GTIN', codes.historicalGtin, false],
     ] as const) {
-      const step = `worst-case ${label} finds its Product`;
+      const step = `worst-case ${label} ${findsProduct ? 'finds' : 'does not find'} its Product`;
       yield* runStep(
         listing(caller, step, code).pipe(
           Effect.flatMap((answer) =>
             Option.match(input.worstCaseProductId, {
               onNone: () => Effect.fail(blocked(PHASE, step, 'worst-case product')),
               onSome: (productId) =>
-                productIds(answer).has(productId)
+                productIds(answer).has(productId) === findsProduct
                   ? Effect.succeed(productId)
                   : Effect.fail(
-                      stepFailed(PHASE, step, productId, [...productIds(answer)].join(', ') || 'no Products'),
+                      stepFailed(
+                        PHASE,
+                        step,
+                        findsProduct ? productId : 'no Product',
+                        [...productIds(answer)].join(', ') || 'no Products',
+                      ),
                     ),
             }),
           ),
