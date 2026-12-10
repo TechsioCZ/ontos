@@ -5,29 +5,104 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { PreVerificationBindingRefSchema } from '../domain/pre-verification-binding-ref.ts';
-import { SourceProcessingEligibilityResponseSchema } from './source-processing-eligibility.ts';
+import { PrivacyEligibilityEvidenceSchema } from '../domain/privacy-eligibility-evidence.ts';
+import { PrivacyIntendedUseRefSchema } from '../domain/privacy-intended-use-ref.ts';
+import { PrivacyIsoTimestampSchema } from '../domain/privacy-subject.ts';
 
 const Ref = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 
+/** The original recipient of the source occurrence, as the source's own resource reference; never an address. */
+const PreVerificationRecipientRefSchema = Schema.Struct({
+  moduleId: Ref.pipe(Schema.brand('PrivacyPreVerificationRecipientModuleId'), Schema.decodeTo(Schema.String)),
+  resourceId: Ref.pipe(Schema.brand('PrivacyPreVerificationRecipientResourceId'), Schema.decodeTo(Schema.String)),
+  resourceType: Ref,
+});
+
+/**
+ * The dynamic facts of ONE message, as the consumer states them: Privacy's own subject locator (the binding), the original
+ * recipient of the source occurrence, the channel, the source purpose and, when the source knows them, the concrete data
+ * categories. No address, token, code, Party, Controller, purpose version or activity is here: the stable setting is
+ * Privacy's own, named by the intended-use reference.
+ */
+const dynamicFacts = {
+  bindingRef: PreVerificationBindingRefSchema,
+  channel: Ref,
+  /** Concrete data categories of the message; each must belong to the intended use. Absent means the whole use. */
+  dataCategoryRefs: Schema.optionalKey(Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  recipientRef: PreVerificationRecipientRefSchema,
+  sourcePurposeRef: Ref,
+};
+
 /**
  * Communications asks whether ONE message may be processed Now for a subject a source owner bound BEFORE the address was
- * verified (#1406 D.8). It names Privacy's own binding, the source purpose and the operation, nothing else: no address,
- * token, code, Party or Legal Entity. Privacy resolves the exact scope from its own policy and echoes it in its evidence.
+ * verified (#1406 D.8, #1752). It names the Privacy intended use by its versioned reference and the dynamic facts of the
+ * message; Privacy resolves the exact scope itself and echoes the reference, the facts and the resolved scope.
  */
 export const PreVerificationEligibilityRequestSchema = Schema.Struct({
-  bindingRef: PreVerificationBindingRefSchema,
+  ...dynamicFacts,
   consumerModuleId: Schema.Literal('communications.core'),
-  operation: Ref,
-  sourcePurposeRef: Ref,
+  intendedUse: PrivacyIntendedUseRefSchema,
 });
 export type PreVerificationEligibilityRequest = typeof PreVerificationEligibilityRequestSchema.Type;
 
 /**
- * The SAME published answer as the source-processing contract, so the consumer reads both the same way: ALLOWED with
- * evidence, or DENIED with `NOT_ALLOWED` / `INDETERMINATE` and evidence, or `NOT_EVALUATED` and why. INDETERMINATE and
- * NOT_EVALUATED never mean ALLOWED; a failure to answer is a problem response, never a decision.
+ * Why Privacy evaluated nothing. Each is a fact about Privacy's own configuration or about whether the stated facts belong
+ * together, never a decision about the person:
+ * - SUBJECT_NOT_FOUND: no binding of that reference exists in this exact scope;
+ * - RECIPIENT_MISMATCH: the original recipient is not the account the binding was made for;
+ * - INTENDED_USE_NOT_CURRENT: the reference is unknown for this use or its version is not the configured one;
+ * - CHANNEL_NOT_COVERED: the intended use is current, but its policy does not cover the stated channel;
+ * - MULTIPLE_CONTEXTS: the configuration holds more than one setting under the reference, so none is chosen;
+ * - CONTEXT_NOT_CURRENT: the setting is outside its validity;
+ * - DATA_CATEGORY_OUTSIDE_USE: a stated data category does not belong to the intended use.
  */
-export const PreVerificationEligibilityResponseSchema = SourceProcessingEligibilityResponseSchema;
+export const PreVerificationNotEvaluatedCauseSchema = Schema.Literals([
+  'CHANNEL_NOT_COVERED',
+  'CONTEXT_NOT_CURRENT',
+  'DATA_CATEGORY_OUTSIDE_USE',
+  'INTENDED_USE_NOT_CURRENT',
+  'MULTIPLE_CONTEXTS',
+  'RECIPIENT_MISMATCH',
+  'SUBJECT_NOT_FOUND',
+]);
+export type PreVerificationNotEvaluatedCause = typeof PreVerificationNotEvaluatedCauseSchema.Type;
+
+/** What Privacy echoes of an evaluated question: the reference and the facts it evaluated, as it received them. */
+const echoFields = {
+  facts: Schema.Struct(dynamicFacts),
+  intendedUse: PrivacyIntendedUseRefSchema,
+};
+
+/**
+ * ALLOWED with evidence, or DENIED with `NOT_ALLOWED` / `INDETERMINATE` and evidence, or `NOT_EVALUATED` and why. The
+ * resolved scope is the evidence's `evaluatedScope`. INDETERMINATE and NOT_EVALUATED never mean ALLOWED; a failure to
+ * answer is a problem response, never a decision. A caller that may not ask learns only that it may not.
+ */
+export const PreVerificationEligibilityResponseSchema = Schema.Union([
+  Schema.Struct({
+    eligibility: Schema.optionalKey(
+      Schema.Union([
+        Schema.Struct({
+          ...echoFields,
+          evidence: PrivacyEligibilityEvidenceSchema,
+          outcome: Schema.Literals(['NOT_ALLOWED', 'INDETERMINATE']),
+        }),
+        Schema.Struct({ outcome: Schema.Literal('NOT_EVALUATED'), reasonCode: PreVerificationNotEvaluatedCauseSchema }),
+      ]),
+    ),
+    evaluatedAt: PrivacyIsoTimestampSchema,
+    outcome: Schema.Literal('DENIED'),
+    reason: Schema.Literals(['AUTHORITY_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED']),
+  }),
+  Schema.Struct({
+    ...echoFields,
+    authorityIncarnation: Ref,
+    authorityRevision: Ref,
+    evaluatedAt: PrivacyIsoTimestampSchema,
+    evidence: PrivacyEligibilityEvidenceSchema,
+    outcome: Schema.Literal('ALLOWED'),
+  }),
+]);
 export type PreVerificationEligibilityResponse = typeof PreVerificationEligibilityResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

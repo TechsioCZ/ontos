@@ -8,9 +8,15 @@ import type {
   PurchaseCurrencySubject,
 } from './purchase-currency-resolution.ts';
 
+export type PurchaseCurrencyPolicyContext = Omit<PurchaseCurrencyCurrentFacts['purchasingContext'], 'cartId'>;
+
 export interface PurchaseCurrencyPolicyPortService {
   readonly resolveCurrent: (input: {
-    readonly context: Pick<PurchaseCurrencyCurrentFacts, 'contextRevision' | 'purchasingContext'>;
+    /** No Cart: a policy scope is the seller, Channel, Market and Storefront. */
+    readonly context: {
+      readonly contextRevision?: PurchaseCurrencyCurrentFacts['contextRevision'];
+      readonly purchasingContext: PurchaseCurrencyPolicyContext;
+    };
     readonly observedAt: string;
     readonly subject: PurchaseCurrencySubject;
   }) => Effect.Effect<

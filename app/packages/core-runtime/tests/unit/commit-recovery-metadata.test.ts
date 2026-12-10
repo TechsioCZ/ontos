@@ -8,6 +8,7 @@ import { defineOntosModuleManifest } from '../../src/modules/manifest.ts';
 import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-registration.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
 import { ActionAlreadyCommitted } from '../../src/actions/errors.ts';
+import type { ResolveActionCommitByKeyInput } from '../../src/actions/commit-lookup.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { makeActionTestHarness } from '../../src/testing/actions.ts';
 import { fixtureActionAccess } from '../support/access-declaration-fixtures.ts';
@@ -221,5 +222,84 @@ it.effect('lost commit acknowledgement recovers the committed invocation and fau
       }),
     ).toBe(2);
     expect(harness.snapshot().committed.length).toBe(2);
+  }),
+);
+
+it.effect('a lookup by Idempotency-Key finds only the same change of the same principal and company', () =>
+  Effect.gen(function* lookupByKey() {
+    let fail = true;
+    const registration = defineAction(
+      {
+        accessDeclaration: fixtureActionAccess('test.recovery'),
+        accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: 'test.recovery.read.v1' },
+        actionKey: 'test.recovery.execute',
+        auditProfile: 'minimal',
+        domainErrorSchema: Schema.Never,
+        domainEvents: {},
+        entrypoint: defineTenantModuleEntrypoint({
+          access: 'write',
+          authorization: { kind: 'action_execution', provisioning: 'tenant_membership_default' },
+          entrypointKey: 'test.recovery.execute',
+          moduleKey: 'test.recovery',
+          role: 'action',
+        }),
+        idempotency: 'required',
+        legalEntityScope: 'optional',
+        owningModuleKey: 'test.recovery',
+        payloadSchema: Schema.Struct({ amount: Schema.Finite }),
+        policies: [],
+        resultSchema: Schema.Struct({ total: Schema.Finite }),
+        schemaVersion: '1',
+      },
+      (payload) => (fail ? Effect.die('handler fails once') : Effect.succeed({ total: payload.amount })),
+    );
+    const harness = yield* makeActionTestHarness({
+      actionPermission: 'allowed',
+      ownerRegistration: recoveryOwner(registration),
+    });
+    const request = {
+      payload: { amount: 2 },
+      principal,
+      registration,
+      transport: { correlationId: 'commit-lookup-test', idempotencyKey: 'lookup-once' },
+    } as const;
+    const lookup: ResolveActionCommitByKeyInput = {
+      action: registration.descriptor,
+      idempotencyKey: 'lookup-once',
+      payload: { amount: 2 },
+      principal,
+    };
+    const find = harness.commitLookup.resolveByKey;
+    const notFound = (input: ResolveActionCommitByKeyInput) =>
+      find(input).pipe(
+        Effect.flip,
+        Effect.map((failure) => expect(Predicate.isTagged(failure, 'ActionInvocationNotFound')).toBe(true)),
+      );
+
+    yield* notFound(lookup);
+    yield* harness.runtime.runAction(request).pipe(Effect.flip);
+    const invocationId = harness.snapshot().invocations[0]?.actionInvocationId;
+    const open = yield* find(lookup);
+    expect(open.invocationId).toBe(invocationId);
+
+    yield* notFound({ ...lookup, payload: { amount: 3 } });
+    yield* notFound({ ...lookup, idempotencyKey: 'another-key' });
+    yield* notFound({ ...lookup, principal: { ...principal, principalId: '20000000-0000-4000-8000-000000000002' } });
+    yield* notFound({ ...lookup, principal: { ...principal, legalEntityId: '50000000-0000-4000-8000-000000000001' } });
+
+    // A change parked for approval may still commit, so it is neither open nor rejected.
+    fail = true;
+    const parkedRequest = { ...request, transport: { ...request.transport, idempotencyKey: 'lookup-parked' } };
+    yield* harness.runtime.runAction(parkedRequest).pipe(Effect.flip);
+    yield* harness.parkAsProposed(harness.snapshot().invocations[1]?.actionInvocationId ?? '');
+    const parked = yield* find({ ...lookup, idempotencyKey: 'lookup-parked' }).pipe(Effect.flip);
+    expect(Predicate.isTagged(parked, 'ActionCommitIndeterminate')).toBe(true);
+
+    fail = false;
+    yield* harness.runtime.runAction(request);
+    const committed = yield* find(lookup).pipe(Effect.flip);
+    expect(Predicate.isTagged(committed, 'ActionAlreadyCommitted')).toBe(true);
+    expect('invocationId' in committed ? committed.invocationId : undefined).toBe(invocationId);
+    expect(harness.snapshot().committed.length).toBe(1);
   }),
 );

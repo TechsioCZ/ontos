@@ -22,6 +22,14 @@ export type CommercePortalAuthPasswordResetRequestBoundary = Schema.Codec.Encode
   typeof CommercePortalAuthPasswordResetRequestSchema
 >;
 
+/** A user's own request for a new verification e-mail: the address and nothing else. */
+export const CommercePortalAuthVerificationResendRequestSchema = Schema.Struct({
+  email,
+});
+export type CommercePortalAuthVerificationResendRequestBoundary = Schema.Codec.Encoded<
+  typeof CommercePortalAuthVerificationResendRequestSchema
+>;
+
 /** The password and token remain redacted until the final foreign-provider call. */
 export const CommercePortalAuthPasswordResetSchema = Schema.Struct({
   newPassword,

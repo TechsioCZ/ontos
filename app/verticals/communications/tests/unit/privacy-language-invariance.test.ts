@@ -1,4 +1,4 @@
-import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
+import { PreVerificationEligibilityRequestSchema } from '@app/privacy-contracts/pre-verification-eligibility';
 import { NodeCrypto } from '@effect/platform-node';
 import { Array as EffectArray, Effect, Layer, Option, Ref, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -13,7 +13,7 @@ import type { ProcessingEligibilityQuery } from '../../src/domain/privacy/eligib
 import { decideMessageHandoffs } from '../../src/domain/privacy/handoff-decision.ts';
 import { processingScopeKey, ProcessingScopeSchema } from '../../src/domain/privacy/processing-scope.ts';
 import { MessageHandoffDecision } from '../../src/domain/privacy/suppression.ts';
-import { privacyRequestOf } from '../../src/integrations/privacy-eligibility-gate.ts';
+import { privacyQuestionOf } from '../../src/integrations/privacy-eligibility-gate.ts';
 import {
   catalogOf,
   communicationRequest,
@@ -118,6 +118,10 @@ const languageOutcomeOf = (intent: Effect.Success<ReturnType<typeof decideUnder>
     onSome: (decision) => (decision.outcome === 'selected' ? `selected:${decision.language}` : 'not-sent'),
   });
 
+/** The request Communications would put on the wire to Privacy for one question. */
+const wireOf = (query: ProcessingEligibilityQuery) =>
+  privacyQuestionOf(query).pipe(Effect.map(({ request: wire }) => wire));
+
 const onlyQuery = (queries: readonly ProcessingEligibilityQuery[]) => {
   expect(queries).toHaveLength(1);
   return Option.getOrThrow(EffectArray.head(queries));
@@ -133,7 +137,7 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
         );
         const baseline = Option.getOrThrow(EffectArray.head(runs));
         const baselineQuery = onlyQuery(baseline.queries);
-        const baselineWire = JSON.stringify(yield* privacyRequestOf(baselineQuery));
+        const baselineWire = JSON.stringify(yield* wireOf(baselineQuery));
         for (const run of runs) {
           const query = onlyQuery(run.queries);
           // the domain question, the stored scope and the wire request to Privacy are the same bytes
@@ -142,7 +146,7 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
             query: JSON.stringify(baselineQuery),
           });
           expect(query).toEqual(baselineQuery);
-          expect(JSON.stringify(yield* privacyRequestOf(query))).toBe(baselineWire);
+          expect(JSON.stringify(yield* wireOf(query))).toBe(baselineWire);
           expect(processingScopeKey(Option.getOrThrow(run.intent.scope))).toBe(processingScopeKey(baselineQuery.scope));
           expect(Option.getOrThrow(run.intent.scope)).toEqual(baselineQuery.scope);
         }
@@ -171,8 +175,8 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
         expect(languageOutcomeOf(stopped.intent)).toBe('not-sent');
         expect(stopped.intent.status).toBe('NOT_SENT');
         expect(JSON.stringify(onlyQuery(stopped.queries))).toBe(JSON.stringify(onlyQuery(sent.queries)));
-        expect(JSON.stringify(yield* privacyRequestOf(onlyQuery(stopped.queries)))).toBe(
-          JSON.stringify(yield* privacyRequestOf(onlyQuery(sent.queries))),
+        expect(JSON.stringify(yield* wireOf(onlyQuery(stopped.queries)))).toBe(
+          JSON.stringify(yield* wireOf(onlyQuery(sent.queries))),
         );
       }).pipe(Effect.provide(NodeCrypto.layer)),
   );
@@ -216,9 +220,7 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
           const query = onlyQuery(run.queries);
           expect(JSON.stringify(query)).toBe(JSON.stringify(onlyQuery(unchanged.queries)));
           expect(query.scope).toEqual(intakeQuery.scope);
-          expect(JSON.stringify(yield* privacyRequestOf(query))).toBe(
-            JSON.stringify(yield* privacyRequestOf(intakeQuery)),
-          );
+          expect(JSON.stringify(yield* wireOf(query))).toBe(JSON.stringify(yield* wireOf(intakeQuery)));
           expect(run.languageReads).toBe(0);
           expect(run.decisions.map((decision) => MessageHandoffDecision.$is('Proceed')(decision))).toEqual([true]);
         }
@@ -271,6 +273,7 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
           'binding',
           'request',
           'slotKey',
+          'sourceRecipients',
           'type',
         ]);
         expect(jsonKeysOf(JSON.stringify(declared))).toContain('recipientRef');
@@ -282,10 +285,10 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
     Effect.gen(function* noLanguageField() {
       const run = yield* decideUnder({ kind: 'trusted', language: FICTIONAL_UNSUPPORTED_TAG });
       const query = onlyQuery(run.queries);
-      const wire = yield* privacyRequestOf(query);
+      const wire = yield* wireOf(query);
       // the key scan really reads nested keys: the scope's purpose version and the located source record are found
-      expect(jsonKeysOf(JSON.stringify(query))).toContain('purposeVersionId');
-      expect(jsonKeysOf(JSON.stringify(wire))).toContain('occurrenceId');
+      expect(jsonKeysOf(JSON.stringify(query))).toContain('intendedUse');
+      expect(jsonKeysOf(JSON.stringify(wire))).toContain('recipientRef');
       expect(languageKeysOf(JSON.stringify(query))).toEqual([]);
       expect(languageKeysOf(JSON.stringify(wire))).toEqual([]);
       expect(JSON.stringify([query, wire])).not.toContain(FICTIONAL_UNSUPPORTED_TAG);
@@ -299,7 +302,7 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
       ]);
       // neither the scope nor Privacy's published request can even be given a language
       const decodeScope = Schema.decodeUnknownResult(ProcessingScopeSchema, { onExcessProperty: 'error' });
-      const decodeWire = Schema.decodeUnknownResult(SourceProcessingEligibilityRequestSchema, {
+      const decodeWire = Schema.decodeUnknownResult(PreVerificationEligibilityRequestSchema, {
         onExcessProperty: 'error',
       });
       expect(Result.isSuccess(decodeScope(query.scope))).toBe(true);

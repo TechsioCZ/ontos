@@ -17,8 +17,8 @@ import type { CounterpartyPermissionCode } from '../../shared/domain/permission-
 import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
 import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import { RetailPortalPermissionCodeSchema } from '../../shared/domain/profile-contracts.ts';
-import { lockingCurrentOwnerAccessForTransaction } from './access-persistence.ts';
-import { profilePersistenceServicesForTransaction } from './profile-persistence.ts';
+import { currentOwnerAccessForTransaction } from './access-persistence.ts';
+import { lockRetailPortalBindingForAction, profilePersistenceServicesForTransaction } from './profile-persistence.ts';
 
 const ownerDecision = (decision: 'ALLOWED' | 'DENIED' | 'UNAVAILABLE'): OwnerAuthorizationDecision => {
   if (decision === 'ALLOWED') {
@@ -40,34 +40,18 @@ const OWNER_FACT_RETAIL_PERMISSION = 'retailPermission';
 const OWNER_FACT_RETAIL_PROFILE = 'retailProfileId';
 const OWNER_FACT_STOREFRONT = 'storefrontId';
 
-/** The owner-local Counterparty Permission a profile-reading capability needs (O67-Q1). */
-const COUNTERPARTY_PROFILE_READ: CounterpartyPermissionCode = 'counterparty.profile.read';
-
 /**
- * The owner-local Counterparty Permission each protected entrypoint needs (O67-Q1). It is read from
- * the owner's own Permission catalogue, so a capability that needs a Counterparty grant can never
- * be satisfied by the v2 capability alone.
- *
- * R5b-1: a handful of counterparty-governed entrypoints are not yet published in the catalogue, so
- * their owner permission is stated here explicitly. Every counterparty-governed operation must be
- * mapped; `decideOwnerFacts` default-denies a Counterparty fact with no mapping, so an unpublished
+ * The owner-local Counterparty Permission each protected entrypoint needs (O67-Q1), read from the
+ * owner's own Permission catalogue alone, so a capability that needs a Counterparty grant can never
+ * be satisfied by the v2 capability alone. Every counterparty-governed operation must be mapped;
+ * `decideOwnerFacts` default-denies a Counterparty fact with no mapping, so an uncatalogued
  * operation can never fall through to the scope-wide capability (O67-Q1, O70).
  */
-const unpublishedCounterpartyOperationPermissions: readonly (readonly [string, CounterpartyPermissionCode])[] = [
-  ['commerce.customer-context.api.customer-payment-term-entitlement-read', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.payment-terms-resolution', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.customer-price-group-assignment-read', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.customer-price-group-assignment-receipt', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.customer-price-group-resolution', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.order-commitment-approval-evidence', 'counterparty.purchase.submit'],
-];
-
-export const counterpartyPermissionByOperation: ReadonlyMap<string, CounterpartyPermissionCode> = new Map([
-  ...COUNTERPARTY_PERMISSION_CODES.flatMap((permission) =>
+export const counterpartyPermissionByOperation: ReadonlyMap<string, CounterpartyPermissionCode> = new Map(
+  COUNTERPARTY_PERMISSION_CODES.flatMap((permission) =>
     permissionDescriptor(permission).protectedEntrypoints.map((entrypoint) => [entrypoint, permission] as const),
   ),
-  ...unpublishedCounterpartyOperationPermissions,
-]);
+);
 
 /** One owner-local Counterparty grant check for the fact the descriptor published (O70). */
 const checkCounterpartyFacts = (
@@ -75,6 +59,7 @@ const checkCounterpartyFacts = (
   input: OwnerAuthorizationInput,
   facts: Readonly<Record<string, string>>,
   permission: CounterpartyPermissionCode,
+  lock: boolean,
 ): Effect.Effect<OwnerAuthorizationDecision> => {
   const counterpartyId = facts[OWNER_FACT_COUNTERPARTY];
   const storefrontId = facts[OWNER_FACT_STOREFRONT];
@@ -97,7 +82,11 @@ const checkCounterpartyFacts = (
   if (legalEntityId === undefined) {
     return Effect.succeed('unavailable' as const);
   }
-  return lockingCurrentOwnerAccessForTransaction(transaction, { legalEntityId, tenantId: input.scope.tenantId })({
+  return currentOwnerAccessForTransaction(
+    transaction,
+    { legalEntityId, tenantId: input.scope.tenantId },
+    { lock },
+  )({
     counterpartyRef: counterpartyRef.success,
     legalEntityId,
     permission,
@@ -117,6 +106,7 @@ const checkRetailFacts = (
   transaction: ScopedTransactionExecutor,
   input: OwnerAuthorizationInput,
   facts: Readonly<Record<string, string>>,
+  lock: boolean,
 ): Effect.Effect<OwnerAuthorizationDecision> => {
   const profileId = facts[OWNER_FACT_RETAIL_PROFILE];
   const requiredPermission = facts[OWNER_FACT_RETAIL_PERMISSION];
@@ -141,29 +131,35 @@ const checkRetailFacts = (
   if (Result.isFailure(profileRef) || Result.isFailure(permission)) {
     return Effect.succeed('denied' as const);
   }
-  const services = profilePersistenceServicesForTransaction(transaction, {
-    legalEntityId,
-    principalId: input.scope.principalId,
-    tenantId: input.scope.tenantId,
-  });
-  return services.retailAccessDecision
-    .decideAccess(
-      { profileRef: profileRef.success, requiredPermission: permission.success },
-      input.scope.principalId,
-      input.scope.tenantId,
-    )
-    .pipe(
-      Effect.map(({ decision }) => {
-        if (decision.allowed) {
-          return 'allowed' as const;
-        }
-        if (decision.outcome === 'AUTHORIZATION_UNAVAILABLE') {
-          return 'unavailable' as const;
-        }
-        return 'denied' as const;
-      }),
-      Effect.orElseSucceed(() => 'unavailable' as const),
-    );
+  const persistenceScope = { legalEntityId, principalId: input.scope.principalId, tenantId: input.scope.tenantId };
+  const services = profilePersistenceServicesForTransaction(transaction, persistenceScope);
+  // An Action writes on this decision, so its binding is held before the grants are read: a concurrent revoke
+  // waits for the Action to commit, or the Action waits and then sees it (#325).
+  const lockBinding =
+    lock && input.operation === 'action'
+      ? lockRetailPortalBindingForAction(transaction, persistenceScope, profileRef.success.resourceId)
+      : Effect.void;
+  return lockBinding.pipe(
+    Effect.andThen(
+      services.retailAccessDecision.decideAccess(
+        { profileRef: profileRef.success, requiredPermission: permission.success },
+        input.scope.principalId,
+        input.scope.tenantId,
+      ),
+    ),
+    Effect.map(({ decision }) => {
+      if (decision.allowed) {
+        return 'allowed' as const;
+      }
+      if (decision.outcome === 'AUTHORIZATION_UNAVAILABLE') {
+        return 'unavailable' as const;
+      }
+      return 'denied' as const;
+    }),
+    // A profile this scope cannot see is refused like another customer's, so the answer never tells that it exists.
+    Effect.catchTag('ReadHandlerNotFound', () => Effect.succeed('denied' as const)),
+    Effect.orElseSucceed(() => 'unavailable' as const),
+  );
 };
 
 /**
@@ -174,9 +170,10 @@ const decideOwnerFacts = (
   transaction: ScopedTransactionExecutor,
   input: OwnerAuthorizationInput,
   facts: Readonly<Record<string, string>>,
+  lock: boolean,
 ): Effect.Effect<OwnerAuthorizationDecision> => {
   if (facts[OWNER_FACT_RETAIL_PROFILE] !== undefined || facts[OWNER_FACT_RETAIL_PERMISSION] !== undefined) {
-    return checkRetailFacts(transaction, input, facts);
+    return checkRetailFacts(transaction, input, facts, lock);
   }
   if (facts[OWNER_FACT_COUNTERPARTY] !== undefined) {
     const permission = counterpartyPermissionByOperation.get(input.operationKey);
@@ -185,7 +182,7 @@ const decideOwnerFacts = (
     // read another counterparty's profile data by naming its ids (O67-Q1, O70).
     return permission === undefined
       ? Effect.succeed('denied' as const)
-      : checkCounterpartyFacts(transaction, input, facts, permission);
+      : checkCounterpartyFacts(transaction, input, facts, permission, lock);
   }
   // A non-empty fact bag that names neither a Counterparty nor a Retail record is not an
   // owner-neutral read: only an explicitly empty bag (a descriptor that published no governed
@@ -196,6 +193,7 @@ const decideOwnerFacts = (
 const authorizeStandardOwnerFacts = (
   transaction: ScopedTransactionExecutor,
   input: OwnerAuthorizationInput,
+  lock: boolean,
 ): Effect.Effect<OwnerAuthorizationDecision> => {
   // O70: Core computes the owner's fact bag from the descriptor and passes it unchanged; the
   // caller never supplies it (O64) and it never reaches the decision engine.
@@ -214,16 +212,17 @@ const authorizeStandardOwnerFacts = (
     // plus its handler own the request (O70).
     return Effect.succeed('allowed' as const);
   }
-  return decideOwnerFacts(transaction, input, facts);
+  return decideOwnerFacts(transaction, input, facts, lock);
 };
 const authorizeSourceOwnerFacts = (
   transaction: ScopedTransactionExecutor,
   input: OwnerAuthorizationInput,
   workloadKey: 'commerce.customer-context.source-write' | 'commerce.customer-context.source-read',
+  lock: boolean,
 ): Effect.Effect<OwnerAuthorizationDecision> =>
   readScopedAdmittedWorkload(transaction, input.scope, workloadKey).pipe(
     Effect.flatMap((selected) =>
-      selected ? Effect.succeed('allowed' as const) : authorizeStandardOwnerFacts(transaction, input),
+      selected ? Effect.succeed('allowed' as const) : authorizeStandardOwnerFacts(transaction, input, lock),
     ),
     Effect.orElseSucceed(() => 'unavailable' as const),
   );
@@ -233,28 +232,44 @@ const sourceAddressActions = new Set([
   'commerce.customer-context.update-saved-address',
   'commerce.customer-context.remove-saved-address',
 ]);
+/**
+ * One decision for a first call and for its replay. A replay passes `lock: false`: it only reads the
+ * same permission facts and never takes the binding or grant lock a first call holds for its write.
+ */
+const authorizeOwnerFacts = (
+  transaction: ScopedTransactionExecutor,
+  input: OwnerAuthorizationInput,
+  lock: boolean,
+): Effect.Effect<OwnerAuthorizationDecision> => {
+  const sourceManagedOwnerFacts =
+    (sourceAddressActions.has(input.operationKey) && input.ownerFacts?.[OWNER_FACT_RETAIL_PROFILE] !== undefined) ||
+    (input.operationKey === 'commerce.customer-context.assign-counterparty-price-group' &&
+      input.ownerFacts?.[OWNER_FACT_COUNTERPARTY] !== undefined);
+  if (input.operation === 'action' && sourceManagedOwnerFacts) {
+    // This is the successful Core gate's sealed branch, never a credential or payload claim.
+    // Source factories retain their exact source/Privacy, profile and business invariant checks.
+    return authorizeSourceOwnerFacts(transaction, input, 'commerce.customer-context.source-write', lock);
+  }
+  if (
+    input.operation === 'read' &&
+    input.operationKey === 'commerce.customer-context.api.customer-price-group-assignment-receipt' &&
+    input.ownerFacts?.[OWNER_FACT_COUNTERPARTY] !== undefined
+  ) {
+    // The factory first proves the immutable original actor/action/hash, then current scoped
+    // profile association and Privacy. This grants no generic Counterparty profile Read.
+    return authorizeSourceOwnerFacts(transaction, input, 'commerce.customer-context.source-read', lock);
+  }
+  return authorizeStandardOwnerFacts(transaction, input, lock);
+};
+
+/**
+ * Every decision here is a pure permission fact (the Retail Portal grant, the Counterparty grant, an admitted
+ * source workload), so the overlay opts in to the replay recheck: a replay of a committed request stops once
+ * that permission is gone.
+ */
 export const makeCommerceCustomerContextOwnerAuthorizationOverlay = (): OwnerAuthorizationOverlayService => ({
-  authorize: (transaction, input) => {
-    const sourceManagedOwnerFacts =
-      (sourceAddressActions.has(input.operationKey) && input.ownerFacts?.[OWNER_FACT_RETAIL_PROFILE] !== undefined) ||
-      (input.operationKey === 'commerce.customer-context.assign-counterparty-price-group' &&
-        input.ownerFacts?.[OWNER_FACT_COUNTERPARTY] !== undefined);
-    if (input.operation === 'action' && sourceManagedOwnerFacts) {
-      // This is the successful Core gate's sealed branch, never a credential or payload claim.
-      // Source factories retain their exact source/Privacy, profile and business invariant checks.
-      return authorizeSourceOwnerFacts(transaction, input, 'commerce.customer-context.source-write');
-    }
-    if (
-      input.operation === 'read' &&
-      input.operationKey === 'commerce.customer-context.api.customer-price-group-assignment-receipt' &&
-      input.ownerFacts?.[OWNER_FACT_COUNTERPARTY] !== undefined
-    ) {
-      // The factory first proves the immutable original actor/action/hash, then current scoped
-      // profile association and Privacy. This grants no generic Counterparty profile Read.
-      return authorizeSourceOwnerFacts(transaction, input, 'commerce.customer-context.source-read');
-    }
-    return authorizeStandardOwnerFacts(transaction, input);
-  },
+  authorize: (transaction, input) => authorizeOwnerFacts(transaction, input, true),
+  authorizeReplay: (transaction, input) => authorizeOwnerFacts(transaction, input, false),
 });
 
 export const commerceCustomerContextOwnerAuthorizationOverlayLive = Layer.effect(

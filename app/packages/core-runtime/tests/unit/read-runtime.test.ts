@@ -69,6 +69,7 @@ import {
 import {
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
+  ReadInputValidationError,
   ReadPermissionDenied,
   ReadPolicyDenied,
 } from '../../src/reads/errors.ts';
@@ -3226,6 +3227,27 @@ it.effect('preserves only schema-declared owner Read failures', () =>
     );
     expect(Predicate.isTagged(failure, 'DeclaredReadFailure')).toBe(true);
     expect((yield* Schema.decodeUnknownEffect(DeclaredReadFailure)(failure)).reasonCode).toBe('PURPOSE_NOT_ALLOWED');
+  }),
+);
+
+it.effect("answers a handler's refusal of its input as invalid input without the owner reason", () =>
+  Effect.gen(function* passesHandlerInputRefusal() {
+    const refusing = defineRead(
+      registration().descriptor,
+      () => Effect.fail(new ReadInputValidationError({ code: 'read_input_invalid', reason: 'secret owner detail' })),
+      () => Effect.succeed({}),
+      () => ({ kind: 'module', moduleId: 'core.shell' }),
+    );
+    const failure = yield* Effect.flip(
+      (yield* makeHarness()).runtime.runRead({
+        input: {},
+        principal: scope,
+        registration: refusing,
+        transport: { correlationId: scope.correlationId },
+      }),
+    );
+    expect(Predicate.isTagged(failure, 'ReadInputValidationError')).toBe(true);
+    expect(Predicate.hasProperty(failure, 'reason') ? failure.reason : '').not.toMatch(/secret/u);
   }),
 );
 

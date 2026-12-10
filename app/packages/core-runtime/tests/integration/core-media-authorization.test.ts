@@ -2434,14 +2434,18 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               });
             });
             const current = assetCurrentRead.descriptor;
-            // Catalog relays a requester who holds Current: allowed, and that very read answers the requester's call.
-            expect((yield* decisionFor(current, CURRENT_HOLDER, 'catalog')).outcome).toBe('ALLOWED');
+            // Catalog and Content relay a requester who holds Current: allowed, and that very read answers the call.
+            for (const module of ['catalog', 'content']) {
+              expect((yield* decisionFor(current, CURRENT_HOLDER, module)).outcome).toBe('ALLOWED');
+            }
             expect((yield* currentAs(world, CURRENT_HOLDER, [ref])).entries.map(({ kind }) => kind)).toEqual([
               'AVAILABLE',
             ]);
             // The module adds no permission: a requester without Current is refused, whoever relays them.
             for (const requester of [METADATA_HOLDER, PLAIN]) {
-              expect((yield* decisionFor(current, requester, 'catalog')).outcome).toBe('DENIED');
+              for (const module of ['catalog', 'content']) {
+                expect((yield* decisionFor(current, requester, module)).outcome).toBe('DENIED');
+              }
             }
             // Only the allow-listed module may relay: another module, even for a holder, is refused by the gate.
             const otherModule = yield* decisionFor(current, CURRENT_HOLDER, 'pricing');

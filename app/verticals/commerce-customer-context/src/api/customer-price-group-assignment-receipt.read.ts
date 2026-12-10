@@ -88,9 +88,9 @@ export const customerPriceGroupAssignmentReceiptRead = defineRead(
     },
     accessKind: 'detail',
     // Exact original-actor receipts do not confer a Retail Portal customer identity.
-    accessOwnerFacts: (input) =>
+    accessOwnerFacts: (input, scope) =>
       input.authorizationSubject.kind === 'COUNTERPARTY'
-        ? counterpartyOwnerFacts(input.authorizationSubject.counterpartyRef.resourceId)
+        ? counterpartyOwnerFacts(input.authorizationSubject.counterpartyRef.resourceId, scope.trustedStorefrontId)
         : {},
     accessWorkload: {
       reason: 'Explicitly enrolled source integrations recover only an original scoped native Assignment receipt',

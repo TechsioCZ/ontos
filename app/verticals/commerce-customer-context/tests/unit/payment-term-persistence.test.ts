@@ -152,8 +152,10 @@ const persistenceContext = (invoker: CustomerPaymentTermsScopedRoutineInvoker) =
 it('declares only immutable scope-injected Customer Payment Terms routines', () => {
   expect(paymentTermsRoutineAllowlist.map(({ name, routineKey }) => [name, routineKey])).toEqual([
     ['read_customer_payment_terms', 'payment-terms.read-state'],
+    ['read_reconciliation_payment_terms', 'payment-terms.read-reconciliation-state'],
     ['assess_payment_term_entitlement_use', 'payment-terms.assess-entitlement-use'],
     ['persist_customer_payment_terms', 'payment-terms.persist-state'],
+    ['persist_reconciliation_payment_terms', 'payment-terms.persist-reconciliation-state'],
     ['resolve_legacy_payment_term_grant_intent_v1', 'payment-terms.resolve-legacy-grant-intent'],
     ['reserve_payment_term_retirement', 'payment-terms.reserve-retirement'],
     ['verify_payment_terms_reconciliation_owner', 'payment-terms.reconciliation-owner-verify'],

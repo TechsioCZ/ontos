@@ -51,6 +51,7 @@ export const TemplateResolutionFailed = Schema.TaggedError<typeof resolutionCont
 /** The pinned revision may not be handed off now. Never carries a replacement: nothing is silently switched. */
 const pinBlockedFields = {
   code: Schema.Literals([
+    'pinned_template_content_mismatch',
     'pinned_template_identity_mismatch',
     'pinned_template_revision_unavailable',
     'pinned_template_revision_invalidated_unsafe',

@@ -51,6 +51,7 @@ const StageAccountSchema = Schema.Struct({
  */
 export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.storefront-client',
+  'commerce.storefront-registry.storefront-client',
   'core.identity-provider',
   'core.media.ingest',
   'payment.source-ingress',
@@ -79,7 +80,10 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'privacy.core.organization-profile-ico-check',
   'privacy.core.organization-business-check',
   'privacy.core.pre-verification-subject-source',
+  'privacy.core.communications-pre-verification-check',
+  'privacy.core.communications-source-processing-check',
   'commerce.market-catalog.source-read',
+  'party.registry.invitation-original-address-read',
   'party.registry.source-write',
   'party.registry.source-read',
   'commerce.customer-context.source-write',
@@ -90,6 +94,12 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'communications.core.request-source',
   'communications.core.messaging-adapter',
   'commerce.customer-context.portal-auth-communication-relay',
+  'commerce.customer-context.counterparty-invitation-communication-relay',
+  'commerce.customer-context.communications-source-assessment',
+  'commerce.customer-context.communications-protected-release',
+  'commerce.customer-context.communications-invitation-assessment',
+  'commerce.customer-context.communications-invitation-release',
+  'communications.core.handoff-relay',
 ]);
 const StageWorkloadKeySchema = WorkloadKeySchema.check(
   Schema.makeFilter((key) =>

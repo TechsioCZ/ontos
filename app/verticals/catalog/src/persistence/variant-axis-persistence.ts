@@ -1,7 +1,7 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { and, asc, desc, eq, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
@@ -42,6 +42,8 @@ import {
   productVariants,
   products,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { effectiveAttributeValueReadsForScope } from './effective-attribute-value-reads.ts';
 import { VariantAxisWriteConflict } from './variant-axis-write-conflict.ts';
@@ -487,10 +489,14 @@ const malformedAxisSnapshot = (
           (row.definitionRevision ?? 0) < 1,
       )));
 
-/** Constructed only inside Core's already-scoped read or Action transaction. */
+/**
+ * Constructed only inside Core's already-scoped read or Action transaction. Loaded `rows` answer reads only; the
+ * governing writes always query.
+ */
 export const variantAxisPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
+  catalogRows: CatalogRows = queriedCatalogRows,
 ): VariantAxisPersistence => {
   const { tenantId } = scope;
 
@@ -500,31 +506,24 @@ export const variantAxisPersistenceForScope = (
     productTypeId: string,
     productTypeRevision: number,
   ) {
-    const [definition] = yield* transaction
-      .select()
-      .from(attributeDefinitions)
-      .where(
-        and(
-          eq(attributeDefinitions.tenantId, tenantId),
-          eq(attributeDefinitions.attributeDefinitionId, row.attributeDefinitionId),
-        ),
+    const [definition] = yield* catalogRows
+      .read(
+        'attributeDefinitions',
+        { attributeDefinitionId: row.attributeDefinitionId, tenantId },
+        (condition) => transaction.select().from(attributeDefinitions).where(condition).limit(1),
+        wholeRow,
       )
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (definition === undefined || invalidAxisDefinitionPointer(definition, row, tenantId)) {
       return yield* basisUnavailable();
     }
-    const [pinned] = yield* transaction
-      .select()
-      .from(attributeDefinitionRevisions)
-      .where(
-        and(
-          eq(attributeDefinitionRevisions.tenantId, tenantId),
-          eq(attributeDefinitionRevisions.attributeDefinitionId, row.attributeDefinitionId),
-          eq(attributeDefinitionRevisions.revision, row.definitionRevision ?? 0),
-        ),
+    const [pinned] = yield* catalogRows
+      .read(
+        'attributeDefinitionRevisions',
+        { attributeDefinitionId: row.attributeDefinitionId, revision: row.definitionRevision ?? 0, tenantId },
+        (condition) => transaction.select().from(attributeDefinitionRevisions).where(condition).limit(1),
+        wholeRow,
       )
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (
       pinned === undefined ||
@@ -536,7 +535,7 @@ export const variantAxisPersistenceForScope = (
       return yield* basisUnavailable();
     }
     if (row.definitionRevision === definition.currentRevision) {
-      const attributeReads = yield* effectiveAttributeValueReadsForScope(transaction, scope);
+      const attributeReads = yield* effectiveAttributeValueReadsForScope(transaction, scope, catalogRows);
       const definitionProof = yield* attributeReads.readDefinitionCurrent({
         moduleId: catalogModuleId,
         resourceId: row.attributeDefinitionId,
@@ -552,34 +551,35 @@ export const variantAxisPersistenceForScope = (
         return yield* basisUnavailable();
       }
     }
-    const [rule] = yield* transaction
-      .select({ attributeDefinitionId: productTypeRevisionAttributes.attributeDefinitionId })
-      .from(productTypeRevisionAttributes)
-      .where(
-        and(
-          eq(productTypeRevisionAttributes.tenantId, tenantId),
-          eq(productTypeRevisionAttributes.productTypeId, productTypeId),
-          eq(productTypeRevisionAttributes.revision, productTypeRevision),
-          eq(productTypeRevisionAttributes.attributeDefinitionId, row.attributeDefinitionId),
-          eq(productTypeRevisionAttributes.level, 'VARIANT'),
-        ),
+    const [rule] = yield* catalogRows
+      .read(
+        'productTypeRevisionAttributes',
+        {
+          attributeDefinitionId: row.attributeDefinitionId,
+          level: 'VARIANT',
+          productTypeId,
+          revision: productTypeRevision,
+          tenantId,
+        },
+        (condition) =>
+          transaction
+            .select({ attributeDefinitionId: productTypeRevisionAttributes.attributeDefinitionId })
+            .from(productTypeRevisionAttributes)
+            .where(condition)
+            .limit(1),
+        wholeRow,
       )
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (rule === undefined) {
       return yield* basisUnavailable();
     }
-    const [applicability] = yield* transaction
-      .select()
-      .from(productAttributeApplicability)
-      .where(
-        and(
-          eq(productAttributeApplicability.tenantId, tenantId),
-          eq(productAttributeApplicability.productId, productId),
-          eq(productAttributeApplicability.attributeDefinitionId, row.attributeDefinitionId),
-        ),
+    const [applicability] = yield* catalogRows
+      .read(
+        'productAttributeApplicability',
+        { attributeDefinitionId: row.attributeDefinitionId, productId, tenantId },
+        (condition) => transaction.select().from(productAttributeApplicability).where(condition).limit(1),
+        wholeRow,
       )
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (invalidProductAxisApplicability(applicability, tenantId, productId, row.attributeDefinitionId)) {
       return yield* basisUnavailable();
@@ -588,37 +588,42 @@ export const variantAxisPersistenceForScope = (
     if (applicability === undefined) {
       return yield* basisUnavailable();
     }
-    const [applicabilityRevision] = yield* transaction
-      .select()
-      .from(productAttributeApplicabilityRevisions)
-      .where(
-        and(
-          eq(productAttributeApplicabilityRevisions.tenantId, tenantId),
-          eq(productAttributeApplicabilityRevisions.productId, productId),
-          eq(productAttributeApplicabilityRevisions.attributeDefinitionId, row.attributeDefinitionId),
-          eq(productAttributeApplicabilityRevisions.revision, applicability.currentRevision),
-        ),
+    const [applicabilityRevision] = yield* catalogRows
+      .read(
+        'productAttributeApplicabilityRevisions',
+        {
+          attributeDefinitionId: row.attributeDefinitionId,
+          productId,
+          revision: applicability.currentRevision,
+          tenantId,
+        },
+        (condition) => transaction.select().from(productAttributeApplicabilityRevisions).where(condition).limit(1),
+        wholeRow,
       )
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (invalidProductAxisApplicabilityRevision(applicabilityRevision, applicability)) {
       return yield* basisUnavailable();
     }
     let inheritable = false;
     if (new Set(pinned.applicableLevels).has('PRODUCT')) {
-      const [productRule] = yield* transaction
-        .select({ attributeDefinitionId: productTypeRevisionAttributes.attributeDefinitionId })
-        .from(productTypeRevisionAttributes)
-        .where(
-          and(
-            eq(productTypeRevisionAttributes.tenantId, tenantId),
-            eq(productTypeRevisionAttributes.productTypeId, productTypeId),
-            eq(productTypeRevisionAttributes.revision, productTypeRevision),
-            eq(productTypeRevisionAttributes.attributeDefinitionId, row.attributeDefinitionId),
-            eq(productTypeRevisionAttributes.level, 'PRODUCT'),
-          ),
+      const [productRule] = yield* catalogRows
+        .read(
+          'productTypeRevisionAttributes',
+          {
+            attributeDefinitionId: row.attributeDefinitionId,
+            level: 'PRODUCT',
+            productTypeId,
+            revision: productTypeRevision,
+            tenantId,
+          },
+          (condition) =>
+            transaction
+              .select({ attributeDefinitionId: productTypeRevisionAttributes.attributeDefinitionId })
+              .from(productTypeRevisionAttributes)
+              .where(condition)
+              .limit(1),
+          wholeRow,
         )
-        .limit(1)
         .pipe(Effect.mapError(unavailable));
       inheritable = productRule !== undefined;
     }
@@ -645,73 +650,95 @@ export const variantAxisPersistenceForScope = (
         return yield* basisUnavailable();
       }
       const productId = productRef.resourceId;
-      const [product] = yield* transaction
-        .select({ productId: products.productId })
-        .from(products)
-        .where(and(eq(products.tenantId, tenantId), eq(products.productId, productId)))
-        .limit(1)
+      const [product] = yield* catalogRows
+        .read(
+          'products',
+          { productId, tenantId },
+          (condition) => transaction.select({ productId: products.productId }).from(products).where(condition).limit(1),
+          wholeRow,
+        )
         .pipe(Effect.mapError(unavailable));
       if (product === undefined) {
         return yield* basisUnavailable();
       }
 
-      const events = yield* transaction
-        .select()
-        .from(productVariantAxisEvents)
-        .where(and(eq(productVariantAxisEvents.tenantId, tenantId), eq(productVariantAxisEvents.productId, productId)))
-        .orderBy(desc(productVariantAxisEvents.axisRevision))
-        .limit(1)
+      const events = yield* catalogRows
+        .read(
+          'productVariantAxisEvents',
+          { productId, tenantId },
+          (condition) =>
+            transaction
+              .select()
+              .from(productVariantAxisEvents)
+              .where(condition)
+              .orderBy(desc(productVariantAxisEvents.axisRevision))
+              .limit(1),
+          wholeRow,
+        )
         .pipe(Effect.mapError(unavailable));
       const [event] = events;
-      const rows = yield* transaction
-        .select()
-        .from(productVariantAxes)
-        .where(and(eq(productVariantAxes.tenantId, tenantId), eq(productVariantAxes.productId, productId)))
-        .orderBy(asc(productVariantAxes.ordinal))
+      const axisRows = yield* catalogRows
+        .read(
+          'productVariantAxes',
+          { productId, tenantId },
+          (condition) =>
+            transaction.select().from(productVariantAxes).where(condition).orderBy(asc(productVariantAxes.ordinal)),
+          wholeRow,
+        )
         .pipe(Effect.mapError(unavailable));
-      if (malformedAxisSnapshot(event, rows, tenantId, productId)) {
+      if (malformedAxisSnapshot(event, axisRows, tenantId, productId)) {
         return yield* basisUnavailable();
       }
 
-      const [assignment] = yield* transaction
-        .select()
-        .from(productTypeAssignments)
-        .where(and(eq(productTypeAssignments.tenantId, tenantId), eq(productTypeAssignments.productId, productId)))
-        .limit(1)
+      const [assignment] = yield* catalogRows
+        .read(
+          'productTypeAssignments',
+          { productId, tenantId },
+          (condition) => transaction.select().from(productTypeAssignments).where(condition).limit(1),
+          wholeRow,
+        )
         .pipe(Effect.mapError(unavailable));
       let productTypeRevision: number | null = null;
       if (assignment !== undefined) {
-        const [type] = yield* transaction
-          .select({ currentRevision: productTypes.currentRevision })
-          .from(productTypes)
-          .where(and(eq(productTypes.tenantId, tenantId), eq(productTypes.productTypeId, assignment.productTypeId)))
-          .limit(1)
+        const [type] = yield* catalogRows
+          .read(
+            'productTypes',
+            { productTypeId: assignment.productTypeId, tenantId },
+            (condition) =>
+              transaction
+                .select({ currentRevision: productTypes.currentRevision })
+                .from(productTypes)
+                .where(condition)
+                .limit(1),
+            wholeRow,
+          )
           .pipe(Effect.mapError(unavailable));
         if (type === undefined || !Number.isInteger(type.currentRevision) || type.currentRevision < 1) {
           return yield* basisUnavailable();
         }
         productTypeRevision = type.currentRevision;
-        const [typeRevision] = yield* transaction
-          .select({ revision: productTypeRevisions.revision })
-          .from(productTypeRevisions)
-          .where(
-            and(
-              eq(productTypeRevisions.tenantId, tenantId),
-              eq(productTypeRevisions.productTypeId, assignment.productTypeId),
-              eq(productTypeRevisions.revision, type.currentRevision),
-            ),
+        const [typeRevision] = yield* catalogRows
+          .read(
+            'productTypeRevisions',
+            { productTypeId: assignment.productTypeId, revision: type.currentRevision, tenantId },
+            (condition) =>
+              transaction
+                .select({ revision: productTypeRevisions.revision })
+                .from(productTypeRevisions)
+                .where(condition)
+                .limit(1),
+            wholeRow,
           )
-          .limit(1)
           .pipe(Effect.mapError(unavailable));
         if (typeRevision === undefined) {
           return yield* basisUnavailable();
         }
-      } else if (rows.length !== 0) {
+      } else if (axisRows.length !== 0) {
         return yield* basisUnavailable();
       }
 
       const axes = yield* Effect.forEach(
-        rows,
+        axisRows,
         (row) => readAxis(row, productId, assignment?.productTypeId ?? '', productTypeRevision ?? 0),
         { concurrency: 1 },
       );
@@ -724,16 +751,17 @@ export const variantAxisPersistenceForScope = (
     variantRef: VariantRef,
     axis: CurrentVariantAxis,
   ) {
-    const sets = yield* transaction
-      .select()
-      .from(attributeValueSets)
-      .where(
-        and(
-          eq(attributeValueSets.tenantId, tenantId),
-          eq(attributeValueSets.productId, productRef.resourceId),
-          eq(attributeValueSets.attributeDefinitionId, axis.attributeDefinitionId),
-          or(isNull(attributeValueSets.variantId), eq(attributeValueSets.variantId, variantRef.resourceId)),
-        ),
+    const sets = yield* catalogRows
+      .read(
+        'attributeValueSets',
+        {
+          attributeDefinitionId: axis.attributeDefinitionId,
+          productId: productRef.resourceId,
+          tenantId,
+          variantId: [null, variantRef.resourceId],
+        },
+        (condition) => transaction.select().from(attributeValueSets).where(condition),
+        wholeRow,
       )
       .pipe(Effect.mapError(unavailable));
     if (
@@ -769,16 +797,14 @@ export const variantAxisPersistenceForScope = (
     if (!Number.isSafeInteger(selected.currentRevision) || selected.currentRevision < 1) {
       return yield* basisUnavailable();
     }
-    const items = yield* transaction
-      .select()
-      .from(attributeValueItems)
-      .where(
-        and(
-          eq(attributeValueItems.tenantId, tenantId),
-          eq(attributeValueItems.attributeValueSetId, selected.attributeValueSetId),
-        ),
+    const items = yield* catalogRows
+      .read(
+        'attributeValueItems',
+        { attributeValueSetId: selected.attributeValueSetId, tenantId },
+        (condition) =>
+          transaction.select().from(attributeValueItems).where(condition).orderBy(asc(attributeValueItems.ordinal)),
+        wholeRow,
       )
-      .orderBy(asc(attributeValueItems.ordinal))
       .pipe(Effect.mapError(unavailable));
     if (
       items.length === 0 ||
@@ -833,19 +859,33 @@ export const variantAxisPersistenceForScope = (
     ) {
       return yield* basisUnavailable();
     }
-    const rows = yield* transaction
-      .select({
-        axisRevision: productVariants.combinationAxisRevision,
-        combinationKey: productVariants.combinationKey,
-        lifecycleState: productVariants.lifecycleState,
-        productId: productVariants.productId,
-        tenantId: productVariants.tenantId,
-        variantId: productVariants.variantId,
-      })
-      .from(productVariants)
-      .where(and(eq(productVariants.tenantId, tenantId), eq(productVariants.productId, productRef.resourceId)))
+    const variantRows = yield* catalogRows
+      .read(
+        'productVariants',
+        { productId: productRef.resourceId, tenantId },
+        (condition) =>
+          transaction
+            .select({
+              axisRevision: productVariants.combinationAxisRevision,
+              combinationKey: productVariants.combinationKey,
+              lifecycleState: productVariants.lifecycleState,
+              productId: productVariants.productId,
+              tenantId: productVariants.tenantId,
+              variantId: productVariants.variantId,
+            })
+            .from(productVariants)
+            .where(condition),
+        (row) => ({
+          axisRevision: row.combinationAxisRevision,
+          combinationKey: row.combinationKey,
+          lifecycleState: row.lifecycleState,
+          productId: row.productId,
+          tenantId: row.tenantId,
+          variantId: row.variantId,
+        }),
+      )
       .pipe(Effect.mapError(unavailable));
-    const active = rows.filter((row) => row.lifecycleState === 'ACTIVE');
+    const active = variantRows.filter((row) => row.lifecycleState === 'ACTIVE');
     if (
       active.some(
         (row) =>
@@ -911,18 +951,19 @@ export const variantAxisPersistenceForScope = (
     return yield* Effect.forEach(
       axes.axes,
       Effect.fn('VariantAxisPersistence.readAxisAllowedValues')(function* readAxisAllowedValues(axis) {
-        const [event] = yield* transaction
-          .select()
-          .from(productVariantAxisAllowanceEvents)
-          .where(
-            and(
-              eq(productVariantAxisAllowanceEvents.tenantId, tenantId),
-              eq(productVariantAxisAllowanceEvents.productId, productRef.resourceId),
-              eq(productVariantAxisAllowanceEvents.attributeDefinitionId, axis.attributeDefinitionId),
-            ),
+        const [event] = yield* catalogRows
+          .read(
+            'productVariantAxisAllowanceEvents',
+            { attributeDefinitionId: axis.attributeDefinitionId, productId: productRef.resourceId, tenantId },
+            (condition) =>
+              transaction
+                .select()
+                .from(productVariantAxisAllowanceEvents)
+                .where(condition)
+                .orderBy(desc(productVariantAxisAllowanceEvents.allowanceRevision))
+                .limit(1),
+            wholeRow,
           )
-          .orderBy(desc(productVariantAxisAllowanceEvents.allowanceRevision))
-          .limit(1)
           .pipe(Effect.mapError(unavailable));
         if (
           event === undefined ||
@@ -934,16 +975,21 @@ export const variantAxisPersistenceForScope = (
         ) {
           return yield* basisUnavailable();
         }
-        const values = yield* transaction
-          .select({ valueKey: productVariantAxisAllowedValues.valueKey })
-          .from(productVariantAxisAllowedValues)
-          .where(
-            and(
-              eq(productVariantAxisAllowedValues.tenantId, tenantId),
-              eq(productVariantAxisAllowedValues.productId, productRef.resourceId),
-              eq(productVariantAxisAllowedValues.attributeDefinitionId, axis.attributeDefinitionId),
-              eq(productVariantAxisAllowedValues.allowanceRevision, event.allowanceRevision),
-            ),
+        const values = yield* catalogRows
+          .read(
+            'productVariantAxisAllowedValues',
+            {
+              allowanceRevision: event.allowanceRevision,
+              attributeDefinitionId: axis.attributeDefinitionId,
+              productId: productRef.resourceId,
+              tenantId,
+            },
+            (condition) =>
+              transaction
+                .select({ valueKey: productVariantAxisAllowedValues.valueKey })
+                .from(productVariantAxisAllowedValues)
+                .where(condition),
+            wholeRow,
           )
           .pipe(Effect.mapError(unavailable));
         const keys = values.map((row) => row.valueKey);

@@ -1,9 +1,11 @@
-import { Deferred, DateTime, Effect } from 'effect';
+import { Deferred, DateTime, Effect, Exit } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
+import { diagnostics } from '../support/diagnostics.ts';
 import { decideOne, historyOf, intentHistoryOf, targetOf } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
+import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import {
@@ -21,7 +23,6 @@ import {
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import type { World } from '../support/history-world.ts';
-import type { ProviderEvidenceCase } from '../../src/domain/handoff/message-handoff.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../../src/handoff/handoff-lease.ts';
 
 /** When the labelled step 22 double claims its reconciliation happened: informational only, never an order. */
@@ -109,7 +110,7 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
         expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['PREPARED']);
         // (c) the next delivery never starts attempt 2 while attempt 1 is in flight
         const next = handoffDouble();
-        expect(kindOf(yield* stepWith(world, next, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+        expect(kindOf(yield* stepWith(world, next, intentId))).toBe('PREPARED_CALL_UNRESOLVED');
         expect(next.calls).toEqual([]);
         expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
         // once the lease has elapsed the same evidence closes it and the SAME intent continues
@@ -158,6 +159,53 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live('an accepted late answer the history refuses is logged by closed code and identities only (#1636)', () =>
+    Effect.gen(function* lateNotRecorded() {
+      const world = yield* setup({ types: [recoverableType()] });
+      // the reconciliation named another provider reference, so the late acceptance cannot be recorded against this attempt
+      const handoff = handoffDouble((message) =>
+        reconcileOnly(
+          world,
+          message.intentId,
+          [
+            step22Double.nonAcceptanceProven(targetOf(world, message.intentId, message.attemptId), {
+              key: 'reconciled-elsewhere',
+              observedAt: OBSERVED_AT,
+              providerRef: 'another-reference',
+            }),
+          ],
+          ELAPSED_CALL_LEASE_MS,
+        ).pipe(Effect.orDie, Effect.andThen(answers.accepted())),
+      );
+      const { intentId } = yield* decideOne(world);
+      const seen = diagnostics();
+      expect(kindOf(yield* seen.capture(stepWith(world, handoff, intentId)))).toBe('LATE_ANSWER:NOT_RECORDED');
+      const [attempt] = yield* attemptsOf(world, intentId);
+      const [line, ...others] = seen.logs.filter((entry) => entry.includes('LATE_ANSWER_NOT_RECORDED'));
+      expect(others).toEqual([]);
+      expect(line).toContain(attempt?.attemptId);
+      expect(line).toContain('ACCEPTED');
+      expect(line).not.toContain('ref-1');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('an answer that cannot be saved is logged as such with its attempt and kind, and passed on (#1636)', () =>
+    Effect.gen(function* notSaved() {
+      const world = yield* setup({ types: [recoverableType()] });
+      const { intentId } = yield* decideOne(world);
+      const handoff = handoffDouble(answers.accepted);
+      const seen = diagnostics();
+      const exit = yield* seen.capture(crashAfterProviderCall(world, handoff, intentId));
+      expect(Exit.isFailure(exit)).toBe(true);
+      const [attempt] = yield* attemptsOf(world, intentId);
+      const [line, ...others] = seen.logs.filter((entry) => entry.includes('RESULT_NOT_SAVED'));
+      expect(others).toEqual([]);
+      expect(line).toContain(attempt?.attemptId);
+      expect(line).toContain('ACCEPTED');
+      expect(line).not.toContain('ref-1');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live(
     'the provider call is bounded by the lease: a call that never answers ends as an INDETERMINATE timeout, never a retry',
     () =>
@@ -165,7 +213,8 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
         const world = yield* setup({ types: [recoverableType()] });
         const handoff = handoffDouble(() => neverAnswers);
         const { intentId } = yield* decideOne(world);
-        const processing = yield* stepWith(world, handoff, intentId, world.types, 50);
+        // long enough for the attempt and its call permit to be committed inside it
+        const processing = yield* stepWith(world, handoff, intentId, world.types, 2000);
         expect(processing).toMatchObject({
           evidence: { outcome: { kind: 'INDETERMINATE', reason: 'timeout' } },
           followUp: 'NONE',

@@ -23,7 +23,6 @@ import {
   productionReadRuntimeLive,
 } from '../../api/index.ts';
 import { CommercePortalAuthEnrollmentAttemptProjectionSchema } from '../../api/portal-auth/enrollment/contracts.ts';
-import { CommercePortalAuthAccountCreationProviderLive } from '../../api/portal-auth/provider/account-create.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
 import { CommerceCoreIdentityClientConfig } from '../../api/portal-auth/provider/core-identity-client-config.ts';
@@ -51,7 +50,7 @@ import {
   makeAcceptanceGatewayIssuer,
 } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
 import type { AcceptanceGatewayIssuer } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
-import { makeCapturingCounterpartyInvitationProofDelivery } from '../support/counterparty-invitation-proof-capture.ts';
+import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import {
   issueCounterpartyAccessInvitation,
   makeCounterpartyInvitationRealm,
@@ -132,11 +131,9 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
     Layer.provide(Layer.succeed(CommercePortalAuthConfig, configuration)),
   );
   const accountLookupLive = CommercePortalAuthAccountLookupLive.pipe(Layer.provide(databaseLive));
-  const realmLive = yield* configuredRealmLive();
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(databaseLive, CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive))),
-    ),
+    // OD-4: a read-only observation of the account row, as `api/index.ts` composes it
+    Layer.provide(databaseLive),
   );
   const subjectResolverLive = CommerceEnrollmentPreparationSubjectResolverLive.pipe(
     Layer.provide(Layer.mergeAll(transactionRunnerLive, coreIdentityLive, coreIdentityConfigurationLive)),
@@ -321,7 +318,7 @@ it.live(
           scenario.fixture.compositionRevision,
         );
         const foreignRealm = yield* makeCounterpartyInvitationRealm(foreignFixture);
-        const capture = makeCapturingCounterpartyInvitationProofDelivery();
+        const capture = makeCapturingCounterpartyInvitationProofSealer();
         const foreignInvitation = yield* issueCounterpartyAccessInvitation(
           foreignRealm,
           capture,
@@ -370,7 +367,7 @@ it.live(
     Effect.scoped(
       Effect.gen(function* proceedsForAClaimableInvitation() {
         const scenario = yield* claimabilityScenario();
-        const capture = makeCapturingCounterpartyInvitationProofDelivery();
+        const capture = makeCapturingCounterpartyInvitationProofSealer();
         const email = `invitation-claimability-claimable-${randomUUID()}@example.test`;
         const invitation = yield* issueCounterpartyAccessInvitation(scenario.realm, capture, email);
         yield* removePortalAccountsOnClose(email);

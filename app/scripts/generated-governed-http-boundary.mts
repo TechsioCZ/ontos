@@ -28,6 +28,7 @@ import {
   hasGeneratedSourceHeader,
   hasGeneratedModuleApiContract,
   hasGeneratedModuleApiReadContract,
+  hasMatchingPublishedSchemaVersion,
   generatedModuleApiEntrypointReference,
   hasGeneratedOperationGatewayContract,
   hasGeneratedOperationPrincipalContract,
@@ -815,7 +816,10 @@ const legacyRuntimeMount = (
   const definition = effectBffDefinition(source);
   return (
     callArgument(runtimeSlice, /HttpApiBuilder\.layer\(/u) === expectedApi &&
-    matches(runtimeSlice, new RegExp(`(?:GovernedReadLayer|Layer)\\.provide\\(${escapeRegExp(layerName)}\\)`, 'u')) &&
+    matches(
+      runtimeSlice,
+      new RegExp(`(?:GovernedReadLayer|Layer)\\.provide\\(\\s*${escapeRegExp(layerName)}(?:\\s*\\)|\\.pipe\\()`, 'u'),
+    ) &&
     hasExactlyOne(code, /\bdefineEffectBff\(/gu) &&
     definesExpectedRuntime(definition, expectedApi, runtimeName)
   );
@@ -6849,6 +6853,9 @@ const hasCompleteGeneratedContribution = (
       path.posix.normalize(path.posix.join(verticalPath, 'api', readImport)),
       verticalPath,
     ),
+    schemaVersion:
+      contribution.kind !== MODULE_API_KIND ||
+      hasMatchingPublishedSchemaVersion(readSource, canonical.contractSource, context.moduleId, contribution.name),
     server: hasServerContract(
       serverSource,
       escapeRegExp(camel),

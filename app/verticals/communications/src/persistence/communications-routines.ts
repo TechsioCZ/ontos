@@ -71,6 +71,28 @@ export const workerBeginAttemptRoutine = defineScopedRoutine({
   schema: ROUTINE_SCHEMA,
 });
 
+/**
+ * The call boundary of one attempt (#1656, migration `enforce-attempt-binding-and-call-permit`): the provider binding written
+ * with the attempt, and the one permit committed right before the provider is asked. Same rules as above.
+ */
+export const workerBindAttemptRoutine = defineScopedRoutine({
+  name: 'worker_bind_attempt',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters: [tenant, input('uuid'), input('uuid'), input('jsonb')] as const,
+  resultSchema: documentRow,
+  routineKey: 'communications.worker-bind-attempt',
+  schema: ROUTINE_SCHEMA,
+});
+
+export const workerAuthorizeCallRoutine = defineScopedRoutine({
+  name: 'worker_authorize_call',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters: [tenant, input('uuid'), input('uuid'), input('integer')] as const,
+  resultSchema: documentRow,
+  routineKey: 'communications.worker-authorize-call',
+  schema: ROUTINE_SCHEMA,
+});
+
 export const workerRecordStopRoutine = defineScopedRoutine({
   name: 'worker_record_stop',
   ownerModuleKey: OWNER_MODULE_KEY,
@@ -161,6 +183,19 @@ export const workerCloseUnansweredAttemptRoutine = defineScopedRoutine({
   parameters: [tenant, input('uuid'), input('integer')] as const,
   resultSchema: documentRow,
   routineKey: 'communications.worker-close-unanswered-attempt',
+  schema: ROUTINE_SCHEMA,
+});
+
+/**
+ * Closes a bound PREPARED attempt that holds no call permit once its window has closed on the database clock (#1656, #1658):
+ * no permit can be written after it, so no provider was asked. Migration `close-unpermitted-attempt`.
+ */
+export const workerCloseUnpermittedAttemptRoutine = defineScopedRoutine({
+  name: 'worker_close_unpermitted_attempt',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters: [tenant, input('uuid'), input('uuid'), input('integer')] as const,
+  resultSchema: documentRow,
+  routineKey: 'communications.worker-close-unpermitted-attempt',
   schema: ROUTINE_SCHEMA,
 });
 

@@ -32,6 +32,7 @@ zerops:
         - 'app/tsconfig.base.json'
         - 'app/verticals/catalog'
         - 'app/verticals/assortment'
+        - 'app/verticals/availability'
         - 'app/verticals/commerce-customer-context'
         - 'app/verticals/commerce-market-catalog'
         - 'app/verticals/inventory'
@@ -50,6 +51,7 @@ zerops:
         - 'app/verticals/payment'
         - 'app/verticals/symmy-integration'
         - 'app/verticals/communications'
+        - 'app/verticals/content'
     deploy:
       temporaryShutdown: false
       readinessCheck:
@@ -248,16 +250,23 @@ zerops:
           protocol: tcp
           httpSupport: true
       envVariables:
+        COMMERCE_INVITATION_PROOF_SEAL_KEY: ${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
+        COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: ${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}
+        COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: ${migrator_COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
         ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
+        ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES: ${migrator_ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES}
+        ONTOS_COMMERCE_INVITATION_COMPANY_NAMES: ${migrator_ONTOS_COMMERCE_INVITATION_COMPANY_NAMES}
+        ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS: ${migrator_ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS}
         ONTOS_COMMERCE_ORDER_API_BASE_URL: 'http://commerceorder:4116/commerce-order-api'
         ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT}
         ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'http://pricegroupcatalog:4108/price-group-catalog-api'
         ONTOS_PRIVACY_API_BASE_URL: 'http://privacy:4113/privacy-api'
+        ONTOS_PURCHASING_CONTEXT_KEY: ${migrator_ONTOS_PURCHASING_CONTEXT_KEY}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         PORT: '4101'
         SPICEDB_CA_CERT: ${spicedb_SPICEDB_GRPC_TLS_CERT}
@@ -730,6 +739,9 @@ zerops:
       envVariables:
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
+        ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS: ${migrator_ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS}
+        ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY}
+        ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         PORT: '4111'
         SPICEDB_CA_CERT: ${spicedb_SPICEDB_GRPC_TLS_CERT}
         SPICEDB_ENDPOINT: 'spicedb:50051'
@@ -782,6 +794,7 @@ zerops:
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_PRIVACY}
+        ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: ${migrator_ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         PORT: '4113'
         SPICEDB_CA_CERT: ${spicedb_SPICEDB_GRPC_TLS_CERT}
@@ -1210,6 +1223,11 @@ zerops:
       envVariables:
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
+        ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
+        ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY: ${migrator_ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY}
+        ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: ${migrator_ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS}
+        ONTOS_COMMUNICATIONS_PROVIDER_SENDERS: ${migrator_ONTOS_COMMUNICATIONS_PROVIDER_SENDERS}
+        ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS: ${migrator_ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS}
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS}
         ONTOS_PRIVACY_API_BASE_URL: 'http://privacy:4113/privacy-api'
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
@@ -1225,6 +1243,115 @@ zerops:
           port: 4120
           path: '/communications-api/communications/readiness'
       start: sh -c 'cd app/.zerops/runtime/communications && PATH="$PWD/node/bin:$PATH" exec npm run serve'
+
+  - setup: 'commerce-storefront-api'
+    build:
+      base: 'alpine@3.23'
+      envVariables:
+        # Zephyr uploads only when the deploy provides ZE_CI_TOKEN; a failed upload must fail the build.
+        ZE_FAIL_BUILD: 'true'
+      prepareCommands:
+        - sudo apk add --no-cache curl libstdc++ libatomic
+        - sh /build/source/app/scripts/install-zerops-node.sh 26.13.1 12.21.0
+      buildCommands:
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm install --frozen-lockfile
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" node scripts/verify-zerops-workspace-install.mts
+        - cd app && NODE_OPTIONS=--max-old-space-size=4096 ULTRAMODERN_SOURCE_REVISION="$(git rev-parse HEAD)" PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm --filter '@app/commerce-storefront-api' run build
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm run zerops:materialize --app 'commerce-storefront-api' --package '@app/commerce-storefront-api' --package-dir 'verticals/commerce-storefront-api'
+        - cp 'app/topology/reference-topology.json' 'app/.zerops/runtime/commerce-storefront-api/topology.json'
+        - cp 'app/topology/local-overlays/development.json' 'app/.zerops/runtime/commerce-storefront-api/local-overlay.json'
+        - mkdir 'app/.zerops/runtime/commerce-storefront-api/node' && cp -a "$HOME/.local/node-26.13.1/bin" "$HOME/.local/node-26.13.1/lib" 'app/.zerops/runtime/commerce-storefront-api/node/'
+      deployFiles:
+        - 'app/.zerops/runtime/commerce-storefront-api'
+    deploy:
+      temporaryShutdown: false
+      readinessCheck:
+        httpGet:
+          port: 4121
+          path: '/commerce-storefront-api-api/commerce-storefront-api/readiness'
+        failureTimeout: 3m
+        retryPeriod: 10s
+    run:
+      base: 'nodejs@24'
+      prepareCommands:
+        - sudo apk add --no-cache libatomic
+      ports:
+        - port: 4121
+          protocol: tcp
+          httpSupport: true
+      envVariables:
+        DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
+        NODE_ENV: production
+        ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
+        ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API}
+        ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
+        ONTOS_STOREFRONT_CURSOR_KEY: ${migrator_ONTOS_STOREFRONT_CURSOR_KEY}
+        ONTOS_STOREFRONT_ROUTE_LIMITS: ${migrator_ONTOS_STOREFRONT_ROUTE_LIMITS}
+        PORT: '4121'
+        SPICEDB_CA_CERT: ${spicedb_SPICEDB_GRPC_TLS_CERT}
+        SPICEDB_ENDPOINT: 'spicedb:50051'
+        SPICEDB_PRESHARED_KEY: ${spicedb_SPICEDB_GRPC_PRESHARED_KEY}
+        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage
+        ULTRAMODERN_ZEROPS_SERVICE: commerce-storefront-api
+        VERTICAL_COMMERCE_STOREFRONT_API_PORT: '4121'
+      healthCheck:
+        httpGet:
+          port: 4121
+          path: '/commerce-storefront-api-api/commerce-storefront-api/readiness'
+      start: sh -c 'cd app/.zerops/runtime/commerce-storefront-api && PATH="$PWD/node/bin:$PATH" exec npm run serve'
+
+  - setup: 'content'
+    build:
+      base: 'alpine@3.23'
+      envVariables:
+        # Zephyr uploads only when the deploy provides ZE_CI_TOKEN; a failed upload must fail the build.
+        ZE_FAIL_BUILD: 'true'
+      prepareCommands:
+        - sudo apk add --no-cache curl libstdc++ libatomic
+        - sh /build/source/app/scripts/install-zerops-node.sh 26.13.1 12.21.0
+      buildCommands:
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm install --frozen-lockfile
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" node scripts/verify-zerops-workspace-install.mts
+        - cd app && NODE_OPTIONS=--max-old-space-size=4096 ULTRAMODERN_SOURCE_REVISION="$(git rev-parse HEAD)" PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm --filter '@app/content' run build
+        - cd app && PATH="$HOME/.local/node-26.13.1/bin:$PATH" pnpm run zerops:materialize --app 'content' --package '@app/content' --package-dir 'verticals/content'
+        - cp 'app/topology/reference-topology.json' 'app/.zerops/runtime/content/topology.json'
+        - cp 'app/topology/local-overlays/development.json' 'app/.zerops/runtime/content/local-overlay.json'
+        - mkdir 'app/.zerops/runtime/content/node' && cp -a "$HOME/.local/node-26.13.1/bin" "$HOME/.local/node-26.13.1/lib" 'app/.zerops/runtime/content/node/'
+      deployFiles:
+        - 'app/.zerops/runtime/content'
+    deploy:
+      temporaryShutdown: false
+      readinessCheck:
+        httpGet:
+          port: 4122
+          path: '/content-api/content/readiness'
+        failureTimeout: 3m
+        retryPeriod: 10s
+    run:
+      base: 'nodejs@24'
+      prepareCommands:
+        - sudo apk add --no-cache libatomic
+      ports:
+        - port: 4122
+          protocol: tcp
+          httpSupport: true
+      envVariables:
+        DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
+        NODE_ENV: production
+        ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_CONTENT}
+        ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
+        PORT: '4122'
+        SPICEDB_CA_CERT: ${spicedb_SPICEDB_GRPC_TLS_CERT}
+        SPICEDB_ENDPOINT: 'spicedb:50051'
+        SPICEDB_PRESHARED_KEY: ${spicedb_SPICEDB_GRPC_PRESHARED_KEY}
+        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage
+        ULTRAMODERN_ZEROPS_SERVICE: content
+        VERTICAL_CONTENT_PORT: '4122'
+      healthCheck:
+        httpGet:
+          port: 4122
+          path: '/content-api/content/readiness'
+      start: sh -c 'cd app/.zerops/runtime/content && PATH="$PWD/node/bin:$PATH" exec npm run serve'
   # </generated-vertical-provider-deployments>
 
   - setup: 'shellsuperapp'
@@ -1269,6 +1396,8 @@ zerops:
         NODE_ENV: production
         ONTOS_GATEWAY_MODULE_BINDINGS: ${migrator_ONTOS_GATEWAY_MODULE_BINDINGS}
         ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS: ${migrator_ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS}
+        # Storefront Client token endpoint limits (docs/runbooks/commerce-storefront-client-credentials.md).
+        ONTOS_STOREFRONT_TOKEN_LIMITS: ${migrator_ONTOS_STOREFRONT_TOKEN_LIMITS}
         PORT: '3020'
         SHELL_GATEWAY_ISSUER_DATABASE_URL: postgresql://shell_gateway_issuer:${migrator_SHELL_GATEWAY_ISSUER_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         SHELL_SUPER_APP_PORT: '3020'
@@ -1369,16 +1498,23 @@ zerops:
           protocol: tcp
           httpSupport: true
       envVariables:
+        COMMERCE_INVITATION_PROOF_SEAL_KEY: ${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
+        COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: ${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}
+        COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: ${migrator_COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
         ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
+        ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES: ${migrator_ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES}
+        ONTOS_COMMERCE_INVITATION_COMPANY_NAMES: ${migrator_ONTOS_COMMERCE_INVITATION_COMPANY_NAMES}
+        ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS: ${migrator_ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS}
         ONTOS_COMMERCE_ORDER_API_BASE_URL: 'http://commerceorder:4116/commerce-order-api'
         ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT}
         ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'http://pricegroupcatalog:4108/price-group-catalog-api'
         ONTOS_PRIVACY_API_BASE_URL: 'http://privacy:4113/privacy-api'
+        ONTOS_PURCHASING_CONTEXT_KEY: ${migrator_ONTOS_PURCHASING_CONTEXT_KEY}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         PORT: '4101'
         OUTBOX_WORKER_HEALTH_PORT: '4101'
@@ -1477,6 +1613,7 @@ zerops:
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_PRIVACY}
+        ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: ${migrator_ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         PORT: '4113'
         OUTBOX_WORKER_HEALTH_PORT: '4113'
@@ -1685,6 +1822,11 @@ zerops:
       envVariables:
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
+        ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
+        ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY: ${migrator_ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY}
+        ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: ${migrator_ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS}
+        ONTOS_COMMUNICATIONS_PROVIDER_SENDERS: ${migrator_ONTOS_COMMUNICATIONS_PROVIDER_SENDERS}
+        ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS: ${migrator_ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS}
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS}
         ONTOS_PRIVACY_API_BASE_URL: 'http://privacy:4113/privacy-api'
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
@@ -1734,13 +1876,23 @@ zerops:
           protocol: tcp
           httpSupport: true
       envVariables:
+        COMMERCE_INVITATION_PROOF_SEAL_KEY: ${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
+        COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: ${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}
+        COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: ${migrator_COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
         ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
+        ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES: ${migrator_ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES}
+        ONTOS_COMMERCE_INVITATION_COMPANY_NAMES: ${migrator_ONTOS_COMMERCE_INVITATION_COMPANY_NAMES}
+        ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS: ${migrator_ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS}
         ONTOS_COMMERCE_ORDER_API_BASE_URL: 'http://commerceorder:4116/commerce-order-api'
         ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
+        ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY: ${migrator_ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY}
+        ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: ${migrator_ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS}
+        ONTOS_COMMUNICATIONS_PROVIDER_SENDERS: ${migrator_ONTOS_COMMUNICATIONS_PROVIDER_SENDERS}
+        ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS: ${migrator_ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS}
         ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT}
         ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER}
         ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS}
@@ -1757,6 +1909,8 @@ zerops:
         ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'http://pricegroupcatalog:4108/price-group-catalog-api'
         ONTOS_PRICING_API_BASE_URL: 'http://pricing:4106/pricing-api'
         ONTOS_PRIVACY_API_BASE_URL: 'http://privacy:4113/privacy-api'
+        ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: ${migrator_ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES}
+        ONTOS_PURCHASING_CONTEXT_KEY: ${migrator_ONTOS_PURCHASING_CONTEXT_KEY}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         ONTOS_TAX_API_BASE_URL: 'http://tax:4112/tax-api'
         OUTBOX_WORKER_HEALTH_PORT: '4100'

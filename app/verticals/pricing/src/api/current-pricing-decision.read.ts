@@ -167,9 +167,9 @@ export const resolveCurrentPricingDecision = Effect.fn('CurrentPricingDecisionRe
     }).pipe(
       Effect.mapError(scopeDenied),
       Effect.map((evaluation) =>
-        projectCurrentPricingDecisionResponse(
-          evaluation.kind === 'PRICE_RESOLVED' ? evaluation.projection : evaluation.outcome,
-        ),
+        evaluation.kind === 'PRICE_RESOLVED'
+          ? projectCurrentPricingDecisionResponse(evaluation.projection, evaluation.materialEvidence.validatedAt)
+          : projectCurrentPricingDecisionResponse(evaluation.outcome),
       ),
     );
   },
@@ -280,6 +280,14 @@ export const currentPricingDecisionReadServiceFactory = makeCurrentPricingDecisi
 
 export const currentPricingDecisionRead = defineRead(
   {
+    // A signed-in customer asks directly, under their own role; the edge asks only as the storefront workload.
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason:
+        "The Commerce Storefront API edge asks the display price of the storefront application it admits, under that storefront's own Selling Legal Entity.",
+      subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.pricing.decision.read',
       kind: 'read',

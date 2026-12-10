@@ -198,6 +198,81 @@ export const makeCommercePortalAuthCommunicationStore = (
         Effect.mapError(stateUnavailable),
       );
 
+  const holdsRequest: PortalAuthCommunicationStoreService['holdsRequest'] = (tenantId) =>
+    database
+      .select({ issuanceRef: communicationRequestOutbox.issuanceRef })
+      .from(communicationRequestOutbox)
+      .where(
+        Option.match(tenantId, {
+          onNone: () => sql`true`,
+          onSome: (tenant) => eq(communicationRequestOutbox.tenantId, tenant),
+        }),
+      )
+      .limit(1)
+      .pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(outboxUnavailable('request-presence')),
+      );
+
+  const decisionOf: PortalAuthCommunicationStoreService['decisionOf'] = (issuanceRef) =>
+    database
+      .select({ outcome: communicationRequestOutbox.outcome })
+      .from(communicationRequestOutbox)
+      .where(eq(communicationRequestOutbox.issuanceRef, issuanceRef))
+      .limit(1)
+      .pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows[0]?.outcome)),
+        Effect.mapError(stateUnavailable),
+      );
+
+  /** One conditional write per (issuance, intent): the first release of an intent pins its content, later ones must match. */
+  const pinReleasedContent: PortalAuthCommunicationStoreService['pinReleasedContent'] = (input) => {
+    const pinnedOfIntent = sql`(${communicationIssuance.releasedContentDigests} ->> ${input.intentId}::text)`;
+    return database
+      .update(communicationIssuance)
+      .set({
+        releasedContentDigests: sql`coalesce(${communicationIssuance.releasedContentDigests}, '{}'::jsonb) || jsonb_build_object(${input.intentId}::text, ${input.templateContentDigest}::text)`,
+        updatedAt: dateOf(input.now),
+      })
+      .where(
+        and(
+          eq(communicationIssuance.issuanceRef, input.issuanceRef),
+          or(sql`${pinnedOfIntent} IS NULL`, sql`${pinnedOfIntent} = ${input.templateContentDigest}::text`),
+        ),
+      )
+      .returning({ issuanceRef: communicationIssuance.issuanceRef })
+      .pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(stateUnavailable),
+      );
+  };
+
+  /** One statement under the row lock: the first submission pins its body, a later one reads the pin it lost to. */
+  const pinSubmittedRequest: PortalAuthCommunicationStoreService['pinSubmittedRequest'] = (input) =>
+    database
+      .update(communicationRequestOutbox)
+      .set({
+        submittedRequest: sql`coalesce(${communicationRequestOutbox.submittedRequest}, ${input.request}::text)`,
+        updatedAt: dateOf(input.now),
+      })
+      .where(eq(communicationRequestOutbox.issuanceRef, input.issuanceRef))
+      .returning({ submittedRequest: communicationRequestOutbox.submittedRequest })
+      .pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows[0]?.submittedRequest)),
+        Effect.mapError(outboxUnavailable('request-pin')),
+      );
+
+  const submittedRequestOf: PortalAuthCommunicationStoreService['submittedRequestOf'] = (issuanceRef) =>
+    database
+      .select({ submittedRequest: communicationRequestOutbox.submittedRequest })
+      .from(communicationRequestOutbox)
+      .where(eq(communicationRequestOutbox.issuanceRef, issuanceRef))
+      .limit(1)
+      .pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows[0]?.submittedRequest)),
+        Effect.mapError(outboxUnavailable('request-pin')),
+      );
+
   const settle = (issuanceRef: PortalAuthIssuanceRef, state: IssuanceSettlement) =>
     DateTime.nowAsDate.pipe(
       Effect.flatMap((now) =>
@@ -361,13 +436,18 @@ export const makeCommercePortalAuthCommunicationStore = (
   return {
     claimDue,
     complete,
+    decisionOf,
     find,
     forget,
     forgetExpired,
+    holdsRequest,
+    pinReleasedContent,
+    pinSubmittedRequest,
     record,
     recordDecision,
     release,
     settle: ({ issuanceRef, state }) => settle(issuanceRef, state),
+    submittedRequestOf,
   };
 };
 

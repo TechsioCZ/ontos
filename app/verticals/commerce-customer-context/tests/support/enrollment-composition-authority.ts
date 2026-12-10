@@ -1,8 +1,9 @@
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { extractVerticalRuntimeSafeDescriptors, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { Context, Effect, Layer, Redacted, Schema, Scope } from 'effect';
 
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 export const ENROLLMENT_TEST_COMPOSITION_REVISION = 'a'.repeat(64);
 
@@ -57,6 +58,11 @@ const acquireEnrollmentTestAuthority = Effect.fn('EnrollmentTests.acquireAuthori
         )
         .pipe(Effect.orDie),
     );
+    // the owner's registered subscriptions, as production publishes them: Core accepts an Action's completion declaration
+    // only for a producer, topic and consumer the active release registers
+    const releaseSubscriptions = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+      extractVerticalRuntimeSafeDescriptors(commerceCustomerContextRegistration).outboxSubscriptions,
+    );
     const setRelease = (selectedRevision: string, phase: 'active' | 'draining') =>
       session.withTransaction(
         Effect.gen(function* setEnrollmentTestRelease() {
@@ -64,8 +70,8 @@ const acquireEnrollmentTestAuthority = Effect.fn('EnrollmentTests.acquireAuthori
             "select pg_advisory_xact_lock(hashtextextended('ontos.application-composition-authority', 0))",
           );
           yield* session.unsafe(
-            "insert into core.application_composition_authority (authority_key, revision, phase, durable_work_admission, valid_until, subscriptions_json) values ('active', $1, $2, 'open', clock_timestamp() + interval '1 hour', '[]'::jsonb) on conflict (authority_key) do update set revision = excluded.revision, phase = excluded.phase, durable_work_admission = excluded.durable_work_admission, valid_until = excluded.valid_until, subscriptions_json = excluded.subscriptions_json",
-            [selectedRevision, phase],
+            "insert into core.application_composition_authority (authority_key, revision, phase, durable_work_admission, valid_until, subscriptions_json) values ('active', $1, $2, 'open', clock_timestamp() + interval '1 hour', $3::jsonb) on conflict (authority_key) do update set revision = excluded.revision, phase = excluded.phase, durable_work_admission = excluded.durable_work_admission, valid_until = excluded.valid_until, subscriptions_json = excluded.subscriptions_json",
+            [selectedRevision, phase, releaseSubscriptions],
           );
         }),
       );

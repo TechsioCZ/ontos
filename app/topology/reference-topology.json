@@ -7345,6 +7345,646 @@
           ]
         }
       }
+    },
+    {
+      "id": "commerce-storefront-api",
+      "kind": "vertical",
+      "renderer": "none",
+      "surfaceProfile": "api-only",
+      "domain": "commerce-storefront-api",
+      "package": "@app/commerce-storefront-api",
+      "path": "verticals/commerce-storefront-api",
+      "backendFederation": {
+        "role": "microvertical-server",
+        "name": "verticalCommerceStorefrontApiBackend",
+        "runtimeFramework": "effect",
+        "strictEffectApproach": true,
+        "deliveryUnit": {
+          "schemaVersion": 1,
+          "kind": "microvertical-delivery-unit",
+          "unitId": "app/commerce-storefront-api",
+          "packageName": "@app/commerce-storefront-api",
+          "version": "0.1.0",
+          "buildMarker": "2f4c94eff1dc339d",
+          "sourceRevision": "workspace"
+        },
+        "exposes": {
+          "./effect-api": {
+            "contract": "verticals/commerce-storefront-api/shared/api.ts",
+            "runtime": "verticals/commerce-storefront-api/api/index.ts",
+            "client": "verticals/commerce-storefront-api/src/api/commerce-storefront-api-client.ts",
+            "openapi": "/commerce-storefront-api-api/openapi.json",
+            "readiness": "/commerce-storefront-api-api/commerce-storefront-api/readiness"
+          }
+        },
+        "versionBoundary": {
+          "invariant": "web-and-api-same-build",
+          "identityRoot": "deliveryUnit",
+          "packageName": "@app/commerce-storefront-api",
+          "api": {
+            "readiness": "/commerce-storefront-api-api/commerce-storefront-api/readiness",
+            "buildMarker": "verticals/commerce-storefront-api/shared/ultramodern-build.ts",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API"
+          }
+        },
+        "executionSurfaces": {
+          "cloudflare": {
+            "kind": "cloudflare-worker-snapshot",
+            "workerName": "app-commerce-storefront-api",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API",
+            "api": {
+              "workerEntry": ".output/server/index.mjs",
+              "workerManifest": ".output/server/modern-worker-manifest.json",
+              "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+            },
+            "zephyr": {
+              "runtime": "api-worker",
+              "integration": "managed-cloudflare",
+              "snapshotIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_SNAPSHOT_ID",
+              "versionIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_VERSION_ID",
+              "applicationUidEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_APPLICATION_UID"
+            },
+            "workerDispatch": {
+              "preferred": "service-binding",
+              "serviceBinding": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER",
+              "serviceBindingEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_BINDING",
+              "dispatchNamespaceEnv": "VERTICAL_COMMERCE_STOREFRONT_API_DISPATCH_NAMESPACE",
+              "dispatchWorkerNameEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_NAME",
+              "requestInterface": "fetch"
+            }
+          },
+          "node": {
+            "kind": "node-mf-runtime",
+            "adapterVersion": "backend-mf-effect-v2",
+            "remoteName": "verticalCommerceStorefrontApiBackend",
+            "manifestEnv": "VERTICAL_COMMERCE_STOREFRONT_API_BACKEND_MF_MANIFEST",
+            "manifestUrl": "http://localhost:4121/backend-mf-manifest.json",
+            "containerEntry": "http://localhost:4121/backendRemoteEntry.cjs",
+            "remoteType": "commonjs-module",
+            "expose": "./effect-api",
+            "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+            "expected": {
+              "unitId": "app/commerce-storefront-api",
+              "buildMarker": "2f4c94eff1dc339d"
+            }
+          }
+        },
+        "compatibility": {
+          "contractVersion": "microvertical-server-effect-v1",
+          "packageName": "@app/commerce-storefront-api",
+          "effectVersion": "4.0.7",
+          "moduleFederationVersion": "2.9.2"
+        },
+        "cache": {
+          "cloudflareSnapshot": "immutable",
+          "nodeManifest": "no-store",
+          "nodeVersionedContainer": "immutable",
+          "nodeUnpinnedContainer": "revalidate"
+        },
+        "fallback": {
+          "timeoutMs": 1500,
+          "failureEvent": "modernjs:microvertical-server-fallback",
+          "strategy": "typed-effect-error"
+        }
+      },
+      "deliveryUnit": {
+        "schemaVersion": 1,
+        "kind": "microvertical-delivery-unit",
+        "unitId": "app/commerce-storefront-api",
+        "packageName": "@app/commerce-storefront-api",
+        "version": "0.1.0",
+        "buildMarker": "2f4c94eff1dc339d",
+        "sourceRevision": "workspace"
+      },
+      "api": {
+        "runtime": "effect",
+        "bff": {
+          "prefix": "/commerce-storefront-api-api",
+          "openapi": "/openapi.json",
+          "strictEffectApproach": true
+        },
+        "contract": {
+          "export": "./api",
+          "path": "verticals/commerce-storefront-api/shared/api.ts"
+        },
+        "client": {
+          "export": "./api/client",
+          "path": "verticals/commerce-storefront-api/src/api/commerce-storefront-api-client.ts"
+        },
+        "serverEntry": "verticals/commerce-storefront-api/api/index.ts",
+        "basePath": "/commerce-storefront-api-api/commerce-storefront-api",
+        "consumedBy": [
+          "shell-super-app",
+          "commerce-storefront-api"
+        ],
+        "readiness": {
+          "endpoint": "/commerce-storefront-api/readiness",
+          "marker": {
+            "ui": "ultramodernUiMarker",
+            "api": "ultramodernApiMarker",
+            "skew": "none"
+          },
+          "checks": [
+            "moduleFederation",
+            "ssr",
+            "translations",
+            "api"
+          ]
+        },
+        "requestContext": {
+          "propagatedHeaders": [
+            "accept-language",
+            "authorization",
+            "traceparent",
+            "x-correlation-id",
+            "x-tenant-id",
+            "x-ultramodern-env",
+            "x-vertical-version-id"
+          ],
+          "source": "shell-to-vertical-api-client"
+        },
+        "domainOperations": {}
+      },
+      "cloudflare": {
+        "target": "cloudflare",
+        "workerName": "app-commerce-storefront-api",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API",
+        "compatibilityDate": "2026-06-02",
+        "compatibilityFlags": [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "enable_request_signal"
+        ],
+        "assetsBinding": "ASSETS",
+        "routes": {
+          "apiReadiness": "/commerce-storefront-api-api/commerce-storefront-api/readiness"
+        },
+        "security": {
+          "enabled": true,
+          "headers": {
+            "referrerPolicy": "strict-origin-when-cross-origin",
+            "contentTypeOptions": "nosniff",
+            "permissionsPolicy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+          },
+          "contentSecurityPolicy": {
+            "mode": "report-only",
+            "directives": {
+              "base-uri": [
+                "'self'"
+              ],
+              "connect-src": [
+                "'self'",
+                "https:",
+                "http:",
+                "wss:",
+                "ws:"
+              ],
+              "default-src": [
+                "'self'"
+              ],
+              "font-src": [
+                "'self'",
+                "data:",
+                "https:",
+                "http:"
+              ],
+              "form-action": [
+                "'self'"
+              ],
+              "frame-ancestors": [
+                "'self'"
+              ],
+              "img-src": [
+                "'self'",
+                "data:",
+                "blob:",
+                "https:",
+                "http:"
+              ],
+              "manifest-src": [
+                "'self'",
+                "https:",
+                "http:"
+              ],
+              "object-src": [
+                "'none'"
+              ],
+              "script-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "'unsafe-eval'",
+                "https:",
+                "http:",
+                "blob:"
+              ],
+              "style-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "https:",
+                "http:"
+              ],
+              "worker-src": [
+                "'self'",
+                "blob:"
+              ]
+            },
+            "reason": "Report-only by default so Cloudflare Module Federation SSR can prove remote script, style, and connect compatibility before enforcement."
+          },
+          "noindex": {
+            "workersDev": true,
+            "localhost": true,
+            "previewHostnames": []
+          }
+        },
+        "qualityGates": {
+          "publicRoutes": {
+            "requireSitemapWhenPresent": true,
+            "requireRobotsSitemapConsistency": true,
+            "requireWebManifestWhenPresent": true
+          },
+          "statusCodes": {
+            "notFoundRoute": "/__ultramodern-smoke-missing/nope",
+            "unknownRouteStatus": 404
+          },
+          "indexing": {
+            "previewNoindex": true,
+            "productionPublicRoutesIndexable": true
+          },
+          "assets": {
+            "cssPreloadRequired": true,
+            "cssResponseRequired": true,
+            "cacheControlRequiredForCss": true,
+            "sourcemapsPubliclyReferenced": false
+          },
+          "budgets": {
+            "ssrHtmlMaxBytes": 250000,
+            "mfManifestMaxBytes": 500000,
+            "localeJsonMaxBytes": 100000,
+            "sitemapXmlMaxBytes": 500000,
+            "cssAssetMaxBytes": 750000
+          },
+          "csp": {
+            "finalMode": "report-only-dogfood",
+            "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
+          }
+        },
+        "jsonSmokeChecks": [
+          {
+            "id": "commerce-storefront-api-readiness-smoke",
+            "route": "/commerce-storefront-api-api/commerce-storefront-api/readiness",
+            "expect": {
+              "status": "ready",
+              "checks.api": "ready",
+              "checks.moduleFederation": "ready",
+              "checks.ssr": "ready"
+            }
+          }
+        ]
+      },
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-storefront-api.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-storefront-api",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-storefront-api"
+          ]
+        }
+      }
+    },
+    {
+      "id": "content",
+      "kind": "vertical",
+      "renderer": "none",
+      "surfaceProfile": "api-only",
+      "domain": "content",
+      "package": "@app/content",
+      "path": "verticals/content",
+      "backendFederation": {
+        "role": "microvertical-server",
+        "name": "verticalContentBackend",
+        "runtimeFramework": "effect",
+        "strictEffectApproach": true,
+        "deliveryUnit": {
+          "schemaVersion": 1,
+          "kind": "microvertical-delivery-unit",
+          "unitId": "app/content",
+          "packageName": "@app/content",
+          "version": "0.1.0",
+          "buildMarker": "34d793dbb9daac82",
+          "sourceRevision": "workspace"
+        },
+        "exposes": {
+          "./effect-api": {
+            "contract": "verticals/content/shared/api.ts",
+            "runtime": "verticals/content/api/index.ts",
+            "client": "verticals/content/shared/content-client.ts",
+            "openapi": "/content-api/openapi.json",
+            "readiness": "/content-api/content/readiness"
+          }
+        },
+        "versionBoundary": {
+          "invariant": "web-and-api-same-build",
+          "identityRoot": "deliveryUnit",
+          "packageName": "@app/content",
+          "api": {
+            "readiness": "/content-api/content/readiness",
+            "buildMarker": "verticals/content/shared/ultramodern-build.ts",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CONTENT"
+          }
+        },
+        "executionSurfaces": {
+          "cloudflare": {
+            "kind": "cloudflare-worker-snapshot",
+            "workerName": "app-content",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CONTENT",
+            "api": {
+              "workerEntry": ".output/server/index.mjs",
+              "workerManifest": ".output/server/modern-worker-manifest.json",
+              "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+            },
+            "zephyr": {
+              "runtime": "api-worker",
+              "integration": "managed-cloudflare",
+              "snapshotIdEnv": "ZEPHYR_CONTENT_SNAPSHOT_ID",
+              "versionIdEnv": "ZEPHYR_CONTENT_VERSION_ID",
+              "applicationUidEnv": "ZEPHYR_CONTENT_APPLICATION_UID"
+            },
+            "workerDispatch": {
+              "preferred": "service-binding",
+              "serviceBinding": "VERTICAL_CONTENT_WORKER",
+              "serviceBindingEnv": "VERTICAL_CONTENT_WORKER_BINDING",
+              "dispatchNamespaceEnv": "VERTICAL_CONTENT_DISPATCH_NAMESPACE",
+              "dispatchWorkerNameEnv": "VERTICAL_CONTENT_WORKER_NAME",
+              "requestInterface": "fetch"
+            }
+          },
+          "node": {
+            "kind": "node-mf-runtime",
+            "adapterVersion": "backend-mf-effect-v2",
+            "remoteName": "verticalContentBackend",
+            "manifestEnv": "VERTICAL_CONTENT_BACKEND_MF_MANIFEST",
+            "manifestUrl": "http://localhost:4122/backend-mf-manifest.json",
+            "containerEntry": "http://localhost:4122/backendRemoteEntry.cjs",
+            "remoteType": "commonjs-module",
+            "expose": "./effect-api",
+            "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+            "expected": {
+              "unitId": "app/content",
+              "buildMarker": "34d793dbb9daac82"
+            }
+          }
+        },
+        "compatibility": {
+          "contractVersion": "microvertical-server-effect-v1",
+          "packageName": "@app/content",
+          "effectVersion": "4.1.4",
+          "moduleFederationVersion": "2.9.3"
+        },
+        "cache": {
+          "cloudflareSnapshot": "immutable",
+          "nodeManifest": "no-store",
+          "nodeVersionedContainer": "immutable",
+          "nodeUnpinnedContainer": "revalidate"
+        },
+        "fallback": {
+          "timeoutMs": 1500,
+          "failureEvent": "modernjs:microvertical-server-fallback",
+          "strategy": "typed-effect-error"
+        }
+      },
+      "deliveryUnit": {
+        "schemaVersion": 1,
+        "kind": "microvertical-delivery-unit",
+        "unitId": "app/content",
+        "packageName": "@app/content",
+        "version": "0.1.0",
+        "buildMarker": "34d793dbb9daac82",
+        "sourceRevision": "workspace"
+      },
+      "api": {
+        "runtime": "effect",
+        "bff": {
+          "prefix": "/content-api",
+          "openapi": "/openapi.json",
+          "strictEffectApproach": true
+        },
+        "contract": {
+          "export": "./api",
+          "path": "verticals/content/shared/api.ts"
+        },
+        "client": {
+          "export": "./api/client",
+          "path": "verticals/content/shared/content-client.ts"
+        },
+        "serverEntry": "verticals/content/api/index.ts",
+        "basePath": "/content-api/content",
+        "consumedBy": [
+          "shell-super-app",
+          "content"
+        ],
+        "readiness": {
+          "endpoint": "/content/readiness",
+          "marker": {
+            "ui": "ultramodernUiMarker",
+            "api": "ultramodernApiMarker",
+            "skew": "none"
+          },
+          "checks": [
+            "moduleFederation",
+            "ssr",
+            "translations",
+            "api"
+          ]
+        },
+        "requestContext": {
+          "propagatedHeaders": [
+            "accept-language",
+            "authorization",
+            "traceparent",
+            "x-correlation-id",
+            "x-tenant-id",
+            "x-ultramodern-env",
+            "x-vertical-version-id"
+          ],
+          "source": "shell-to-vertical-api-client"
+        },
+        "domainOperations": {
+          "workspaceFeed": {
+            "client": "listContent",
+            "method": "GET",
+            "path": "/content",
+            "resource": "workspace-items",
+            "owner": "content"
+          },
+          "workspaceDetail": {
+            "client": "getContent",
+            "method": "GET",
+            "path": "/content/:id",
+            "resource": "workspace-item",
+            "owner": "content"
+          },
+          "workspaceCreate": {
+            "client": "createContent",
+            "method": "POST",
+            "path": "/content",
+            "resource": "content",
+            "owner": "content"
+          }
+        }
+      },
+      "cloudflare": {
+        "target": "cloudflare",
+        "workerName": "app-content",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CONTENT",
+        "compatibilityDate": "2026-06-02",
+        "compatibilityFlags": [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "enable_request_signal"
+        ],
+        "assetsBinding": "ASSETS",
+        "routes": {
+          "apiReadiness": "/content-api/content/readiness"
+        },
+        "security": {
+          "enabled": true,
+          "headers": {
+            "referrerPolicy": "strict-origin-when-cross-origin",
+            "contentTypeOptions": "nosniff",
+            "permissionsPolicy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+          },
+          "contentSecurityPolicy": {
+            "mode": "report-only",
+            "directives": {
+              "base-uri": [
+                "'self'"
+              ],
+              "connect-src": [
+                "'self'",
+                "https:",
+                "http:",
+                "wss:",
+                "ws:"
+              ],
+              "default-src": [
+                "'self'"
+              ],
+              "font-src": [
+                "'self'",
+                "data:",
+                "https:",
+                "http:"
+              ],
+              "form-action": [
+                "'self'"
+              ],
+              "frame-ancestors": [
+                "'self'"
+              ],
+              "img-src": [
+                "'self'",
+                "data:",
+                "blob:",
+                "https:",
+                "http:"
+              ],
+              "manifest-src": [
+                "'self'",
+                "https:",
+                "http:"
+              ],
+              "object-src": [
+                "'none'"
+              ],
+              "script-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "'unsafe-eval'",
+                "https:",
+                "http:",
+                "blob:"
+              ],
+              "style-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "https:",
+                "http:"
+              ],
+              "worker-src": [
+                "'self'",
+                "blob:"
+              ]
+            },
+            "reason": "Report-only by default so Cloudflare Module Federation SSR can prove remote script, style, and connect compatibility before enforcement."
+          },
+          "noindex": {
+            "workersDev": true,
+            "localhost": true,
+            "previewHostnames": []
+          }
+        },
+        "qualityGates": {
+          "publicRoutes": {
+            "requireSitemapWhenPresent": true,
+            "requireRobotsSitemapConsistency": true,
+            "requireWebManifestWhenPresent": true
+          },
+          "statusCodes": {
+            "notFoundRoute": "/__ultramodern-smoke-missing/nope",
+            "unknownRouteStatus": 404
+          },
+          "indexing": {
+            "previewNoindex": true,
+            "productionPublicRoutesIndexable": true
+          },
+          "assets": {
+            "cssPreloadRequired": true,
+            "cssResponseRequired": true,
+            "cacheControlRequiredForCss": true,
+            "sourcemapsPubliclyReferenced": false
+          },
+          "budgets": {
+            "ssrHtmlMaxBytes": 250000,
+            "mfManifestMaxBytes": 500000,
+            "localeJsonMaxBytes": 100000,
+            "sitemapXmlMaxBytes": 500000,
+            "cssAssetMaxBytes": 750000
+          },
+          "csp": {
+            "finalMode": "report-only-dogfood",
+            "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
+          }
+        },
+        "jsonSmokeChecks": [
+          {
+            "id": "content-readiness-smoke",
+            "route": "/content-api/content/readiness",
+            "expect": {
+              "status": "ready",
+              "checks.api": "ready",
+              "checks.moduleFederation": "ready",
+              "checks.ssr": "ready"
+            }
+          }
+        ]
+      },
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/content.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#content",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#content"
+          ]
+        }
+      }
     }
   ],
   "sharedPackages": [
@@ -7397,6 +8037,12 @@
       "description": "Provider-neutral transactional email delivery ports and the Resend adapter."
     },
     {
+      "id": "messaging-adapter",
+      "package": "@app/messaging-adapter",
+      "path": "packages/messaging-adapter",
+      "description": "Communications' Messaging Adapter: server-owned provider configuration, provider references and the submission of one prepared Delivery Attempt."
+    },
+    {
       "id": "price-group-catalog-contracts",
       "package": "@app/price-group-catalog-contracts",
       "path": "packages/price-group-catalog-contracts",
@@ -7409,6 +8055,18 @@
       "description": "Pricing-owned public Current supported-currencies contracts."
     },
     {
+      "id": "commerce-storefront-api-contracts",
+      "package": "@app/commerce-storefront-api-contracts",
+      "path": "packages/commerce-storefront-api-contracts",
+      "description": "Commerce Storefront API-owned public error catalogue, Problem Details, partial notices and request headers."
+    },
+    {
+      "id": "commerce-customer-context-contracts",
+      "package": "@app/commerce-customer-context-contracts",
+      "path": "packages/commerce-customer-context-contracts",
+      "description": "Commerce Customer Context-owned consumer view of the Market bootstrap Read and its client."
+    },
+    {
       "id": "storefront-registry-contracts",
       "package": "@app/storefront-registry-contracts",
       "path": "packages/storefront-registry-contracts",
@@ -7419,6 +8077,24 @@
       "package": "@app/party-registry-contracts",
       "path": "packages/party-registry-contracts",
       "description": "Party Registry-owned schema-only Counterparty ResourceRef value kernel."
+    },
+    {
+      "id": "availability-contracts",
+      "package": "@app/availability-contracts",
+      "path": "packages/availability-contracts",
+      "description": "Availability-owned current availability read contract and generated client."
+    },
+    {
+      "id": "assortment-storefront-contracts",
+      "package": "@app/assortment-storefront-contracts",
+      "path": "packages/assortment-storefront-contracts",
+      "description": "Assortment-owned anonymous storefront Product visibility contracts and generated clients."
+    },
+    {
+      "id": "catalog-customer-product-contracts",
+      "package": "@app/catalog-customer-product-contracts",
+      "path": "packages/catalog-customer-product-contracts",
+      "description": "Catalog-owned public customer-safe Product list and detail contracts and generated clients."
     },
     {
       "id": "catalog-selection-contracts",
@@ -7461,6 +8137,18 @@
       "package": "@app/portal-auth-contracts",
       "path": "packages/portal-auth-contracts",
       "description": "Portal Auth-owned issuance source Read contract, generated client and issuance vocabulary that Communications imports."
+    },
+    {
+      "id": "content-contracts",
+      "package": "@app/content-contracts",
+      "path": "packages/content-contracts",
+      "description": "Content-owned public contracts that consumers of published Content import."
+    },
+    {
+      "id": "counterparty-invitation-contracts",
+      "package": "@app/counterparty-invitation-contracts",
+      "path": "packages/counterparty-invitation-contracts",
+      "description": "Invitation-owner assessment and protected release Read contracts and generated clients that Communications consumes."
     }
   ],
   "validation": {

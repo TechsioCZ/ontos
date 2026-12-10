@@ -13,8 +13,12 @@ class CommunicationOutcomeTransportUnavailable extends Schema.TaggedError<Commun
  * Core verifies the calling module on the sealed workload scope of the source's own Outbox Worker delivery
  * (`communications.core.request-source`), and a person, an API key or an admission is refused before anything is read. An
  * enrollment replay runs in a request-time fork of the API process, which holds no such delivery, so it has no authority to
- * ask: until Core and Communications give a request-time source authority (an open owner question), this asks nothing and every
- * ask is the typed unavailable, which makes a replay send and issue nothing new (fail closed). Nothing here answers a guess.
+ * ask, and this asks nothing: every ask is the typed unavailable. The replay needs the Read only for an issuance Auth HOLDS
+ * (#1405 E23-11): an operation whose issuance Auth never held converges on Auth's own record (no held issuance, no request),
+ * while for a held one every outcome means "no new issuance" and only which one is unknown, so the replay sends and issues
+ * nothing and the Attempt stays retryable (fail closed). A request-time source authority to tell those apart is an open
+ * Core/Communications question; the invitation criterion INV-COM-12 does not need it (the invitation owner's outcome
+ * observer reads the feed inside its own delivery). Nothing here answers a guess.
  */
 export const communicationOutcomeTransportUnavailableLayer = Layer.succeed(
   CommercePortalAuthCommunicationOutcomeTransport,

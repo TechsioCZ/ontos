@@ -16,12 +16,21 @@ import {
   GatewayAudienceSchema,
   GatewayContextRequestSchema,
   GatewayContextResponseSchema,
+  GatewayOperationSchema,
   GatewayReloadRequiredProblemSchema,
 } from './gateway-context.ts';
 import { problemDetailsContentType, problemDetailsFields } from './problem-details.ts';
 
 const LegalEntityIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('LegalEntityId'));
 const authenticationRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
+/**
+ * Proof that the caller holds the customer session it names: the provider's own session cookie, as
+ * `name=value` pairs. A session reference is an identifier that audit evidence and session reads
+ * return, so it never stands in for this value. Redacted from decode onwards; printable ASCII only.
+ */
+export const ExternalSessionCredentialSchema = Schema.Redacted(
+  Schema.String.check(Schema.isPattern(/^[ -~]{1,4096}$/u)),
+);
 const mutationHeaders = Schema.Struct({
   'idempotency-key': Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   'x-correlation-id': Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
@@ -37,6 +46,8 @@ export const ExternalIdentityUnauthorizedProblemSchema = Schema.TaggedStruct('Ex
 }).pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(401));
 export const ExternalIdentityForbiddenProblemSchema = Schema.TaggedStruct('ExternalIdentityForbiddenProblem', {
   ...problemDetailsFields,
+  /** Present when the calling workload or its deployment is refused, so nothing is said about the customer. */
+  refusal: Schema.optionalKey(Schema.Literal('workload')),
   status: Schema.Literal(403),
 }).pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(403));
 export const ExternalIdentityNotFoundProblemSchema = Schema.TaggedStruct('ExternalIdentityNotFoundProblem', {
@@ -101,7 +112,20 @@ export const ResolveExternalSubjectRequestSchema = Schema.Struct({
 export const ExternalGatewayContextRequestSchema = Schema.Struct({
   ...ResolveExternalSubjectRequestSchema.fields,
   audience: GatewayAudienceSchema,
+  /**
+   * The storefront access token of the channel client the customer context is requested through. With it, `x-api-key`
+   * is the Commerce Storefront API module credential and `legalEntityId` is the token's Selling Legal Entity.
+   */
+  channelClient: Schema.optionalKey(Schema.Redacted(Schema.String.check(Schema.isPattern(/^[!-~]{1,8192}$/u)))),
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
+  /**
+   * The one owner operation the customer context is asked for. Only a channel client may name it, only for the
+   * operation's own audience; the assertion is then restricted to it. The request still names the company
+   * (`legalEntityId` is required with it): Shell checks only that the company is an active one of the Tenant, not that
+   * the person may select it (ADR-0034 amendment of 8 December 2026).
+   */
+  operation: Schema.optionalKey(GatewayOperationSchema),
+  sessionCredential: ExternalSessionCredentialSchema,
 });
 
 /** Service callers are authenticated before these capabilities resolve a customer Principal. */

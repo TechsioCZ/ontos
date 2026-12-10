@@ -4,13 +4,14 @@ import { Console, Effect, Layer, Option, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { PrepareTemplateRevisionPayloadSchema, TemplateScopeSchema } from '../shared/template-revision.ts';
+import { invitationCopyReview } from '../src/domain/catalog/invitation-copy-draft.ts';
 import { portalAuthCopyPreparePayloads, portalAuthCopyReview } from '../src/domain/catalog/portal-auth-copy-draft.ts';
 
 /**
  * `copy:portal-auth:review` — read-only. Prints the Portal Auth e-mail SEED copy, with its placeholders visible and the
- * content digest every message that uses it records. Every text is marked `PENDING-APPROVER`: neither the product
- * owner nor the Auth owner has confirmed the wording, and no seed text is ever used unless an administrator prepares and
- * activates it as an own revision. With both `--scope` and `--reason` it also prints the six payloads of the governed
+ * content digest every message that uses it records. Every Portal Auth text is marked `PENDING-APPROVER`: neither the
+ * product owner nor the Auth owner has confirmed the wording. The Counterparty invitation text below it shows its own
+ * approval. No seed text is ever used unless an administrator prepares and activates it as an own revision, approved or not. With both `--scope` and `--reason` it also prints the six payloads of the governed
  * `prepare-template-revision` Action, for a Tenant that stores this wording as its own revision. It writes nothing and
  * calls no Action: the operator submits the payloads under their own authenticated session, which supplies the Tenant and
  * the principal, and the Tenant's authorised user activates a revision.
@@ -52,6 +53,8 @@ const review = Effect.fn('PortalAuthCopyReview.run')(function* run(
     );
   }
   yield* Console.log(yield* portalAuthCopyReview());
+  // the invitation seed copy (#1405) with its preview of invented values; its prepare payloads are the operator's own
+  yield* Console.log(`\n${invitationCopyReview()}`);
   if (Option.isSome(scope) && Option.isSome(reason)) {
     yield* Console.log(`\n# prepare-template-revision payloads\n\n${yield* payloadsOf(scope.value, reason.value)}`);
   }

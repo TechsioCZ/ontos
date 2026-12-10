@@ -126,7 +126,35 @@ export const ReconciliationResolvedSchema = Schema.Struct({
   survivorProfileRef: CommerceCustomerProfileRefSchema,
 });
 export type ReconciliationResolved = typeof ReconciliationResolvedSchema.Type;
+const BlockingFactIdSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ProfileReconciliationBlockingFactId')),
+);
+const BlockingProfileIdSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ProfileReconciliationBlockingProfileId')),
+);
+
+/** One Current fact a retiring profile still holds, which finalization would strand. */
+export const ProfileReconciliationBlockingFactSchema = Schema.Struct({
+  fact: Schema.Literals([
+    'ADDRESS_DEFAULT',
+    'COUNTERPARTY_ACCESS_GRANT',
+    'COUNTERPARTY_ACCESS_INVITATION',
+    'CUSTOMER_GROUP_MEMBERSHIP',
+    'PAYMENT_TERM_ENTITLEMENT',
+    'PAYMENT_TERM_PREFERENCE',
+    'PRICE_GROUP_ASSIGNMENT',
+    'PRINCIPAL_PURCHASE_LIMIT_OVERRIDE',
+    'PURCHASE_LIMIT_DEFAULT',
+    'RETAIL_PORTAL_BINDING',
+    'SAVED_ADDRESS',
+  ]),
+  factId: BlockingFactIdSchema,
+  owner: ReconciliationOwnerSchema,
+  profileId: BlockingProfileIdSchema,
+  revision: RevisionSchema,
+});
 const ReconciliationProgressRecordedSchema = Schema.Struct({
+  blockingFacts: Schema.optionalKey(Schema.Array(ProfileReconciliationBlockingFactSchema)),
   caseRef: ProfileReconciliationCaseRefSchema,
   conflictingOwners: Schema.Array(ReconciliationOwnerSchema),
   lastProcessedEventVersion: EventVersionSchema,

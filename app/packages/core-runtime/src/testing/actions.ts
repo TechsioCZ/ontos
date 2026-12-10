@@ -25,10 +25,14 @@ import type {
   PrepareActionInvocationInput,
   RejectPermissionDeniedInput,
 } from '../actions/repository.ts';
+import { ActionRepository } from '../actions/repository.ts';
 import type { ActionRuntimeOptions, ActionRuntimeStage } from '../actions/runtime.ts';
 import type { ActionMandateDispatch } from '../access/approvals/action-mandate-dispatch.ts';
 import { ActionRuntime, makeActionRuntime } from '../actions/runtime.ts';
+import { actionCommitLookup } from '../actions/commit-lookup.ts';
+import type { ActionCommitLookupService } from '../actions/commit-lookup.ts';
 import { DatabaseCommitAcknowledgementAmbiguous } from '../database/driver-failure.ts';
+import { CoreDatabase } from '../db/client.ts';
 import { PARTY_REGISTRY_REQUEST_IDENTITY, SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
 import { coreRelations } from '../db/schema.ts';
 import { makeModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
@@ -45,7 +49,11 @@ import type {
   OwnerPermissionAccessTarget,
 } from '../permissions/context-access.ts';
 import { failClosedOwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
-import type { OwnerAuthorizationDecision, OwnerAuthorizationInput } from '../access/enforcement/owner-overlay.ts';
+import type {
+  OwnerAuthorizationDecision,
+  OwnerAuthorizationInput,
+  OwnerAuthorizationOverlayService,
+} from '../access/enforcement/owner-overlay.ts';
 import { makeScriptedBoundAccessGate, makeTestOperationalScopeAccess } from './access-gate.ts';
 import type { TestAccessOutcome } from './access-gate.ts';
 import { scriptedPgClientLayer } from './scripted-pg-client.ts';
@@ -150,6 +158,8 @@ export interface ActionTestHarnessOptions extends Pick<
    * Omitting it keeps the fail-closed owner-neutral overlay.
    */
   readonly onOwnerAuthorization?: (input: OwnerAuthorizationInput) => OwnerAuthorizationDecision;
+  /** Opts the scripted owner overlay in to the replay recheck (`authorizeReplay`) with this decision. */
+  readonly onOwnerReplayAuthorization?: (input: OwnerAuthorizationInput) => OwnerAuthorizationDecision;
   /** Scripted Current decisions in exact target order; omitted positions remain unavailable. */
   readonly ownerPermissionDecisions?: readonly ContextAccessDecision[];
   readonly resourcePermission?: ContextAccessDecision;
@@ -312,12 +322,23 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       rejectPermissionDenied: (_executor, input) => recordRejection(input, permissionDenials),
       resolveInvocation: (_executor, input) =>
         Effect.suspend(() => {
-          const invocation = invocations.get(input.invocationId);
+          const invocationId = Predicate.hasProperty(input, 'invocationId')
+            ? input.invocationId
+            : [...invocations].find(
+                ([, candidate]) =>
+                  candidate.actionKey === input.expectedActionKey &&
+                  candidate.idempotencyKey === input.idempotencyKey &&
+                  candidate.principalId === input.principal.principalId &&
+                  candidate.tenantId === input.principal.tenantId,
+              )?.[0];
+          const invocation = invocationId === undefined ? undefined : invocations.get(invocationId);
           const { legalEntityId } = input.principal;
           // Like the repository: a pinned resolution matches only the selected Legal Entity's invocation.
           const inLegalEntity =
             input.legalEntityScope !== 'required' ||
-            (legalEntityId !== undefined && invocationLegalEntities.get(input.invocationId) === legalEntityId);
+            (legalEntityId !== undefined &&
+              invocationId !== undefined &&
+              invocationLegalEntities.get(invocationId) === legalEntityId);
           return inLegalEntity &&
             invocation?.tenantId === input.principal.tenantId &&
             invocation.principalId === input.principal.principalId
@@ -565,6 +586,20 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
     };
     const mandateOptions: Pick<ActionRuntimeOptions, 'mandateDispatch'> =
       options.mandateDispatch === undefined ? {} : { mandateDispatch: options.mandateDispatch };
+    const { onOwnerAuthorization } = options;
+    const { onOwnerReplayAuthorization } = options;
+    let scriptedOwnerOverlay: OwnerAuthorizationOverlayService = failClosedOwnerAuthorizationOverlay;
+    if (onOwnerAuthorization !== undefined) {
+      scriptedOwnerOverlay = {
+        authorize: (_transaction, input) => Effect.succeed(onOwnerAuthorization(input)),
+      };
+      if (onOwnerReplayAuthorization !== undefined) {
+        scriptedOwnerOverlay = {
+          ...scriptedOwnerOverlay,
+          authorizeReplay: (_transaction, input) => Effect.succeed(onOwnerReplayAuthorization(input)),
+        };
+      }
+    }
     let runtimeOptions: ActionRuntimeOptions = {
       accessDecision: options.accessDecision ?? boundAccess.bound,
       contextAccess,
@@ -577,12 +612,7 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       onStage: (stage) => {
         stages.push(stage);
       },
-      ownerAuthorizationOverlay:
-        options.onOwnerAuthorization === undefined
-          ? failClosedOwnerAuthorizationOverlay
-          : {
-              authorize: (_transaction, input) => Effect.succeed(options.onOwnerAuthorization?.(input) ?? 'denied'),
-            },
+      ownerAuthorizationOverlay: scriptedOwnerOverlay,
       resolveServiceFactory,
     };
     if (options.applicationComposition !== undefined) {
@@ -615,8 +645,21 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       scopeResolver,
       runtimeOptions,
     );
+    const commitLookup: ActionCommitLookupService = yield* actionCommitLookup.pipe(
+      Effect.provideService(CoreDatabase, database),
+      Effect.provideService(ActionRepository, repository),
+    );
     return Object.freeze({
+      commitLookup,
       layer: Layer.succeed(ActionRuntime, runtime),
+      /** Like a parked proposal: the invocation ends `proposed`. The proposal itself is not modelled. */
+      parkAsProposed: Effect.fn('ActionTestHarness.parkAsProposed')(function* parkTestInvocation(
+        actionInvocationId: string,
+      ) {
+        const invocation = yield* find(actionInvocationId);
+        const completedAt = yield* DateTime.nowAsDate;
+        invocations.set(actionInvocationId, { ...invocation, completedAt, status: 'proposed' });
+      }),
       runtime,
       snapshot: (): ActionTestSnapshot =>
         Object.freeze({

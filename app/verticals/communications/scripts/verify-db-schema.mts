@@ -35,6 +35,8 @@ const appendOnlyTables = [
 ];
 // Written ONLY by scoped routines (the pre-handoff worker's and the history's): the runtime role may read them and nothing else.
 const routineWrittenTables = new Set([
+  'delivery_attempt_bindings',
+  'delivery_attempt_calls',
   'delivery_attempts',
   'intent_handoff_stops',
   'provider_observations',
@@ -57,9 +59,12 @@ const scopedRoutines = [
   'read_language_policy_snapshot',
   'read_privacy_measure_handoff',
   'record_privacy_execution_evidence',
+  'worker_authorize_call',
   'worker_begin_attempt',
   'worker_begin_retry_attempt',
+  'worker_bind_attempt',
   'worker_close_unanswered_attempt',
+  'worker_close_unpermitted_attempt',
   'worker_finish_attempt',
   'worker_link_retry_attempt',
   'worker_pin_document',
@@ -73,6 +78,8 @@ const scopedRoutines = [
 ];
 // Every intake fact rejects an update or delete by trigger, whatever the role; a finished attempt does too.
 const intakeAppendOnlyTriggers = [
+  'communications_attempt_bindings_append_only',
+  'communications_attempt_calls_append_only',
   'communications_decisions_append_only',
   'communications_handoff_stops_append_only',
   'communications_intents_append_only',
@@ -317,6 +324,37 @@ const historyConstraints: readonly {
     table: 'intent_recovery_evaluations',
   },
   {
+    // one binding and one call permit per attempt, each bound to its attempt AND intent (#1656)
+    exact: 'PRIMARY KEY (tenant_id, attempt_id)',
+    name: 'communications_attempt_bindings_pk',
+    table: 'delivery_attempt_bindings',
+  },
+  {
+    contains: [ATTEMPT_FOREIGN_KEY],
+    name: 'communications_attempt_bindings_attempt_fk',
+    table: 'delivery_attempt_bindings',
+  },
+  {
+    contains: ['account_ref', 'environment', '[A-Za-z0-9._-]{1,64}'],
+    name: 'communications_attempt_bindings_account_ck',
+    table: 'delivery_attempt_bindings',
+  },
+  {
+    contains: ['provider_key', 'configuration_ref', 'idempotency_key', 'content_digest', 'digest_key_ref'],
+    name: 'communications_attempt_bindings_identity_ck',
+    table: 'delivery_attempt_bindings',
+  },
+  {
+    exact: 'PRIMARY KEY (tenant_id, attempt_id)',
+    name: 'communications_attempt_calls_pk',
+    table: 'delivery_attempt_calls',
+  },
+  {
+    contains: [ATTEMPT_FOREIGN_KEY],
+    name: 'communications_attempt_calls_attempt_fk',
+    table: 'delivery_attempt_calls',
+  },
+  {
     // a document pin is one per position of an intent, and names a Core Media Asset V1 and nothing else
     exact: 'PRIMARY KEY (tenant_id, intent_id, "position")',
     name: 'communications_document_pins_pk',
@@ -401,8 +439,12 @@ const historyConstraints: readonly {
 /** The history routines and guards: the definer or invoker nature each one must have, and the pinned search path of all. */
 const historyRoutines: readonly { readonly definer: boolean; readonly name: string }[] = [
   { definer: true, name: 'ingest_provider_observation' },
+  { definer: true, name: 'worker_authorize_call' },
+  { definer: true, name: 'worker_bind_attempt' },
+  { definer: true, name: 'worker_finish_attempt' },
   { definer: true, name: 'worker_begin_retry_attempt' },
   { definer: true, name: 'worker_close_unanswered_attempt' },
+  { definer: true, name: 'worker_close_unpermitted_attempt' },
   { definer: true, name: 'worker_link_retry_attempt' },
   { definer: true, name: 'read_privacy_measure_handoff' },
   { definer: true, name: 'record_privacy_execution_evidence' },

@@ -30,7 +30,6 @@ import type { ClaimCounterpartyAccessInvitationPayload } from '../../shared/acti
 import { CommercePortalAuthEnrollmentAttemptProjectionSchema } from '../../api/portal-auth/enrollment/contracts.ts';
 import { makeCommercePortalAuth } from '../../api/portal-auth/provider/auth.ts';
 import { CommercePortalAuthAccountCreationReconciliationService } from '../../api/portal-auth/provider/account-creation-reconciliation-service.ts';
-import { CommercePortalAuthAccountCreationProviderLive } from '../../api/portal-auth/provider/account-create.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
 import { CommerceCoreIdentityClientConfig } from '../../api/portal-auth/provider/core-identity-client-config.ts';
@@ -86,7 +85,7 @@ import {
 } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
 import type { AcceptanceGatewayIssuer } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
 import { makeEnrollmentContinuationHarness } from '../support/enrollment-continuation-harness.ts';
-import { makeCapturingCounterpartyInvitationProofDelivery } from '../support/counterparty-invitation-proof-capture.ts';
+import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import {
   countCounterpartyInvitationClaims,
   issueCounterpartyAccessInvitation,
@@ -192,11 +191,9 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
     Layer.provide(Layer.succeed(CommercePortalAuthConfig, configuration)),
   );
   const accountLookupLive = CommercePortalAuthAccountLookupLive.pipe(Layer.provide(databaseLive));
-  const realmLive = yield* configuredRealmLive();
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(databaseLive, CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive))),
-    ),
+    // OD-4: a read-only observation of the account row, as `api/index.ts` composes it
+    Layer.provide(databaseLive),
   );
   const subjectResolverLive = CommerceEnrollmentPreparationSubjectResolverLive.pipe(
     Layer.provide(Layer.mergeAll(transactionRunnerLive, coreIdentityLive, coreIdentityConfigurationLive)),
@@ -459,7 +456,7 @@ const invitationScenario = Effect.fnUntraced(function* invitationScenario(option
   const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId }, compositionRevision);
   // The recipient starts with no access intent at all: no membership, no role.
   const realm = yield* makeCounterpartyInvitationRealm(fixture);
-  const capture = makeCapturingCounterpartyInvitationProofDelivery();
+  const capture = makeCapturingCounterpartyInvitationProofSealer();
   const email = `counterparty-invitation-${randomUUID()}@example.test`;
   const invitation = yield* issueCounterpartyAccessInvitation(realm, capture, email, options.intendedPermissions);
   yield* removePortalAccountsOnClose(email);
@@ -607,7 +604,7 @@ const sweepingContinuation = Effect.fnUntraced(function* sweepingContinuation(sc
         CommerceCoreIdentityClientLive.pipe(Layer.provide(coreIdentityConfigurationLive)),
         coreIdentityConfigurationLive,
         Layer.succeed(CommercePortalAuthAccountCreationReconciliationService, {
-          reissueVerificationEmail: () => Effect.die('reissueVerificationEmail is not part of this scenario'),
+          settleCreatedAccount: () => Effect.die('settleCreatedAccount is not part of this scenario'),
         }),
         transactionRunnerLive,
       ),
@@ -1051,6 +1048,8 @@ it.live(
         expect(yield* recipientAccessIntent(scenario)).toStrictEqual({
           assignments: [
             { role: 'Pozvaný zástupce odběratele', status: 'revoked' },
+            { role: 'Zobrazení vlastních cen', status: 'active' },
+            { role: 'Zobrazení vlastních cen', status: 'active' },
             { role: 'Zástupce odběratele', status: 'active' },
             { role: 'Zástupce odběratele', status: 'active' },
           ],
@@ -1086,6 +1085,8 @@ it.live(
         expect(yield* recipientAccessIntent(scenario)).toStrictEqual({
           assignments: [
             { role: 'Pozvaný zástupce odběratele', status: 'revoked' },
+            { role: 'Zobrazení vlastních cen', status: 'revoked' },
+            { role: 'Zobrazení vlastních cen', status: 'revoked' },
             { role: 'Zástupce odběratele', status: 'revoked' },
             { role: 'Zástupce odběratele', status: 'revoked' },
           ],

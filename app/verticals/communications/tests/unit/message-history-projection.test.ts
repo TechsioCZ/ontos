@@ -33,6 +33,7 @@ import {
   factsOf,
   minute,
   observation,
+  recovery,
   stop,
 } from './support/history-fixtures.ts';
 
@@ -264,7 +265,11 @@ describe('The history projection is a typed allow-list of safe metadata (#1409, 
   });
 
   it('[AC-01] the published timeline vocabulary is exactly the history domain vocabulary: neither can move alone', () => {
-    expect(TimelineEntryKindSchema.literals).toEqual(HistoryEntryKindSchema.literals);
+    // plus the one fact the Read adds from Core's delivery state, which the owner never stores (#1660, #1672)
+    expect(TimelineEntryKindSchema.literals.filter((kind) => kind !== 'CORE_DELIVERY_STATE')).toEqual(
+      HistoryEntryKindSchema.literals,
+    );
+    expect(TimelineEntryKindSchema.literals).toContain('CORE_DELIVERY_STATE');
     expect(TimelineObservationKindSchema.literals).toEqual(ObservationKindSchema.literals);
     expect(TimelineTechnicalEvidenceSchema.literals).toEqual(TechnicalEvidenceSchema.literals);
   });
@@ -444,4 +449,402 @@ describe('The history answers which revision, who activated it, when, for which 
       });
     }),
   );
+});
+
+const UNRESOLVED = 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED';
+const reasonsAndCapability = (facts: ReturnType<typeof factsOf>) =>
+  project(withMask, intentRecord({ facts })).pipe(
+    Effect.map(({ headline }) => ({
+      capability: headline.responsibleCapability ?? null,
+      nextStep: headline.permittedNextStep ?? null,
+      unresolved: headline.reasonCodes.includes(UNRESOLVED),
+    })),
+  );
+
+describe('An unresolved external effect stays visible with the capability that has to find out (#1660)', () => {
+  it.effect('names it for an unknown, an unanswered, a contradicted and a disputed effect', () =>
+    Effect.gen(function* unresolved() {
+      for (const facts of [
+        factsOf({ attempts: [attempt('INDETERMINATE', { reason: 'timeout' })] }),
+        factsOf({ attempts: [attempt('UNAVAILABLE', { reason: 'provider_unavailable' })] }),
+        factsOf({ attempts: [attempt('PREPARED')] }),
+        factsOf({
+          attempts: [attempt('ACCEPTED')],
+          observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+        factsOf({
+          attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+          conflicts: [conflict('NON_ACCEPTANCE_PROVEN', { observed: 4 })],
+          observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+      ]) {
+        expect(yield* reasonsAndCapability(facts)).toEqual({
+          capability: 'MESSAGING_ADAPTER',
+          nextStep: 'RECORD_QUALIFIED_EVIDENCE',
+          unresolved: true,
+        });
+      }
+    }),
+  );
+
+  it.effect('claims no unresolved effect once it is known: accepted, refused, never submitted or reconciled', () =>
+    Effect.gen(function* known() {
+      for (const facts of [
+        factsOf({}),
+        factsOf({ attempts: [attempt('ACCEPTED')] }),
+        factsOf({ attempts: [attempt('REJECTED', { reason: 'rate_limited' })] }),
+        factsOf({ attempts: [attempt('NOT_ATTEMPTED')] }),
+        factsOf({ attempts: [attempt('UNAVAILABLE', { reason: 'configuration' })] }),
+        factsOf({
+          attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+          observations: [observation('ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+        factsOf({
+          attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+          observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+        factsOf({
+          attempts: [attempt('ACCEPTED')],
+          conflicts: [conflict('DELIVERY_PROVEN', { observed: 4 })],
+          observations: [observation('DELIVERY_PROVEN', { observed: 3 })],
+        }),
+      ]) {
+        expect((yield* reasonsAndCapability(facts)).unresolved).toBe(false);
+      }
+    }),
+  );
+
+  it.effect('[AC2] the permitted next step is a closed value: no send, resend or manual outcome can be named', () =>
+    Effect.gen(function* closedStep() {
+      const shown = encodeItem(
+        yield* project(
+          withMask,
+          intentRecord({ facts: factsOf({ attempts: [attempt('INDETERMINATE', { reason: 'timeout' })] }) }),
+        ),
+      );
+      expect(shown.headline.permittedNextStep).toBe('RECORD_QUALIFIED_EVIDENCE');
+      for (const permittedNextStep of ['RESEND', 'RETRY_SEND', 'MARK_NOT_ACCEPTED']) {
+        expect(() => decodeItem({ ...shown, headline: { ...shown.headline, permittedNextStep } })).toThrow();
+      }
+    }),
+  );
+
+  it.effect('never calls a message failed while a disputed non-acceptance leaves its effect unknown', () =>
+    Effect.gen(function* disputedNonAcceptance() {
+      for (const answer of [
+        attempt('INDETERMINATE', { reason: 'timeout' }),
+        attempt('REJECTED', { reason: 'rate_limited' }),
+      ]) {
+        const proof = observation('NON_ACCEPTANCE_PROVEN', { observed: 3 });
+        const disputed = { observationId: proof.observationId, observed: 4 };
+        const open = factsOf({
+          attempts: [answer],
+          conflicts: [conflict('NON_ACCEPTANCE_PROVEN', disputed)],
+          observations: [proof],
+        });
+        const { headline } = yield* project(withMask, intentRecord({ facts: open }));
+        expect(headline).toMatchObject({
+          attention: 'NEEDS_RECONCILIATION',
+          needsReconciliation: true,
+          permittedNextStep: 'RECORD_QUALIFIED_EVIDENCE',
+          status: 'INDETERMINATE',
+        });
+        // once a reconciliation settled the dispute, the proven non-acceptance is a failure again
+        const settled = factsOf({
+          attempts: [answer],
+          conflicts: [conflict('NON_ACCEPTANCE_PROVEN', { ...disputed, resolved: 6 })],
+          observations: [proof],
+        });
+        expect((yield* project(withMask, intentRecord({ facts: settled }))).headline).toMatchObject({
+          attention: 'FAILURE',
+          status: 'FAILED',
+        });
+      }
+    }),
+  );
+});
+
+describe('Provider correlation is its own field group of the detail (#1672)', () => {
+  const facts = factsOf({
+    attempts: [
+      attempt('INDETERMINATE', { reason: 'timeout' }),
+      attempt('NOT_ATTEMPTED', { id: ATTEMPT_2, number: 2, prepared: 6 }),
+    ],
+    observations: [
+      observation('DELIVERY_FAILED', { failureClass: 'BOUNCED_TRANSIENT', observed: 2, recorded: 3 }),
+      observation('DELIVERY_PROVEN', { observed: 4, recorded: 5 }),
+    ],
+  });
+  const providerAttempts = [
+    {
+      accountRef: 'fixture-account',
+      attemptId: ATTEMPT_1,
+      environment: 'fixture',
+      providerKey: 'fixture-provider',
+      providerRef: 'ref-1',
+    },
+  ];
+  const record = intentRecord({ facts, providerAttempts });
+
+  it.effect('shows each attempt with its original provider, account, reference and last observation', () =>
+    Effect.gen(function* correlated() {
+      const item = yield* projectMessageHistoryItem(requestRecord([record]), record, {
+        includeEndpointMask: false,
+        includeProviderCorrelation: true,
+      });
+      expect(item.providerCorrelation).toEqual([
+        {
+          accountRef: 'fixture-account',
+          attemptNumber: 1,
+          environment: 'fixture',
+          lastObservation: { kind: 'DELIVERY_PROVEN', observedAt: minute(4), recordedAt: minute(5) },
+          providerKey: 'fixture-provider',
+          providerRef: 'ref-1',
+        },
+        { attemptNumber: 2 },
+      ]);
+    }),
+  );
+
+  it.effect('says per attempt why it is unresolved and who has to find out', () =>
+    Effect.gen(function* unresolvedAttempt() {
+      const unknown = intentRecord({
+        facts: factsOf({ attempts: [attempt('INDETERMINATE', { reason: 'timeout' })] }),
+        providerAttempts,
+      });
+      const item = yield* projectMessageHistoryItem(requestRecord([unknown]), unknown, {
+        includeEndpointMask: false,
+        includeProviderCorrelation: true,
+      });
+      expect(item.providerCorrelation).toMatchObject([
+        { responsibleCapability: 'MESSAGING_ADAPTER', unresolvedReason: UNRESOLVED },
+      ]);
+    }),
+  );
+
+  it.effect('has no provider identity anywhere without the field permission, and no field for anything protected', () =>
+    Effect.gen(function* withheld() {
+      const hidden = yield* projectMessageHistoryItem(requestRecord([record]), record, withoutMask);
+      expect(hidden).not.toHaveProperty('providerCorrelation');
+      expect(JSON.stringify(hidden)).not.toMatch(/fixture-provider|fixture-account|ref-1/u);
+      const shown = encodeItem(
+        yield* projectMessageHistoryItem(requestRecord([record]), record, {
+          includeEndpointMask: false,
+          includeProviderCorrelation: true,
+        }),
+      );
+      for (const extra of ['idempotencyKey', 'contentDigest', 'configurationRef', 'to', 'payload', 'error']) {
+        expect(() => decodeItem({ ...shown, providerCorrelation: [{ attemptNumber: 1, [extra]: 'value' }] })).toThrow();
+      }
+    }),
+  );
+});
+
+interface Diagnosed {
+  readonly capability?: string;
+  readonly nextStep?: string;
+  readonly reasons: readonly string[];
+}
+const diagnosisShown = (intent: ReturnType<typeof intentRecord>) =>
+  project(withMask, intent).pipe(
+    Effect.map(({ headline }) => ({
+      capability: headline.responsibleCapability,
+      nextStep: headline.permittedNextStep,
+      reasons: headline.reasonCodes,
+    })),
+  );
+const unfinished: readonly (readonly [string, ReturnType<typeof intentRecord>, Diagnosed])[] = [
+  [
+    'waiting for its first evaluation, which a dead relay delivery also looks like',
+    intentRecord(),
+    { capability: 'CORE_DELIVERY', nextStep: 'INSPECT_CORE_DELIVERY', reasons: ['HANDOFF_NOT_EVALUATED'] },
+  ],
+  [
+    'a broken provider configuration',
+    intentRecord({ facts: factsOf({ attempts: [attempt('UNAVAILABLE', { reason: 'configuration' })] }) }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'REPAIR_PROVIDER_CONFIGURATION', reasons: ['configuration'] },
+  ],
+  [
+    'no adapter composed',
+    intentRecord({ facts: factsOf({ attempts: [attempt('NOT_ATTEMPTED', { reason: 'NO_ADAPTER_CONFIGURED' })] }) }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'COMPOSE_MESSAGING_ADAPTER', reasons: ['NO_ADAPTER_CONFIGURED'] },
+  ],
+  [
+    'a refused call permit',
+    intentRecord({ facts: factsOf({ attempts: [attempt('NOT_ATTEMPTED', { reason: 'CALL_NOT_AUTHORIZED' })] }) }),
+    { capability: 'COMMUNICATIONS', nextStep: 'CURRENT_RECOVERY_ELIGIBILITY', reasons: ['CALL_NOT_AUTHORIZED'] },
+  ],
+  [
+    'a proven provider refusal',
+    intentRecord({ facts: factsOf({ attempts: [attempt('REJECTED', { reason: 'rate_limited' })] }) }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'CURRENT_RECOVERY_ELIGIBILITY', reasons: ['rate_limited'] },
+  ],
+  [
+    'a reconciled non-acceptance',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+        observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+      }),
+    }),
+    {
+      capability: 'MESSAGING_ADAPTER',
+      nextStep: 'CURRENT_RECOVERY_ELIGIBILITY',
+      reasons: ['NON_ACCEPTANCE_PROVEN'],
+    },
+  ],
+  [
+    'a message proven malformed',
+    intentRecord({ facts: factsOf({ attempts: [attempt('MESSAGE_INVALID', { reason: 'invalid_format' })] }) }),
+    { capability: 'COMMUNICATIONS', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['invalid_format'] },
+  ],
+  [
+    'a halted recovery',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('REJECTED', { reason: 'rate_limited' })],
+        recoveries: [recovery({ code: 'RECOVERY_LIMIT_REACHED' })],
+      }),
+    }),
+    { capability: 'COMMUNICATIONS', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['RECOVERY_LIMIT_REACHED'] },
+  ],
+  [
+    'a recovery held by an owner that could not answer',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('REJECTED', { reason: 'rate_limited' })],
+        recoveries: [recovery({ code: 'PRIVACY_AUTHORITY_UNAVAILABLE', outcome: 'STOPPED' })],
+      }),
+    }),
+    { capability: 'PRIVACY', nextStep: 'CURRENT_GATES_REEVALUATION', reasons: ['PRIVACY_AUTHORITY_UNAVAILABLE'] },
+  ],
+  [
+    'a bounce after acceptance',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        observations: [observation('DELIVERY_FAILED', { failureClass: 'BOUNCED_PERMANENT', observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['BOUNCED_PERMANENT'] },
+  ],
+  [
+    'a provider drop, its suppression list among them',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        observations: [observation('DELIVERY_FAILED', { failureClass: 'DROPPED_BY_PROVIDER', observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['DROPPED_BY_PROVIDER'] },
+  ],
+  [
+    'a soft bounce the provider may still deliver',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        observations: [observation('DELIVERY_FAILED', { failureClass: 'BOUNCED_TRANSIENT', observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'RECORD_QUALIFIED_EVIDENCE', reasons: ['BOUNCED_TRANSIENT'] },
+  ],
+  [
+    'disputed evidence of an accepted message',
+    intentRecord({
+      facts: factsOf({
+        attempts: [attempt('ACCEPTED')],
+        conflicts: [conflict('DELIVERY_PROVEN', { observed: 4 })],
+        observations: [observation('DELIVERY_PROVEN', { observed: 3 })],
+      }),
+    }),
+    { capability: 'MESSAGING_ADAPTER', nextStep: 'RECORD_QUALIFIED_EVIDENCE', reasons: [] },
+  ],
+  [
+    'a message the decision never made sendable',
+    intentRecord({
+      decisionReason: 'CZECH_REVISION_UNAVAILABLE',
+      facts: factsOf({ intentStatus: 'NOT_SENT', reason: 'CZECH_REVISION_UNAVAILABLE' }),
+    }),
+    { capability: 'COMMUNICATIONS', nextStep: 'SOURCE_OWNER_DECIDES', reasons: ['CZECH_REVISION_UNAVAILABLE'] },
+  ],
+];
+const stoppedBy: readonly (readonly [string, boolean, string])[] = [
+  ['PRIVACY_NOT_ALLOWED', true, 'PRIVACY'],
+  ['SOURCE_PROTECTED', true, 'PRIVACY'],
+  ['PRIVACY_INDETERMINATE', false, 'PRIVACY'],
+  ['SOURCE_EXPIRED', true, 'SOURCE_OWNER'],
+  ['PROTECTED_RELEASE_UNAVAILABLE', false, 'SOURCE_OWNER'],
+  ['RECIPIENT_AUTHORITY_UNAVAILABLE', false, 'RECIPIENT_OWNER'],
+  ['RECIPIENT_INVALID', true, 'RECIPIENT_OWNER'],
+  ['DOCUMENT_OWNER_UNAVAILABLE', false, 'DOCUMENT_OWNER'],
+  ['DOCUMENT_NOT_APPROVED_FOR_TYPE', true, 'COMMUNICATIONS'],
+  // the document owner approved it for another recipient: its own answer (T3-37)
+  ['DOCUMENT_RECIPIENT_MISMATCH', true, 'DOCUMENT_OWNER'],
+  // the source owner's release left the value out that carried the link paragraph (T3-37)
+  ['DOCUMENT_LINK_SLOT_OMITTED', false, 'SOURCE_OWNER'],
+  ['PROTECTED_RELEASE_INCOMPLETE', false, 'SOURCE_OWNER'],
+  ['PROVIDER_SUPPRESSED', true, 'MESSAGING_ADAPTER'],
+  ['TYPE_RULE_CHANGED', true, 'COMMUNICATIONS'],
+];
+
+describe('Every unfinished message names why, who owns that and the one permitted next step (#1672, #1660)', () => {
+  it.effect.each(unfinished)('names them for %s', ([, intent, expected]) =>
+    Effect.gen(function* named() {
+      expect(yield* diagnosisShown(intent)).toEqual(expected);
+    }),
+  );
+
+  it.effect.each(stoppedBy)('names the owner of the stop %s', ([code, proven, capability]) =>
+    Effect.gen(function* stoppedOwner() {
+      const intent = intentRecord({ facts: factsOf({ stops: [stop({ proven, reasonCodes: [code] })] }) });
+      expect(yield* diagnosisShown(intent)).toEqual({
+        capability,
+        nextStep: proven ? 'SOURCE_OWNER_DECIDES' : 'CURRENT_GATES_REEVALUATION',
+        reasons: [code],
+      });
+    }),
+  );
+
+  it.effect('names nothing for a message the provider accepted or delivered', () =>
+    Effect.gen(function* settled() {
+      for (const facts of [
+        factsOf({ attempts: [attempt('ACCEPTED')] }),
+        factsOf({ attempts: [attempt('ACCEPTED')], observations: [observation('DELIVERY_PROVEN', { observed: 3 })] }),
+      ]) {
+        const shown = encodeItem(yield* project(withMask, intentRecord({ facts })));
+        expect(shown.headline).not.toHaveProperty('responsibleCapability');
+        expect(shown.headline).not.toHaveProperty('permittedNextStep');
+        expect(shown.headline.reasonCodes).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect('tells a provider drop apart from a permanent bounce in the last observation of the attempt', () =>
+    Effect.gen(function* failureClass() {
+      const dropped = intentRecord({
+        facts: factsOf({
+          attempts: [attempt('ACCEPTED')],
+          observations: [observation('DELIVERY_FAILED', { failureClass: 'DROPPED_BY_PROVIDER', observed: 3 })],
+        }),
+      });
+      const item = yield* projectMessageHistoryItem(requestRecord([dropped]), dropped, {
+        includeEndpointMask: false,
+        includeProviderCorrelation: true,
+      });
+      expect(item.providerCorrelation?.[0]?.lastObservation?.failureClass).toBe('DROPPED_BY_PROVIDER');
+      // AD-5: a drop names no cause, whichever list of the provider held the address
+      expect(item.providerCorrelation?.[0]?.lastObservation).not.toHaveProperty('dropCause');
+      const timeline = yield* projectTimeline(dropped);
+      expect(timeline.find(({ kind }) => kind === 'PROVIDER_OBSERVED')?.reasonCodes).toEqual(['DROPPED_BY_PROVIDER']);
+    }),
+  );
+
+  it('takes the backlog filter as the published attention values only', () => {
+    const decodeRequest = Schema.decodeUnknownSync(Schema.toEncoded(MessageHistoryListRequestFieldsSchema), strict);
+    expect(decodeRequest({ attention: ['IN_PROGRESS', 'UNKNOWN'] })).toEqual({
+      attention: ['IN_PROGRESS', 'UNKNOWN'],
+    });
+    expect(() => decodeRequest({ attention: [] })).toThrow();
+    expect(() => decodeRequest({ attention: ['DEAD'] })).toThrow();
+  });
 });

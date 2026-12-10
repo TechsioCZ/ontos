@@ -1,6 +1,7 @@
 import { Array as EffectArray, DateTime, Match, Order, Schema } from 'effect';
 
 import type { HistoryStatus } from '../../../shared/communication-history.ts';
+import { RELEASE_INCOMPLETE, RELEASE_SOURCE_UNCONFIRMED, RELEASE_UNAVAILABLE } from '../handoff/release-checks.ts';
 import { attemptMayHaveLeft, effectAfterObservations, submissionFactOfAttempt } from './delivery-result.ts';
 import type { AttemptState, FailureClass, ObservationKind, TechnicalEvidence } from './vocabulary.ts';
 
@@ -13,7 +14,7 @@ import type { AttemptState, FailureClass, ObservationKind, TechnicalEvidence } f
  * adds an entry and may change the HEADLINE status, never an earlier entry. The headline never says more than the proof:
  * it is DELIVERED only with a delivery observation, FAILED only with a proven failure (a TRANSIENT bounce is only
  * DELIVERY_DEFERRED), HELD_UNPROVEN when a stop proves nothing against the message, and INDETERMINATE whenever the external
- * effect is unknown or the evidence contradicts itself.
+ * effect is unknown, the evidence contradicts itself or the only proof that nothing was accepted is disputed.
  *
  * ORDER RULE. The provider's clock is a claim, never an order: `observedAt` is informational and a skewed one can neither
  * flip the headline nor hide a fact. The LATEST conclusive delivery fact is decided by this owner's own order: the attempt
@@ -68,14 +69,31 @@ export interface StoredStopReason {
   readonly cause: string;
 }
 
+/** The template and language stops, whose category says only where the message stopped and whose cause says why. */
+const SHOWN_BY_CAUSE: ReadonlySet<string> = new Set(['LANGUAGE_GATE', 'TEMPLATE_CONTENT', 'TEMPLATE_PIN']);
+
+/**
+ * A release that could not be used (the category of an owner that could not be asked) and a release that left the message
+ * incomplete (`CONTENT_INCOMPLETE`) are each shown as their own cause: they are different facts for whoever has to act.
+ */
+const SHOWN_RELEASE_CAUSES: ReadonlySet<string> = new Set(
+  [RELEASE_INCOMPLETE, RELEASE_SOURCE_UNCONFIRMED, RELEASE_UNAVAILABLE].map(({ cause }) => cause),
+);
+
 /**
  * The ONE closed code a stop is shown under, in the history, the Read and the source outcome feed alike (#1406, #1409). A source
  * lifecycle stop keeps the category `SOURCE_STALE` for the gates but is shown as its own specific reason (`SOURCE_EXPIRED`,
- * `SOURCE_CONSUMED`, `SOURCE_REVOKED`, `SOURCE_SUPERSEDED`, `SOURCE_NOT_RESUMABLE`, `SOURCE_NO_LONGER_VALID`, ...); every other
- * stop is shown as its category, which is already as specific as its reason.
+ * `SOURCE_CONSUMED`, `SOURCE_REVOKED`, `SOURCE_SUPERSEDED`, `SOURCE_NOT_RESUMABLE`, `SOURCE_NO_LONGER_VALID`, ...). A template or
+ * language stop is shown as its own cause (#1634), upper-cased because the code of a recovery evaluation is stored in a column
+ * that accepts only `^[A-Z][A-Z0-9_]{0,79}$`; the stop itself keeps its cause lower case. The two protected release stops are
+ * shown as their own causes too. Every other stop is shown as its category.
  */
-export const stopReasonCodeOf = ({ category, cause }: StoredStopReason): string =>
-  category === 'SOURCE_STALE' ? cause : category;
+export const stopReasonCodeOf = ({ category, cause }: StoredStopReason): string => {
+  if (category === 'SOURCE_STALE' || SHOWN_RELEASE_CAUSES.has(cause)) {
+    return cause;
+  }
+  return SHOWN_BY_CAUSE.has(category) ? cause.toUpperCase() : category;
+};
 
 export interface StopFacts {
   readonly evaluationSeq: number;
@@ -155,7 +173,10 @@ export interface IntentHistorySummary {
   readonly contradictory: boolean;
   /** A delivery observation exists and is the latest delivery-class fact. */
   readonly deliveryProven: boolean;
-  /** Provider evidence of this intent disagrees with itself and no reconciliation settled it: the headline stays. */
+  /**
+   * Provider evidence of this intent disagrees with itself and no reconciliation settled it. A proven acceptance or delivery
+   * result stays the headline; a failure never does while nothing proves an acceptance, because its effect is then unknown.
+   */
   readonly needsReconciliation: boolean;
   /** At least one attempt is, after all its observations, known to have been accepted by the provider. */
   readonly providerAccepted: boolean;
@@ -380,7 +401,7 @@ const resolveAttempts = (facts: IntentTimelineFacts) =>
  * The latest CONCLUSIVE delivery fact by the owner's own order (attempt number, then `recordedSeq`), never by the provider's
  * clock. Conclusive is a delivery, a permanent bounce or a drop; a transient bounce concludes nothing.
  */
-const latestConclusiveDelivery = (facts: IntentTimelineFacts): ObservationFacts | undefined => {
+export const latestConclusiveDelivery = (facts: IntentTimelineFacts): ObservationFacts | undefined => {
   const attemptNumbers = new Map(facts.attempts.map(({ attemptId, attemptNumber }) => [attemptId, attemptNumber]));
   const byDecisionOrder = Order.combine(
     Order.mapInput(Order.Number, ({ attemptId }: ObservationFacts) => attemptNumbers.get(attemptId) ?? 0),
@@ -402,11 +423,12 @@ export const summarizeIntent = (facts: IntentTimelineFacts): IntentHistorySummar
   const providerAccepted = resolved.some(({ effect }) => effect === 'PRESENT');
   const latestDelivery = latestConclusiveDelivery(facts);
   const deliveryProven = latestDelivery?.kind === 'DELIVERY_PROVEN' && !contradictory;
+  const needsReconciliation = facts.conflicts.some(({ resolvedAt }) => resolvedAt === undefined);
   const latestAttempt = EffectArray.sort(facts.attempts, byAttemptNumber).at(-1);
   const withStatus = (status: HistoryStatus, stopReason?: string): IntentHistorySummary => ({
     contradictory,
     deliveryProven,
-    needsReconciliation: facts.conflicts.some(({ resolvedAt }) => resolvedAt === undefined),
+    needsReconciliation,
     providerAccepted,
     recovery: latestRecoveryOf(facts, latestAttempt),
     status,
@@ -452,6 +474,10 @@ export const summarizeIntent = (facts: IntentTimelineFacts): IntentHistorySummar
     return withStatus(
       unknown.every(({ attempt }) => attempt.state === 'PREPARED') ? 'PROVIDER_SUBMITTED' : 'INDETERMINATE',
     );
+  }
+  // nothing proves an acceptance here, so an unresolved conflict disputes a non-acceptance and the effect is open (#1660)
+  if (needsReconciliation) {
+    return withStatus('INDETERMINATE');
   }
   return withStatus(resolved.some(({ proven }) => proven) ? 'FAILED' : 'PREPARED');
 };

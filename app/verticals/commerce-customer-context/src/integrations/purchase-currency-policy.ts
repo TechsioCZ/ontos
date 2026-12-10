@@ -8,12 +8,12 @@ import { currentPurchaseCurrencyPolicySet } from '../../shared/domain/customer-c
 import { PurchaseCurrencyConstraintValueSchema } from '../../shared/domain/customer-commerce-policy.ts';
 import type { OrdinaryCustomerCommercePolicyScope } from '../../shared/domain/customer-commerce-policy.ts';
 import { unavailablePurchaseCurrencyDependency } from '../../shared/domain/purchase-currency-dependency.ts';
-import type { PurchaseCurrencyPolicyPortService } from '../../shared/domain/purchase-currency-policy-port.ts';
-import { InconsistentPurchaseCurrencyPolicy } from '../../shared/domain/purchase-currency-resolution.ts';
 import type {
-  CurrencyPolicyDecision,
-  PurchaseCurrencyCurrentFacts,
-} from '../../shared/domain/purchase-currency-resolution.ts';
+  PurchaseCurrencyPolicyContext,
+  PurchaseCurrencyPolicyPortService,
+} from '../../shared/domain/purchase-currency-policy-port.ts';
+import { InconsistentPurchaseCurrencyPolicy } from '../../shared/domain/purchase-currency-resolution.ts';
+import type { CurrencyPolicyDecision } from '../../shared/domain/purchase-currency-resolution.ts';
 import type { CustomerCommercePolicyRepository } from '../persistence/customer-commerce-policy-persistence.ts';
 
 const scopeRank = (scope: OrdinaryCustomerCommercePolicyScope): number => {
@@ -29,10 +29,7 @@ const scopeRank = (scope: OrdinaryCustomerCommercePolicyScope): number => {
   return 1;
 };
 
-const scopeMatches = (
-  scope: OrdinaryCustomerCommercePolicyScope,
-  context: PurchaseCurrencyCurrentFacts['purchasingContext'],
-): boolean => {
+const scopeMatches = (scope: OrdinaryCustomerCommercePolicyScope, context: PurchaseCurrencyPolicyContext): boolean => {
   if (scope.sellingLegalEntityId !== context.sellingLegalEntityId) {
     return false;
   }
@@ -100,7 +97,7 @@ const oneHighestRanked = (candidates: readonly CurrentPurchaseCurrencyPolicyCand
 
 export const composeCurrentPurchaseCurrencyPolicy = (
   current: CurrentPurchaseCurrencyPolicySet,
-  context: PurchaseCurrencyCurrentFacts['purchasingContext'],
+  context: PurchaseCurrencyPolicyContext,
   observedAt: string,
 ): Effect.Effect<
   CurrencyPolicyDecision,

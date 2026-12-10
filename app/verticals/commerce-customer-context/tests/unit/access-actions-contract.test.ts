@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { bootstrapCounterpartyAccessAdministratorAction } from '../../src/actions/bootstrap-counterparty-access-administrator.action.ts';
 import { claimCounterpartyAccessInvitationAction } from '../../src/actions/claim-counterparty-access-invitation.action.ts';
 import {
@@ -10,7 +11,14 @@ import { grantCounterpartyCommerceAccessAction } from '../../src/actions/grant-c
 import { resendCounterpartyAccessInvitationAction } from '../../src/actions/resend-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from '../../src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from '../../src/actions/revoke-counterparty-commerce-access.action.ts';
-import { accessManagementOwnerFacts } from '../../src/actions/access-action-support.ts';
+import { accessManagementOwnerFacts, requireAccessScope } from '../../src/actions/access-action-support.ts';
+import { validateInvitationIntent } from '../../src/actions/invitation-action-support.ts';
+import type { CounterpartyPermissionScope } from '../../shared/domain/access-contract.ts';
+import {
+  COUNTERPARTY_AUTHORITY_GROUPS,
+  COUNTERPARTY_PERMISSION_CATALOG,
+} from '../../shared/domain/permission-catalog.ts';
+import type { CounterpartyPermissionCode } from '../../shared/domain/permission-catalog.ts';
 import { InvitationClaimRejectionSchema } from '../../shared/domain/access-port.ts';
 
 const actions = [
@@ -55,7 +63,7 @@ describe('Counterparty Commerce Access Actions', () => {
         tenantId: '10000000-0000-4000-8000-000000000001',
       },
       deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
-      deliveryReference: 'contact-point-ref-1',
+      deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
       expiresAt: '2026-09-10T10:00:00.000Z',
       intendedPermissions: ['counterparty.purchase.prepare' as const],
       reason: 'Onboard buyer',
@@ -102,5 +110,139 @@ describe('Counterparty Commerce Access Actions', () => {
       counterpartyId: counterpartyRef.resourceId,
       storefrontId: storefrontScope.storefrontKey,
     });
+  });
+});
+
+const ruleTenantId = '10000000-0000-4000-8000-000000000001';
+
+/** A Counterparty-wide invitation of one delegable permission that lapses at `expiresAt`. */
+const intent = (expiresAt: string) =>
+  validateInvitationIntent({
+    expiresAt,
+    intendedPermissions: ['counterparty.profile.read'],
+    scope: { kind: 'counterparty' },
+  });
+const storefrontScope = { kind: 'storefront', storefrontKey: 'b2b-eu' } as const;
+
+const refusal = (input: {
+  readonly permission: CounterpartyPermissionCode;
+  readonly requireCustomerDelegable: boolean;
+  readonly scope: CounterpartyPermissionScope;
+}) =>
+  requireAccessScope({
+    ...input,
+    counterpartyRef: {
+      moduleId: 'party.registry',
+      resourceId: 'counterparty-1',
+      resourceType: 'party.registry.counterparty',
+      tenantId: ruleTenantId,
+    },
+    principalRefs: [],
+    reason: 'Delegation rule',
+    tenantId: ruleTenantId,
+  }).pipe(
+    Effect.as('accepted' as const),
+    Effect.catchTag('CounterpartyAccessContractViolation', ({ code }) => Effect.succeed(code)),
+  );
+
+const internalRefusal = (permission: CounterpartyPermissionCode, scope: CounterpartyPermissionScope) =>
+  refusal({ permission, requireCustomerDelegable: false, scope });
+
+describe('Counterparty delegation rules (#328)', () => {
+  it.effect('refuses a customer delegation of every non-delegable permission in every scope', () =>
+    Effect.gen(function* nonDelegable() {
+      for (const permission of [
+        'counterparty.approval.request.manage',
+        'counterparty.settings.price_group.manage',
+        'counterparty.settings.payment_terms.manage',
+        'counterparty.address_book.manage',
+        'counterparty.purchase_limit.manage',
+        'counterparty.approval_hierarchy.manage',
+      ] as const) {
+        for (const scope of [{ kind: 'counterparty' }, storefrontScope] as const) {
+          expect(yield* refusal({ permission, requireCustomerDelegable: true, scope })).toBe(
+            'permission_not_delegable',
+          );
+        }
+      }
+    }),
+  );
+
+  it.effect('refuses a scope kind the permission does not allow, even for internal issuance', () =>
+    Effect.gen(function* scopeNotAllowed() {
+      for (const permission of [
+        'counterparty.settings.price_group.manage',
+        'counterparty.settings.payment_terms.manage',
+        'counterparty.address_book.manage',
+      ] as const) {
+        expect(yield* internalRefusal(permission, storefrontScope)).toBe('permission_scope_not_allowed');
+        expect(yield* internalRefusal(permission, { kind: 'counterparty' })).toBe('accepted');
+      }
+      expect(yield* internalRefusal('counterparty.approval.request.manage', { kind: 'counterparty' })).toBe(
+        'permission_scope_not_allowed',
+      );
+      expect(yield* internalRefusal('counterparty.approval.request.manage', storefrontScope)).toBe('accepted');
+    }),
+  );
+
+  it.effect('refuses an invitation that intends a permission the inviter cannot delegate', () =>
+    Effect.gen(function* invitationRefused() {
+      const failure = yield* Effect.flip(
+        validateInvitationIntent({
+          expiresAt: '2099-01-01T00:00:00.000Z',
+          intendedPermissions: ['counterparty.purchase.prepare', 'counterparty.approval.request.manage'],
+          scope: storefrontScope,
+        }),
+      );
+      expect(failure.code).toBe('permission_not_delegable');
+    }),
+  );
+
+  it.effect('refuses an invitation that expires no later than now as invalid, never as unavailable', () =>
+    Effect.gen(function* expiryRefused() {
+      yield* TestClock.setTime(Date.parse('2026-12-08T10:00:00.000Z'));
+      for (const expiresAt of ['2026-12-08T09:59:59.999Z', '2026-12-08T10:00:00.000Z', '2020-01-01T00:00:00.000Z']) {
+        const failure = yield* Effect.flip(intent(expiresAt));
+        expect(failure).toMatchObject({
+          code: 'invitation_invalid',
+          reason: 'An invitation must expire in the future',
+        });
+      }
+      yield* intent('2026-12-08T10:00:00.001Z');
+    }),
+  );
+
+  it.effect('keeps an invitation at most 7 days: exactly 7 days is accepted, a millisecond more is refused', () =>
+    Effect.gen(function* lifetimeBounded() {
+      yield* TestClock.setTime(Date.parse('2026-12-08T10:00:00.000Z'));
+      yield* intent('2026-12-15T10:00:00.000Z');
+      for (const expiresAt of ['2026-12-15T10:00:00.001Z', '2026-12-16T10:00:00.000Z', '2099-01-01T00:00:00.000Z']) {
+        const failure = yield* Effect.flip(intent(expiresAt));
+        expect(failure).toMatchObject({
+          code: 'invitation_invalid',
+          reason: 'An invitation must expire no later than 7 days from now',
+        });
+      }
+    }),
+  );
+
+  it('keeps Approval Request management a Storefront permission no group, administrator or support grants', () => {
+    expect(COUNTERPARTY_PERMISSION_CATALOG['counterparty.approval.request.manage']).toStrictEqual({
+      allowedScopes: ['storefront'],
+      authorityGroups: [],
+      customerDelegable: false,
+      evidenceSensitivity: 'sensitive',
+      internalGrantable: false,
+      meaning: 'Manage the lifecycle and owner handoff of a submitted Approval Request.',
+      owningCapability: 'commerce.customer-context.purchasing-approval',
+      permission: 'counterparty.approval.request.manage',
+      protectedEntrypoints: [
+        'commerce.customer-context.consume-purchase-approval',
+        'commerce.customer-context.reroute-purchase-approval-request',
+        'commerce.customer-context.revalidate-purchase-approval',
+      ],
+      reasonRequired: true,
+    });
+    expect(Object.values(COUNTERPARTY_AUTHORITY_GROUPS).flat()).not.toContain('counterparty.approval.request.manage');
   });
 });

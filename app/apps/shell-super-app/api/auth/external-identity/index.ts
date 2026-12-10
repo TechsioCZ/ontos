@@ -31,7 +31,8 @@ import {
   TrustedExternalSubjectAdmissionService,
   externalIdentityFailure,
 } from '@app/core-runtime/auth/external-identity-admission';
-import { ExternalIdentityApi } from '@app/shared-contracts';
+import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context/portal-auth/contracts';
+import { ExternalIdentityApi, INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE } from '@app/shared-contracts';
 import type { GatewayReloadRequiredProblemSchema } from '@app/shared-contracts';
 import type {
   ActivatePrincipalBindingRequestSchema,
@@ -55,11 +56,13 @@ import { Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'eff
 import { SecureRandom } from 'effect/crypto';
 
 import { ShellAuthenticationApi } from '../../../shared/api.ts';
-import { issueGatewayContextAssertion } from '../gateway-issuer.ts';
+import { issueGatewayContextAssertion, issueOperationRestrictedGatewayContextAssertion } from '../gateway-issuer.ts';
 import type { GatewayIssuerError } from '../gateway-issuer.ts';
 import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
+import type { GatewayDelegationError } from '../gateway-delegation-errors.ts';
+import { admitChannelClient } from './channel-client.ts';
 import { ultramodernDeliveryUnit } from '../../../shared/ultramodern-build.ts';
-import { validateAuthorizedLegalEntity } from '../legal-entity-selection.ts';
+import { validateActiveLegalEntity, validateAuthorizedLegalEntity } from '../legal-entity-selection.ts';
 import type {
   LegalEntitySelectionForbiddenError,
   LegalEntitySelectionUnavailableError,
@@ -141,6 +144,7 @@ const forbiddenProblem = (detail = 'The workload is not authorized for this exte
     'External identity operation is forbidden',
     'https://ontos.dev/problems/external-identity-forbidden',
   );
+const workloadForbiddenProblem = (detail?: string) => ({ ...forbiddenProblem(detail), refusal: 'workload' as const });
 const notFoundProblem = (detail = 'The external identity binding was not found') =>
   problem(
     'ExternalIdentityNotFoundProblem',
@@ -296,7 +300,7 @@ const mapWorkloadError = (
     return unauthorizedProblem(error.reason);
   }
   if (Predicate.isTagged(error, 'ExternalIdentityWorkloadForbiddenError')) {
-    return forbiddenProblem(error.reason);
+    return workloadForbiddenProblem(error.reason);
   }
   if (Predicate.isTagged(error, 'ExternalIdentityWorkloadRateLimitedError')) {
     return throttledProblem();
@@ -414,14 +418,25 @@ const requireBinding = (
     ),
   );
 
+const hideForbiddenBinding = (error: ExternalIdentityProblem): ExternalIdentityProblem =>
+  Predicate.isTagged(error, 'ExternalIdentityForbiddenProblem') ? notFoundProblem() : error;
+
+/**
+ * A subject read is decided before the subject is queried, so its refusal on the customer-context route is the
+ * workload's and tells nothing about the customer.
+ */
+const asWorkloadRefusal = (error: ExternalIdentityProblem): ExternalIdentityProblem =>
+  Predicate.isTagged(error, 'ExternalIdentityForbiddenProblem') ? workloadForbiddenProblem(error.detail) : error;
+
 const requireSubjectBinding = (
   principal: TrustedPrincipalContext,
   subject: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>,
   audience: string,
+  readRefusal = hideForbiddenBinding,
 ) =>
   // Callers have already checked the workload grant for this subject's exact namespace.
   runBindingRead(principal, { ...subject, lookup: 'subject' }, audience, [subject.authenticationNamespaceId]).pipe(
-    Effect.catchIf(Predicate.isTagged('ExternalIdentityForbiddenProblem'), () => Effect.fail(notFoundProblem())),
+    Effect.mapError(readRefusal),
     Effect.filterOrFail(
       (result) => result.outcome === 'FOUND',
       () => notFoundProblem(),
@@ -657,6 +672,15 @@ const reloadRequiredProblem = (): Schema.Schema.Type<typeof GatewayReloadRequire
   ),
   reloadRequired: true,
 });
+
+const mapChannelClientError = (error: GatewayDelegationError): ExternalIdentityProblem =>
+  Match.value(error.code).pipe(
+    Match.when('authentication_required', () => unauthorizedProblem('The channel client is not authenticated')),
+    Match.when('forbidden', () => workloadForbiddenProblem()),
+    Match.when('reload_required', () => reloadRequiredProblem()),
+    Match.when('unavailable', () => unavailableProblem()),
+    Match.exhaustive,
+  );
 
 const captureExternalIdentityRelease = Effect.fn('ExternalIdentityHttp.captureRelease')(
   function* captureExternalIdentityReleaseEffect(compositionRevision: string) {
@@ -954,6 +978,64 @@ const resolveExternalSubjectHandler = Effect.fn('ExternalIdentityHttp.resolveExt
     ),
 );
 
+interface GatewayContextWorkload {
+  readonly principal: TrustedPrincipalContext;
+  readonly trustedStorefrontId?: string;
+}
+
+/**
+ * Who asks for a customer context: a granted service workload by its own key, or the storefront client whose access
+ * token the Commerce Storefront API presents, which then also fixes the company and the trusted Storefront.
+ */
+const requireGatewayContextWorkload = Effect.fn('ExternalIdentityHttp.requireGatewayContextWorkload')(
+  function* requireGatewayContextWorkload(
+    payload: Schema.Schema.Type<typeof ExternalGatewayContextRequestSchema>,
+    apiKey: Redacted.Redacted<string | undefined>,
+    compositionRevision: string,
+  ): Effect.fn.Return<
+    GatewayContextWorkload,
+    ExternalIdentityProblem,
+    Effect.Services<ReturnType<typeof requireWorkload> | ReturnType<typeof admitChannelClient>>
+  > {
+    const grant = {
+      operation: 'gateway-context',
+      targetAudience: payload.audience,
+      targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
+    } as const;
+    if (payload.channelClient === undefined) {
+      return { principal: yield* requireWorkload({ ...grant, apiKey }) };
+    }
+    if (payload.legalEntityId === undefined) {
+      return yield* Effect.fail(invalidProblem('A channel client request must name its Selling Legal Entity'));
+    }
+    const channel = yield* admitChannelClient({
+      apiKey,
+      channelClient: payload.channelClient,
+      compositionRevision,
+      legalEntityId: payload.legalEntityId,
+    }).pipe(Effect.mapError(mapChannelClientError));
+    return {
+      principal: yield* requireWorkloadGrant(channel.principal, grant),
+      trustedStorefrontId: channel.trustedStorefrontId,
+    };
+  },
+);
+
+/**
+ * A customer context restricted to one owner operation (ADR-0034 amendment of 8 December 2026): asked only through a
+ * storefront channel client, for the operation's own audience, by a Commerce portal session. Anything else naming an
+ * operation is invalid; a request naming none keeps every check it had.
+ */
+const operationRestrictionIsAdmissible = (
+  payload: Schema.Schema.Type<typeof ExternalGatewayContextRequestSchema>,
+): boolean =>
+  payload.operation === undefined ||
+  (payload.channelClient !== undefined &&
+    payload.legalEntityId !== undefined &&
+    payload.audience === INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE &&
+    payload.authenticationNamespaceId === COMMERCE_AUTHENTICATION_NAMESPACE_ID &&
+    payload.subjectType === 'user');
+
 const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issueExternalGatewayContext')(
   ({ payload, request }: IssueExternalGatewayContextHandlerInput) =>
     safe(
@@ -963,14 +1045,21 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
         return yield* provideExternalIdentityHttpCorrelation(
           requestCorrelation,
           Effect.gen(function* issueExternalGatewayContextHandlerBody() {
+            if (!operationRestrictionIsAdmissible(payload)) {
+              return yield* Effect.fail(invalidProblem('This customer context cannot be restricted to that operation'));
+            }
             const subject = subjectFromPayload(payload);
-            const principal = yield* requireWorkload({
-              apiKey: Redacted.make(request.headers['x-api-key']),
-              operation: 'gateway-context',
-              targetAudience: payload.audience,
-              targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
-            });
-            const binding = yield* requireSubjectBinding(principal, subject, ultramodernDeliveryUnit.appId);
+            const { principal, trustedStorefrontId } = yield* requireGatewayContextWorkload(
+              payload,
+              Redacted.make(request.headers['x-api-key']),
+              compositionRevision,
+            );
+            const binding = yield* requireSubjectBinding(
+              principal,
+              subject,
+              ultramodernDeliveryUnit.appId,
+              asWorkloadRefusal,
+            );
             const admission = yield* provideExternalIdentityHttpWorkload(
               {
                 authenticationRef: payload.authenticationRef,
@@ -983,6 +1072,7 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
                 operation: 'gateway-context',
                 principal,
                 providerSubjectId: subject.providerSubjectId,
+                sessionCredential: payload.sessionCredential,
                 targetAudience: payload.audience,
                 targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
               },
@@ -994,10 +1084,16 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
                 tenantId: principal.tenantId,
               }).pipe(Effect.mapError(mapAdmissionError)),
             );
-            const resolved = yield* runResolveRead(principal, subject, admission, ultramodernDeliveryUnit.appId);
+            const resolved = yield* runResolveRead(principal, subject, admission, ultramodernDeliveryUnit.appId).pipe(
+              Effect.mapError(asWorkloadRefusal),
+            );
             let legalEntityId: typeof principal.legalEntityId;
             if (payload.legalEntityId !== undefined) {
-              const selected = yield* validateAuthorizedLegalEntity({
+              // Restricted to the one operation, the company is only checked to be active: the person may hold no
+              // portal role there yet. Every other context still needs one.
+              const validateCompany =
+                payload.operation === undefined ? validateAuthorizedLegalEntity : validateActiveLegalEntity;
+              const selected = yield* validateCompany({
                 legalEntityId: payload.legalEntityId,
                 scope: {
                   authBindingId: resolved.authBindingId,
@@ -1020,16 +1116,28 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
               principalId: resolved.principalId,
               tenantId: resolved.tenantId,
             };
-            const gatewayPrincipal: TrustedPrincipalContext =
+            const scopedPrincipal: TrustedPrincipalContext =
               legalEntityId === undefined ? gatewayPrincipalBase : { ...gatewayPrincipalBase, legalEntityId };
+            // Only the admitted access token sets the trusted Storefront; the request cannot name one.
+            const gatewayPrincipal: TrustedPrincipalContext =
+              trustedStorefrontId === undefined ? scopedPrincipal : { ...scopedPrincipal, trustedStorefrontId };
             const validatedGatewayPrincipal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(
               gatewayPrincipal,
             ).pipe(Effect.orDie);
-            return yield* issueGatewayContextAssertion({
-              audience: payload.audience,
-              compositionRevision,
-              principal: validatedGatewayPrincipal,
-            }).pipe(Effect.mapError(recoverGatewayIssuerError));
+            const issuance =
+              payload.operation === undefined
+                ? issueGatewayContextAssertion({
+                    audience: payload.audience,
+                    compositionRevision,
+                    principal: validatedGatewayPrincipal,
+                  })
+                : issueOperationRestrictedGatewayContextAssertion({
+                    audience: payload.audience,
+                    compositionRevision,
+                    operation: payload.operation,
+                    principal: validatedGatewayPrincipal,
+                  });
+            return yield* issuance.pipe(Effect.mapError(recoverGatewayIssuerError));
           }),
         );
       }),

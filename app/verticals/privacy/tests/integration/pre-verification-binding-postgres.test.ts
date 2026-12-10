@@ -25,6 +25,7 @@ const OPERATION = 'FICTIONAL_SEND';
 
 const tenantPolicy = (tenantId: string) =>
   ({
+    channelRefs: ['email'],
     effectiveFrom: '2026-01-01T00:00:00.000Z',
     legalBasisRef: 'fictional-legal-basis:contract',
     policyRef: 'fictional-policy:tenant',
@@ -75,14 +76,22 @@ const world = Effect.fn('PrivacyTests.preVerificationWorld')(function* makeWorld
       source: { moduleId: 'commerce.customer-context', resourceId, resourceType: SOURCE_TYPE },
       sourcePurposeRef: PURPOSE,
     }) as const;
-  const ask = (bindingRef: string, call = tenantWide('communications')) =>
-    privacy.eligibility(call, {
+  /** The message facts Communications states for `recipient`, under the intended use of the exact scope of the call. */
+  const factsOf = (bindingRef: string, call: PreVerificationCall, recipient = account) =>
+    ({
       bindingRef,
+      channel: 'email',
       consumerModuleId: 'communications.core',
-      operation: OPERATION,
+      intendedUse: {
+        ref: call.legalEntityId === undefined ? 'fictional-policy:tenant' : `fictional-policy:${call.legalEntityId}`,
+        version: 'fictional-r1',
+      },
+      recipientRef: { moduleId: 'commerce.customer-context', resourceId: recipient, resourceType: SOURCE_TYPE },
       sourcePurposeRef: PURPOSE,
-    });
-  return { account, ask, bindPayload, inEntity, ledger, privacy, tenantId, tenantWide };
+    }) as const;
+  const ask = (bindingRef: string, call = tenantWide('communications'), recipient = account) =>
+    privacy.eligibility(call, factsOf(bindingRef, call, recipient));
+  return { account, ask, bindPayload, factsOf, inEntity, ledger, privacy, tenantId, tenantWide };
 });
 
 describe('#1406 D.8 Privacy binds an unverified Portal Auth account and answers for it (native PostgreSQL)', () => {
@@ -166,7 +175,9 @@ describe('#1406 D.8 Privacy binds an unverified Portal Auth account and answers 
       expect(yield* w.ask(entityBound.bindingRef)).toMatchObject({
         eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'SUBJECT_NOT_FOUND' },
       });
-      expect(yield* w.ask(entityBound.bindingRef, w.inEntity('communications'))).toMatchObject({ outcome: 'ALLOWED' });
+      expect(yield* w.ask(entityBound.bindingRef, w.inEntity('communications'), `${w.account}-le`)).toMatchObject({
+        outcome: 'ALLOWED',
+      });
     }).pipe(Effect.provide(layer)),
   );
 
@@ -178,7 +189,10 @@ describe('#1406 D.8 Privacy binds an unverified Portal Auth account and answers 
         w.inEntity('commerce-customer-context'),
         w.bindPayload('2099-01-01T00:00:00.000Z', `${w.account}-restricted`),
       );
-      expect(yield* w.ask(bound.bindingRef, w.inEntity('communications'))).toMatchObject({ outcome: 'ALLOWED' });
+      const restrictedAccount = `${w.account}-restricted`;
+      expect(yield* w.ask(bound.bindingRef, w.inEntity('communications'), restrictedAccount)).toMatchObject({
+        outcome: 'ALLOWED',
+      });
       // a FICTIONAL restriction of exactly this subject and scope, stored the way Privacy records an intervention
       const intervention = Schema.decodeUnknownSync(PrivacyProcessingInterventionSchema)({
         currentness: {
@@ -206,7 +220,7 @@ describe('#1406 D.8 Privacy binds an unverified Portal Auth account and answers 
           tenantId: w.tenantId,
         }),
       );
-      expect(yield* w.ask(bound.bindingRef, w.inEntity('communications'))).toMatchObject({
+      expect(yield* w.ask(bound.bindingRef, w.inEntity('communications'), restrictedAccount)).toMatchObject({
         eligibility: { evidence: { reasonCodes: ['processing_restriction_active'] }, outcome: 'NOT_ALLOWED' },
         outcome: 'DENIED',
         reason: 'PROCESSING_NOT_ALLOWED',
@@ -308,7 +322,7 @@ describe('#1406 D.8 Privacy binds an unverified Portal Auth account and answers 
     }).pipe(Effect.provide(layer)),
   );
 
-  it.live('answers an unknown binding or another operation without evaluating anything', () =>
+  it.live('answers an unknown binding, another recipient or another version without evaluating anything', () =>
     Effect.gen(function* notEvaluated() {
       const w = yield* world();
       const crypto = yield* SecureRandom.SecureRandom;
@@ -316,14 +330,16 @@ describe('#1406 D.8 Privacy binds an unverified Portal Auth account and answers 
         eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'SUBJECT_NOT_FOUND' },
       });
       const bound = yield* w.privacy.bind(w.tenantWide('commerce-customer-context'), w.bindPayload());
+      const call = w.tenantWide('communications');
+      expect(yield* w.ask(bound.bindingRef, call, 'fictional-another-account')).toMatchObject({
+        eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'RECIPIENT_MISMATCH' },
+      });
       expect(
-        yield* w.privacy.eligibility(w.tenantWide('communications'), {
-          bindingRef: bound.bindingRef,
-          consumerModuleId: 'communications.core',
-          operation: 'ANOTHER_OPERATION',
-          sourcePurposeRef: PURPOSE,
+        yield* w.privacy.eligibility(call, {
+          ...w.factsOf(bound.bindingRef, call),
+          intendedUse: { ref: 'fictional-policy:tenant', version: 'fictional-r2' },
         }),
-      ).toMatchObject({ eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'NO_CONTEXT' } });
+      ).toMatchObject({ eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' } });
       // row-level security hides every binding of the Tenant from a session of another Tenant
       const stranger = yield* freshPrivacyLedgerScope();
       const visible = yield* inPrivacyLedger(Struct.omit(stranger, ['legalEntityId']), (transaction) =>

@@ -24,7 +24,7 @@ export { AssetCurrentRequestSchema, AssetCurrentResponseSchema } from '../media/
 
 /*
  * Current V1 of Media Assets (#1443, ADR-0031): the Core owner answer behind Catalog's
- * `CatalogDocumentOwnerAvailabilityPort`. One governed Read answers a whole set of exact owner-qualified refs and
+ * `CatalogDocumentOwnerAvailabilityPort` and Content's media Current read (#1456). One governed Read answers a whole set of exact owner-qualified refs and
  * returns exactly one entry for each, in order (`media/current-contract.ts` holds the states and the mapping).
  *
  * - Authorization is ONE tenant-wide capability, `core.media.asset-current.read` (routine, no record selector): the
@@ -67,12 +67,13 @@ export const assetCurrentRead = defineRead<
   MediaRestoreHold | ObjectStorage
 >(
   {
-    // The Shell host answers this read for a MODULE that relays its requester (#1443 P2). The module is allow-listed
-    // here, by name, and the requester must hold `core.media.asset-current.read` themselves (`rights`): the module's
-    // own service credential adds no permission, and no other capability of Core Media accepts a module at all.
+    // The Shell host answers this read for a MODULE that relays its requester (#1443 P2, #1456). Each module is
+    // allow-listed here, by name, and the requester must hold `core.media.asset-current.read` themselves (`rights`):
+    // a module's own service credential adds no permission, and no other capability of Core Media accepts a module.
     accessActor: {
-      callers: ['catalog'],
-      reason: 'Catalog resolves the Current of the Media Assets assigned to a Product or Variant for the requester',
+      callers: ['catalog', 'content'],
+      reason:
+        'Catalog and Content resolve for the requester the Current of the Media Assets assigned to a Product or Variant, or placed in published Content',
       subject: 'rights',
     },
     accessDeclaration: {

@@ -213,7 +213,7 @@ describe('commerce.assortment sensitive field groups', () => {
       commercialScope: {
         channelRef: {
           moduleId: 'commerce.channel',
-          resourceId: 'channel-1',
+          resourceId: 'B2C',
           resourceType: 'commerce.channel.channel',
           tenantId: '10000000-0000-4000-8000-000000000001',
         },
@@ -247,7 +247,7 @@ describe('commerce.assortment sensitive field groups', () => {
     // So an unreadable group decision never blocks a write unrelated to it: there is none to block.
     const legalEntityId = '30000000-0000-4000-8000-000000000001';
     const commercialScope = {
-      channelRef: ref('commerce.channel', 'commerce.channel.channel', 'channel-1'),
+      channelRef: ref('commerce.channel', 'commerce.channel.channel', 'B2C'),
       sellingLegalEntityRef: ref('party.registry', 'party.registry.legal-entity', legalEntityId),
     };
     const audit = { provenanceRef: 'test', reason: 'test' };

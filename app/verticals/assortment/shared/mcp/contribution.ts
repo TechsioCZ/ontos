@@ -93,6 +93,9 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Assortment purchase assessment',
       },
     },
+    // Owner-to-owner reads of the storefront channel; they answer only a verified storefront, never an agent.
+    'storefront-product-listing': OntosMcpHidden,
+    'storefront-product-visibility': OntosMcpHidden,
     visibility: {
       title: {
         cs: 'Posouzení viditelnosti sortimentu',

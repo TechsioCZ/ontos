@@ -41,6 +41,8 @@ if [[ "${1:-}" == --execute ]]; then
         scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --pool.maxWorkers 1 ;;
     whole:core-media)
       exec bash scripts/ci/run-core-media-proof.sh ;;
+    whole:content-acceptance)
+      exec bash scripts/ci/run-content-acceptance.sh ;;
     whole:pricing-routes)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --pool.maxWorkers 1 ;;
@@ -68,7 +70,8 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts \
       --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts \
       --exclude scripts/integration/scoped-owner-migrations.test.mts \
-      --exclude scripts/integration/core-media-catalog-handoff.test.mts
+      --exclude scripts/integration/core-media-catalog-handoff.test.mts \
+      --exclude scripts/integration/content-acceptance.test.mts
   fi
   if [[ "$task" == ./verticals/party-registry#* ]]; then
     exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared --pool.maxWorkers 1 --shard "${task##*#}"

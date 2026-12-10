@@ -45,7 +45,7 @@ export const captureLogs = <Value, Failure, Requirements>(effect: Effect.Effect<
   });
 
 /** A short code is looked for as a whole word, so it cannot be "found" inside an identifier or a timestamp. */
-const occursIn = (needle: string, haystack: string) =>
+export const occursIn = (needle: string, haystack: string) =>
   needle.length < SHORT_SECRET_LENGTH
     ? new RegExp(`(?<![0-9A-Za-z])${needle}(?![0-9A-Za-z])`, 'u').test(haystack)
     : haystack.includes(needle);

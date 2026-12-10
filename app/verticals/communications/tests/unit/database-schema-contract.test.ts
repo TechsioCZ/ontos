@@ -45,6 +45,8 @@ describe('Communications database schema contract', () => {
       'communication_decisions',
       'message_intents',
       'delivery_attempts',
+      'delivery_attempt_bindings',
+      'delivery_attempt_calls',
       'intent_handoff_stops',
       'provider_observations',
       'provider_observation_conflicts',
@@ -383,6 +385,53 @@ describe('Communications message history schema contract (#1402)', () => {
     for (const table of ['delivery_attempts', 'attempt_retry_links']) {
       expect(columnsOf(table).filter((name) => /recipient|language|template|endpoint|address/u.test(name))).toEqual([]);
     }
+  });
+});
+
+describe('Communications call boundary schema contract (#1656)', () => {
+  const byName = Object.fromEntries(configs.map((config) => [config.name, config]));
+  const columnsOf = (table: string) => byName[table]?.columns.map((column) => column.name).toSorted() ?? [];
+
+  it('keeps one binding and one call permit per attempt of one intent, Tenant-isolated', () => {
+    for (const [name, key] of [
+      ['delivery_attempt_bindings', 'communications_attempt_bindings_pk'],
+      ['delivery_attempt_calls', 'communications_attempt_calls_pk'],
+    ] as const) {
+      expect(byName[name]?.enableRLS).toBe(true);
+      expect(byName[name]?.policies).toHaveLength(4);
+      expect(
+        byName[name]?.primaryKeys.map((primary) => [primary.getName(), primary.columns.map((column) => column.name)]),
+      ).toEqual([[key, ['tenant_id', 'attempt_id']]]);
+      expect(
+        byName[name]?.foreignKeys.map((foreign) => foreign.reference().columns.map((column) => column.name)),
+      ).toEqual([['tenant_id', 'intent_id', 'attempt_id']]);
+      expect(
+        byName[name]?.columns.every(
+          (column) => column.notNull || column.primary || column.name === 'tenant_id' || column.name === 'attempt_id',
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('binds references only: no secret, URL, address or content column', () => {
+    expect(columnsOf('delivery_attempt_bindings')).toEqual([
+      'account_ref',
+      'attempt_id',
+      'bound_at',
+      'configuration_ref',
+      'content_digest',
+      'digest_key_ref',
+      'environment',
+      'idempotency_key',
+      'intent_id',
+      'provider_key',
+      'tenant_id',
+    ]);
+    expect(byName['delivery_attempt_bindings']?.checks.map((check) => check.name).toSorted()).toEqual([
+      'communications_attempt_bindings_account_ck',
+      'communications_attempt_bindings_identity_ck',
+    ]);
+    expect(columnsOf('delivery_attempt_calls')).toEqual(['attempt_id', 'authorized_at', 'intent_id', 'tenant_id']);
   });
 });
 

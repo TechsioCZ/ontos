@@ -91,6 +91,53 @@ export const SetCustomerPaymentTermPreferenceSchema = Schema.TaggedStruct('SET_P
 export const ClearCustomerPaymentTermPreferenceSchema = Schema.TaggedStruct('CLEAR_PREFERENCE', {
   effectiveAt: PaymentTermsTimestampSchema,
 });
+
+type PreferenceChange =
+  | typeof SetCustomerPaymentTermPreferenceSchema.Type
+  | typeof ClearCustomerPaymentTermPreferenceSchema.Type;
+
+/** A preference change as a caller states it: an instant it leaves out is the owner's commit instant. */
+export const PreferenceChangeRequestSchema = Schema.Union([
+  Schema.TaggedStruct('SET_PREFERENCE', {
+    ...SetCustomerPaymentTermPreferenceSchema.fields,
+    effectiveFrom: Schema.optionalKey(PaymentTermsTimestampSchema),
+  }),
+  Schema.TaggedStruct('CLEAR_PREFERENCE', { effectiveAt: Schema.optionalKey(PaymentTermsTimestampSchema) }),
+]);
+export type PreferenceChangeRequest = typeof PreferenceChangeRequestSchema.Type;
+
+/**
+ * A preference change whose instant the caller left to the owner, stated at the owner's commit instant `at`. Setting the
+ * term that is already the open-ended preference at `at` keeps that preference, so selecting it again changes nothing;
+ * any other set starts at `at`. An instant the caller stated is kept as stated.
+ */
+export const settlePreferenceChange = (
+  change: PreferenceChangeRequest,
+  at: string,
+  preferences: readonly CustomerPaymentTermPreference[],
+): PreferenceChange =>
+  Match.value(change).pipe(
+    Match.tag('CLEAR_PREFERENCE', ({ effectiveAt }) => ({
+      _tag: 'CLEAR_PREFERENCE' as const,
+      effectiveAt: effectiveAt ?? at,
+    })),
+    Match.tag('SET_PREFERENCE', (set) => {
+      if (set.effectiveFrom !== undefined) {
+        return { ...set, effectiveFrom: set.effectiveFrom };
+      }
+      const continued =
+        set.effectiveTo === undefined
+          ? preferences.find(
+              (preference) =>
+                preference.effectiveTo === undefined &&
+                sameTerm(preference.paymentTermRef, set.paymentTermRef) &&
+                isEffectiveAt(preference, at),
+            )
+          : undefined;
+      return { ...set, effectiveFrom: continued?.effectiveFrom ?? at };
+    }),
+    Match.exhaustive,
+  );
 const EndCustomerPaymentTermEntitlementSchema = Schema.TaggedStruct('END_ENTITLEMENT', {
   effectiveAt: PaymentTermsTimestampSchema,
   entitlementRef: CustomerPaymentTermEntitlementSchema.fields.entitlementRef,

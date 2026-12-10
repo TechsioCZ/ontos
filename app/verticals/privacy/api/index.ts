@@ -6,6 +6,7 @@ import {
   GatewayAssertionRedemptionDatabaseLive,
   gatewayAssertionRedemptionPgClient,
 } from '../src/auth/gateway-assertion-redemption-runtime.ts';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   makeActionRuntimeLive,
   ActionAuthorizationPreflightDatabaseLive,
@@ -37,7 +38,7 @@ import { Reactivity } from 'effect/reactivity';
 import { ultramodernDeliveryUnit, ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 import { Effect, HttpApiBuilder, Layer, Schema } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
-import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
+import { Layer as GovernedReadLayer, References, Tracer, Logger } from 'effect';
 
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -74,6 +75,7 @@ import { noticeVersionsReadApiLive } from './notice-versions-read-server.ts';
 import { organizationBusinessApplicabilityReadApiLive } from './organization-business-applicability-read-server.ts';
 import { organizationIcoApplicabilityReadApiLive } from './organization-ico-applicability-read-server.ts';
 import { organizationProfileIcoApplicabilityReadApiLive } from './organization-profile-ico-applicability-read-server.ts';
+import { ownConsentsReadApiLive } from './own-consents-read-server.ts';
 import { ownerInventoryReadApiLive } from './owner-inventory-read-server.ts';
 import { preVerificationBindingsReadApiLive } from './pre-verification-bindings-read-server.ts';
 import { preVerificationEligibilityReadApiLive } from './pre-verification-eligibility-read-server.ts';
@@ -112,7 +114,8 @@ import { withdrawPreVerificationBindingActionApiLive } from './withdraw-pre-veri
 
 import { privacyApi, privacyMarkerSchema, privacyOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
-import { ConsentSelfServiceAuthorityUnavailableLive } from '../src/actions/consent-self-service.action.ts';
+import { ConsentSelfServiceAuthorityLive } from '../src/integrations/commerce-customer-context/commerce-customer-context-consent-self-service.service.ts';
+import { OwnConsentAuthorityLive } from '../src/integrations/commerce-customer-context/own-consent-authority.service.ts';
 import { PrivacyApplicabilityBusinessFactAuthorityLive } from '../src/actions/privacy-applicability-business-fact-authority-service.ts';
 import { DsrIntakeReceiptAuthorityUnavailableLive } from '../src/actions/create-dsr-case.action.ts';
 import { DsrOwnerTaskAuthorityUnavailableLive } from '../src/actions/privacy-dsr-owner-task-authority.ts';
@@ -171,7 +174,7 @@ const privacyReadinessLayer = HttpApiBuilder.group(privacyApi, 'foundation', (ha
 );
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
@@ -207,6 +210,8 @@ const privacySubjectPartyOwnerLive = PrivacySubjectPartyOwnerLive.pipe(
 const moduleCallHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
 );
+/** The customer's own binding, asked of Customer Context as the customer (#332, ADR-0035 pair privacy → commerce-customer-context). */
+const ownConsentAuthorityLive = OwnConsentAuthorityLive.pipe(Layer.provide(nodeCryptoLayer));
 const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, privacyRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -222,6 +227,7 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
     Layer.mergeAll(
       PrivacyApplicabilityBusinessFactAuthorityLive.pipe(Layer.provide(nodeCryptoLayer)),
       privacySubjectPartyOwnerLive,
+      ownConsentAuthorityLive,
       PrivacyNoticePresentationUnavailableLive,
       CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive,
     ),
@@ -231,7 +237,8 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
 );
 
 const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
-  ConsentSelfServiceAuthorityUnavailableLive,
+  // Give and withdraw on the customer's own current profile binding (#332); every other path stays unavailable.
+  ConsentSelfServiceAuthorityLive.pipe(Layer.provideMerge(ownConsentAuthorityLive)),
   PrivacyApplicabilityBusinessFactAuthorityLive.pipe(Layer.provide(nodeCryptoLayer)),
   DsrDeadlineAuthorityUnavailableLive,
   DsrDeliveryAuthorityUnavailableLive,
@@ -333,6 +340,7 @@ export const makePrivacyApiRuntime = (
     organizationBusinessApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationProfileIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    ownConsentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     ownerInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preVerificationBindingsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preVerificationEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

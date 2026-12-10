@@ -5,44 +5,39 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   PORTAL_AUTH_ISSUANCE_REVISION,
-  PORTAL_AUTH_ISSUANCE_STATE,
   PortalAuthIssuanceRefSchema,
+  PortalAuthIssuanceStopReasonSchema,
+  PortalAuthRecipientSubjectIdSchema,
 } from '../portal-auth-issuance.ts';
 
-/** The provider subject of an Auth account: the identity of the recipient the issuance was made for, never an address. */
-export const PortalAuthRecipientSubjectIdSchema = Schema.String.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(200),
-).pipe(Schema.brand('PortalAuthRecipientSubjectId'));
+export { PortalAuthRecipientSubjectIdSchema } from '../portal-auth-issuance.ts';
 
 /**
- * What Portal Auth, as the sole source owner of its three security e-mails, tells Communications about ONE issuance
- * (#1394 BR-05, #1395 BR-03, #1401 I-07) when Communications asks again at the decision and at the last stoppable handoff.
- * The request names the issuance and, for the recipient check, the Auth account the message is addressed to. The answer is
- * state and binding facts only: no address, token, one-time code, link or provider reference can be represented in it.
+ * The SAFE assessment Portal Auth, as the sole source owner of its three security e-mails, gives Communications about ONE
+ * issuance (#1394 BR-05, #1395 BR-03, #1401 I-07) at the decision and again before every handoff. One request names the issuance
+ * and the Auth account the message is addressed to, and one answer states both the source validity and the original recipient
+ * binding. No address, token, one-time code, link or provider reference can be represented in it: the address exists for
+ * Communications only through the separate protected release of one attempt.
  */
 export const PortalAuthIssuanceSourceRequestSchema = Schema.Struct({
   issuanceRef: PortalAuthIssuanceRefSchema,
-  /** The provider subject of the Auth account the message is addressed to; absent for a source-state-only question. */
+  /** The provider subject of the Auth account the message is addressed to; absent only when no one account can be named. */
   recipientSubjectId: Schema.optionalKey(PortalAuthRecipientSubjectIdSchema),
 });
 export type PortalAuthIssuanceSourceRequest = typeof PortalAuthIssuanceSourceRequestSchema.Type;
 
-/** Auth's own lifecycle state of the issuance, as the closed source-state names the approved catalog types declare. */
-export const PortalAuthIssuanceSourceStateSchema = Schema.Literals([
-  PORTAL_AUTH_ISSUANCE_STATE.consumed,
-  PORTAL_AUTH_ISSUANCE_STATE.current,
-  PORTAL_AUTH_ISSUANCE_STATE.expired,
-  PORTAL_AUTH_ISSUANCE_STATE.notResumable,
-  PORTAL_AUTH_ISSUANCE_STATE.revoked,
-  PORTAL_AUTH_ISSUANCE_STATE.superseded,
+/** What Auth's own lifecycle says about the issuance now. Only `CURRENT` lets an approved type proceed. */
+const PortalAuthSourceVerdictSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('CURRENT') }),
+  Schema.Struct({ kind: Schema.Literal('STOPPED'), reason: PortalAuthIssuanceStopReasonSchema }),
 ]);
+export type PortalAuthSourceVerdict = typeof PortalAuthSourceVerdictSchema.Type;
 
 /**
  * Whether the ORIGINAL endpoint Auth bound to the issuance is still Current for the named account, with the only form of
  * the address that may be stored: its mask. `NOT_CURRENT` is one answer for every reason (not Current, not held here, gone).
  */
-export const PortalAuthOriginalEndpointSchema = Schema.Union([
+const PortalAuthOriginalEndpointSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('CURRENT'),
     mask: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
@@ -51,16 +46,25 @@ export const PortalAuthOriginalEndpointSchema = Schema.Union([
 ]);
 
 export const PortalAuthIssuanceSourceResponseSchema = Schema.Union([
-  /** The issuance is not the named account's, so Auth answers nothing about it (the same address on two accounts never merges). */
+  /** Auth holds no such issuance, so it states nothing about it. */
   Schema.Struct({ kind: Schema.Literal('NO_FACTS') }),
+  /**
+   * The issuance is another account's than the named one: it can lead to no message for this recipient, and nothing about the
+   * other account's issuance is disclosed (the same address on two accounts never merges).
+   */
+  Schema.Struct({ kind: Schema.Literal('FOREIGN_RECIPIENT') }),
   Schema.Struct({
-    issuanceRef: PortalAuthIssuanceRefSchema,
+    /** What this answer is about: the issuance, and the account when one was named. */
+    binding: Schema.Struct({
+      issuanceRef: PortalAuthIssuanceRefSchema,
+      recipientSubjectId: Schema.optionalKey(PortalAuthRecipientSubjectIdSchema),
+    }),
     kind: Schema.Literal('FACTS'),
     /** The latest revision of the occurrence: an issuance is never revised, so Auth always states the one it issued. */
     latestRevision: Schema.Literal(PORTAL_AUTH_ISSUANCE_REVISION),
     /** Present exactly when the request named the recipient account. */
     originalEndpoint: Schema.optionalKey(PortalAuthOriginalEndpointSchema),
-    state: PortalAuthIssuanceSourceStateSchema,
+    verdict: PortalAuthSourceVerdictSchema,
   }),
 ]);
 export type PortalAuthIssuanceSourceResponse = typeof PortalAuthIssuanceSourceResponseSchema.Type;
@@ -72,7 +76,7 @@ export const portalAuthIssuanceSourceOperation = moduleOperation({
   provider: {
     entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
     moduleId: 'commerce.customer-context',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: PortalAuthIssuanceSourceRequestSchema,
   response: PortalAuthIssuanceSourceResponseSchema,

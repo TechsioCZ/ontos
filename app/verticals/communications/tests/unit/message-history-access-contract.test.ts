@@ -40,8 +40,9 @@ describe('The public history Reads declare exact-scope Current Permissions and n
         risk: 'sensitive',
         selectors: [],
       });
-      // the list governs the mask only; the detail also governs the template use audit, each group by its own permission
-      expect(descriptor.accessFieldGroups).toHaveLength(read === messageHistoryDetailRead ? 2 : 1);
+      // the list governs the mask only; the detail also governs the template use audit and the provider correlation, each group
+      // by its own permission
+      expect(descriptor.accessFieldGroups).toHaveLength(read === messageHistoryDetailRead ? 3 : 1);
       expect(descriptor.accessFieldGroups?.[0]).toMatchObject({
         fieldClass: 'personal_data',
         key: fieldKey,
@@ -68,6 +69,19 @@ describe('The public history Reads declare exact-scope Current Permissions and n
     expect(messageHistoryListRead.descriptor.accessFieldGroups?.map(({ fields }) => fields.join(','))).toEqual([
       'items.recipient.endpointMask',
     ]);
+  });
+
+  it('govern the original provider, account and reference of an attempt by a field group on the detail only (#1672)', () => {
+    const group = messageHistoryDetailRead.descriptor.accessFieldGroups?.[2];
+    expect(group).toMatchObject({
+      fieldClass: 'provider_correlation',
+      fields: ['message.providerCorrelation'],
+      key: 'communications.core.message-history-provider-correlation.read',
+      kind: 'field_read',
+      modes: ['run'],
+      risk: 'sensitive',
+      selectors: [],
+    });
   });
 
   it('declare no export and no DSR delivery: history is a safe metadata Read, not a Data Subject Request (ACC-10)', () => {

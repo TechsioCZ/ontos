@@ -247,6 +247,7 @@ const serve = Effect.scoped(
     const attemptedModules = new Set<string>();
     const authenticatedIssuers = new Set<string>();
     const gatewayOutcomes = yield* Ref.make<readonly (typeof ShellNativeGatewayDiagnosticSchema.Type)[]>([]);
+    const gatewayTotal = yield* Ref.make(0);
     const issuerOutcomes = yield* Ref.make<readonly (typeof ShellNativeIssuerDiagnosticSchema.Type)[]>([]);
     const requestOutcomes = yield* Ref.make<readonly (typeof ShellNativeRequestDiagnosticSchema.Type)[]>([]);
     const releaseOutcomes = yield* Ref.make<readonly (typeof ShellNativeReleaseDiagnosticSchema.Type)[]>([]);
@@ -414,6 +415,7 @@ const serve = Effect.scoped(
                 );
             const outcome = { problem: yield* problem, status: response.status };
             yield* Ref.update(gatewayOutcomes, (previous) => [...previous, outcome].slice(-32));
+            yield* Ref.update(gatewayTotal, (count) => count + 1);
           }
           return HttpServerResponse.fromWeb(response);
         }),
@@ -445,8 +447,9 @@ const serve = Effect.scoped(
         }
         if (productionGate) {
           const identity = yield* Context.get(resolver, PrincipalResolver).resolveBetterAuthApiKey(key.value);
+          // An integration, or a storefront client, which is a service Principal.
           if (
-            identity.principalKind !== 'integration' ||
+            (identity.principalKind !== 'integration' && identity.principalKind !== 'service') ||
             identity.principalId !== target.value.principalId ||
             identity.tenantId !== target.value.tenantId
           ) {
@@ -870,6 +873,7 @@ const serve = Effect.scoped(
         return yield* sendPrivate(writer, {
           _tag: 'gateway-diagnostics',
           outcomes: yield* Ref.get(gatewayOutcomes),
+          total: yield* Ref.get(gatewayTotal),
         });
       }
       if (Schema.is(ShellNativeIssuerDiagnosticsCommandSchema)(command)) {

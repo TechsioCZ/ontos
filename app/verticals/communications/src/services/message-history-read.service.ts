@@ -5,7 +5,6 @@ import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list
 import { and, desc, eq, or, sql } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Effect, Option, Order, Schema } from 'effect';
 
-import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { MESSAGE_HISTORY_MAX_PAGE_SIZE } from '../../shared/message-history-read.ts';
 import type {
   MessageHistoryCursor,
@@ -29,8 +28,11 @@ import {
   projectTimeline,
 } from '../history/message-history-projection.ts';
 import type { ProjectionOptions } from '../history/message-history-projection.ts';
+import { backlogCandidates } from './message-history-backlog.ts';
 import { loadRequestHistories } from './message-history.service.ts';
 import type { IntentHistoryRecord, RequestHistoryRecord } from './message-history.service.ts';
+import { advanceScan, scanWithinBudget } from './message-history-scan.ts';
+import type { PageRow, ProjectedRow, ScanFilter, ScannedPage } from './message-history-scan.ts';
 import { postgresTemplateRevisionPort } from './template-revision.service.ts';
 import { describeTemplateUse } from './template-revision-domain.service.ts';
 
@@ -81,6 +83,8 @@ const notFound = () =>
 export interface ReadOptions {
   /** Whether the caller may read the personal-data field group of the endpoint mask. */
   readonly includeEndpointMask: boolean;
+  /** Whether the caller may read the field group of the provider correlation of each attempt (#1672). Detail only. */
+  readonly includeProviderCorrelation?: boolean | undefined;
   /** Whether the caller may read the field group of the template use audit (who activated the revision, when, why). Detail only. */
   readonly includeTemplateUse?: boolean | undefined;
   /**
@@ -95,18 +99,29 @@ export interface ReadOptions {
   readonly listAccess?: ListAccessPredicate | undefined;
 }
 
-export interface MessageHistoryPage {
-  readonly items: readonly MessageHistoryItem[];
-  readonly nextCursor: MessageHistoryCursor | undefined;
-  /** The request-level rows of the page: no-message decisions and unresolved slots. */
-  readonly requests: readonly MessageHistoryRequestItem[];
-}
-
 export type MessageHistoryDetailRecord =
   | { readonly message: MessageHistoryItem; readonly timeline: readonly MessageHistoryTimelineEntry[] }
   | { readonly request: MessageHistoryRequestItem };
 
 const isDetailByRequest = Schema.is(MessageHistoryDetailByRequestSchema);
+
+/**
+ * The source owners' verdict that the caller sees one exact list scope, kept for the later pages of the SAME list request so the
+ * owners are asked once per request, not once per scanned page (#1660, #1672). Only this module makes one, so a verdict cannot
+ * be forged, and it holds the Tenant, the principal and the scope key it was given for, so it answers for nothing else.
+ */
+class VisibleListScope {
+  readonly #visibleFor: string;
+  constructor(visibleFor: string) {
+    this.#visibleFor = visibleFor;
+  }
+  isFor(visibleFor: string): boolean {
+    return this.#visibleFor === visibleFor;
+  }
+}
+export type { VisibleListScope };
+const visibilityKeyOf = (tenantId: string, principalId: string, key: string) => `${tenantId}/${principalId}/${key}`;
+const isVerdictFor = (verdict: VisibleListScope | undefined, visibleFor: string) => verdict?.isFor(visibleFor) === true;
 
 const requireScopeWide = (filter: ListAccessPredicate | undefined) =>
   filter === undefined || filter.groups.length === 0 ? Effect.void : Effect.fail(unsupportedRowFilter());
@@ -129,24 +144,11 @@ const requestLevelDecision = or(
   sql`case when jsonb_typeof(${communicationDecisions.unresolvedSlots}) = 'array' then jsonb_array_length(${communicationDecisions.unresolvedSlots}) else 0 end > 0`,
 );
 
-/** One row of the merged page: a message (by its intent) or a request-level decision (by its request), newest first. */
-interface PageRow {
-  readonly at: DateTime.Utc;
-  readonly id: string;
-  readonly kind: 'intent' | 'request';
-  readonly requestId: string;
-}
-
 /** Newest first, then by identity: the keyset order of both tables, so the merge of the two lists is the order of one. */
 const newestFirst = Order.combine(
   Order.mapInput(Order.flip(Order.Number), (row: PageRow) => DateTime.toEpochMillis(row.at)),
   Order.mapInput(Order.flip(Order.String), (row: PageRow) => row.id),
 );
-
-const cursorOf = ({ at, id, kind }: PageRow): MessageHistoryCursor =>
-  kind === 'intent'
-    ? { createdAt: at, intentId: MessageIntentIdSchema.make(id) }
-    : { createdAt: at, requestId: CommunicationRequestIdSchema.make(id) };
 
 const projectItem = (request: RequestHistoryRecord, intent: IntentHistoryRecord, options: ProjectionOptions) =>
   projectMessageHistoryItem(request, intent, options).pipe(Effect.mapError(unavailable));
@@ -160,7 +162,7 @@ const projectPageRow = Effect.fnUntraced(function* projectRow(
   key: string,
   row: PageRow,
   options: ReadOptions,
-) {
+): Effect.fn.Return<ProjectedRow, ReadHandlerUnavailable> {
   const request = records.get(row.requestId);
   if (request === undefined || scopeKey(request.request.scope) !== key) {
     return yield* unavailable();
@@ -177,6 +179,19 @@ const projectPageRow = Effect.fnUntraced(function* projectRow(
   }
   return { item: yield* projectItem(request, intent, options), kind: 'message' } as const;
 });
+
+/** Every row of a scanned page with its safe projection, in page order. */
+const projectPage = (
+  records: ReadonlyMap<string, RequestHistoryRecord>,
+  key: string,
+  page: readonly PageRow[],
+  options: ReadOptions,
+) =>
+  Effect.forEach(
+    page,
+    (source) => projectPageRow(records, key, source, options).pipe(Effect.map((projected) => ({ projected, source }))),
+    { concurrency: 1 },
+  );
 
 /**
  * The read service of one Core Read transaction. The source-owner visibility port is captured once at construction, so a
@@ -195,7 +210,9 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
    */
   const visibleToCaller = (requestScope: CommunicationRequestScope) =>
     scopeDemandsSourceVisibility(requestScope)
-      ? visibility.check({ principalId, scope: requestScope }).pipe(Effect.map((answer) => answer === 'VISIBLE'))
+      ? visibility
+          .check({ caller: scope, principalId, scope: requestScope })
+          .pipe(Effect.map((answer) => answer === 'VISIBLE'))
       : Effect.succeed(true);
 
   /** A LIST names its scope itself, so an owner outage says nothing about any stored message and is told as it is. */
@@ -216,103 +233,146 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
       Effect.catchTag('SourceScopeVisibilityUnavailable', () => Effect.succeed(false)),
     );
 
-  const list = Effect.fn('Communications.listMessageHistory')(function* listPage(
+  /**
+   * The scan of one list request: the checks every transaction of a list makes before any row is read, the filter its pages
+   * answer under, and the step that reads one page of candidate rows after a cursor, projected but not yet filtered.
+   */
+  const listScanOf = Effect.fn('Communications.messageHistoryListScan')(function* listScanOf(
     input: MessageHistoryListRequest,
     options: ReadOptions,
+    /** The verdict an earlier page of the same list request got for this exact scope; absent on the first page. */
+    visible?: VisibleListScope,
   ) {
     yield* requireScopeWide(options.listAccess);
     const limit = input.limit ?? MESSAGE_HISTORY_MAX_PAGE_SIZE;
     const exact = exactScopeOf(scope, input.scope);
+    const key = scopeKey(exact);
+    const visibleFor = visibilityKeyOf(tenantId, principalId, key);
     // The source owners are asked before any row is read: an owner that cannot answer ends the Read, never an empty page.
-    if (!(yield* listVisibleToCaller(exact))) {
+    if (!isVerdictFor(visible, visibleFor) && !(yield* listVisibleToCaller(exact))) {
       return yield* notFound();
     }
-    const key = scopeKey(exact);
+    const attention = input.attention === undefined ? undefined : new Set(input.attention);
     const requestFilters = and(
       eq(communicationRequests.scopeKey, key),
       input.sourceModule === undefined ? undefined : eq(communicationRequests.sourceModule, input.sourceModule),
       input.purpose === undefined ? undefined : eq(communicationRequests.purpose, input.purpose),
       input.occurrenceId === undefined ? undefined : eq(communicationRequests.occurrenceId, input.occurrenceId),
     );
-    const messageQuery = transaction
-      .select({
-        createdAt: messageIntents.createdAt,
-        intentId: messageIntents.intentId,
-        requestId: messageIntents.requestId,
-      })
-      .from(messageIntents)
-      .innerJoin(
-        communicationRequests,
-        and(
-          eq(messageIntents.tenantId, communicationRequests.tenantId),
-          eq(messageIntents.requestId, communicationRequests.requestId),
-        ),
-      )
-      .where(
-        and(
-          eq(messageIntents.tenantId, tenantId),
-          requestFilters,
-          cursorPredicate(input.cursor, messageIntents.createdAt, messageIntents.intentId),
-        ),
-      )
-      .orderBy(desc(messageIntents.createdAt), desc(messageIntents.intentId))
-      .limit(limit + 1);
-    // the requests that have no message to list (no-message and unresolved decisions) are rows of the same history (#1402 H-01)
-    const decisionQuery = transaction
-      .select({ decidedAt: communicationDecisions.decidedAt, requestId: communicationDecisions.requestId })
-      .from(communicationDecisions)
-      .innerJoin(
-        communicationRequests,
-        and(
-          eq(communicationDecisions.tenantId, communicationRequests.tenantId),
-          eq(communicationDecisions.requestId, communicationRequests.requestId),
-        ),
-      )
-      .where(
-        and(
-          eq(communicationDecisions.tenantId, tenantId),
-          requestFilters,
-          requestLevelDecision,
-          cursorPredicate(input.cursor, communicationDecisions.decidedAt, communicationDecisions.requestId),
-        ),
-      )
-      .orderBy(desc(communicationDecisions.decidedAt), desc(communicationDecisions.requestId))
-      .limit(limit + 1);
-    const { decisionRows, messageRows } = yield* Effect.all(
-      { decisionRows: decisionQuery, messageRows: messageQuery },
-      { concurrency: 1 },
-    ).pipe(Effect.mapError(unavailable));
-    const merged = EffectArray.sort(
-      [
-        ...messageRows.map(({ createdAt, intentId, requestId }): PageRow => ({
-          at: DateTime.fromDateUnsafe(createdAt),
-          id: intentId,
-          kind: 'intent',
-          requestId,
-        })),
-        ...decisionRows.map(({ decidedAt, requestId }): PageRow => ({
-          at: DateTime.fromDateUnsafe(decidedAt),
-          id: requestId,
-          kind: 'request',
-          requestId,
-        })),
-      ],
-      newestFirst,
+    const candidates = backlogCandidates(transaction, attention);
+    /** One page of candidate rows after `cursor`, newest first: at most `limit` rows and whether more exist. */
+    const scanPage = Effect.fn('Communications.scanMessageHistoryPage')(function* scan(
+      cursor: MessageHistoryCursor | undefined,
+    ) {
+      const messageQuery = transaction
+        .select({
+          createdAt: messageIntents.createdAt,
+          intentId: messageIntents.intentId,
+          requestId: messageIntents.requestId,
+        })
+        .from(messageIntents)
+        .innerJoin(
+          communicationRequests,
+          and(
+            eq(messageIntents.tenantId, communicationRequests.tenantId),
+            eq(messageIntents.requestId, communicationRequests.requestId),
+          ),
+        )
+        .where(
+          and(
+            eq(messageIntents.tenantId, tenantId),
+            requestFilters,
+            candidates,
+            cursorPredicate(cursor, messageIntents.createdAt, messageIntents.intentId),
+          ),
+        )
+        .orderBy(desc(messageIntents.createdAt), desc(messageIntents.intentId))
+        .limit(limit + 1);
+      // the requests that have no message to list (no-message and unresolved decisions) are rows of the same history (#1402 H-01)
+      const decisionQuery = transaction
+        .select({ decidedAt: communicationDecisions.decidedAt, requestId: communicationDecisions.requestId })
+        .from(communicationDecisions)
+        .innerJoin(
+          communicationRequests,
+          and(
+            eq(communicationDecisions.tenantId, communicationRequests.tenantId),
+            eq(communicationDecisions.requestId, communicationRequests.requestId),
+          ),
+        )
+        .where(
+          and(
+            eq(communicationDecisions.tenantId, tenantId),
+            requestFilters,
+            requestLevelDecision,
+            cursorPredicate(cursor, communicationDecisions.decidedAt, communicationDecisions.requestId),
+          ),
+        )
+        .orderBy(desc(communicationDecisions.decidedAt), desc(communicationDecisions.requestId))
+        .limit(limit + 1);
+      const { decisionRows, messageRows } = yield* Effect.all(
+        // a request-level row has no attention, so the backlog never lists one
+        { decisionRows: attention === undefined ? decisionQuery : Effect.succeed([]), messageRows: messageQuery },
+        { concurrency: 1 },
+      ).pipe(Effect.mapError(unavailable));
+      const merged = EffectArray.sort(
+        [
+          ...messageRows.map(({ createdAt, intentId, requestId }): PageRow => ({
+            at: DateTime.fromDateUnsafe(createdAt),
+            id: intentId,
+            kind: 'intent',
+            requestId,
+          })),
+          ...decisionRows.map(({ decidedAt, requestId }): PageRow => ({
+            at: DateTime.fromDateUnsafe(decidedAt),
+            id: requestId,
+            kind: 'request',
+            requestId,
+          })),
+        ],
+        newestFirst,
+      );
+      return { more: merged.length > limit, page: merged.slice(0, limit) };
+    });
+
+    /** One page of candidate rows after `cursor` with their safe projection: one bounded set of statements, never one per row. */
+    const scanRows = Effect.fn('Communications.scanMessageHistoryStep')(function* scanRows(
+      cursor: MessageHistoryCursor | undefined,
+    ): Effect.fn.Return<ScannedPage, ReadHandlerUnavailable> {
+      const { more, page } = yield* scanPage(cursor);
+      const requestIds = [...new Set(page.map(({ requestId }) => requestId))];
+      const records = yield* loadRequestHistories(transaction, tenantId, requestIds).pipe(Effect.mapError(unavailable));
+      return { more, rows: yield* projectPage(records, key, page, options) };
+    });
+    const filter: ScanFilter = { attention, limit };
+    return { filter, scanRows, visible: visible ?? new VisibleListScope(visibleFor) };
+  });
+
+  /** The page of the list, filtered here when the filter needs nothing but this owner's own facts. */
+  const list = Effect.fn('Communications.listMessageHistory')(function* listPage(
+    input: MessageHistoryListRequest,
+    options: ReadOptions,
+  ) {
+    const { filter, scanRows } = yield* listScanOf(input, options);
+    const page = yield* scanWithinBudget(input.cursor, (state) =>
+      scanRows(state.cursor).pipe(Effect.map((scanned) => advanceScan(filter, state, scanned))),
     );
-    const more = merged.length > limit;
-    const page = merged.slice(0, limit);
-    const requestIds = [...new Set(page.map(({ requestId }) => requestId))];
-    // one bounded set of statements for the whole page, never one per row
-    const records = yield* loadRequestHistories(transaction, tenantId, requestIds).pipe(Effect.mapError(unavailable));
-    const rows = yield* Effect.forEach(page, (row) => projectPageRow(records, key, row, options), { concurrency: 1 });
-    const items = rows.flatMap((row) => (row.kind === 'message' ? [row.item] : []));
-    const requests = rows.flatMap((row) => (row.kind === 'request' ? [row.item] : []));
-    const last = page.at(-1);
-    return {
-      items,
-      nextCursor: more && last !== undefined ? cursorOf(last) : undefined,
-      requests,
-    } satisfies MessageHistoryPage;
+    return Option.isSome(page) ? page.value : yield* unavailable();
+  });
+
+  /**
+   * One page of the list after `cursor`, projected and NOT filtered, with the filter its caller applies (#1660, #1672). The list
+   * Read uses it when Core's facts can change a message's `attention`: it learns from Core which of the page's messages are
+   * stuck between two transactions, because no Core call runs inside one, and only then filters. The first page asks the
+   * source owners and answers their verdict; the later pages of the same request pass it back and ask nobody again.
+   */
+  const scanListPage = Effect.fn('Communications.scanMessageHistoryListPage')(function* scanListPage(
+    input: MessageHistoryListRequest,
+    options: ReadOptions,
+    cursor: MessageHistoryCursor | undefined,
+    visible?: VisibleListScope,
+  ) {
+    const scan = yield* listScanOf(input, options, visible);
+    return { filter: scan.filter, page: yield* scan.scanRows(cursor), visible: scan.visible };
   });
 
   /**
@@ -386,5 +446,5 @@ export const messageHistoryReadService = Effect.fn('Communications.messageHistor
     } satisfies MessageHistoryDetailRecord;
   });
 
-  return { detail, list };
+  return { detail, list, scanListPage };
 });

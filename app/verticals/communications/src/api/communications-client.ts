@@ -46,6 +46,11 @@ export {
   executeIngestProviderObservationWithAuthorization,
 } from './ingest-provider-observation-action-client.ts';
 export type { IngestProviderObservationActionClientOptions } from './ingest-provider-observation-action-client.ts';
+export {
+  executeRelayMessageHandoff,
+  executeRelayMessageHandoffWithAuthorization,
+} from './relay-message-handoff-action-client.ts';
+export type { RelayMessageHandoffActionClientOptions } from './relay-message-handoff-action-client.ts';
 // </generated-action-http-client-exports>
 
 export class CommunicationsApiClient extends Context.Service<

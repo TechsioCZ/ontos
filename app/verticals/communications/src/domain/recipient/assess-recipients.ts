@@ -11,10 +11,11 @@ import { RecipientCurrentGate, RecipientGateVerdict } from './current-gate.ts';
 import type { RecipientGateQuery } from './current-gate.ts';
 import { endpointMaskIsSafe } from './original-binding.ts';
 import type {
+  BoundEndpoint,
+  EndpointIdentity,
   OriginalContactBinding,
   OriginalContactEvidence,
   OriginalRecipientBinding,
-  ProtectedEndpoint,
   RecipientScope,
 } from './original-binding.ts';
 import { RecipientAssessment } from './recipient-assessment.ts';
@@ -50,7 +51,7 @@ export const GATE_CONCURRENCY = 8;
  * omits it or names another cannot be told apart from an answer for another version of the contact, so it fails closed.
  * An authoritative reference names neither a revision nor a snapshot, so the contact reference is its whole identity.
  */
-const echoesEvidence = (endpoint: ProtectedEndpoint, evidence: OriginalContactEvidence) => {
+const echoesEvidence = (endpoint: EndpointIdentity, evidence: OriginalContactEvidence) => {
   if (evidence.kind === 'VERSIONED_SNAPSHOT') {
     return endpoint.contactRevision === evidence.contactRevision;
   }
@@ -64,16 +65,16 @@ const echoesEvidence = (endpoint: ProtectedEndpoint, evidence: OriginalContactEv
 };
 
 /** The owner answered for the contact the source evidenced and for the revision or snapshot it names, and for no other. */
-const answersOriginalContact = (endpoint: ProtectedEndpoint, contact: OriginalContactBinding) =>
+export const answersOriginalContact = (endpoint: EndpointIdentity, contact: OriginalContactBinding) =>
   resourceRefKey(endpoint.contactRef) === resourceRefKey(contact.contactRef) &&
   echoesEvidence(endpoint, contact.evidence);
 
 /** A usable endpoint is allowed only for the original contact and with a mask that hides the address. */
-const assessEndpoint = (endpoint: ProtectedEndpoint, bound: BoundRecipient): RecipientAssessmentCase => {
+const assessEndpoint = (endpoint: BoundEndpoint, bound: BoundRecipient): RecipientAssessmentCase => {
   if (!answersOriginalContact(endpoint, bound.contact)) {
     return RecipientAssessment.RecipientNotAllowed({ reason: 'ENDPOINT_IDENTITY_CHANGED', subject: bound.subject });
   }
-  return endpointMaskIsSafe(endpoint)
+  return endpointMaskIsSafe(endpoint.mask)
     ? RecipientAssessment.RecipientAllowed({ endpoint, subject: bound.subject })
     : RecipientAssessment.RecipientNotAllowed({ reason: 'ENDPOINT_MASK_UNSAFE', subject: bound.subject });
 };

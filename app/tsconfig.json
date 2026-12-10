@@ -11,6 +11,9 @@
       "path": "packages/better-auth-effect-drizzle"
     },
     {
+      "path": "packages/commerce-storefront-api-contracts"
+    },
+    {
       "path": "packages/customer-payment-term-contracts"
     },
     {
@@ -50,6 +53,9 @@
       "path": "packages/email-delivery"
     },
     {
+      "path": "packages/messaging-adapter"
+    },
+    {
       "path": "packages/price-group-catalog-contracts"
     },
     {
@@ -74,6 +80,18 @@
       "path": "./verticals/projects"
     },
     {
+      "path": "packages/availability-contracts"
+    },
+    {
+      "path": "packages/assortment-storefront-contracts"
+    },
+    {
+      "path": "packages/catalog-customer-product-contracts"
+    },
+    {
+      "path": "packages/commerce-customer-context-contracts"
+    },
+    {
       "path": "packages/catalog-selection-contracts"
     },
     {
@@ -95,10 +113,16 @@
       "path": "packages/communications-contracts"
     },
     {
+      "path": "packages/content-contracts"
+    },
+    {
       "path": "packages/privacy-contracts"
     },
     {
       "path": "packages/portal-auth-contracts"
+    },
+    {
+      "path": "packages/counterparty-invitation-contracts"
     },
     {
       "path": "verticals/commerce-order"
@@ -111,6 +135,12 @@
     },
     {
       "path": "verticals/communications"
+    },
+    {
+      "path": "verticals/commerce-storefront-api"
+    },
+    {
+      "path": "verticals/content"
     }
   ]
 }

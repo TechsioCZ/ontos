@@ -1,4 +1,5 @@
 import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 
 import {
   ProcessingEligibilityGate,
@@ -11,7 +12,11 @@ import type {
 } from '../../../src/domain/privacy/eligibility-gate.ts';
 import { ProcessingEligibilityUnavailable } from '../../../src/domain/privacy/eligibility-errors.ts';
 import type { UnavailableReason } from '../../../src/domain/privacy/eligibility-errors.ts';
-import { ProcessingScopeSchema } from '../../../src/domain/privacy/processing-scope.ts';
+import {
+  PrivacyPurposeVersionIdSchema,
+  PrivacyScopeIdSchema,
+  ProcessingScopeSchema,
+} from '../../../src/domain/privacy/processing-scope.ts';
 import type { ProcessingScope } from '../../../src/domain/privacy/processing-scope.ts';
 import { HandoffFact, ProviderFact, SourceCurrentness } from '../../../src/domain/privacy/suppression.ts';
 import type { HandoffFactCase, ProviderFactCase } from '../../../src/domain/privacy/suppression.ts';
@@ -29,78 +34,98 @@ import { intentIdentity, TEST_GATE_CHECK_TIMEOUT } from './recipient-fixtures.ts
  */
 
 const decodeScope = Schema.decodeUnknownSync(ProcessingScopeSchema, { onExcessProperty: 'error' });
+const decodeResolved = Schema.decodeUnknownSync(
+  Schema.Struct({
+    controllerRef: Schema.String,
+    dataCategoryRefs: Schema.Array(Schema.String),
+    operation: Schema.String,
+    processingScopeRef: Schema.Struct({ scopeId: PrivacyScopeIdSchema, scopeType: Schema.String }),
+    purposeRef: Schema.String,
+    purposeVersionId: PrivacyPurposeVersionIdSchema,
+    recipientRefs: Schema.Array(Schema.String),
+  }),
+);
 
 export const FIXTURE_PRIVACY_PURPOSE = 'fixture.privacy.purpose';
 export const FIXTURE_MARKETING_PURPOSE = 'fixture.privacy.marketing';
+export const FIXTURE_INTENDED_USE = { ref: 'fixture:intended-use', version: 'fixture-use-version-1' } as const;
 
 interface ScopeOverrides {
   readonly catalogPurposeRef?: string;
   readonly channel?: string;
-  readonly controllerRef?: string;
   readonly dataCategoryRefs?: readonly string[];
-  readonly purposeRef?: string;
-  readonly purposeVersionId?: string;
-  readonly recipientRefs?: readonly string[];
+  readonly intendedUse?: { readonly ref: string; readonly version: string };
+  readonly recipient?: { readonly moduleId: string; readonly resourceId: string; readonly resourceType: string };
   readonly subject?: unknown;
 }
 
-/** The exact Privacy scope of the fixture message to one recipient; the subject is located by an Auth-like source record. */
+/** The fictional Privacy binding of one fixture recipient: a stable UUID, distinct per recipient id. */
+export const fixtureBindingRef = (recipientId: string): string =>
+  `30000000-0000-4000-8000-${Hex.encode(new TextEncoder().encode(recipientId)).slice(-12).padStart(12, '0')}`;
+
+/** The declared scope of the fixture message to one recipient: its intended use, facts and a Privacy-bound subject. */
 export const processingScope = (recipientId: string, overrides: ScopeOverrides = {}): ProcessingScope =>
   decodeScope({
     catalogPurposeRef: FIXTURE_PRIVACY_PURPOSE,
     channel: 'email',
-    controllerRef: 'fixture-controller',
-    dataCategoryRefs: ['fixture:contact'],
-    operation: 'FIXTURE_SEND_MESSAGE',
-    processingScopeRef: { scopeId: 'fixture-scope', scopeType: 'fixture.processing-scope' },
-    purposeRef: 'fixture-purpose',
-    purposeVersionId: 'fixture-purpose-version-1',
-    recipientRefs: ['fixture.communications'],
-    subject: {
-      kind: 'SOURCE_ASSERTED',
-      source: {
-        issuer: 'fixture:auth',
-        namespace: 'fixture-occurrences',
-        occurrenceId: `fixture-occurrence:${recipientId}`,
-        recordId: `fixture-record:${recipientId}`,
-        recordType: 'fixture-verification',
-        routeRef: 'fixture:route',
-      },
-    },
+    intendedUse: FIXTURE_INTENDED_USE,
+    recipient: { moduleId: 'fixture.recipients', resourceId: recipientId, resourceType: 'fixture.recipient' },
+    subject: { bindingRef: fixtureBindingRef(recipientId), kind: 'PRIVACY_BINDING' },
     ...overrides,
   });
 
 export const FIXTURE_OWNER_DECISION_TIME = '2026-11-19T10:00:00.000Z';
 
-/** Owner evidence that echoes the scope exactly as Privacy would for the evaluated use. */
+/** What a fictional Privacy owner resolves for the intended use; the source declares none of it. */
+export const FIXTURE_RESOLVED_SCOPE = {
+  controllerRef: 'fixture-controller',
+  dataCategoryRefs: ['fixture:contact'],
+  operation: 'FIXTURE_SEND_MESSAGE',
+  processingScopeRef: { scopeId: 'fixture-scope', scopeType: 'fixture.processing-scope' },
+  purposeRef: 'fixture-purpose',
+  purposeVersionId: 'fixture-purpose-version-1',
+  recipientRefs: ['fixture.communications'],
+};
+
+/** Owner evidence that echoes the question exactly as Privacy would for the evaluated use. */
 export const ownerEvidence = (
   scope: ProcessingScope,
   outcome: 'ALLOWED' | 'INDETERMINATE' | 'NOT_ALLOWED',
   reasonCodes: readonly string[] = [`fixture_${outcome.toLowerCase()}`],
   decidedAt: string = FIXTURE_OWNER_DECISION_TIME,
-): EligibilityEvidence => ({
-  authoritativeReferences: [{ kind: 'FIXTURE_OWNER_FACT', reference: `fixture:${outcome}`, revision: '1' }],
-  declaredScope: {
-    basis: 'DECLARED_NOT_ECHOED',
+): EligibilityEvidence => {
+  // Privacy echoes its own subject: the binding it made for a bound subject, an opaque reference otherwise
+  const bindingRef = scope.subject.kind === 'PRIVACY_BINDING' ? scope.subject.bindingRef : 'fixture-privacy-subject';
+  const echo = {
+    bindingRef,
+    channel: scope.channel,
+    intendedUse: scope.intendedUse,
+    recipient: scope.recipient,
+    sourcePurposeRef: scope.catalogPurposeRef,
+  };
+  // the source-processing Read echoes nothing of the message: the evidence is about the scope the adapter declared
+  const declared = {
+    basis: 'DECLARED_NOT_ECHOED' as const,
     catalogPurposeRef: scope.catalogPurposeRef,
     channel: scope.channel,
+    intendedUse: scope.intendedUse,
+    recipient: scope.recipient,
     subject: scope.subject,
-  },
-  evaluatedScope: {
-    controllerRef: scope.controllerRef,
-    dataCategoryRefs: scope.dataCategoryRefs,
-    operation: scope.operation,
-    // Privacy echoes its own subject: the binding it made for a bound subject, an opaque reference otherwise
-    privacySubjectRef: scope.subject.kind === 'PRIVACY_BINDING' ? scope.subject.bindingRef : 'fixture-privacy-subject',
-    processingScopeRef: scope.processingScopeRef,
-    purposeRef: scope.purposeRef,
-    purposeVersionId: scope.purposeVersionId,
-    recipientRefs: scope.recipientRefs,
-  },
-  policyRevisions: [{ policyRef: 'fixture:policy', revision: '1' }],
-  reasonCodes,
-  trustedDecisionTime: DateTime.makeUnsafe(decidedAt),
-});
+  };
+  const echoed = scope.dataCategoryRefs === undefined ? echo : { ...echo, dataCategoryRefs: scope.dataCategoryRefs };
+  return {
+    authoritativeReferences: [{ kind: 'FIXTURE_OWNER_FACT', reference: `fixture:${outcome}`, revision: '1' }],
+    echo: scope.subject.kind === 'PRIVACY_BINDING' ? echoed : declared,
+    evaluatedScope: {
+      ...decodeResolved(FIXTURE_RESOLVED_SCOPE),
+      dataCategoryRefs: scope.dataCategoryRefs ?? FIXTURE_RESOLVED_SCOPE.dataCategoryRefs,
+      privacySubjectRef: bindingRef,
+    },
+    policyRevisions: [{ policyRef: scope.intendedUse.ref, revision: scope.intendedUse.version }],
+    reasonCodes,
+    trustedDecisionTime: DateTime.makeUnsafe(decidedAt),
+  };
+};
 
 type OwnerReply = Effect.Effect<ProcessingEligibilityVerdictCase, ProcessingEligibilityUnavailable>;
 export type PrivacyAnswer = (query: ProcessingEligibilityQuery) => OwnerReply;
@@ -196,3 +221,31 @@ export const currentSource = SourceCurrentness.Current();
 export const staleSource = (
   reason: 'SOURCE_NO_LONGER_VALID' | 'SOURCE_REVISION_NOT_CURRENT' | 'SOURCE_STATE_INELIGIBLE',
 ) => SourceCurrentness.Stale({ reason });
+
+/**
+ * LABELLED Privacy double ON THE WIRE for its source-processing Read (AD-1): the published answer about exactly the
+ * locator and activity asked, with this outcome. The Read echoes no message facts; its evidence names the subject it
+ * resolved and the policy revision of the intended use asked.
+ */
+export const sourceProcessingWireAnswer = (
+  request: { readonly intendedUse?: { readonly ref: string; readonly version: string }; readonly operation: string },
+  subjectRef: string,
+  outcome: 'ALLOWED' | 'INDETERMINATE' | 'NOT_ALLOWED',
+) => {
+  const evaluatedAt = '2026-11-19T10:00:01.000Z';
+  const evidence = {
+    authoritativeReferences: [],
+    evaluatedScope: { ...FIXTURE_RESOLVED_SCOPE, operation: request.operation, subjectRef: { resourceId: subjectRef } },
+    outcome,
+    policyRevisions:
+      request.intendedUse === undefined
+        ? []
+        : [{ policyRef: request.intendedUse.ref, revision: request.intendedUse.version }],
+    reasonCodes: [`fixture_${outcome.toLowerCase()}`],
+    trustedDecisionTime: '2026-11-19T10:00:00.000Z',
+  };
+  if (outcome === 'ALLOWED') {
+    return { evaluatedAt, evidence, outcome };
+  }
+  return { eligibility: { evidence, outcome }, evaluatedAt, outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' };
+};

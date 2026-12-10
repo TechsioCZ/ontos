@@ -2374,6 +2374,7 @@ const WHOLE_FILES = {
     'scripts/integration/symmy-c14-pricing-routes-conformance.test.mts',
     'scripts/integration/scoped-owner-migrations.test.mts',
     'scripts/integration/core-media-catalog-handoff.test.mts',
+    'scripts/integration/content-acceptance.test.mts',
   ],
 } satisfies Readonly<Record<string, readonly string[]>>;
 /** Integration files a sharded family runs, minus the files its whole-owner tasks run alone. */
@@ -2394,7 +2395,13 @@ const NATIVE_TOPOLOGY_PROOFS = [
   'whole:preproposal-basis',
   'whole:preproposal-approval',
 ] as const;
-const WHOLE_PROOFS = [...NATIVE_TOPOLOGY_PROOFS, 'whole:core-media', 'whole:migrations', 'whole:party-worker'];
+const WHOLE_PROOFS = [
+  ...NATIVE_TOPOLOGY_PROOFS,
+  'whole:content-acceptance',
+  'whole:core-media',
+  'whole:migrations',
+  'whole:party-worker',
+];
 /** Every owner row of the complete plan. */
 const integrationRows = () => {
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
@@ -2419,7 +2426,7 @@ it('covers every integration file exactly once across the owner rows', () => {
   const { scripts } = readRootScripts();
   // The rows run exactly what the root script runs, split by file.
   expect(scripts['test:integration']).toBe(
-    'rstest --project integration --pool.maxWorkers 1 && pnpm -r --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1',
+    'rstest --project integration --pool.maxWorkers 1 --exclude scripts/integration/content-acceptance.test.mts && pnpm -r --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1',
   );
   const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
   expect(new Set(tasks).size).toBe(tasks.length);
@@ -2502,7 +2509,7 @@ it('names every package integration suite and keeps native proofs one per runner
   }
 });
 
-it('gives the one Core Media row its object store before the suites and keeps their evidence record', () => {
+it('gives the Core Media and Content acceptance rows an object store and keeps the Core Media evidence record', () => {
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
   const { steps } = jobs[OWNER_INTEGRATION_JOB];
   const named = (name: string) => steps.findIndex((step) => step.name === name);
@@ -2512,7 +2519,10 @@ it('gives the one Core Media row its object store before the suites and keeps th
   const selected = "matrix.suite == 'integration' && contains(matrix.tasks, 'whole:core-media')";
   expect(start).toBeGreaterThan(named(INSTALL_APP_STEP));
   expect(start < tests && tests < upload).toBe(true);
-  expect(steps[start]?.if).toBe(selected);
+  // The Content acceptance stores and downloads a file through Core Media, so its row needs the emulator too.
+  expect(steps[start]?.if).toBe(
+    "matrix.suite == 'integration' && (contains(matrix.tasks, 'whole:core-media') || contains(matrix.tasks, 'whole:content-acceptance'))",
+  );
   expect(steps[start]?.run).toBe('bash scripts/ci/start-core-media-object-store.sh');
   expect(steps[tests]?.env?.['CORE_MEDIA_EVIDENCE_DIR']).toBe(`${RUNNER_TEMP_EXPRESSION}/core-media-evidence`);
   // Kept when a case failed too: the record then says which one. A run that never reached the suites has none.
@@ -2523,6 +2533,27 @@ it('gives the one Core Media row its object store before the suites and keeps th
     'if-no-files-found': 'error',
     name: `core-media-evidence-${RUN_ATTEMPT_EXPRESSION}`,
     path: `${RUNNER_TEMP_EXPRESSION}/core-media-evidence/core-media-evidence.json`,
+    'retention-days': 90,
+  });
+});
+
+it('keeps the evidence record and artifacts of the one Content acceptance row, also when a case failed', () => {
+  const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
+  const { steps } = jobs[OWNER_INTEGRATION_JOB];
+  const tests = steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
+  const upload = steps.findIndex(({ name }) => name === 'Upload the Content acceptance evidence record');
+  const selected = "matrix.suite == 'integration' && contains(matrix.tasks, 'whole:content-acceptance')";
+  expect(tests < upload).toBe(true);
+  expect(steps[tests]?.env?.['CONTENT_ACCEPTANCE_EVIDENCE_DIR']).toBe(
+    `${RUNNER_TEMP_EXPRESSION}/content-acceptance-evidence`,
+  );
+  expect(steps[upload]?.if).toBe(
+    expression(`!cancelled() && steps.integration-suites.outcome != 'skipped' && ${selected}`),
+  );
+  expect(steps[upload]?.with).toEqual({
+    'if-no-files-found': 'error',
+    name: `content-acceptance-evidence-${RUN_ATTEMPT_EXPRESSION}`,
+    path: `${RUNNER_TEMP_EXPRESSION}/content-acceptance-evidence`,
     'retention-days': 90,
   });
 });

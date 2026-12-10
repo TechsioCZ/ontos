@@ -117,73 +117,42 @@ const freshness = (sourceModuleId: string, revision?: string) => {
   }
   return { ...fact, revision };
 };
-const profile = {
-  _tag: 'PROFILE_AVAILABLE',
-  completeness: 'PARTIAL',
-  profile: {
-    createdAt: now,
-    kind: 'RETAIL',
-    profileRef,
-    revision: 3,
-    state: 'ACTIVE',
-    stateChangedAt: now,
-    subject: { kind: 'RETAIL', partyRef, sellingLegalEntityRef },
-    updatedAt: now,
-  },
-  provenance: [
-    { freshness: freshness('commerce.customer-context', '3'), projection: 'PROFILE' },
-    { freshness: { ...freshness('party.registry'), status: 'UNAVAILABLE' }, projection: 'PARTY_REGISTRY' },
-  ],
-  unavailableSections: ['PARTY_IDENTITY', 'AUTHORIZATION', 'COMMERCE_SETTINGS'],
-};
+/** The one Commerce answer Privacy needs: the caller's own binding while it may manage Consent. */
 const binding = {
-  _tag: 'BINDING_AVAILABLE',
-  authorizationFreshness: freshness('commerce.customer-context', 'mutation:original'),
-  binding: {
-    authorizationOperation: 'grant',
-    authorizationState: 'ACTIVE',
-    bindingRef,
-    createdAt: now,
-    enrollmentAuthorityGroup: 'RETAIL_PORTAL_SELF_SERVICE',
-    enrollmentEvidenceRef: 'enrollment:original',
-    lastTransitionReason: 'Verified original owner binding',
-    principalRef: {
-      moduleId: 'core.identity',
-      resourceId: principalId,
-      resourceType: 'core.identity.principal',
-      tenantId,
-    },
-    profileRef,
-    revision: 2,
-    sellingLegalEntityRef,
-    state: 'ACTIVE',
-    updatedAt: now,
+  bindingRef,
+  bindingRevision: 2,
+  enrollmentEvidenceRef: 'enrollment:original',
+  freshness: freshness('commerce.customer-context', '2'),
+  partyRef,
+  principalRef: {
+    moduleId: 'core.identity',
+    resourceId: principalId,
+    resourceType: 'core.identity.principal',
+    tenantId,
   },
-  completeness: 'FULL',
-  grantedPermissions: ['retail.profile.read', 'retail.consent.manage'],
-  permissionsFreshness: freshness('commerce.customer-context'),
-  provenance: [{ freshness: freshness('commerce.customer-context', '2'), projection: 'PROFILE' }],
-};
-const access = {
-  authorizationFreshness: freshness('commerce.customer-context', 'mutation:original'),
-  bindingRef,
-  bindingState: 'ACTIVE',
-  decision: { allowed: true, outcome: 'ALLOWED' },
-  evaluatedAt: now,
   profileRef,
-  provenance: [
-    { freshness: freshness('commerce.customer-context', '2'), projection: 'PROFILE' },
-    { freshness: freshness('commerce.customer-context', 'mutation:original'), projection: 'RETAIL_BINDING' },
-    { freshness: freshness('commerce.customer-context'), projection: 'OWNING_CAPABILITY' },
-  ],
-  requiredPermission: 'retail.consent.manage',
+  sellingLegalEntityRef,
 };
-const resolution = {
-  _tag: 'RETAIL_PRINCIPAL_BOUND',
-  bindingRef,
-  profileRef,
-  provenance: [{ freshness: freshness('commerce.customer-context', '2'), projection: 'PROFILE' }],
-};
+const consentBindingPath = '/reads/retail-consent-binding';
+const problem = (name: string, status: number) =>
+  Response.json(
+    { _tag: name, detail: name, status, title: name, type: 'about:blank' },
+    { headers: { 'content-type': 'application/problem+json' }, status },
+  );
+const forbidden = () => problem('RetailConsentBindingForbiddenProblem', 403);
+const notFound = () => problem('RetailConsentBindingNotFoundProblem', 404);
+const unavailableProblem = () =>
+  Response.json(
+    {
+      _tag: 'RetailConsentBindingUnavailableProblem',
+      detail: 'unavailable',
+      retryable: true,
+      status: 503,
+      title: 'unavailable',
+      type: 'about:blank',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status: 503 },
+  );
 const party = {
   currentFactAssertions: [
     {
@@ -215,13 +184,11 @@ const party = {
   resolution: { aliasChain: [], canonicalPartyRef: partyRef, kind: 'DIRECT', requestedPartyRef: partyRef },
 };
 interface Scenario {
-  readonly access?: unknown;
   readonly binding?: unknown;
-  readonly onRequest?: (path: string, attempt: number) => typeof profile | typeof binding | typeof access | undefined;
+  /** Replaces the owner's answer, a problem response included, for one Consent binding attempt. */
+  readonly onBinding?: (attempt: number) => Response | undefined;
   readonly party?: unknown;
-  readonly profile?: unknown;
   readonly request?: ConsentSelfServiceRequest;
-  readonly resolution?: unknown;
   readonly scope?: OperationalScope;
   readonly subjects?: readonly PrivacySubjectRecord[];
 }
@@ -240,18 +207,18 @@ const run = (scenario: Scenario = {}) =>
       calls.push(path);
       expect(wire.headers.get('x-correlation-id')).toBe(scope.correlationId);
       expect(wire.headers.get('x-ontos-composition-revision')).toBe('a'.repeat(64));
-      const responses = new Map<string, unknown>([
-        ['customer-profile-read', scenario.profile ?? profile],
-        ['retail-principal-resolution', scenario.resolution ?? resolution],
-        ['retail-portal-profile-binding-read', scenario.binding ?? binding],
-        ['retail-access-decision', scenario.access ?? access],
-      ]);
-      const defaultBody = responses.get(path.split('/').at(-1) ?? '') ?? scenario.party ?? party;
-      const body = scenario.onRequest?.(path, attempt) ?? defaultBody;
+      const isParty = path.endsWith('party-detail');
       expect(wire.headers.get('authorization')).toBe(
-        path.endsWith('party-detail') ? `Bearer party-${partyCredentials}` : `Bearer ccc-${cccCredentials}`,
+        isParty ? `Bearer party-${partyCredentials}` : `Bearer ccc-${cccCredentials}`,
       );
-      return Promise.resolve(Response.json(body));
+      if (isParty) {
+        return Promise.resolve(Response.json(scenario.party ?? party));
+      }
+      // Every other Commerce Read needs `retail.profile.read`, which this customer does not hold.
+      if (!path.endsWith(consentBindingPath)) {
+        return Promise.resolve(problem('ProfileReadForbiddenProblem', 403));
+      }
+      return Promise.resolve(scenario.onBinding?.(attempt) ?? Response.json(scenario.binding ?? binding));
     };
     const partyCredentialsLayer = Layer.succeed(PrivacySubjectPartyCredentials, {
       acquire: (actualScope) =>
@@ -304,151 +271,79 @@ const run = (scenario: Scenario = {}) =>
     return { calls, cccCredentials, issued, partyCredentials, result };
   });
 
-it.effect(
-  'uses actual PARTIAL PROFILE section and separate Current owner proofs with fresh caller-preserving attempts',
-  () =>
-    Effect.gen(function* positiveAuthority() {
-      const proof = yield* run();
-      expect(Result.isSuccess(proof.result)).toBe(true);
-      if (Result.isSuccess(proof.result)) {
-        expect(proof.result.success).toMatchObject({ allowed: true, authority: 'RETAIL_PROFILE_CONSENT' });
-      }
-      expect(proof.cccCredentials).toBe(8);
-      expect(proof.partyCredentials).toBe(2);
-      expect(proof.issued).toEqual(Array.from({ length: 10 }, () => scope));
-      expect(proof.calls.at(-1)).toContain('retail-access-decision');
-    }),
-);
+const failureOf = (proof: Effect.Success<ReturnType<typeof run>>) =>
+  Result.isFailure(proof.result) ? proof.result.failure : undefined;
 
-it.effect(
-  'fails closed for foreign scope, missing Subject, incomplete decisive sections and missing Consent permission',
-  () =>
-    Effect.gen(function* negativeAuthority() {
-      const changedController = yield* Schema.decodeUnknownEffect(ConsentSelfServiceRequestSchema)({
-        ...request,
-        scope: { ...request.scope, controllerRef: 'controller:foreign' },
-      });
-      const changedVersion = yield* Schema.decodeUnknownEffect(ConsentSelfServiceRequestSchema)({
-        ...request,
-        scope: { ...request.scope, purposeVersionRef: '30000000-0000-4000-8000-000000000099' },
-      });
-      const cases: readonly Scenario[] = [
-        { request: changedController },
-        { request: changedVersion },
-        { subjects: [] },
-        { subjects: [subject, subject] },
-        { scope: { ...scope, principalId: '10000000-0000-4000-8000-000000000099' } },
-        { scope: { ...scope, legalEntityId: '10000000-0000-4000-8000-000000000099' } },
-        { profile: { ...profile, unavailableSections: [...profile.unavailableSections, 'PROFILE'] } },
-        { profile: { ...profile, provenance: [] } },
-        {
-          profile: {
-            _tag: 'PROFILE_RECONCILIATION_REQUIRED',
-            profileRef: { ...profileRef, kind: 'RETAIL' },
-            provenance: profile.provenance,
-            reconciliationCaseRef: null,
-            targetSubject: profile.profile.subject,
-          },
-        },
-        {
-          profile: {
-            ...profile,
-            profile: {
-              ...profile.profile,
-              subject: { ...profile.profile.subject, partyRef: { ...partyRef, resourceId: 'foreign' } },
-            },
-          },
-        },
-        { resolution: { _tag: 'RETAIL_PRINCIPAL_NOT_BOUND', profileRef, provenance: [] } },
-        {
-          binding: {
-            ...binding,
-            completeness: 'PARTIAL',
-            permissionsFreshness: { ...binding.permissionsFreshness, status: 'UNAVAILABLE' },
-          },
-        },
-        {
-          binding: {
-            ...binding,
-            authorizationFreshness: { ...binding.authorizationFreshness, status: 'INDETERMINATE' },
-          },
-        },
-        { binding: { ...binding, grantedPermissions: ['retail.profile.read'] } },
-        {
-          binding: {
-            ...binding,
-            binding: {
-              ...binding.binding,
-              authorizationOperation: 'revoke',
-              authorizationState: 'REVOKED',
-              revokedAt: now,
-              state: 'REVOKED',
-            },
-          },
-        },
-        {
-          binding: {
-            ...binding,
-            completeness: 'PARTIAL',
-            permissionsFreshness: { ...binding.permissionsFreshness, status: 'STALE' },
-          },
-        },
-        { access: { ...access, decision: { allowed: false, outcome: 'PERMISSION_DENIED' } } },
-        {
-          access: {
-            ...access,
-            provenance: access.provenance.filter((item) => item.projection !== 'OWNING_CAPABILITY'),
-          },
-        },
-        { access: { ...access, provenance: access.provenance.filter((item) => item.projection !== 'RETAIL_BINDING') } },
-        { resolution: { ...resolution, provenance: [] } },
-        { party: { ...party, party: { ...party.party, partyType: 'ORGANIZATION' } } },
-      ];
-      for (const scenario of cases) {
-        const proof = yield* run(scenario);
-        expect(Result.isFailure(proof.result)).toBe(true);
-      }
-    }),
-);
-
-it.effect(
-  'rejects changed material authority before the final fresh permission check without inventing graph revisions',
-  () =>
-    Effect.gen(function* changedAuthority() {
-      for (const onRequest of [
-        (path: string, attempt: number) =>
-          path.endsWith('customer-profile-read') && attempt === 2
-            ? {
-                ...profile,
-                profile: { ...profile.profile, revision: 4 },
-                provenance: [{ freshness: freshness('commerce.customer-context', '4'), projection: 'PROFILE' }],
-              }
-            : undefined,
-        (path: string, attempt: number) =>
-          path.endsWith('retail-portal-profile-binding-read') && attempt === 2
-            ? {
-                ...binding,
-                binding: { ...binding.binding, revision: 3 },
-                provenance: [{ freshness: freshness('commerce.customer-context', '3'), projection: 'PROFILE' }],
-              }
-            : undefined,
-        (path: string, attempt: number) =>
-          path.endsWith('retail-access-decision') && attempt === 2
-            ? { ...access, decision: { allowed: false, outcome: 'PERMISSION_DENIED' } }
-            : undefined,
-      ]) {
-        const proof = yield* run({ onRequest });
-        expect(Result.isFailure(proof.result)).toBe(true);
-      }
-    }),
-);
-
-it.effect('does not add an ACTIVE-only profile lifecycle rule to retained withdrawal authority', () =>
-  Effect.gen(function* retainedProfileLifecycle() {
-    const proof = yield* run({ profile: { ...profile, profile: { ...profile.profile, state: 'SUSPENDED' } } });
+it.effect('withdraws Consent for a customer who may manage it but no longer read the profile', () =>
+  Effect.gen(function* positiveAuthority() {
+    const proof = yield* run();
     expect(Result.isSuccess(proof.result)).toBe(true);
     if (Result.isSuccess(proof.result)) {
-      expect(proof.result.success).toMatchObject({ allowed: true });
+      expect(proof.result.success).toMatchObject({ allowed: true, authority: 'RETAIL_PROFILE_CONSENT' });
+    }
+    expect(proof.cccCredentials).toBe(2);
+    expect(proof.partyCredentials).toBe(2);
+    expect(proof.issued).toEqual(Array.from({ length: 4 }, () => scope));
+    expect(proof.calls.filter((path) => !path.endsWith('party-detail'))).toEqual([
+      expect.stringContaining(consentBindingPath),
+      expect.stringContaining(consentBindingPath),
+    ]);
+    expect(proof.calls.at(-1)).toContain(consentBindingPath);
+  }),
+);
+
+it.effect('reports a revoked Consent permission as a definite denial, not as an unavailable owner', () =>
+  Effect.gen(function* deniedAuthority() {
+    for (const scenario of [
+      { onBinding: forbidden },
+      { onBinding: (attempt: number) => (attempt === 2 ? forbidden() : undefined) },
+    ]) {
+      expect(failureOf(yield* run(scenario))).toMatchObject({ code: 'MISSING_AUTHORITY' });
+    }
+    expect(failureOf(yield* run({ onBinding: notFound }))).toMatchObject({ code: 'AUTHORITY_CONFLICT' });
+    expect(failureOf(yield* run({ onBinding: unavailableProblem }))).toMatchObject({ code: 'AUTHORITY_UNAVAILABLE' });
+  }),
+);
+
+it.effect('fails closed for a foreign scope, a missing Subject and an inexact or stale binding', () =>
+  Effect.gen(function* negativeAuthority() {
+    const changedController = yield* Schema.decodeUnknownEffect(ConsentSelfServiceRequestSchema)({
+      ...request,
+      scope: { ...request.scope, controllerRef: 'controller:foreign' },
+    });
+    const changedVersion = yield* Schema.decodeUnknownEffect(ConsentSelfServiceRequestSchema)({
+      ...request,
+      scope: { ...request.scope, purposeVersionRef: '30000000-0000-4000-8000-000000000099' },
+    });
+    const cases: readonly Scenario[] = [
+      { request: changedController },
+      { request: changedVersion },
+      { subjects: [] },
+      { subjects: [subject, subject] },
+      { scope: { ...scope, principalId: '10000000-0000-4000-8000-000000000099' } },
+      { scope: { ...scope, legalEntityId: '10000000-0000-4000-8000-000000000099' } },
+      { binding: { ...binding, profileRef: { ...profileRef, resourceId: 'foreign' } } },
+      { binding: { ...binding, freshness: { ...binding.freshness, status: 'STALE' } } },
+      { binding: { ...binding, freshness: { ...binding.freshness, revision: '1' } } },
+      { binding: { ...binding, freshness: { ...binding.freshness, sourceModuleId: 'privacy.core' } } },
+      { party: { ...party, party: { ...party.party, partyType: 'ORGANIZATION' } } },
+    ];
+    for (const scenario of cases) {
+      const proof = yield* run(scenario);
+      expect(Result.isFailure(proof.result)).toBe(true);
+    }
+  }),
+);
+
+it.effect('rejects a binding that changed between the two owner observations', () =>
+  Effect.gen(function* changedAuthority() {
+    for (const changed of [
+      { ...binding, bindingRevision: 3, freshness: freshness('commerce.customer-context', '3') },
+      { ...binding, bindingRef: { ...bindingRef, resourceId: 'binding:replaced' } },
+      { ...binding, enrollmentEvidenceRef: 'enrollment:replaced' },
+    ]) {
+      const proof = yield* run({ onBinding: (attempt) => (attempt === 2 ? Response.json(changed) : undefined) });
+      expect(failureOf(proof)).toMatchObject({ code: 'AUTHORITY_CONFLICT' });
     }
   }),
 );

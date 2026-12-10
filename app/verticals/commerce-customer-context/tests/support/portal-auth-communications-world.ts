@@ -39,10 +39,6 @@ import { CommercePortalAuthCommunicationStore } from '../../src/portal-auth/comm
 import { CommercePortalAuthIssuedFacts } from '../../src/portal-auth/communications/issued-facts.ts';
 import type { IssuedFactsService } from '../../src/portal-auth/communications/issued-facts.ts';
 import {
-  CommercePortalAuthOwnerSlotCompletion,
-  ownerSlotCompletionLayer,
-} from '../../src/portal-auth/communications/owner-completion.ts';
-import {
   CommercePortalAuthPreVerificationPrivacyBinding,
   privacyPreVerificationBindingLayer,
   unsupportedPreVerificationPrivacyBindingLayer,
@@ -65,10 +61,22 @@ import {
 } from '../../src/portal-auth/communications/trusted-scope.ts';
 import {
   CommercePortalAuthVerificationReplay,
-  directVerificationReplayLayer,
   verificationReplayLayer,
 } from '../../src/portal-auth/communications/verification-replay.ts';
-import { commercePortalAuthCommunicationsRouteLive } from '../../api/index.ts';
+import { EmailDeliveryService } from '@app/email-delivery/server';
+import type { EmailDeliveryError } from '@app/email-delivery/server';
+import { commercePortalAuthEmailRouteOf } from '../../api/index.ts';
+import { CommercePortalAuthAccountCreationReconciliationService } from '../../api/portal-auth/provider/account-creation-reconciliation-service.ts';
+import { CommercePortalAuthAccountCreationReconciliationLive } from '../../src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts';
+import {
+  CommercePortalAuthEmailRoute,
+  declaredEmailRouteLayer,
+} from '../../src/portal-auth/communications/email-route.ts';
+import { directReplayRuleLayer } from './portal-auth-communication-store.double.ts';
+import type {
+  PortalAuthEmailRouteDeclaration,
+  PortalAuthEmailRouteService,
+} from '../../src/portal-auth/communications/email-route.ts';
 import { CommercePortalAuthAccountLookupLive } from '../../src/portal-auth/persistence/portal-auth-account-lookup.ts';
 import { CommercePortalAuthCommunicationStoreLive } from '../../src/portal-auth/persistence/portal-auth-communication-store.ts';
 import {
@@ -88,8 +96,8 @@ import {
  * PUBLISHED TEST-ONLY seam (`@app/commerce-customer-context/testing/portal-auth-communications`) of the Portal Auth realm as the
  * SOURCE of its three e-mail flows (#1406). Everything here is the REAL Auth source: the Better Auth realm callbacks over the
  * deployment's own `commerce_auth` schema, the recovery ledger, the Communications-routed delivery, the protected handoff with
- * its sealed values in Auth's own PostgreSQL store (D2), the Auth-local outbox and its relay (D1), the owner-slot completion and
- * the enrollment gateway. It knows no Communications code: the relay submits through whatever submitter the suite hands it.
+ * its sealed values in Auth's own PostgreSQL store (D2), the Auth-local outbox and its relay (D1), the answer bodies of the
+ * assessment and protected-release Reads and the enrollment gateway. It knows no Communications code: the relay submits through whatever submitter the suite hands it.
  *
  * The pre-verification Privacy binding is composed in one of three ways:
  * - `privacyTransport`: Auth's REAL production binding (Privacy's public bind Action, read with Privacy's published result
@@ -110,7 +118,6 @@ export {
 export {
   PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE,
   PORTAL_AUTH_EMAIL_FLOWS,
-  PORTAL_AUTH_ISSUANCE_STATE,
   PORTAL_AUTH_RECIPIENT_ROLE,
   PORTAL_AUTH_RESOURCE_TYPE,
   PortalAuthIssuanceRefSchema,
@@ -125,15 +132,15 @@ export type {
 } from '../../src/portal-auth/communications/communication-request-submitter.ts';
 export { PortalAuthCommunicationUnavailable } from '../../src/portal-auth/communications/communication-unavailable.ts';
 export type { PreVerificationPrivacyTransportService } from '../../src/portal-auth/communications/pre-verification-privacy-transport.ts';
+// how the source worker adds Privacy's references to the request it submits, so a world submits exactly as it does
+export { communicationRequestWithPreVerificationPrivacy } from '../../src/portal-auth/communications/pre-verification-privacy-binding.ts';
 export { PreVerificationPrivacyBindingUnavailable } from '../../src/portal-auth/communications/privacy-binding-unavailable.ts';
-export {
-  issuanceSourceStateOf,
-  maskedAddressOf,
-  originalEndpointOf,
-} from '../../src/portal-auth/communications/owner-facts.ts';
-export { fillOwnerRenderedSlots } from '../../src/portal-auth/communications/owner-completion.ts';
+export { maskedAddressOf } from '../../src/portal-auth/communications/owner-facts.ts';
 export type { IssuanceLedgerProbe } from '../../src/portal-auth/communications/protected-handoff.ts';
 export { portalAuthIssuanceSourceAnswer } from '../../src/api/portal-auth-issuance-source.read.ts';
+export { portalAuthProtectedReleaseAnswer } from '../../src/api/portal-auth-protected-release.read.ts';
+// the published wire form of a release, so a suite can carry Auth's answer to its asker exactly as HTTP would
+export { PortalAuthProtectedReleaseResponseSchema } from '@app/portal-auth-contracts/portal-auth-protected-release';
 export { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
 export {
   communicationRequestOutbox,
@@ -214,7 +221,7 @@ export interface PortalAuthSourceOptions {
 }
 
 /**
- * The Auth side of a Portal Auth e-mail suite: one Auth "process" (its own pool, store, sealed handoff and slot completion),
+ * The Auth side of a Portal Auth e-mail suite: one Auth "process" (its own pool, store and sealed handoff),
  * the Communications-routed delivery the realms install, and one relay tick over the Auth-local outbox. A realm that owns a
  * real recovery ledger installs its probe and its store here. `restart` replaces the process with a fresh one over the same
  * database (D2). The rows the Tenant left in the shared realm database are removed after it, whatever happened.
@@ -241,12 +248,7 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
     const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(
       Effect.provide(protectedHandoffLayer((held) => ledgerProbe.current(held)).pipe(Layer.provide(storeLayers))),
     );
-    const completion = yield* CommercePortalAuthOwnerSlotCompletion.pipe(
-      Effect.provide(
-        ownerSlotCompletionLayer.pipe(Layer.provide(Layer.succeed(CommercePortalAuthProtectedHandoff, handoff))),
-      ),
-    );
-    return { authDatabase, completion, handoff, store };
+    return { authDatabase, handoff, store };
   });
   const auth = { process: yield* openProcess };
   const firstProcess = auth.process;
@@ -317,10 +319,6 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
 
   return {
     binding,
-    /** The owner-slot completion of the CURRENT Auth process. */
-    get completion() {
-      return auth.process.completion;
-    },
     /** The protected handoff of the CURRENT Auth process. */
     get handoff() {
       return auth.process.handoff;
@@ -357,6 +355,8 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
  */
 interface PortalAuthRealmHost {
   readonly delivery: CommercePortalAuthEmailDelivery;
+  /** The route enrollment accounts are pinned to; the Communications route of this suite's delivery when absent. */
+  readonly emailRoute?: PortalAuthEmailRouteService | undefined;
   readonly ledgerProbe: { current: IssuanceLedgerProbe };
   readonly recoveryStore: Ref.Ref<Option.Option<CommercePortalAuthRecoveryStore>>;
 }
@@ -418,6 +418,10 @@ export const makePostgresRealm = Effect.fn('PortalAuthCommunicationsRealm.postgr
           Layer.succeed(CommercePortalAuthRecoveryStoreService, store),
           Layer.succeed(CommercePortalAuthRawEmailDeliveryService, host.delivery),
           Layer.succeed(CommercePortalAuthAudit, unauditedCommercePortalAuthRecorder),
+          Layer.succeed(
+            CommercePortalAuthEmailRoute,
+            host.emailRoute ?? { current: Effect.succeed('COMMUNICATIONS' as const) },
+          ),
         ),
       ),
     ),
@@ -483,26 +487,40 @@ export interface EnrollmentGatewayOptions {
 }
 
 /** The enrollment account-creation gateway over the realm with the given verification replay rule. */
-const makeGatewayOverReplay = Effect.fn('PortalAuthCommunicationsRealm.gatewayOverReplay')(function* makeGatewayOver(
-  realm: PostgresRealm,
-  replay: Layer.Layer<CommercePortalAuthVerificationReplay>,
-) {
-  const lookupLive = CommercePortalAuthAccountLookupLive.pipe(
-    Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
-  );
-  const gatewayLive = CommercePortalAuthAccountCreationGatewayLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        CommercePortalAuthAccountCreationProviderLive.pipe(
-          Layer.provide(Layer.succeed(CommercePortalAuthInstance, realm.auth)),
+export const makeGatewayOverReplay = Effect.fn('PortalAuthCommunicationsRealm.gatewayOverReplay')(
+  function* makeGatewayOver(realm: PostgresRealm, replay: Layer.Layer<CommercePortalAuthVerificationReplay>) {
+    const lookupLive = CommercePortalAuthAccountLookupLive.pipe(
+      Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
+    );
+    const gatewayLive = CommercePortalAuthAccountCreationGatewayLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          CommercePortalAuthAccountCreationProviderLive.pipe(
+            Layer.provide(Layer.succeed(CommercePortalAuthInstance, realm.auth)),
+          ),
+          lookupLive,
+          replay,
         ),
-        lookupLive,
-        replay,
       ),
-    ),
-  );
-  return yield* CommercePortalAuthAccountCreationGatewayService.pipe(Effect.provide(gatewayLive));
-});
+    );
+    return yield* CommercePortalAuthAccountCreationGatewayService.pipe(Effect.provide(gatewayLive));
+  },
+);
+
+/**
+ * The enrollment continuation's reconciliation of one operation, as `api/index.ts` composes it: a read-only observation of
+ * the realm's account rows (OD-4). It is given no provider and no replay rule, so it cannot send.
+ */
+export const makeEnrollmentContinuation = Effect.fn('PortalAuthCommunicationsRealm.continuation')(
+  function* continuationOf(realm: PostgresRealm) {
+    const built = yield* Layer.build(
+      CommercePortalAuthAccountCreationReconciliationLive.pipe(
+        Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
+      ),
+    );
+    return Context.get(built, CommercePortalAuthAccountCreationReconciliationService).settleCreatedAccount;
+  },
+);
 
 /** The enrollment account-creation gateway over the realm, with the verification replay rule installed (or not). */
 export const makeEnrollmentGateway = Effect.fn('PortalAuthCommunicationsRealm.gateway')(function* makeGateway(
@@ -516,12 +534,13 @@ export const makeEnrollmentGateway = Effect.fn('PortalAuthCommunicationsRealm.ga
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(CommercePortalAuthProtectedHandoff, options.handoff),
+        declaredEmailRouteLayer('COMMUNICATIONS'),
         outcomes,
         commercePortalAuthPlatformCryptoLive,
       ),
     ),
   );
-  return yield* makeGatewayOverReplay(realm, options.withReplay ? replay : directVerificationReplayLayer);
+  return yield* makeGatewayOverReplay(realm, options.withReplay ? replay : directReplayRuleLayer);
 });
 
 /**
@@ -577,77 +596,141 @@ export const otpChallengeOf = (realm: PostgresRealm) => {
   return { authenticatedSessionCount, pendingChallenge };
 };
 
-/**
- * The realm on the PRODUCTION Communications route: the delivery, the verification replay rule, the protected handoff and the
- * trusted Tenant are the very layers `api/index.ts` selects for a deployment that opted in
- * (`commercePortalAuthCommunicationsRouteLive`), built over the realm's own database. The only inputs are the realm configuration
- * and the trusted Tenant (a deployment value). What is NOT here: Communications itself (nothing is relayed), the worker host and
- * the HTTP gateway.
- */
-export const makeProductionRouteRealm = Effect.fn('PortalAuthCommunicationsRealm.productionRoute')(
-  function* makeRouteRealm(tenantId: string, caseName: string) {
-    const configuration = yield* realmConfiguration;
-    const storage = yield* acquireOutlivingCleanup(
-      Layer.build(
-        CommercePortalAuthRecoveryStoreLive.pipe(
-          Layer.provideMerge(realmDatabaseLayer(configuration)),
-          Layer.provide(commercePortalAuthPlatformCryptoLive),
-        ),
-      ),
+/** The tables the routed realms of one Tenant left in the shared realm database, removed after the test. */
+const removeOutboxOf = (realm: PostgresRealm, tenantId: string) =>
+  realm.database.executor
+    .select({ issuanceRef: communicationRequestOutbox.issuanceRef })
+    .from(communicationRequestOutbox)
+    .where(eq(communicationRequestOutbox.tenantId, tenantId))
+    .pipe(
+      Effect.flatMap((rows) => {
+        const refs = rows.map(({ issuanceRef }) => issuanceRef);
+        return refs.length === 0
+          ? Effect.void
+          : realm.database.executor
+              .delete(communicationRequestOutbox)
+              .where(inArray(communicationRequestOutbox.issuanceRef, refs))
+              .pipe(
+                Effect.andThen(
+                  realm.database.executor
+                    .delete(communicationIssuance)
+                    .where(inArray(communicationIssuance.issuanceRef, refs)),
+                ),
+              );
+      }),
+      Effect.ignore,
     );
-    const route = yield* Layer.build(
-      commercePortalAuthCommunicationsRouteLive.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            Layer.succeed(
-              CommercePortalAuthRecoveryStoreService,
-              Context.get(storage, CommercePortalAuthRecoveryStoreService),
-            ),
-            Layer.succeed(CommercePortalAuthConfig, configuration),
-            commercePortalAuthPlatformCryptoLive,
-            NodeCrypto.layer,
-            ConfigProvider.layer(ConfigProvider.fromUnknown({ [PORTAL_AUTH_TRUSTED_TENANT_VARIABLE]: tenantId })),
+
+/**
+ * One deployment of the realm on the PRODUCTION composition of a route declaration (`commercePortalAuthEmailRouteOf`): the
+ * delivery, the verification replay rule, the protected handoff, the outcome reader and the route itself are the very layers
+ * `api/index.ts` selects, built over the realm's own database. Building another one over the same Tenant is a restart with
+ * another configuration. The only doubles are the e-mail transport (LABELLED: it counts what a direct deployment would hand
+ * its provider) and the deployment values. What is NOT here: Communications itself (nothing is relayed), the worker host,
+ * the HTTP gateway and a provider.
+ */
+export const makeRoutedRealm = Effect.fn('PortalAuthCommunicationsRealm.routed')(function* makeRouted(options: {
+  readonly caseName: string;
+  readonly declaration: PortalAuthEmailRouteDeclaration;
+  readonly tenantId: string;
+  /** What the LABELLED transport double answers after counting a hand-over; it accepts when absent. */
+  readonly transport?: (() => Option.Option<EmailDeliveryError>) | undefined;
+}) {
+  const configuration = yield* realmConfiguration;
+  const storage = yield* acquireOutlivingCleanup(
+    Layer.build(
+      CommercePortalAuthRecoveryStoreLive.pipe(
+        Layer.provideMerge(realmDatabaseLayer(configuration)),
+        Layer.provide(commercePortalAuthPlatformCryptoLive),
+      ),
+    ),
+  );
+  const sent = yield* Ref.make(0);
+  const route = yield* Layer.build(
+    commercePortalAuthEmailRouteOf(options.declaration).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            CommercePortalAuthRecoveryStoreService,
+            Context.get(storage, CommercePortalAuthRecoveryStoreService),
+          ),
+          Layer.succeed(CommercePortalAuthConfig, configuration),
+          Layer.succeed(EmailDeliveryService, {
+            send: () =>
+              Ref.update(sent, (count) => count + 1).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    Option.match(options.transport?.() ?? Option.none(), {
+                      onNone: () => Effect.succeed({ accepted: true as const, id: 'fictional-id' }),
+                      onSome: (failure) => Effect.fail(failure),
+                    }),
+                  ),
+                ),
+              ),
+          }),
+          commercePortalAuthPlatformCryptoLive,
+          NodeCrypto.layer,
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(yield* AUTH_DATABASE_URL),
+              COMMERCE_PORTAL_AUTH_SECRET: REALM_SECRET,
+              COMMERCE_PORTAL_AUTH_URL: PORTAL_ORIGIN,
+              [PORTAL_AUTH_TRUSTED_TENANT_VARIABLE]: options.tenantId,
+            }),
           ),
         ),
       ),
-    );
-    const realm = yield* makePostgresRealm(
-      {
-        delivery: Context.get(route, CommercePortalAuthRawEmailDeliveryService),
-        ledgerProbe: { current: () => Effect.succeed('CURRENT') },
-        recoveryStore: yield* Ref.make(Option.none<CommercePortalAuthRecoveryStore>()),
-      },
-      caseName,
-    );
-    const gateway = yield* makeGatewayOverReplay(
-      realm,
-      Layer.succeed(CommercePortalAuthVerificationReplay, Context.get(route, CommercePortalAuthVerificationReplay)),
-    );
-    // the rows the Tenant left in the shared realm database are removed after it, whatever happened
-    yield* Effect.addFinalizer(() =>
-      realm.database.executor
-        .select({ issuanceRef: communicationRequestOutbox.issuanceRef })
-        .from(communicationRequestOutbox)
-        .where(eq(communicationRequestOutbox.tenantId, tenantId))
-        .pipe(
-          Effect.flatMap((rows) => {
-            const refs = rows.map(({ issuanceRef }) => issuanceRef);
-            return refs.length === 0
-              ? Effect.void
-              : realm.database.executor
-                  .delete(communicationRequestOutbox)
-                  .where(inArray(communicationRequestOutbox.issuanceRef, refs))
-                  .pipe(
-                    Effect.andThen(
-                      realm.database.executor
-                        .delete(communicationIssuance)
-                        .where(inArray(communicationIssuance.issuanceRef, refs)),
-                    ),
-                  );
-          }),
-          Effect.ignore,
-        ),
-    );
+    ),
+  );
+  const realm = yield* makePostgresRealm(
+    {
+      delivery: Context.get(route, CommercePortalAuthRawEmailDeliveryService),
+      emailRoute: Context.get(route, CommercePortalAuthEmailRoute),
+      ledgerProbe: { current: () => Effect.succeed('CURRENT') },
+      recoveryStore: yield* Ref.make(Option.none<CommercePortalAuthRecoveryStore>()),
+    },
+    options.caseName,
+  );
+  const gateway = yield* makeGatewayOverReplay(
+    realm,
+    Layer.succeed(CommercePortalAuthVerificationReplay, Context.get(route, CommercePortalAuthVerificationReplay)),
+  );
+  yield* Effect.addFinalizer(() => removeOutboxOf(realm, options.tenantId));
+  const continuation = yield* makeEnrollmentContinuation(realm);
+  return {
+    /** The enrollment continuation's reconciliation of one operation. */
+    continuation,
+    /** What Auth committed for one account: its pin, its issuances and the requests of its outbox. */
+    committedFor: (providerSubjectId: string) =>
+      Effect.all(
+        {
+          issuances: realm.database.executor
+            .select()
+            .from(communicationIssuance)
+            .where(eq(communicationIssuance.providerSubjectId, providerSubjectId)),
+          pin: realm.database.executor
+            .select({ emailRoute: user.emailRoute })
+            .from(user)
+            .where(eq(user.id, providerSubjectId))
+            .pipe(Effect.map((rows) => rows[0]?.emailRoute ?? null)),
+          requests: realm.database.executor
+            .select()
+            .from(communicationRequestOutbox)
+            .where(eq(communicationRequestOutbox.tenantId, options.tenantId)),
+        },
+        { concurrency: 1 },
+      ),
+    gateway,
+    realm,
+    /** E-mails the direct sender of this deployment handed to its transport. */
+    sent: Ref.get(sent),
+  };
+});
+
+/** The realm on the declared `COMMUNICATIONS` route. */
+export const makeProductionRouteRealm = Effect.fn('PortalAuthCommunicationsRealm.productionRoute')(
+  function* makeRouteRealm(tenantId: string, caseName: string) {
+    const { gateway, realm } = yield* makeRoutedRealm({ caseName, declaration: 'COMMUNICATIONS', tenantId });
     return {
       gateway,
       outbox: Effect.suspend(() =>

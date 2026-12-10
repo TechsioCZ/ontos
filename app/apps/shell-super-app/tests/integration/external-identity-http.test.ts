@@ -1,7 +1,9 @@
 import {
   ActionCommitIndeterminate,
   ActionRuntime,
+  LegalEntityContext,
   PrincipalResolver,
+  ReadPermissionDenied,
   ReadRuntime,
   TrustedPrincipalContextSchema,
   makeOperationalScopeResolver,
@@ -22,6 +24,7 @@ import {
   TrustedAdmissionObservation,
   TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
+  externalIdentityFailure,
   makeAuthenticationNamespaceRegistry,
   makeTrustedAuthenticationAdmissionService,
   makeTrustedExternalSubjectAdmissionService,
@@ -35,14 +38,29 @@ import {
   staffAuthenticationNamespaceRegistration,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Clock, Context, DateTime, Effect, Layer, Predicate, Result, Schema } from 'effect';
+import {
+  Clock,
+  ConfigProvider,
+  Context,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Result,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { expect, it } from 'effect-rstest';
+import { inspect } from 'node:util';
+import { ExternalIdentityHttpWorkloadContext } from '../../api/auth/external-identity/request-context.ts';
 
 import { GatewayIssuer } from '../../api/auth/gateway-issuer.ts';
 import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
 import { ApiKeyService } from '../../api/auth/api-key-service.ts';
-import { ExternalIdentityApi } from '@app/shared-contracts';
+import { ExternalIdentityApi, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { ExternalIdentityUnavailableProblemSchema } from '@app/shared-contracts/external-identity';
 import {
   ExternalIdentityHttpConfigurationSchema,
@@ -50,7 +68,18 @@ import {
   externalIdentityWorkloadAuthorizationLive,
   externalIdentityStandaloneGroupLive,
 } from '../../api/auth/external-identity/index.ts';
+import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { makeApiKeyServiceDouble, makePrincipalResolverDouble } from '../support/identity-service-doubles.ts';
+import { makeStorefrontClientAdmissionDouble } from '../support/storefront-client-admission-double.ts';
+import {
+  StorefrontClientAdmission,
+  StorefrontClientRefused,
+  StorefrontClientUnavailable,
+} from '../../api/auth/storefront-client/admission.ts';
+import type { StorefrontClientAdmissionService } from '../../api/auth/storefront-client/admission.ts';
+import { GatewayDelegationVerification } from '../../api/auth/gateway-delegation-verification.ts';
+import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
+import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { actionCoreFailure, actionSuccess, makeActionRuntimeDouble } from '../support/action-runtime-double.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 
@@ -174,12 +203,30 @@ const makeAdmissionClock = (initial: DateTime.Utc): Clock.Clock => {
   };
 };
 
-const makeAuthenticationAdmissionService = (): TrustedAuthenticationAdmissionServiceContract => {
+interface ObservedAdmission {
+  readonly admissionInput: string;
+  readonly sessionCredential: Redacted.Redacted | undefined;
+}
+
+interface AdmissionProbe {
+  readonly failure?: 'identity_forbidden' | 'identity_unavailable';
+  readonly observed: ObservedAdmission[];
+}
+
+const makeAuthenticationAdmissionService = (probe: AdmissionProbe): TrustedAuthenticationAdmissionServiceContract => {
   const timeline = makeAdmissionClock(admissionNow);
   const observer: TrustedAdmissionObservationService = {
     observeAuthentication: (input) =>
-      Effect.succeed(
-        decode(AuthenticationAdmissionObservationSchema, {
+      Effect.gen(function* observeFixtureAuthentication() {
+        const context = yield* Effect.serviceOption(ExternalIdentityHttpWorkloadContext);
+        probe.observed.push({
+          admissionInput: inspect(input, { depth: 8 }),
+          sessionCredential: Option.getOrUndefined(context)?.sessionCredential,
+        });
+        if (probe.failure !== undefined) {
+          return yield* Effect.fail(externalIdentityFailure(probe.failure, 'The fixture provider refused'));
+        }
+        return decode(AuthenticationAdmissionObservationSchema, {
           audience: input.audience,
           authBindingId: input.authBindingId,
           authContextRef: input.authContextRef,
@@ -191,8 +238,8 @@ const makeAuthenticationAdmissionService = (): TrustedAuthenticationAdmissionSer
           operationRef: input.operationRef,
           principalId: input.principalId,
           tenantId: input.tenantId,
-        }),
-      ),
+        });
+      }),
     observeExternalSubject: () => Effect.die('The HTTP fixture must not call external subject admission'),
   };
   const service = makeTrustedAuthenticationAdmissionService({
@@ -266,21 +313,46 @@ const makeReadRuntime = (
   },
 });
 
+/** The storefront edge of a case: its released contract, module credential and the access token verifier. */
+interface ChannelEdge {
+  readonly admission: Partial<StorefrontClientAdmissionService>;
+  /** A read the workload itself is not permitted to make. */
+  readonly deniedRead?: string | undefined;
+  readonly keys: ReturnType<typeof createLocalJWKSet>;
+}
+const edgeAppId = 'commerce-storefront-api';
+const workloadRefusal = '"refusal":"workload"';
+const edgeModuleKey = 'edge-module-api-key';
+const edgeProviderKeyId = 'better-auth-edge-key';
+const gatewayIssuerUrl = 'https://shell.fixture.test';
+const legalEntityId = '35000000-0000-4000-8000-000000000001';
+const trustedStorefrontId = 'storefront-a';
+
 const makeServer = (
   outcomes: Parameters<typeof makeActionRuntimeDouble>[0],
   readPayloads: Schema.Schema.Type<typeof ReadPrincipalBindingPayloadSchema>[],
   resolvedSubjects: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>[] = [],
   deploymentConfiguration = configuration,
+  probe?: AdmissionProbe,
+  channel?: ChannelEdge,
 ) =>
   Effect.gen(function* makeHttpServer() {
-    const snapshot = yield* makeCompositionSnapshot([]);
+    const snapshot = yield* makeCompositionSnapshot(
+      channel === undefined
+        ? []
+        : [makeModuleContractFixture({ appId: edgeAppId, moduleId: 'commerce.storefront-api' })],
+    );
     const compositionRevision = snapshot.composition.revision;
+    const edgeBuildMarker = snapshot.composition.modules[0]?.deployment.buildMarker ?? '';
     let verificationCalls = 0;
     let authorityCalls = 0;
     const actionRuntime = makeActionRuntimeDouble(outcomes);
     const apiKeyService = makeApiKeyServiceDouble({
       verify: (rawKey) => {
         verificationCalls += 1;
+        if (rawKey === edgeModuleKey) {
+          return Effect.succeed({ providerKeyId: edgeProviderKeyId });
+        }
         return rawKey === 'workload-api-key'
           ? Effect.succeed({ providerKeyId: 'better-auth-workload-key' })
           : Effect.die('Unexpected API key in the HTTP fixture');
@@ -289,7 +361,7 @@ const makeServer = (
     const principalResolver = makePrincipalResolverDouble({
       authenticationNamespaceId: staffNamespace,
       resolveBetterAuthApiKey: (providerKeyId) =>
-        providerKeyId === 'better-auth-workload-key'
+        providerKeyId === 'better-auth-workload-key' || providerKeyId === edgeProviderKeyId
           ? Effect.succeed({
               authBindingId: workloadBindingId,
               displayName: 'Fixture workload',
@@ -346,6 +418,12 @@ const makeServer = (
             correlationId: transport.correlationId,
             legalEntityScope: input.registration.descriptor.legalEntityScope,
           });
+          if (input.registration.descriptor.readKey === channel?.deniedRead) {
+            return yield* new ReadPermissionDenied({
+              code: 'read_permission_denied',
+              reason: 'Denied to the workload',
+            });
+          }
           return yield* readRuntime.runRead(input);
         }),
     };
@@ -366,10 +444,12 @@ const makeServer = (
     };
     const providerAudiences: string[] = [];
     const admissionService = makeSubjectAdmissionService(providerAudiences);
-    const authenticationAdmissionService = makeAuthenticationAdmissionService();
+    const authenticationAdmissionService = makeAuthenticationAdmissionService(probe ?? { observed: [] });
+    const issuedPrincipals: string[] = [];
     const gatewayIssuer: GatewayIssuer['Service'] = {
       issue: (input) => {
         expect(input.compositionRevision).toBe(compositionRevision);
+        issuedPrincipals.push(inspect(input, { depth: 8 }));
         return Effect.succeed({
           apiBaseUrl:
             '/shell-super-app-api/module-api/commerce-customer-context/test-build/commerce-customer-context-api',
@@ -389,6 +469,31 @@ const makeServer = (
       Layer.succeed(SecureRandom.SecureRandom, testCrypto),
       Layer.succeed(TrustedAuthenticationAdmissionService, authenticationAdmissionService),
       Layer.succeed(TrustedExternalSubjectAdmissionService, admissionService),
+      Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble(channel?.admission)),
+      Layer.succeed(GatewayDelegationVerification, {
+        load:
+          channel === undefined
+            ? Effect.die('No channel client belongs in this fixture')
+            : Effect.succeed({ issuer: gatewayIssuerUrl, keys: channel.keys }),
+      }),
+      Layer.succeed(LegalEntityContext, {
+        listActiveForTenant: () => Effect.die('The HTTP fixture selects one company'),
+        validateSelection: (_tenant, selected) => Effect.succeed({ legalEntityId: selected, legalName: 'Seller' }),
+      }),
+      Layer.succeed(AccessDecisionGate, makeShellTestAccessGate({ selectableLegalEntityIds: [legalEntityId] })),
+      Layer.succeed(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({
+          ONTOS_GATEWAY_MODULE_BINDINGS: JSON.stringify([
+            {
+              compositionRevision,
+              providerKeyId: edgeProviderKeyId,
+              sourceAppId: edgeAppId,
+              sourceBuildMarker: edgeBuildMarker,
+            },
+          ]),
+        }),
+      ),
       makeInstalledModuleCatalogLayer(
         Effect.sync(() => {
           authorityCalls += 1;
@@ -401,6 +506,8 @@ const makeServer = (
       admitWorkload,
       authorityCalls: () => authorityCalls,
       compositionRevision,
+      edgeBuildMarker,
+      issuedPrincipals,
       providerAudiences,
       server: HttpRouter.toWebHandler(
         HttpApiBuilder.layer(ExternalIdentityApi).pipe(
@@ -468,7 +575,10 @@ const acquireServer = (fixture: Effect.Success<ReturnType<typeof makeServer>>) =
     Effect.promise(() => runtimeServer.dispose()),
   );
 
-const gatewayRequest = (compositionRevision: string) =>
+const rawSessionCredential = 'commerce-portal.session_token=fixture-client-held-credential';
+
+// `JSON.stringify` drops an undefined member, so a null credential leaves a reference-only request.
+const gatewayRequest = (compositionRevision: string, sessionCredential: string | null = rawSessionCredential) =>
   new Request('https://fixture.ontos.test/auth/identity/external/gateway-context', {
     body: JSON.stringify({
       audience: gatewayAudience,
@@ -476,6 +586,7 @@ const gatewayRequest = (compositionRevision: string) =>
       authenticationRef: 'fixture-customer-authentication',
       compositionRevision,
       providerSubjectId: customerProviderSubjectId,
+      sessionCredential: sessionCredential ?? undefined,
       subjectType: 'user',
     }),
     headers: {
@@ -575,6 +686,72 @@ it.live('projects resolve and gateway subjects before the Core read decoder', ()
       },
     ]);
     expect(fixture.authorityCalls()).toBe(2);
+  }),
+);
+
+it.live('refuses a reference-only gateway context before any workload, binding or provider read', () =>
+  Effect.gen(function* referenceOnlyGatewayContext() {
+    const readPayloads: Schema.Schema.Type<typeof ReadPrincipalBindingPayloadSchema>[] = [];
+    const probe: AdmissionProbe = { observed: [] };
+    const fixture = yield* makeServer([], readPayloads, [], configuration, probe);
+    const server = yield* acquireServer(fixture);
+
+    const response = yield* Effect.promise(() =>
+      server.handler(gatewayRequest(fixture.compositionRevision, null), emptyRequestContext),
+    );
+
+    expect(response.status).toBe(400);
+    expect(fixture.verificationCalls()).toBe(0);
+    expect(readPayloads).toEqual([]);
+    expect(probe.observed).toEqual([]);
+    expect(fixture.issuedPrincipals).toEqual([]);
+  }),
+);
+
+it.live('hands the session credential to provider admission only, redacted', () =>
+  Effect.gen(function* credentialReachesProviderOnly() {
+    const probe: AdmissionProbe = { observed: [] };
+    const fixture = yield* makeServer([], [], [], configuration, probe);
+    const server = yield* acquireServer(fixture);
+
+    const response = yield* Effect.promise(() =>
+      server.handler(gatewayRequest(fixture.compositionRevision), emptyRequestContext),
+    );
+    const body = yield* Effect.promise(() => response.text());
+
+    expect(response.status).toBe(200);
+    expect(probe.observed).toHaveLength(1);
+    const [observed] = probe.observed;
+    expect(observed?.sessionCredential === undefined ? '' : Redacted.value(observed.sessionCredential)).toBe(
+      rawSessionCredential,
+    );
+    expect(inspect(observed?.sessionCredential)).not.toContain(rawSessionCredential);
+    expect(fixture.issuedPrincipals).toHaveLength(1);
+    for (const surface of [body, observed?.admissionInput, ...fixture.issuedPrincipals]) {
+      expect(surface).not.toContain('fixture-client-held-credential');
+    }
+  }),
+);
+
+it.live('keeps a refused session and an unavailable verifier distinct, and issues nothing for either', () =>
+  Effect.gen(function* distinctGatewayRefusals() {
+    for (const [failure, status] of [
+      ['identity_forbidden', 403],
+      ['identity_unavailable', 503],
+    ] as const) {
+      const fixture = yield* makeServer([], [], [], configuration, { failure, observed: [] });
+      const server = yield* acquireServer(fixture);
+      const response = yield* Effect.promise(() =>
+        server.handler(gatewayRequest(fixture.compositionRevision), emptyRequestContext),
+      );
+      const body = yield* Effect.promise(() => response.text());
+
+      expect(response.status).toBe(status);
+      // A session the provider rejected is the customer's refusal, never the workload's.
+      expect(body).not.toContain(workloadRefusal);
+      expect(body).not.toContain('fixture-client-held-credential');
+      expect(fixture.issuedPrincipals).toEqual([]);
+    }
   }),
 );
 
@@ -874,6 +1051,178 @@ it.live('keeps the Shell workload receiving audience separate from the Commerce 
       if (Result.isFailure(result)) {
         expect(result.failure).toMatchObject({ code: 'operation_authentication_required' });
       }
+    }
+  }),
+);
+
+const dropNulls = (body: Readonly<Record<string, string | null>>) =>
+  Object.fromEntries(Object.entries(body).filter(([, value]) => value !== null));
+
+const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(function* channelClientCase(
+  admission: ChannelEdge['admission'],
+  deniedRead?: string,
+) {
+  const { privateKey, publicKey } = yield* Effect.promise(
+    async () => await generateKeyPair('EdDSA', { crv: 'Ed25519' }),
+  );
+  const jwk = yield* Effect.promise(async () => await exportJWK(publicKey));
+  const keys = createLocalJWKSet({ keys: [{ ...jwk, alg: 'EdDSA', kid: 'channel', use: 'sig' }] });
+  const fixture = yield* makeServer(
+    [],
+    [],
+    [],
+    decode(ExternalIdentityHttpConfigurationSchema, {
+      grants: [
+        {
+          operation: 'gateway-context',
+          receivingAudience: audience,
+          targetAudience: gatewayAudience,
+          targetAuthenticationNamespaceId: customerNamespace,
+          tenantId,
+          workloadAuthenticationNamespaceId: staffNamespace,
+          workloadPrincipalId,
+        },
+      ],
+      providerEndpointAudience: audience,
+    }),
+    undefined,
+    { admission, deniedRead, keys },
+  );
+  const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+  const accessToken = yield* Effect.promise(
+    async () =>
+      await new SignJWT({
+        compositionRevision: fixture.compositionRevision,
+        principal: {
+          authBindingId: workloadBindingId,
+          authContextRef: 'better-auth-api-key:better-auth-storefront-key',
+          authenticationNamespaceId: staffNamespace,
+          authMethod: 'api_key',
+          legalEntityId,
+          principalId: workloadPrincipalId,
+          tenantId,
+          trustedStorefrontId,
+        },
+        targetBuildMarker: fixture.edgeBuildMarker,
+        tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
+        ver: 2,
+      })
+        .setProtectedHeader({ alg: 'EdDSA', kid: 'channel', typ: 'JWT' })
+        .setIssuer(gatewayIssuerUrl)
+        .setAudience(edgeAppId)
+        .setSubject(workloadPrincipalId)
+        .setIssuedAt(now)
+        .setExpirationTime(now + 300)
+        .setJti('65000000-0000-4000-8000-000000000001')
+        .sign(privateKey),
+  );
+  const server = yield* acquireServer(fixture);
+  const request = (body: Readonly<Record<string, string | null>>, apiKey = edgeModuleKey) =>
+    Effect.promise(async () => {
+      const response = await server.handler(
+        new Request('https://fixture.ontos.test/auth/identity/external/gateway-context', {
+          // A `null` member is one the caller leaves out.
+          body: JSON.stringify(
+            dropNulls({
+              audience: gatewayAudience,
+              authenticationNamespaceId: customerNamespace,
+              authenticationRef: 'fixture-customer-authentication',
+              channelClient: accessToken,
+              compositionRevision: fixture.compositionRevision,
+              legalEntityId,
+              providerSubjectId: customerProviderSubjectId,
+              sessionCredential: rawSessionCredential,
+              subjectType: 'user',
+              ...body,
+            }),
+          ),
+          headers: {
+            'content-type': 'application/json',
+            'x-api-key': apiKey,
+            'x-correlation-id': 'fixture-channel-correlation',
+          },
+          method: 'POST',
+        }),
+        emptyRequestContext,
+      );
+      return { status: response.status, text: await response.text() };
+    });
+  return { fixture, request };
+});
+
+it.live(
+  'copies the access token company and trusted Storefront onto the customer assertion, and nothing the caller says',
+  () =>
+    Effect.gen(function* channelClientIssuance() {
+      const { fixture, request } = yield* channelClientCase({ requireCurrentAccessToken: () => Effect.void });
+      // A request cannot name the trusted Storefront.
+      const answer = yield* request({ trustedStorefrontId: 'storefront-b' });
+      expect(answer.status, answer.text).toBe(200);
+      expect(fixture.issuedPrincipals).toHaveLength(1);
+      expect(fixture.issuedPrincipals[0]).toContain(`trustedStorefrontId: '${trustedStorefrontId}'`);
+      expect(fixture.issuedPrincipals[0]).toContain(`legalEntityId: '${legalEntityId}'`);
+      expect(fixture.issuedPrincipals[0]).toContain(`principalId: '${customerPrincipalId}'`);
+      expect(fixture.issuedPrincipals[0]).not.toContain('storefront-b');
+
+      for (const [status, body] of [
+        [400, { legalEntityId: null }],
+        [403, { legalEntityId: '35000000-0000-4000-8000-000000000002' }],
+        [401, { channelClient: 'a.b.c' }],
+      ] as const) {
+        const refused = yield* request(body);
+        expect(refused.status, refused.text).toBe(status);
+      }
+      // A wrong module credential or an ungranted audience says nothing about the customer, and is marked so.
+      for (const refused of [
+        yield* request({}, 'workload-api-key'),
+        yield* request({ audience: 'ungranted-audience' }),
+        yield* request({ legalEntityId: '35000000-0000-4000-8000-000000000002' }),
+      ]) {
+        expect(refused.status, refused.text).toBe(403);
+        expect(refused.text).toContain(workloadRefusal);
+      }
+      expect(fixture.issuedPrincipals).toHaveLength(1);
+
+      // A storefront client's own key is never the edge module credential, however it was enrolled.
+      const miswired = yield* channelClientCase({
+        isStorefrontClient: () => Effect.succeed(true),
+        requireCurrentAccessToken: () => Effect.void,
+      });
+      expect((yield* miswired.request({})).status).toBe(403);
+      expect(miswired.fixture.issuedPrincipals).toHaveLength(0);
+    }),
+);
+
+it.live('marks a workload that may not read the customer as its own refusal, never as an unknown customer', () =>
+  Effect.gen(function* channelWorkloadReadDenied() {
+    for (const deniedRead of ['core.identity.read-principal-binding', 'core.identity.resolve-external-subject']) {
+      const { fixture, request } = yield* channelClientCase(
+        { requireCurrentAccessToken: () => Effect.void },
+        deniedRead,
+      );
+      const answer = yield* request({});
+      expect(answer.status, answer.text).toBe(403);
+      expect(answer.text).toContain(workloadRefusal);
+      expect(fixture.issuedPrincipals).toHaveLength(0);
+    }
+  }),
+);
+
+it.live('issues nothing when the channel client is no longer Current or cannot be verified', () =>
+  Effect.gen(function* channelClientRefused() {
+    for (const [status, failure] of [
+      [401, new StorefrontClientRefused({ reason: 'credential' })],
+      [403, new StorefrontClientRefused({ reason: 'workload' })],
+      [503, new StorefrontClientUnavailable({})],
+    ] as const) {
+      const { fixture, request } = yield* channelClientCase({
+        requireCurrentAccessToken: () => Effect.fail(failure),
+      });
+      const answer = yield* request({});
+      expect(answer.status, answer.text).toBe(status);
+      expect(answer.text.includes(workloadRefusal)).toBe(status === 403);
+      expect(fixture.issuedPrincipals).toHaveLength(0);
+      expect(answer.text).not.toContain(rawSessionCredential);
     }
   }),
 );

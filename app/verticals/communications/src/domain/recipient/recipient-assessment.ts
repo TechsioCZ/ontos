@@ -1,7 +1,7 @@
 import { Data, Schema } from 'effect';
 
 import type { AudienceSlotKey } from '../catalog/vocabulary.ts';
-import type { OriginalRecipientBinding, ProtectedEndpoint } from './original-binding.ts';
+import type { BoundEndpoint, OriginalRecipientBinding } from './original-binding.ts';
 
 /**
  * Recipient outcomes in business meaning (#1395). They answer one question for ONE recipient: may this Message
@@ -70,8 +70,8 @@ export interface RecipientSubject {
 }
 
 export type RecipientAssessmentCase = Data.TaggedEnum<{
-  /** The original recipient and endpoint are usable now. `endpoint` is protected and never stored. */
-  RecipientAllowed: { readonly endpoint: ProtectedEndpoint; readonly subject: RecipientSubject };
+  /** The original recipient and endpoint are usable now. `endpoint` is bound, without an address. */
+  RecipientAllowed: { readonly endpoint: BoundEndpoint; readonly subject: RecipientSubject };
   /** A proven fact says this original recipient or endpoint may not be used. */
   RecipientNotAllowed: { readonly reason: NotAllowedReason; readonly subject: RecipientSubject };
   /** The original recipient or endpoint cannot be determined from what the source evidenced. */

@@ -231,9 +231,11 @@ export const readCurrentPaymentTerms = Effect.fn('CurrentPaymentTermsRead.read')
 export const currentPaymentTermsRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-customer-context', 'commerce-order'],
-      reason: 'Customer Context and Order read current payment terms for a verified purchasing subject.',
+      callers: ['commerce-customer-context', 'commerce-order', 'commerce-storefront-api'],
+      reason:
+        'Customer Context and Order read current payment terms for a verified purchasing subject; the Storefront API edge names the terms a signed-in customer holds.',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'payment.term-catalog.payment-term.read-current',

@@ -112,6 +112,28 @@ export const encodeOutcome = (submission: PortalAuthTransportAnswer) =>
     Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(StoredOutcomeSchema))),
   );
 
+const decodeStoredOutcome = Schema.decodeUnknownOption(Schema.fromJsonString(StoredOutcomeSchema));
+/**
+ * The intents Auth's own recorded decision lets a protected release serve: those Communications decided PENDING_HANDOFF.
+ * `None` while nothing is decided yet (the row is pending or only RELAYED) or the stored text does not read as a decision; a
+ * conflict, NO_MESSAGE or a decision without such an intent serves none.
+ */
+export const releasableIntentsOf = (outcome: Option.Option<string>): Option.Option<readonly string[]> =>
+  outcome.pipe(
+    Option.flatMap(decodeStoredOutcome),
+    Option.flatMap((stored): Option.Option<readonly string[]> => {
+      if (stored.outcome === 'RELAYED') {
+        return Option.none();
+      }
+      if (stored.outcome === 'CONFLICT' || stored.decision.kind === 'NO_MESSAGE') {
+        return Option.some([]);
+      }
+      return Option.some(
+        stored.decision.intents.flatMap(({ intentId, status }) => (status === 'PENDING_HANDOFF' ? [intentId] : [])),
+      );
+    }),
+  );
+
 /** Whether any message can still leave for this decision: a stop is final and is never repaired by reissuing. */
 export const leavesNoMessage = (submission: PortalAuthTransportAnswer): boolean => {
   if (submission.outcome === 'RELAYED') {
@@ -342,6 +364,14 @@ export const makePortalAuthCommunicationRelayLive = (admitted: Effect.Effect<boo
     }),
   );
 
+/**
+ * Only the sweep, for a host that declares its route and has no relay: protected values of expired issuances are still
+ * cleared, and nothing is relayed (#1681).
+ */
+export const portalAuthProtectedValueSweepLive = Layer.effectDiscard(
+  Effect.forkScoped(sweepExpiredProtectedValues.pipe(Effect.repeat(Schedule.spaced(RELAY_INTERVAL)))),
+);
+
 /** The relay loop admitted by the worker entry's active Application Composition: it relays only for this approved build. */
 export const PortalAuthCommunicationRelayLive = Layer.unwrap(
   Effect.gen(function* portalAuthCommunicationRelay() {
@@ -374,9 +404,8 @@ export const portalAuthCommunicationRelayAdoption: Effect.Effect<PortalAuthCommu
 );
 
 /**
- * Whether a worker host composes the relay loop. Any other host composes nothing: no loop, no Auth pool, and no other hosted
- * loop changed. The realm's API composition is never touched, so a deployment without Communications keeps the direct
- * e-mail delivery.
+ * Whether a host has what the relay loop needs. It never selects the e-mail route: the deployment declares that
+ * (`email-route.ts`), and `relay-plan.ts` says what a host runs from both.
  */
 export const portalAuthCommunicationRelayAdopted = (adoption: PortalAuthCommunicationRelayAdoption): boolean =>
   adoption.realmConfigured && adoption.relayCredentialNamed;

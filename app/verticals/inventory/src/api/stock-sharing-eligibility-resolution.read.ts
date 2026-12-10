@@ -46,6 +46,13 @@ const stockSharingEligibilityResolutionEntrypoint = defineTenantModuleEntrypoint
 
 export const stockSharingEligibilityResolutionRead = defineRead(
   {
+    accessActor: {
+      callers: ['availability'],
+      reason:
+        'Availability asks whether one Stock Position is shared into the verified purchasing context of the subject',
+      subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.inventory.stock-sharing-eligibility.resolve',
       kind: 'read',

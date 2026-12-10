@@ -85,6 +85,20 @@ const textSorted = (items: readonly CanonicalValue[]) =>
   );
 
 /**
+ * The recipient without the VERSION of its Privacy intended use: which setting and which subject the source meant is its
+ * meaning, the version is what Privacy had configured when the source asked. A redelivery that learned a newer version is
+ * the same request, so the first committed one stands (#1752) and a queued intent whose version lapsed stops.
+ */
+const recipientMeaningOf = (
+  recipient: (typeof CommunicationRequestSchema.Encoded)['originalRecipients'][number],
+): CanonicalValue => {
+  const { privacy, ...binding } = recipient;
+  return privacy === undefined
+    ? binding
+    : { ...binding, privacy: { intendedUse: { ref: privacy.intendedUse.ref }, subject: privacy.subject } };
+};
+
+/**
  * What the source bound itself to, without transport. The optional `correlationId` is a trace aid and never meaning.
  * Recipient bindings and safe references are sets: the order a source listed them in does not change the meaning.
  */
@@ -95,7 +109,7 @@ export const materialMeaningOf = Effect.fn('Communications.materialMeaning')(fun
   const material = {
     ...rest,
     idempotencyKey: idempotency.key,
-    originalRecipients: yield* textSorted(originalRecipients),
+    originalRecipients: yield* textSorted(originalRecipients.map(recipientMeaningOf)),
     safeReferences: yield* textSorted(safeReferences),
   } satisfies CanonicalValue;
   // documents are a set like the references; a request without any keeps the meaning (and fingerprint) it always had

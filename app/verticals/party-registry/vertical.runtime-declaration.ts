@@ -30,6 +30,10 @@ import { AresLookupApi } from './shared/apis/ares-lookup.ts';
 import { attachOrganizationEngagementAction } from './src/actions/attach-organization-engagement.action.ts';
 import { attachPersonEngagementAction } from './src/actions/attach-person-engagement.action.ts';
 import { confirmDuplicatePartiesAction } from './src/actions/confirm-duplicate-parties.action.ts';
+import { ContactPointCounterpartyLinkApi } from './shared/apis/contact-point-counterparty-link.ts';
+import { contactPointCounterpartyLinkRead } from './src/api/contact-point-counterparty-link.read.ts';
+import { ContactPointOriginalEmailApi } from './shared/apis/contact-point-original-email.ts';
+import { contactPointOriginalEmailRead } from './src/api/contact-point-original-email.read.ts';
 import { correctPartyFactAction } from './src/actions/correct-party-fact.action.ts';
 import { counterpartyCreateAction } from './src/actions/counterparty-create.action.ts';
 import { counterpartyCustomerOnboardAction } from './src/actions/counterparty-customer-onboard.action.ts';
@@ -178,6 +182,8 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'party-commands': partyRegistryCommandsApi,
       // <generated-module-manifest-apis>
       'ares-lookup': AresLookupApi,
+      'contact-point-counterparty-link': ContactPointCounterpartyLinkApi,
+      'contact-point-original-email': ContactPointOriginalEmailApi,
       'counterparty-migration-correlation': CounterpartyMigrationCorrelationApi,
       'counterparty-organization-ico-facts': CounterpartyOrganizationIcoFactsApi,
       'counterparty-read': CounterpartyReadApi,
@@ -244,6 +250,16 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       },
       { apiKey: 'party-commands', operationKey: 'partyCommands.endContactPoint', registration: endContactPointAction },
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'contact-point-counterparty-link',
+        operationKey: 'contactPointCounterpartyLink.execute',
+        registration: contactPointCounterpartyLinkRead,
+      },
+      {
+        apiKey: 'contact-point-original-email',
+        operationKey: 'contactPointOriginalEmail.execute',
+        registration: contactPointOriginalEmailRead,
+      },
       {
         apiKey: 'counterparty-migration-correlation',
         operationKey: 'counterpartyMigrationCorrelation.execute',
@@ -535,7 +551,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility',
           moduleId: 'privacy.core',
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       })),
       {
@@ -549,7 +565,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility',
           moduleId: 'privacy.core',
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -577,7 +593,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility',
           moduleId: 'privacy.core',
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {
@@ -642,6 +658,8 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     partyMatchDecisionRead,
     partyMatchRead,
     // <generated-module-registration-reads>
+    contactPointCounterpartyLinkRead,
+    contactPointOriginalEmailRead,
     counterpartyMigrationCorrelationRead,
     counterpartyOrganizationIcoFactsRead,
     guestPartyResolutionRead,

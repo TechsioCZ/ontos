@@ -1,7 +1,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Layer, Option, Redacted, Ref } from 'effect';
 
+import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import type { PortalAuthIssuanceRef } from '../../shared/portal-auth-communications.ts';
+import { unavailableCommunicationOutcomeReaderLayer } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
+import { declaredEmailRouteLayer } from '../../src/portal-auth/communications/email-route.ts';
+import { verificationReplayLayer } from '../../src/portal-auth/communications/verification-replay.ts';
 import { CommercePortalAuthCommunicationStore } from '../../src/portal-auth/communications/communication-store.ts';
 import type {
   ClaimedCommunicationRequest,
@@ -36,6 +40,8 @@ interface OutboxRow {
   readonly outcome: Option.Option<string>;
   readonly request: string;
   readonly state: string;
+  /** The body the source worker first submitted (T3-17): pinned once, never replaced. */
+  readonly submittedRequest: Option.Option<string>;
   readonly tenantId: string;
 }
 
@@ -44,8 +50,18 @@ export interface CommunicationStoreDouble {
   readonly failNextRecord: Ref.Ref<boolean>;
   readonly issuances: Ref.Ref<ReadonlyMap<string, StoredIssuance>>;
   readonly outbox: Ref.Ref<ReadonlyMap<string, OutboxRow>>;
+  /** The template content digest each (issuance, intent)'s first protected release pinned, keyed `issuanceRef|intentId`. */
+  readonly releasedContent: Ref.Ref<ReadonlyMap<string, string>>;
   readonly service: PortalAuthCommunicationStoreService;
 }
+
+const holdsRequestOf = (tenantId: Option.Option<string>) => (rows: ReadonlyMap<string, OutboxRow>) => {
+  const tenants = Array.from(rows.values(), (row) => row.tenantId);
+  return Option.match(tenantId, {
+    onNone: () => tenants.length > 0,
+    onSome: (tenant) => tenants.includes(tenant),
+  });
+};
 
 const settled = (stored: StoredIssuance, state: IssuanceSettlement): StoredIssuance =>
   Option.isSome(stored.settled) ? stored : { ...stored, sealedValue: Option.none(), settled: Option.some(state) };
@@ -85,6 +101,7 @@ const freshRow = (input: {
   outcome: Option.none(),
   request: input.request,
   state: 'PENDING',
+  submittedRequest: Option.none(),
   tenantId: input.tenantId,
 });
 
@@ -95,6 +112,7 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
   const issuances = Ref.makeUnsafe<ReadonlyMap<string, StoredIssuance>>(new Map());
   const outbox = Ref.makeUnsafe<ReadonlyMap<string, OutboxRow>>(new Map());
   const failNextRecord = Ref.makeUnsafe(false);
+  const releasedContent = Ref.makeUnsafe<ReadonlyMap<string, string>>(new Map());
 
   const updateIssuance = (issuanceRef: string, update: (stored: StoredIssuance) => StoredIssuance) =>
     Ref.update(issuances, (all) =>
@@ -228,6 +246,10 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
   const service: PortalAuthCommunicationStoreService = {
     claimDue,
     complete,
+    decisionOf: (issuanceRef) =>
+      Ref.get(outbox).pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows.get(issuanceRef)).pipe(Option.flatMap((row) => row.outcome))),
+      ),
     find: (issuanceRef) => Ref.get(issuances).pipe(Effect.map((all) => Option.fromNullishOr(all.get(issuanceRef)))),
     forget: (issuanceRef) => updateIssuance(issuanceRef, cleared),
     forgetExpired: (now) =>
@@ -236,12 +258,42 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
         const replaced = expired.map((stored) => [stored.issuance.issuanceRef, cleared(stored)] as const);
         return [expired.length, new Map([...all, ...replaced])] as const;
       }),
+    holdsRequest: (tenantId) => Ref.get(outbox).pipe(Effect.map(holdsRequestOf(tenantId))),
+    pinReleasedContent: ({ intentId, issuanceRef, templateContentDigest }) =>
+      Effect.gen(function* pin() {
+        if (!(yield* Ref.get(issuances)).has(issuanceRef)) {
+          return false;
+        }
+        const key = `${issuanceRef}|${intentId}`;
+        return yield* Ref.modify(releasedContent, (pinned) => {
+          const earlier = pinned.get(key);
+          if (earlier !== undefined) {
+            return [earlier === templateContentDigest, pinned] as const;
+          }
+          return [true, new Map([...pinned, [key, templateContentDigest]])] as const;
+        });
+      }),
+    pinSubmittedRequest: ({ issuanceRef, request }) =>
+      Ref.modify(outbox, (rows) => {
+        const row = rows.get(issuanceRef);
+        if (row === undefined) {
+          return [Option.none<string>(), rows] as const;
+        }
+        const pinned = Option.orElseSome(row.submittedRequest, () => request);
+        return [pinned, withRow(rows, { ...row, submittedRequest: pinned })] as const;
+      }),
     record,
     recordDecision,
     release,
     settle: ({ issuanceRef, state }) => updateIssuance(issuanceRef, (stored) => settled(stored, state)),
+    submittedRequestOf: (issuanceRef) =>
+      Ref.get(outbox).pipe(
+        Effect.map((rows) =>
+          Option.fromNullishOr(rows.get(issuanceRef)).pipe(Option.flatMap((row) => row.submittedRequest)),
+        ),
+      ),
   };
-  return { failNextRecord, issuances, outbox, service };
+  return { failNextRecord, issuances, outbox, releasedContent, service };
 };
 
 /** A FICTIONAL realm secret for the sealer; never a deployment value. */
@@ -262,6 +314,40 @@ export const communicationStoreDoubleLayer = Layer.merge(
 
 export const FICTIONAL_TENANT = '7e000000-0000-4000-8000-000000000001';
 
+/**
+ * The safe summary Auth records when Communications DECIDED the issuance's request with these intents PENDING_HANDOFF (the
+ * relay's in-process decision, or the source worker's report): what a protected release is checked against.
+ */
+export const decidedOutcome = (intentIds: readonly string[]) =>
+  JSON.stringify({
+    decision: {
+      intents: intentIds.map((intentId) => ({ intentId, status: 'PENDING_HANDOFF' })),
+      kind: 'MESSAGE_INTENTS',
+    },
+    decisionId: 'fictional-decision',
+    outcome: 'DECIDED',
+    replayed: false,
+    requestId: 'fictional-request',
+  });
+
+/** Records Communications' decision for the issuance's request in the double, as the source worker reports it. */
+export const recordDecided = (
+  store: PortalAuthCommunicationStoreService,
+  issuanceRef: PortalAuthIssuanceRef,
+  intentIds: readonly string[],
+) =>
+  DateTime.now.pipe(
+    Effect.flatMap((now) =>
+      store.recordDecision({
+        forget: false,
+        issuanceRef,
+        now,
+        outcome: Option.some(decidedOutcome(intentIds)),
+        state: 'DECIDED',
+      }),
+    ),
+  );
+
 /** Holds an issuance the way the delivery does: together with its Communication Request, in the fictional Tenant. */
 export const holdWithRequest = (handoff: ProtectedHandoffService, held: HeldIssuance, supersede: boolean) =>
   portalAuthCommunicationRequest(held.issuance, { tenantId: FICTIONAL_TENANT }).pipe(
@@ -271,3 +357,18 @@ export const holdWithRequest = (handoff: ProtectedHandoffService, held: HeldIssu
 /** The protected handoff over a fresh store double (one per `Effect.provide`). */
 export const handoffOverDouble = (probe: IssuanceLedgerProbe) =>
   protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreDoubleLayer));
+
+/**
+ * The production replay rule of a `DIRECT` deployment that never held a Communications issuance: the declared route, an
+ * empty handoff over the store double and the production-default unavailable outcome Read.
+ */
+export const directReplayRuleLayer = verificationReplayLayer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      declaredEmailRouteLayer('DIRECT'),
+      handoffOverDouble(() => Effect.succeed('CURRENT')),
+      unavailableCommunicationOutcomeReaderLayer,
+      commercePortalAuthPlatformCryptoLive,
+    ),
+  ),
+);

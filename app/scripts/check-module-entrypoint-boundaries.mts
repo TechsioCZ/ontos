@@ -94,6 +94,7 @@ import {
   hasGeneratedSourceHeader,
   hasGeneratedModuleApiContract,
 } from './generated-module-api-boundary.mts';
+import { channelIngressViolations, hasChannelIngress } from './channel-ingress-boundary.mts';
 import {
   maskNonCode,
   MODULE_CONTRACT_GENERATOR_HEADER,
@@ -146,7 +147,7 @@ const isGeneratedInfrastructureReadinessApi = (file: string, source: string): bo
   return (
     endpoints.length === 1 &&
     endpoints[0] === `get:readiness:/${stem}/readiness` &&
-    source.includes(`export const ${stem}ApiContract = {`)
+    source.includes(`export const ${toCamelCase(stem)}ApiContract = {`)
   );
 };
 
@@ -4682,8 +4683,25 @@ const validateCanonicalModuleRoute = (state: BoundaryCheckState) =>
     }
   });
 
+/** A generated channel group declares the public entrypoint the edge gates before its handlers run. */
+const isChannelIngressDescriptor = (file: string): boolean =>
+  /^verticals\/[^/]+\/api\/ingress\/[a-z0-9-]+-ingress\.ts$/u.test(file);
+
+const validateChannelIngress = (state: BoundaryCheckState) =>
+  Effect.gen(function* validateChannelIngressEffect() {
+    for (const [verticalPath, appId] of state.owners) {
+      if (!verticalPath.startsWith('apps/') && hasChannelIngress(state.sourceMap, verticalPath)) {
+        const [violation] = channelIngressViolations(state.sourceMap, verticalPath, appId);
+        if (violation !== undefined) {
+          yield* fail(verticalPath, violation);
+        }
+      }
+    }
+  });
+
 const isInventoryDescriptorSource = (file: string): boolean =>
   file.endsWith(ACTION_EXTENSION) ||
+  isChannelIngressDescriptor(file) ||
   (file.endsWith('.worker.ts') && file.includes('/src/workers/')) ||
   file.endsWith('/route.meta.ts') ||
   (file.endsWith('.read.ts') && file.includes('/src/api/')) ||
@@ -4838,30 +4856,69 @@ const validateRouteManifests = (path: Path.Path, files: readonly string[], root:
     }
   });
 
+interface GatewayIssuerGroupBinding {
+  readonly contractFile: string;
+  readonly group: string;
+  readonly groupId: string;
+  readonly importStatement: string;
+  /** How the Shell API must mount the group, including any boundary the issuer may not be served without. */
+  readonly mount: RegExp;
+}
+
 interface GatewayIssuerBinding {
   readonly credential: 'session' | 'api_key';
+  readonly group: GatewayIssuerGroupBinding;
   readonly handler: string;
   readonly path: string;
 }
 
+const managedKeyCredential = 'api_key' as const;
+const gatewayContractFile = 'packages/shared-contracts/src/gateway-context.ts';
+
+const gatewayContextGroupBinding: GatewayIssuerGroupBinding = {
+  contractFile: gatewayContractFile,
+  group: 'GatewayContextApiGroup',
+  groupId: 'gatewayContext',
+  importStatement: "import { GatewayContextApiGroup } from '@app/shared-contracts'",
+  mount: /\.add\(\s*GatewayContextApiGroup\s*\)/u,
+};
+
+const storefrontClientTokenGroupBinding: GatewayIssuerGroupBinding = {
+  contractFile: 'packages/shared-contracts/src/storefront-client-token.ts',
+  group: 'StorefrontClientTokenApiGroup',
+  groupId: 'storefrontClientToken',
+  importStatement: "import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token'",
+  mount: /\.add\(\s*StorefrontClientTokenApiGroup\.middleware\(\s*StorefrontClientTokenBoundary\s*\)\s*\)/u,
+};
+
 // These are the existing Shell issuer contracts, including the module delegation
-// authenticated by an API key. Credential kind alone cannot select a handler.
+// authenticated by an API key and the Storefront Client token endpoint, whose client
+// secret is a managed API key. Credential kind alone cannot select a handler.
 const gatewayIssuerBinding = (entrypointKey: string): GatewayIssuerBinding | null =>
   Match.value(entrypointKey).pipe(
     Match.when('shell.gateway-context.issue.session', (): GatewayIssuerBinding => ({
       credential: 'session',
+      group: gatewayContextGroupBinding,
       handler: 'issueGatewayContext',
       path: shellGatewayContextContract.issueGatewayContextPath,
     })),
     Match.when('shell.gateway-context.issue.api-key', (): GatewayIssuerBinding => ({
-      credential: 'api_key',
+      credential: managedKeyCredential,
+      group: gatewayContextGroupBinding,
       handler: 'issueApiKeyGatewayContext',
       path: shellGatewayContextContract.issueApiKeyGatewayContextPath,
     })),
     Match.when('shell.gateway-context.issue.delegated', (): GatewayIssuerBinding => ({
-      credential: 'api_key',
+      credential: managedKeyCredential,
+      group: gatewayContextGroupBinding,
       handler: 'issueDelegatedGatewayContext',
       path: shellGatewayContextContract.issueDelegatedGatewayContextPath,
+    })),
+    Match.when('shell.gateway-context.issue.storefront-client-token', (): GatewayIssuerBinding => ({
+      credential: managedKeyCredential,
+      group: storefrontClientTokenGroupBinding,
+      handler: 'issueStorefrontClientToken',
+      path: shellGatewayContextContract.issueStorefrontClientTokenPath,
     })),
     Match.orElse(() => null),
   );
@@ -4889,10 +4946,10 @@ export const validateGatewayIssuerEntrypoints = (issuers: readonly GatewayIssuer
         issuer.surface === 'capability_issuance'
       );
     });
-    if (issuers.length !== 3 || !exactIssuers) {
+    if (issuers.length !== 4 || !exactIssuers) {
       yield* fail(
-        'packages/shared-contracts/src/gateway-context.ts',
-        'gateway authorization contract must classify exactly the session, direct API-key, and module delegation issuers',
+        gatewayContractFile,
+        'gateway authorization contract must classify exactly the session, direct API-key, module delegation, and Storefront Client token issuers',
       );
     }
   });
@@ -4916,7 +4973,7 @@ const validateGatewayRuntime = (shellApiContract: string, shellApiRuntime: strin
     if (!shellApiContract.includes('.add(GatewayContextApiGroup)') || !allHandlersMounted) {
       yield* fail(
         'apps/shell-super-app/api/index.ts',
-        'all three classified capability issuers must be mounted by the Shell API runtime',
+        'all four classified capability issuers must be mounted by the Shell API runtime',
       );
     }
   });
@@ -4934,36 +4991,39 @@ const gatewayDeclaration = (source: string, name: string): string => {
 
 const hasMountedIssuerPath = (
   source: string,
-  gatewaySource: string,
+  sourceMap: ReadonlyMap<string, string>,
   issuer: (typeof gatewayContextAuthorizationEntrypoints)[number],
 ): boolean => {
   const binding = gatewayIssuerBinding(issuer.entrypointKey);
   if (binding === null || binding.path !== issuer.path) {
     return false;
   }
+  const { contractFile, group, groupId, importStatement, mount } = binding.group;
   const name = binding.handler;
   const endpointPath = issuer.path.slice(shellGatewayContextContract.apiPrefix.length);
-  const group = gatewayDeclaration(gatewaySource, 'GatewayContextApiGroup');
+  const declaration = gatewayDeclaration(sourceOrEmpty(sourceMap, contractFile), group);
   const shellApi = gatewayDeclaration(source, 'ShellAuthenticationApi');
   return (
-    maskNonCode(source, true).includes("import { GatewayContextApiGroup } from '@app/shared-contracts'") &&
+    maskNonCode(source, true).includes(importStatement) &&
     shellApi.startsWith('HttpApi.make(') &&
-    /\.add\(\s*GatewayContextApiGroup\s*\)/u.test(shellApi) &&
-    group.startsWith("HttpApiGroup.make('gatewayContext')") &&
-    new RegExp(`\\.add\\(\\s*HttpApiEndpoint\\.post\\(\\s*'${name}'\\s*,\\s*'${endpointPath}'\\s*,`, 'u').test(group)
+    mount.test(shellApi) &&
+    declaration.startsWith(`HttpApiGroup.make('${groupId}')`) &&
+    new RegExp(`\\.add\\(\\s*HttpApiEndpoint\\.post\\(\\s*'${name}'\\s*,\\s*'${endpointPath}'\\s*,`, 'u').test(
+      declaration,
+    )
   );
 };
 
 const validateGatewayContract = (state: BoundaryCheckState) =>
   Effect.gen(function* validateGatewayContractEffect() {
-    const gatewayContract = sourceOrEmpty(state.sourceMap, 'packages/shared-contracts/src/gateway-context.ts');
+    const gatewayContract = sourceOrEmpty(state.sourceMap, gatewayContractFile);
     const shellApiContract = sourceOrEmpty(state.sourceMap, 'apps/shell-super-app/shared/api.ts');
     const shellApiRuntime = sourceOrEmpty(state.sourceMap, 'apps/shell-super-app/api/index.ts');
     yield* validateGatewayIssuerEntrypoints(gatewayContextAuthorizationEntrypoints);
     for (const issuer of gatewayContextAuthorizationEntrypoints) {
       if (
         !gatewayContract.includes(`'${issuer.path}'`) ||
-        !hasMountedIssuerPath(shellApiContract, gatewayContract, issuer)
+        !hasMountedIssuerPath(shellApiContract, state.sourceMap, issuer)
       ) {
         yield* fail(
           'apps/shell-super-app/shared/api.ts',
@@ -5031,6 +5091,7 @@ const checkModuleEntrypointBoundariesEffect = (workspaceRoot: string) =>
     for (const problem of packageReadProblems(sourceMap, state.owners)) {
       yield* fail(problem.slice(0, problem.indexOf(': ')), problem.slice(problem.indexOf(': ') + 2));
     }
+    yield* validateChannelIngress(state);
     yield* validateCanonicalModuleRoute(state);
     yield* validateRouteManifests(path, files, root, state);
     yield* validateGatewayContract(state);

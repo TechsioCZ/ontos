@@ -19,6 +19,8 @@ import {
 import type { NativeOutboxWorkerModuleMetadata } from './outbox-worker-native-composition.ts';
 
 interface AdditionalNativeModule {
+  /** The deployment's app id when it is not the module id's own form (`communications.core` is `communications`). */
+  readonly appId?: string;
   readonly moduleId: string;
   readonly operationContracts?: readonly OntosOperationContract[];
   readonly requirements?: OntosModuleRequirements;
@@ -87,17 +89,14 @@ export const makeNativeOutboxWorkerFixture = (
     };
   });
   const additionalMetadata: readonly NativeOutboxWorkerModuleMetadata[] = (options.additionalModules ?? []).map(
-    ({ moduleId, operationContracts = [], requirements }) => {
-      const appId = moduleId.replaceAll('.', '-');
-      return {
-        appId,
-        buildMarker: `${appId}-${options.buildSuffix ?? 'original'}`,
-        moduleId,
-        operationContracts,
-        requirements,
-        subscriptions: [],
-      };
-    },
+    ({ moduleId, appId = moduleId.replaceAll('.', '-'), operationContracts = [], requirements }) => ({
+      appId,
+      buildMarker: `${appId}-${options.buildSuffix ?? 'original'}`,
+      moduleId,
+      operationContracts,
+      requirements,
+      subscriptions: [],
+    }),
   );
   const contracts = buildNativeOutboxWorkerContracts([
     ...owners.map(({ metadata }) => metadata),

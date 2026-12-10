@@ -4,16 +4,21 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { storefrontRegistryManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
-import { registerStorefrontApplicationAction } from './src/actions/register-storefront-application.action.ts';
-import { reviseStorefrontApplicationAction } from './src/actions/revise-storefront-application.action.ts';
 import { currentStorefrontApplicationRead } from './src/api/current-storefront-application.read.ts';
+import { registerStorefrontApplicationAction } from './src/actions/register-storefront-application.action.ts';
+import { registerStorefrontClientBindingAction } from './src/actions/register-storefront-client-binding.action.ts';
+import { resolveStorefrontClientBindingRead } from './src/api/resolve-storefront-client-binding.read.ts';
+import { reviseStorefrontApplicationAction } from './src/actions/revise-storefront-application.action.ts';
+import { revokeStorefrontClientBindingAction } from './src/actions/revoke-storefront-client-binding.action.ts';
 // </generated-module-registration-imports>
 
 export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
     registerStorefrontApplicationAction,
+    registerStorefrontClientBindingAction,
     reviseStorefrontApplicationAction,
+    revokeStorefrontClientBindingAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {
@@ -21,6 +26,8 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
       // <generated-module-registration-apis>
       'current-storefront-application': () =>
         import('@app/storefront-registry-contracts/current-storefront-application/client'),
+      'resolve-storefront-client-binding': () =>
+        import('@app/storefront-registry-contracts/resolve-storefront-client-binding/client'),
       'verify-current-storefront-application-v1': () =>
         import('@app/storefront-registry-contracts/verify-current-storefront-application-v1/client'),
       // </generated-module-registration-apis>
@@ -50,6 +57,7 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
   reads: [
     // <generated-module-registration-reads>
     currentStorefrontApplicationRead,
+    resolveStorefrontClientBindingRead,
     // </generated-module-registration-reads>
   ],
 });

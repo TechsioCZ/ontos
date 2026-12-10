@@ -8,6 +8,7 @@ export { registerSystemWorkload } from '../auth/system-workload-registration.ts'
 export { defineAction, defineActionOwnerPermissions, defineActionResourcePermission } from '../actions/definition.ts';
 export { ActionPermissionCheckError } from '../actions/errors.ts';
 export { commitActionThenReject } from '../actions/context.ts';
+export { actionChangeCommitReadServices, readActionChangeCommit } from '../actions/commit-lookup.ts';
 export { defineMicroverticalPolicy, denyPolicy } from '../actions/policy.ts';
 export {
   isTrustedSystemPrincipalContext,

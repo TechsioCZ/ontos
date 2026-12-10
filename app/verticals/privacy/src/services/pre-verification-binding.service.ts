@@ -1,6 +1,9 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
-import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  readVerifiedGatewayActor,
+  readVerifiedGatewayWorkload,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Config, DateTime, Effect, Option, Schema } from 'effect';
 
 import { PreVerificationBindingNotFound } from '../../shared/actions/pre-verification-binding-not-found.ts';
@@ -13,6 +16,7 @@ import type {
 import type {
   PreVerificationEligibilityRequest,
   PreVerificationEligibilityResponse,
+  PreVerificationNotEvaluatedCause,
 } from '@app/privacy-contracts/pre-verification-eligibility';
 import {
   evaluatePreVerificationEligibility,
@@ -20,11 +24,12 @@ import {
   preVerificationConsumerAppIdOf,
   preVerificationSourceAppIdOf,
   preVerificationSubjectRefOf,
+  resolvePreVerificationIntendedUse,
   resolvePreVerificationPolicy,
 } from '../../shared/domain/pre-verification-binding.ts';
 import type {
   PreVerificationBindingPolicy,
-  PreVerificationNotEvaluatedCause,
+  PreVerificationSourceSubject,
 } from '../../shared/domain/pre-verification-binding.ts';
 import { createPrivacyEligibilityEvidence } from '../../shared/domain/privacy-processing-eligibility.ts';
 import { isPrivacyInstantAfter } from '../../shared/domain/privacy-subject.ts';
@@ -32,14 +37,35 @@ import type { PrivacyOperationPersistenceError } from '../persistence/privacy-op
 import type { PreVerificationBindingRepositoryService } from '../persistence/pre-verification-binding-repository.ts';
 
 /**
- * The Privacy owner's pre-verification binding policies of this deployment (PROPOSED configuration key). Each one is a
- * Privacy product and legal decision (controller, purpose version, operation, scope, legal basis, validity); there is no
- * default policy, so an unconfigured deployment binds nothing and evaluates nothing.
+ * The Privacy owner's pre-verification binding policies of this deployment: a JSON array. Each one is a Privacy product
+ * and legal decision (controller, purpose version, operation, scope, legal basis, validity) that belongs to the Privacy
+ * owner; there is no default policy, so a deployment where the variable is unset binds nothing and evaluates nothing.
+ * Only Privacy code reads it, and only two operations do: the bind Action and the eligibility Read. The variable is
+ * passed to every service that runs Privacy code (`privacy`, `privacy-worker` and `outbox-worker-host`); Portal Auth and
+ * the invitation source worker ask Privacy over those operations and never decide a policy themselves.
+ *
+ * Exactly these values mean no policy: unset (`Config.withDefault` applies to a missing variable only), empty or
+ * whitespace, and a reference the platform left unresolved (`${migrator_...}`, the way every deployment variable of this
+ * kind is passed). Any other set value is decoded as a JSON array of at
+ * most 1024 policies, and one that is not (malformed JSON, another shape, a policy that does not decode) fails only the
+ * two operations above with `operation_context_unavailable`: it is never read as "no policy" and never partly applied.
  */
-const configuredPolicies = Config.schema(
-  Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema).check(Schema.isMaxLength(1024))),
-  'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES',
-).pipe(Config.withDefault([]));
+export const PRE_VERIFICATION_BINDING_POLICIES_KEY = 'ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES';
+
+const UNRESOLVED_REFERENCE = /^\$\{[^}]*\}$/u;
+const PoliciesDocumentSchema = Schema.fromJsonString(
+  Schema.Array(PreVerificationBindingPolicySchema).check(Schema.isMaxLength(1024)),
+);
+const decodePolicies = Schema.decodeUnknownEffect(PoliciesDocumentSchema);
+
+const isNotSet = (value: string) => value.trim() === '' || UNRESOLVED_REFERENCE.test(value.trim());
+
+const configuredPolicies = Config.String(PRE_VERIFICATION_BINDING_POLICIES_KEY).pipe(
+  Config.withDefault(''),
+  Effect.flatMap((value) =>
+    isNotSet(value) ? Effect.succeed<readonly PreVerificationBindingPolicy[]>([]) : decodePolicies(value),
+  ),
+);
 
 export const preVerificationBindingPolicies = configuredPolicies.pipe(
   Effect.mapError((cause) =>
@@ -67,6 +93,28 @@ export interface PreVerificationEligibilityServices {
   readonly repository: Pick<PreVerificationBindingRepositoryService, 'get' | 'interventions'>;
 }
 
+/**
+ * The registered workloads that may call the two pre-verification operations without a delegated actor (#1752): the
+ * source owner's worker binds, and the Communications module asks. Core admits a principal that merely HOLDS the key as
+ * itself too, so the handler checks the sealed registered call of that exact module: no recovery, no other module.
+ */
+const SOURCE_WORKLOAD_OF = {
+  'commerce.customer-context': 'privacy.core.pre-verification-subject-source',
+} as const;
+const CONSUMER_WORKLOAD_OF = {
+  'communications.core': 'privacy.core.communications-pre-verification-check',
+} as const;
+
+const isRegisteredCallOf = (scope: OperationalScope, appId: string, workloadKey: string): boolean => {
+  const workload = readVerifiedGatewayWorkload(scope);
+  return (
+    workload !== undefined &&
+    workload.sourceAppId === appId &&
+    workload.workloadKey === workloadKey &&
+    workload.recovery === undefined
+  );
+};
+
 const rejected = (reason: PreVerificationBindingRejected['reason']) =>
   new PreVerificationBindingRejected({ code: 'pre_verification_binding_rejected', reason });
 
@@ -83,7 +131,11 @@ export const bindPreVerificationSubject = Effect.fn('PrivacyPreVerification.bind
   BindPreVerificationSubjectResult,
   PreVerificationBindingRejected | PrivacyOperationPersistenceError
 > {
-  if (readVerifiedGatewayActor(scope)?.appId !== preVerificationSourceAppIdOf[payload.source.moduleId]) {
+  const sourceAppId = preVerificationSourceAppIdOf[payload.source.moduleId];
+  if (
+    readVerifiedGatewayActor(scope)?.appId !== sourceAppId &&
+    !isRegisteredCallOf(scope, sourceAppId, SOURCE_WORKLOAD_OF[payload.source.moduleId])
+  ) {
     return yield* rejected('CALLER_NOT_SOURCE');
   }
   const now = DateTime.formatIso(yield* DateTime.now);
@@ -140,15 +192,37 @@ export const withdrawPreVerificationBinding = Effect.fn('PrivacyPreVerification.
   );
 });
 
-/** Only the verified Communications module may ask, and only as itself. */
+/** Only the verified Communications module may ask: as the delegated actor or as its registered workload. */
 export const preVerificationConsumerAdmitted = (
   consumerModuleId: PreVerificationEligibilityRequest['consumerModuleId'],
   scope: OperationalScope,
-): boolean => readVerifiedGatewayActor(scope)?.appId === preVerificationConsumerAppIdOf[consumerModuleId];
+): boolean => {
+  const appId = preVerificationConsumerAppIdOf[consumerModuleId];
+  return (
+    readVerifiedGatewayActor(scope)?.appId === appId ||
+    isRegisteredCallOf(scope, appId, CONSUMER_WORKLOAD_OF[consumerModuleId])
+  );
+};
+
+/** The stated recipient is the very account the binding was made for; another account is never answered for it. */
+const recipientIsBound = (
+  recipient: PreVerificationEligibilityRequest['recipientRef'],
+  bound: PreVerificationSourceSubject,
+): boolean =>
+  recipient.moduleId === bound.moduleId &&
+  recipient.resourceType === bound.resourceType &&
+  recipient.resourceId === bound.resourceId;
+
+/** The facts Privacy evaluated and the reference they were evaluated under, echoed as received. */
+const echoOf = ({ consumerModuleId: _consumer, intendedUse, ...facts }: PreVerificationEligibilityRequest) => ({
+  facts,
+  intendedUse,
+});
 
 /**
- * The eligibility of one bound subject Now, in the published source-processing answer shape. Nothing about the request
- * is trusted beyond locating Privacy's own binding and policy: the scope is the policy's, the subject Privacy's own.
+ * The eligibility of one bound subject Now. The request is trusted only to name Privacy's own binding and the versioned
+ * intended use and to state the facts of the message, which must belong to that binding and that use: the scope is the
+ * policy's, the subject Privacy's own, and a fact that does not belong is never evaluated.
  */
 export const evaluatePreVerificationEligibilityRequest = Effect.fn('PrivacyPreVerification.evaluate')(
   function* evaluate(
@@ -171,11 +245,15 @@ export const evaluatePreVerificationEligibilityRequest = Effect.fn('PrivacyPreVe
     if (Option.isNone(binding)) {
       return notEvaluated('SUBJECT_NOT_FOUND');
     }
-    const resolved = resolvePreVerificationPolicy(
+    if (!recipientIsBound(request.recipientRef, binding.value.source)) {
+      return notEvaluated('RECIPIENT_MISMATCH');
+    }
+    const resolved = resolvePreVerificationIntendedUse(
       services.policies,
       {
+        channel: request.channel,
+        intendedUse: request.intendedUse,
         legalEntityId: scope.legalEntityId,
-        operation: request.operation,
         sourceModuleId: binding.value.source.moduleId,
         sourcePurposeRef: request.sourcePurposeRef,
         sourceResourceType: binding.value.source.resourceType,
@@ -185,6 +263,10 @@ export const evaluatePreVerificationEligibilityRequest = Effect.fn('PrivacyPreVe
     );
     if (resolved.kind === 'NOT_EVALUATED') {
       return notEvaluated(resolved.reasonCode);
+    }
+    const allowedCategories = new Set(resolved.policy.scope.dataCategoryRefs);
+    if (request.dataCategoryRefs?.some((category) => !allowedCategories.has(category)) === true) {
+      return notEvaluated('DATA_CATEGORY_OUTSIDE_USE');
     }
     const interventions = yield* services.repository.interventions(resolved.policy.scope.processingScopeRef.scopeId);
     const evaluation = evaluatePreVerificationEligibility({
@@ -201,12 +283,18 @@ export const evaluatePreVerificationEligibilityRequest = Effect.fn('PrivacyPreVe
     const { outcome } = evaluation.outcome;
     return outcome === 'ALLOWED'
       ? {
+          ...echoOf(request),
           authorityIncarnation: resolved.policy.policyRef,
           authorityRevision: resolved.policy.revision,
           evaluatedAt,
           evidence,
           outcome,
         }
-      : { eligibility: { evidence, outcome }, evaluatedAt, outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' };
+      : {
+          eligibility: { ...echoOf(request), evidence, outcome },
+          evaluatedAt,
+          outcome: 'DENIED',
+          reason: 'PROCESSING_NOT_ALLOWED',
+        };
   },
 );

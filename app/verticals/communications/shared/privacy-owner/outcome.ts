@@ -28,6 +28,9 @@ export type {
   MeasureHandoffRecord,
   ProviderObservationFact,
   ExternalCopyHolder,
+  ExternalDisclosure,
+  ExternalDisclosureCertainty,
+  ExternalProcessingRelationship,
   DispositionStepActor,
   ManualDispositionStep,
 } from '@app/communications-contracts/privacy-owner/outcome';

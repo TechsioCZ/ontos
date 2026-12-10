@@ -19,6 +19,7 @@ import { assignDsrResolverAction } from './src/actions/assign-dsr-resolver.actio
 import { assignLegalBasisAction } from './src/actions/assign-legal-basis.action.ts';
 import { assignPrivacyResponsibilityAction } from './src/actions/assign-privacy-responsibility.action.ts';
 import { bindPreVerificationSubjectAction } from './src/actions/bind-pre-verification-subject.action.ts';
+import { BindPreVerificationSubjectActionApi } from './shared/apis/bind-pre-verification-subject-action.ts';
 import { consentSelfServiceAction } from './src/actions/consent-self-service.action.ts';
 import { createDsrCaseAction } from './src/actions/create-dsr-case.action.ts';
 import { createNoticeVersionAction } from './src/actions/create-notice-version.action.ts';
@@ -44,7 +45,9 @@ import { OrganizationIcoApplicabilityApi } from './shared/apis/organization-ico-
 import { organizationIcoApplicabilityRead } from './src/api/organization-ico-applicability.read.ts';
 import { OrganizationProfileIcoApplicabilityApi } from './shared/apis/organization-profile-ico-applicability.ts';
 import { organizationProfileIcoApplicabilityRead } from './src/api/organization-profile-ico-applicability.read.ts';
+import { OwnConsentsApi } from './shared/apis/own-consents.ts';
 import { OwnerInventoryApi } from './shared/apis/owner-inventory.ts';
+import { ownConsentsRead } from './src/api/own-consents.read.ts';
 import { ownerInventoryRead } from './src/api/owner-inventory.read.ts';
 import { PreVerificationBindingsApi } from './shared/apis/pre-verification-bindings.ts';
 import { preVerificationBindingsRead } from './src/api/pre-verification-bindings.read.ts';
@@ -173,6 +176,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       // <generated-module-manifest-apis>
       'admit-source-processing-subject-action': AdmitSourceProcessingSubjectActionApi,
       'applicability-decisions': ApplicabilityDecisionsApi,
+      'bind-pre-verification-subject-action': BindPreVerificationSubjectActionApi,
       'current-consent': CurrentConsentApi,
       'dsr-cases': DsrCasesApi,
       'legal-basis-assignments': LegalBasisAssignmentsApi,
@@ -182,6 +186,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'organization-business-applicability': OrganizationBusinessApplicabilityApi,
       'organization-ico-applicability': OrganizationIcoApplicabilityApi,
       'organization-profile-ico-applicability': OrganizationProfileIcoApplicabilityApi,
+      'own-consents': OwnConsentsApi,
       'owner-inventory': OwnerInventoryApi,
       'pre-verification-bindings': PreVerificationBindingsApi,
       'pre-verification-eligibility': PreVerificationEligibilityApi,
@@ -203,6 +208,11 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: admitSourceProcessingSubjectAction,
       },
       {
+        apiKey: 'bind-pre-verification-subject-action',
+        operationKey: 'bindPreVerificationSubjectAction.execute',
+        registration: bindPreVerificationSubjectAction,
+      },
+      {
         apiKey: 'measure-execution-eligibility',
         operationKey: 'measureExecutionEligibility.execute',
         registration: measureExecutionEligibilityRead,
@@ -222,6 +232,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         operationKey: 'organizationProfileIcoApplicability.execute',
         registration: organizationProfileIcoApplicabilityRead,
       },
+      { apiKey: 'own-consents', operationKey: 'ownConsents.execute', registration: ownConsentsRead },
       { apiKey: 'owner-inventory', operationKey: 'ownerInventory.execute', registration: ownerInventoryRead },
       {
         apiKey: 'pre-verification-bindings',
@@ -409,6 +420,20 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         provider: {
           entrypointKey: 'communications.core.api.privacy-owner-coverage',
           moduleId: communicationsOwnerModule,
+          schemaVersion: '2',
+        },
+      },
+      {
+        // The verified requester, relayed as itself under its selected Legal Entity: commerce-customer-context states the
+        // retention obligations it hands to the Privacy owner (AD-12) only for the person who may read the owner inventory.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'privacy.core.condition.customer-context-retention-obligations',
+        entrypointKey: 'privacy.core.api.owner-inventory',
+        evidence: ['privacy.core.evidence.current-customer-context-retention-obligations'],
+        key: 'privacy.core.requirement.customer-context-retention-obligations',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.privacy-retention-obligations',
+          moduleId: commerceOwnerModule,
           schemaVersion: '1',
         },
       },
@@ -547,6 +572,7 @@ export const privacyRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     organizationBusinessApplicabilityRead,
     organizationIcoApplicabilityRead,
     organizationProfileIcoApplicabilityRead,
+    ownConsentsRead,
     ownerInventoryRead,
     preVerificationBindingsRead,
     preVerificationEligibilityRead,

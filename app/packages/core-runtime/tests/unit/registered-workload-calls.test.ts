@@ -25,7 +25,7 @@ const nested = {
   entrypointKey: 'privacy.core.api.source-processing-eligibility',
   jobKey: job,
   legalEntityScope: 'required',
-  schemaVersion: '1',
+  schemaVersion: '2',
   sourceWorkloadKey: 'party.registry.source-write',
   workloadKey: 'privacy.core.source-processing-check',
 } as const;
@@ -176,7 +176,7 @@ it('reads a receiving read from its published workload carrier', () => {
   const read = (
     workloadCarrier: { readonly declarationKey: string; readonly workloads: readonly string[] } | null = null,
   ) => {
-    const operation = { entrypoint: { entrypointKey: nested.entrypointKey }, schemaVersion: '1' };
+    const operation = { entrypoint: { entrypointKey: nested.entrypointKey }, schemaVersion: '2' };
     return {
       deployment: { appId: 'privacy' },
       manifest: {

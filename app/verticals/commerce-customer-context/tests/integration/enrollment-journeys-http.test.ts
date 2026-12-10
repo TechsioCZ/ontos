@@ -71,10 +71,7 @@ import { CommercePortalAuthService } from '../../api/portal-auth/session/http.ts
 import { CommercePortalAuthSessionLifecycle } from '../../api/portal-auth/session/lifecycle-service.ts';
 import { PORTAL_ACCOUNT_VERIFICATION_TRANSITION_KEY } from '../../src/enrollment/journeys/existing-account.ts';
 import { CommercePortalAuthAccountCreationRejected } from '../../api/portal-auth/provider/account-creation-rejected.ts';
-import {
-  CommercePortalAuthAccountCreationProviderLive,
-  CommercePortalAuthAccountCreationService,
-} from '../../api/portal-auth/provider/account-create.ts';
+import { CommercePortalAuthAccountCreationService } from '../../api/portal-auth/provider/account-create.ts';
 import { CommercePortalAuthAccountCreationUnavailable } from '../../api/portal-auth/provider/account-creation-unavailable.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY, parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
@@ -145,7 +142,7 @@ import {
   issueCounterpartyAccessInvitation,
   makeCounterpartyInvitationRealm,
 } from '../support/counterparty-invitation-acceptance.ts';
-import { makeCapturingCounterpartyInvitationProofDelivery } from '../support/counterparty-invitation-proof-capture.ts';
+import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 /**
@@ -172,6 +169,9 @@ const acceptingResendFetch: typeof fetch = (input, init) => {
   expect(request.url).toBe('https://api.resend.com/emails');
   return Promise.resolve(Response.json({ id: 'accepted' }));
 };
+
+const unavailableResendFetch: typeof fetch = () =>
+  Promise.resolve(new Response('temporarily unavailable', { status: 503 }));
 
 const emailDeliveryConfigurationFor = (deliveryFetch: typeof fetch) =>
   Layer.mergeAll(
@@ -250,9 +250,7 @@ const portalAccountsFor = Effect.fnUntraced(function* portalAccountsFor(email: s
  * is configured but deliberately unreachable: these scenarios pin *which* port answers a Retail
  * transition, and every answer below is decided before any Core call is made.
  */
-const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorityLive(
-  deliveryFetch: typeof fetch = acceptingResendFetch,
-) {
+const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorityLive() {
   const databaseUrl = yield* providerDatabaseUrl;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(databaseUrl),
@@ -280,11 +278,9 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
     Layer.provide(Layer.succeed(CommercePortalAuthConfig, configuration)),
   );
   const accountLookupLive = CommercePortalAuthAccountLookupLive.pipe(Layer.provide(databaseLive));
-  const realmLive = yield* configuredRealmLive(deliveryFetch);
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(databaseLive, CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive))),
-    ),
+    // OD-4: a read-only observation of the account row, as `api/index.ts` composes it
+    Layer.provide(databaseLive),
   );
   const subjectResolverLive = CommerceEnrollmentPreparationSubjectResolverLive.pipe(
     Layer.provide(
@@ -407,9 +403,7 @@ it.live('still fails closed for an owner transition no installed port declares',
  * deployment that opted into both halves of the realm. The Core identity transport is configured
  * but deliberately unreachable here; the assertion below is decided before any Core call is made.
  */
-const continuationLive = Effect.fnUntraced(function* continuationLive(
-  deliveryFetch: typeof fetch = acceptingResendFetch,
-) {
+const continuationLive = Effect.fnUntraced(function* continuationLive() {
   const databaseUrl = yield* providerDatabaseUrl;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(databaseUrl),
@@ -434,11 +428,9 @@ const continuationLive = Effect.fnUntraced(function* continuationLive(
     Layer.provide(Layer.succeed(CommercePortalAuthConfig, configuration)),
   );
   const accountLookupLive = CommercePortalAuthAccountLookupLive.pipe(Layer.provide(databaseLive));
-  const realmLive = yield* configuredRealmLive(deliveryFetch);
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(databaseLive, CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive))),
-    ),
+    // OD-4: a read-only observation of the account row, as `api/index.ts` composes it
+    Layer.provide(databaseLive),
   );
   const registryLive = CommerceEnrollmentOwnerEffectRegistryLive.pipe(
     Layer.provide(nodeCryptoLayer),
@@ -1534,7 +1526,7 @@ it.live(
         // No Action grants at all: the budget below is spent before any governed Action runs, so
         // this Principal never needs authorization to exhaust it.
         const realm = yield* makeCounterpartyInvitationRealm(fixture);
-        const capture = makeCapturingCounterpartyInvitationProofDelivery();
+        const capture = makeCapturingCounterpartyInvitationProofSealer();
         const issued = yield* issueCounterpartyAccessInvitation(
           realm,
           capture,
@@ -2474,19 +2466,12 @@ it.live(
         );
         const subject = yield* seedGovernedStartSubject(tenantId);
         yield* seedGovernedStartAuthorization(subject);
-        let deliveryAvailable = false;
-        const deliveryFetch: typeof fetch = () =>
-          Promise.resolve(
-            deliveryAvailable
-              ? Response.json({ id: 'accepted-governed-record' })
-              : new Response('temporarily unavailable', { status: 503 }),
-          );
         const gateway = yield* makeAcceptanceGatewayIssuer(GOVERNED_START_ISSUER, GOVERNED_START_KEY_ID);
         const runtime = yield* authenticatedRuntime(
           gateway,
           singleUseRedemptionLive,
           commerceCustomerContextActionRuntimeAwaitingOwnerPreparation.pipe(
-            Layer.provide(yield* preparationAuthorityLive(deliveryFetch)),
+            Layer.provide(yield* preparationAuthorityLive()),
           ),
         );
         const actorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)(subject.principalId);
@@ -2528,7 +2513,7 @@ it.live(
         // the correlation the owner's authoritative lookup reconciles by.
         const scope = yield* Effect.scope;
         const accountCreation = Context.get(
-          yield* Layer.buildWithScope(yield* configuredRealmLive(deliveryFetch), scope),
+          yield* Layer.buildWithScope(yield* configuredRealmLive(unavailableResendFetch), scope),
           CommercePortalAuthAccountCreationService,
         );
         expect(
@@ -2575,7 +2560,16 @@ it.live(
           principalId: subject.principalId,
           tenantId,
         });
-        deliveryAvailable = true;
+        // The first answer was unknown, so reconciliation sends nothing: it settles once the user, through Auth's own
+        // verification, proves the address (#1616). The proof itself is the next test's subject.
+        const verifiedDatabase = yield* acquireOutlivingCleanup(
+          makeCommercePortalAuthDatabase({ connectionString: yield* providerDatabaseUrl }),
+        ).pipe(Effect.orDie);
+        yield* verifiedDatabase.executor
+          .update(user)
+          .set({ emailVerified: true })
+          .where(eq(user.email, email))
+          .pipe(Effect.orDie);
         const response = yield* Effect.promise(
           async () =>
             await runtime.handler(
@@ -2637,12 +2631,15 @@ it.live(
   180_000,
 );
 
-/** A committed account is not complete until continuation can successfully reissue verification. */
+/**
+ * #1616: after an unknown answer the continuation sends nothing. The account stays unresolved until a requested message
+ * verifies the address; the Attempt then reconciles with no further send.
+ */
 it.live(
-  'reissues verification through continuation before reconciling a committed account as successful',
+  'never repeats an unknown verification send through continuation, and reconciles once the user verified',
   () =>
     Effect.scoped(
-      Effect.gen(function* reconciliationRequiresVerificationDelivery() {
+      Effect.gen(function* reconciliationNeverResends() {
         const tenantId = randomUUID();
         const fixture = yield* makeEnrollmentAcceptanceFixture(
           { tenantId },
@@ -2722,32 +2719,44 @@ it.live(
         // The continuation worker takes the same expired-lease reconciliation path as production.
         yield* expireEnrollmentAcceptanceLeases(fixture, attempt.portalEnrollmentAttemptId);
         const continuation = Context.get(
-          yield* Layer.buildWithScope(yield* continuationLive(deliveryFetch), scope),
+          yield* Layer.buildWithScope(yield* continuationLive(), scope),
           CommerceEnrollmentContinuation,
         );
-        const unavailableFailure = yield* Effect.flip(
-          continuation.advance({
-            portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-            tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
-          }),
-        );
+        // the transport recovers at once; no pass uses it for this operation
+        deliveryAvailable = true;
+        const advance = continuation.advance({
+          portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
+          tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
+        });
+        const unavailableFailure = yield* Effect.flip(advance);
         expect(Schema.is(CommerceEnrollmentAttemptIndeterminate)(unavailableFailure)).toBe(true);
+        yield* Effect.flip(advance);
         const unavailableOperations = yield* readEnrollmentAcceptanceOperations(
           fixture,
           attempt.portalEnrollmentAttemptId,
         );
         expect(unavailableOperations).toHaveLength(1);
         expect(unavailableOperations[0]?.status).toBe('INDETERMINATE');
-        expect(deliveryAttempts).toBe(2);
+        expect(deliveryAttempts).toBe(1);
         expect(delivered).toStrictEqual([]);
 
-        deliveryAvailable = true;
-        yield* Effect.result(
-          continuation.advance({
-            portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-            tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
-          }),
+        // the message a user requests, issued here on the realm in process; the public route that asks for it is proven in
+        // `portal-auth-verification-resend-http.test.ts`
+        yield* Effect.promise(
+          async () =>
+            await auth.api.sendVerificationEmail({ body: { email }, headers: new Headers({ origin: ORIGIN }) }),
         );
+        expect(deliveryAttempts).toBe(2);
+        const verificationLink = Schema.decodeUnknownSync(Schema.String)(
+          /https?:\/\/[^\s]+/u.exec(delivered[0]?.text ?? '')?.[0],
+        );
+        const token = Schema.decodeUnknownSync(Schema.String)(new URL(verificationLink).searchParams.get('token'));
+        const headers = new Headers({ origin: ORIGIN });
+        yield* Effect.promise(
+          async () => await auth.api.verifyEmail({ headers, query: { token }, returnHeaders: true }),
+        );
+        yield* Effect.result(advance);
+        expect(deliveryAttempts).toBe(2);
 
         const accounts = yield* portalAccountsFor(email);
         expect(accounts).toHaveLength(1);
@@ -2765,14 +2774,6 @@ it.live(
           transition_key: PORTAL_ACCOUNT_CREATION_TRANSITION_KEY,
         });
 
-        const verificationLink = Schema.decodeUnknownSync(Schema.String)(
-          /https?:\/\/[^\s]+/u.exec(delivered[0]?.text ?? '')?.[0],
-        );
-        const token = Schema.decodeUnknownSync(Schema.String)(new URL(verificationLink).searchParams.get('token'));
-        const headers = new Headers({ origin: ORIGIN });
-        yield* Effect.promise(
-          async () => await auth.api.verifyEmail({ headers, query: { token }, returnHeaders: true }),
-        );
         const databaseUrl = yield* providerDatabaseUrl;
         const database = yield* acquireOutlivingCleanup(
           makeCommercePortalAuthDatabase({ connectionString: databaseUrl }),

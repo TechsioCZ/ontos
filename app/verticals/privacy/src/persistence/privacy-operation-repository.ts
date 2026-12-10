@@ -12,7 +12,7 @@ import type {
   DsrDeliveryEvidence,
   TemporaryDsrExport,
 } from '../../shared/domain/dsr-delivery-access.ts';
-import type { ExternalObligation } from '../../shared/domain/external-obligations.ts';
+import type { ExternalObligation, ExternalObligationInvariantError } from '../../shared/domain/external-obligations.ts';
 import type { OwnerContribution } from '../../shared/domain/owner-contribution.ts';
 import type {
   PrivacyApplicabilityDecision,
@@ -102,6 +102,14 @@ interface DsrWorkflowRecords {
   readonly responses: readonly DsrResponse[];
   readonly tasks: readonly DsrOwnerTask[];
   readonly verifications: readonly DsrVerification[];
+}
+
+/** One Consent scope bound to a Privacy Subject, with its decisions in effective order and their resolution. */
+export interface SubjectConsentHistory {
+  readonly decisions: readonly ConsentDecision[];
+  readonly privacySubjectId: string;
+  readonly resolution: ConsentCurrentResolution;
+  readonly scopeRef: string;
 }
 
 export interface PrivacyOperationScope {
@@ -201,6 +209,12 @@ export interface PrivacyOperationRepositoryService {
     tenantId: string,
     legalEntityId: string,
   ) => Effect.Effect<readonly PrivacyApplicabilityPolicy[], PrivacyOperationPersistenceError>;
+  /** The retained decision history of every Consent scope bound to one of these Privacy Subjects. */
+  readonly listConsentHistories: (
+    tenantId: string,
+    legalEntityId: string,
+    privacySubjectIds: readonly string[],
+  ) => Effect.Effect<readonly SubjectConsentHistory[], PrivacyOperationPersistenceError>;
   readonly listDsrCases: (
     tenantId: string,
     legalEntityId: string,
@@ -223,6 +237,12 @@ export interface PrivacyOperationRepositoryService {
     legalEntityId: string,
     controllerObligationRef: string,
   ) => Effect.Effect<readonly OwnerContribution[], PrivacyOperationPersistenceError>;
+  /** The Data Subjects of one Party in the Legal Entity. */
+  readonly listPartySubjects: (
+    tenantId: string,
+    legalEntityId: string,
+    partyId: string,
+  ) => Effect.Effect<readonly PrivacySubjectRecord[], PrivacyOperationPersistenceError>;
   readonly listRepresentations: (
     tenantId: string,
     legalEntityId: string,
@@ -239,6 +259,15 @@ export interface PrivacyOperationRepositoryService {
     tenantId: string,
     legalEntityId: string,
   ) => Effect.Effect<readonly PrivacySubjectRecord[], PrivacyOperationPersistenceError>;
+  /**
+   * Holds every write to the Consent scope until the transaction ends and answers its revision: the number of decisions
+   * retained for it. A decision recorded later in the same transaction is appended to exactly that revision.
+   */
+  readonly lockConsentScopeRevision: (
+    tenantId: string,
+    legalEntityId: string,
+    scopeRef: string,
+  ) => Effect.Effect<number, PrivacyOperationPersistenceError>;
   readonly readCurrentConsent: (
     tenantId: string,
     legalEntityId: string,
@@ -319,7 +348,7 @@ export interface PrivacyOperationRepositoryService {
     legalEntityId: string,
     actionInvocationId: string,
     obligation: ExternalObligation,
-  ) => Effect.Effect<ExternalObligation, PrivacyOperationPersistenceError>;
+  ) => Effect.Effect<ExternalObligation, ExternalObligationInvariantError | PrivacyOperationPersistenceError>;
   readonly recordLegalHold: (
     tenantId: string,
     legalEntityId: string,

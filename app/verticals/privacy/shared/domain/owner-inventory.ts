@@ -1,5 +1,6 @@
 import { PrivacyIsoTimestampSchema } from './privacy-subject.ts';
 import { Schema } from 'effect';
+import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
 
 import type { PrivacyOwnerResourceRef } from './privacy-owner-resource-ref.ts';
 
@@ -42,6 +43,11 @@ export const PrivacyOwnerObservationOutcomeSchema = Schema.Literals([
   'PARTIAL',
   'UNAVAILABLE',
   'INDETERMINATE',
+  /**
+   * The owner answered with a known open obligation (its configuration gaps) and no per-subject coverage outcome (AD-12):
+   * the entry is INDETERMINATE, never UNCHECKED (the owner was asked) and never UNAVAILABLE (it answered).
+   */
+  'OWNER_OBLIGATION_OPEN',
 ]);
 export type PrivacyOwnerObservationOutcome = typeof PrivacyOwnerObservationOutcomeSchema.Type;
 
@@ -70,12 +76,56 @@ const OwnerContributionSummarySchema = Schema.Struct({
   right: Text,
   unresolvedCategories: Schema.Array(Text),
 });
+const OwnerExternalDisclosureSchema = Schema.Struct({
+  attemptRef: Text,
+  certainty: Schema.Literals(['ACCEPTED', 'POSSIBLE', 'TRANSMITTED_NOT_ACCEPTED']),
+  configurationRef: Schema.optionalKey(Text),
+  dataCategoryRefs: Schema.optionalKey(Schema.Array(Text)),
+  dataKinds: Schema.Array(
+    Schema.Literals(['DOCUMENT_LINK', 'MESSAGE_CONTENT', 'PROVIDER_CORRELATION', 'RECIPIENT_ENDPOINT']),
+  ),
+  documentPinRefs: Schema.optionalKey(Schema.Array(Text)),
+  intendedUse: Schema.optionalKey(Schema.Struct({ ref: Text, version: Text })),
+  intentRef: Text,
+  legalEntityId: Schema.optionalKey(Schema.toEncoded(LegalEntityRefSchema.fields.resourceId)),
+  preparedAt: Timestamp,
+  providerRef: Schema.optionalKey(Text),
+});
+/** `holderRef` is a technical reference to a transport account, never a legal role holder (#1670). */
 const OwnerExternalCopySchema = Schema.Struct({
+  accountRef: Schema.optionalKey(Text),
+  disclosures: Schema.optionalKey(Schema.Array(OwnerExternalDisclosureSchema)),
+  environment: Schema.optionalKey(Text),
   firstObservedAt: Timestamp,
   holderRef: Text,
   lastObservedAt: Timestamp,
+  processingRelationshipRef: Schema.optionalKey(Text),
+  /** What the holder documents it can do about a Privacy request on its copies (#1677); never a result. */
+  providerMeasureCapability: Schema.Literals(['MANUAL_REQUEST_NO_PROOF_DOCUMENTED', 'NONE_DOCUMENTED']),
   providerSideDispositionEvidence: Schema.Literal('NOT_HELD_BY_COMMUNICATIONS'),
-  relationship: Schema.Literals(['CURRENT_TRANSPORT', 'HISTORICAL_TRANSPORT', 'PRIOR_PROVIDER']),
+  /**
+   * The obligation for the holder's copies the owner hands over (AD-11), required on every copy: Privacy stays the process
+   * owner and records it as an External Obligation naming the responsible owner. It carries no status: only Privacy's
+   * External Obligation ledger states one, and only an execution effect there ever achieves it.
+   */
+  providerSideObligation: Schema.Struct({
+    nextStep: Schema.Literals([
+      'RESPONSIBLE_OWNER_ESTABLISHES_A_PROVIDER_PROCEDURE',
+      'RESPONSIBLE_OWNER_REQUESTS_THE_PROVIDER_MEASURE_MANUALLY',
+    ]),
+    processOwner: Schema.Literal('privacy.core'),
+    recordedThrough: Schema.Literal('privacy.core.record-external-obligation'),
+    requiredResult: Schema.Literal('PROVIDER_SIDE_COPY_MEASURE_EVIDENCED'),
+    responsibleOwner: Schema.Literal('communications.core'),
+    statusAuthority: Schema.Literal('PRIVACY_EXTERNAL_OBLIGATION_LEDGER'),
+  }),
+  relationship: Schema.Literals([
+    'CURRENT_TRANSPORT',
+    'HISTORICAL_TRANSPORT',
+    'PRIOR_ACCOUNT_SAME_PROVIDER',
+    'PRIOR_PROVIDER',
+  ]),
+  unresolvedHolder: Schema.optionalKey(Schema.Boolean),
 });
 const OwnerAnswerDetailFields = {
   configuration: Schema.optionalKey(Schema.Array(OwnerConfigurationSchema)),
@@ -103,6 +153,8 @@ export const PrivacyOwnerInventoryStatusSchema = Schema.Literals([
   'DISABLED',
   'UNAVAILABLE',
   'UNCHECKED',
+  /** The owner answered with a known open obligation and no coverage outcome: not complete, and not unchecked (AD-12). */
+  'INDETERMINATE',
 ]);
 export type PrivacyOwnerInventoryStatus = typeof PrivacyOwnerInventoryStatusSchema.Type;
 
@@ -172,6 +224,9 @@ const statusFor = (
   }
   if (observation.outcome === 'UNAVAILABLE' || observation.outcome === 'INDETERMINATE') {
     return 'UNAVAILABLE';
+  }
+  if (observation.outcome === 'OWNER_OBLIGATION_OPEN') {
+    return 'INDETERMINATE';
   }
   return observation.outcome;
 };

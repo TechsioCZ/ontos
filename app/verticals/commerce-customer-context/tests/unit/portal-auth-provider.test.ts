@@ -4,11 +4,13 @@ import { getTableConfig } from 'drizzle-orm/pg-core';
 import type { OTPOptions } from 'better-auth/plugins/two-factor';
 import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { inspect } from 'node:util';
 
 import {
   COMMERCE_AUTHENTICATION_NAMESPACE_ID,
   CommerceSessionReferenceSchema,
 } from '../../shared/portal-auth-contracts.ts';
+import { directReplayRuleLayer } from '../support/portal-auth-communication-store.double.ts';
 import { COMMERCE_PORTAL_AUTH_VERIFY_OPERATION } from '../../shared/portal-auth-verification.ts';
 import {
   CommerceEnrollmentProofService,
@@ -26,10 +28,7 @@ import {
   makeCommercePortalAuthAccountCreationService,
 } from '../../api/portal-auth/provider/account-create.ts';
 import { makeCommercePortalAuthOptions } from '../../api/portal-auth/provider/auth.ts';
-import {
-  CommercePortalAuthVerificationReplay,
-  directVerificationReplayLayer,
-} from '../../src/portal-auth/communications/verification-replay.ts';
+import { CommercePortalAuthVerificationReplay } from '../../src/portal-auth/communications/verification-replay.ts';
 import { VerificationReplayUnavailable } from '../../src/portal-auth/communications/verification-replay-unavailable.ts';
 import {
   COMMERCE_PORTAL_AUTH_SCHEMA_NAME,
@@ -54,6 +53,10 @@ import {
   CommercePortalAuthVerificationCallerRejected,
   makeCommercePortalAuthVerificationService,
 } from '../../api/portal-auth/provider/verification.ts';
+import { CommercePortalAuthSessionPossessionService } from '../../api/portal-auth/provider/session-possession-service.ts';
+import type { CommercePortalAuthSessionPossession } from '../../api/portal-auth/provider/session-possession-service.ts';
+import { CommercePortalAuthPresentedSessionCredential } from '../../api/portal-auth/provider/presented-session-credential.ts';
+import { CommercePortalAuthSessionPossessionUnavailable } from '../../api/portal-auth/provider/session-possession-unavailable.ts';
 import type {
   CommercePortalAccountCreateInput,
   CommercePortalAuthAccountCreateResponse,
@@ -121,13 +124,19 @@ const proofUnavailable: CommerceEnrollmentProofService['Service'] = {
   verify: () => Effect.fail(new CommerceEnrollmentProofUnavailable()),
 };
 
+const possessionUnused: CommercePortalAuthSessionPossession = {
+  proveSession: () => Effect.die('No session credential was presented'),
+};
+
 const runVerification = (
   input: CommercePortalAuthVerificationInput,
   sessionReader: CommercePortalAuthSessionReader,
   caller: CommercePortalAuthVerificationCaller['Service'] = allowingCaller,
   proof: CommerceEnrollmentProofService['Service'] = proofUnavailable,
+  possession: CommercePortalAuthSessionPossession = possessionUnused,
 ) =>
   makeCommercePortalAuthVerificationService(sessionReader).pipe(
+    Effect.provideService(CommercePortalAuthSessionPossessionService, possession),
     Effect.provideService(CommercePortalAuthVerificationCaller, caller),
     Effect.provideService(CommerceEnrollmentProofService, proof),
     Effect.flatMap((service) => service.verifyExternalAuthentication(input)),
@@ -140,7 +149,7 @@ const runVerification = (
 const makeAccountGateway = (
   auth: CommercePortalAuthAccountCreationProvider,
   accountLookup: CommercePortalAuthAccountLookup,
-  replay: Layer.Layer<CommercePortalAuthVerificationReplay> = directVerificationReplayLayer,
+  replay: Layer.Layer<CommercePortalAuthVerificationReplay> = directReplayRuleLayer,
 ) =>
   makeCommercePortalAuthAccountCreationGateway().pipe(
     Effect.provideService(CommercePortalAuthAccountCreationProviderService, auth),
@@ -247,6 +256,80 @@ it.effect('rejects expired, unverified, disabled, and subject-mismatched provide
     ),
   );
 });
+
+const rawSessionCredential = 'commerce-portal.session_token=owner-session-credential';
+const liveSessionReader: CommercePortalAuthSessionReader = {
+  findBySessionId: () => Effect.succeed(Option.some(authoritativeSession)),
+};
+const runPresented = (
+  possession: CommercePortalAuthSessionPossession,
+  sessionReader: CommercePortalAuthSessionReader = liveSessionReader,
+) =>
+  runVerification(request, sessionReader, allowingCaller, proofUnavailable, possession).pipe(
+    Effect.provideService(
+      CommercePortalAuthPresentedSessionCredential,
+      Option.some(Redacted.make(rawSessionCredential)),
+    ),
+  );
+const proving = (providerSubject: string, provenSessionId: string): CommercePortalAuthSessionPossession => ({
+  proveSession: (credential) =>
+    Effect.succeed(
+      Redacted.value(credential) === rawSessionCredential
+        ? Option.some({ providerSubjectId: providerSubject, sessionId: provenSessionId })
+        : Option.none(),
+    ),
+});
+
+it.effect('attests possession only when the credential proves the claimed session and subject', () =>
+  Effect.gen(function* attestsPossession() {
+    const result = yield* runPresented(proving(providerSubjectId, sessionId));
+
+    expect(result).toMatchObject({ outcome: 'ALLOWED', sessionPossessionVerified: true, sessionRef });
+    expect(inspect(result, { depth: 8 })).not.toContain('owner-session-credential');
+    expect('sessionCredential' in result).toBe(false);
+  }),
+);
+
+it.effect('attests nothing for a reference-only verification', () =>
+  runVerification(request, liveSessionReader).pipe(
+    Effect.tap((result) =>
+      Effect.sync(() => {
+        expect(result.outcome).toBe('ALLOWED');
+        expect('sessionPossessionVerified' in result).toBe(false);
+      }),
+    ),
+  ),
+);
+
+it.effect('rejects a credential that proves another session, another subject or nothing', () =>
+  Effect.gen(function* rejectsForeignCredential() {
+    const foreign: readonly CommercePortalAuthSessionPossession[] = [
+      proving(providerSubjectId, 'another-session'),
+      proving('another-user', sessionId),
+      { proveSession: () => Effect.succeed(Option.none()) },
+    ];
+    for (const possession of foreign) {
+      const result = yield* runPresented(possession);
+      expect(result).toStrictEqual({ nonce, observedAt: result.observedAt, outcome: 'REJECTED' });
+    }
+  }),
+);
+
+it.effect('keeps an unavailable possession verifier distinct from a dead session', () =>
+  Effect.gen(function* distinctOutcomes() {
+    const unavailable = yield* runPresented({
+      proveSession: () =>
+        Effect.fail(new CommercePortalAuthSessionPossessionUnavailable({ reason: 'provider unreadable' })),
+    });
+    const expired = yield* runPresented(possessionUnused, {
+      findBySessionId: () =>
+        Effect.succeed(Option.some({ ...authoritativeSession, expiresAt: new Date(createdAt.getTime() - 1) })),
+    });
+    const revoked = yield* runPresented(possessionUnused, { findBySessionId: () => Effect.succeed(Option.none()) });
+
+    expect([unavailable.outcome, expired.outcome, revoked.outcome]).toEqual(['UNAVAILABLE', 'REJECTED', 'REJECTED']);
+  }),
+);
 
 it.effect('binds an active owner-local Attempt proof to the allowed result', () => {
   const proof: CommerceEnrollmentProofService['Service'] = {
@@ -395,6 +478,8 @@ it.effect('projects a Better Auth create response double without returning its t
     },
   };
   return makeAccountGateway(auth, {
+    emailRouteOfSubject: () => Effect.succeedNone,
+    emailVerifiedOfSubject: () => Effect.succeed(false),
     existsByEmail: () => Effect.succeed(false),
     existsByProviderSubject: () => Effect.succeed(true),
     subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -448,6 +533,8 @@ it.effect('awaits the verification send after sign-up commits before returning t
   return runGatewayCreate(
     auth,
     {
+      emailRouteOfSubject: () => Effect.succeedNone,
+      emailVerifiedOfSubject: () => Effect.succeed(false),
       existsByEmail: () => Effect.succeed(false),
       existsByProviderSubject: () => Effect.succeed(true),
       subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -487,6 +574,8 @@ it.effect('reports unavailable, not created, when the verification send fails af
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(true),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -521,6 +610,8 @@ it.effect('does not treat Better Auth generic duplicate responses as created acc
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -563,6 +654,8 @@ it.effect('maps a definitive Better Auth validation failure to rejected', () => 
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -597,6 +690,8 @@ const failureFor = (body: { readonly code?: string; readonly message?: string })
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -640,6 +735,8 @@ it.effect('rejects an existing email before invoking Better Auth', () => {
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(true),
         existsByProviderSubject: () => Effect.succeed(true),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -682,6 +779,8 @@ it.effect('replays a correlated owner invocation to its committed subject instea
   return runGatewayCreate(
     auth,
     {
+      emailRouteOfSubject: () => Effect.succeedNone,
+      emailVerifiedOfSubject: () => Effect.succeed(false),
       existsByEmail: () => Effect.succeed(true),
       existsByProviderSubject: () => Effect.succeed(true),
       subjectForOwnerInvocation: ({ ownerInvocationId: invocation }) =>
@@ -718,6 +817,8 @@ const replayCreate = (replay: Layer.Layer<CommercePortalAuthVerificationReplay>,
       },
     },
     {
+      emailRouteOfSubject: () => Effect.succeedSome('DIRECT'),
+      emailVerifiedOfSubject: () => Effect.succeed(false),
       existsByEmail: () => Effect.succeed(true),
       existsByProviderSubject: () => Effect.succeed(true),
       subjectForOwnerInvocation: () => Effect.succeedSome(providerSubjectId),
@@ -734,13 +835,20 @@ const replayCreate = (replay: Layer.Layer<CommercePortalAuthVerificationReplay>,
   );
 
 it.effect(
-  '[regression] the DIRECT replay rule, installed explicitly, keeps the direct behaviour: a replay reissues the link',
+  '[regression #1681] the DIRECT replay rule keeps the direct behaviour: each replay re-sends the link exactly once',
   () => {
     const sends = { count: 0 };
-    return replayCreate(directVerificationReplayLayer, sends).pipe(
+    return replayCreate(directReplayRuleLayer, sends).pipe(
       Effect.tap(() =>
         Effect.sync(() => {
           expect(sends.count).toBe(1);
+        }),
+      ),
+      Effect.andThen(replayCreate(directReplayRuleLayer, sends)),
+      Effect.tap((account) =>
+        Effect.sync(() => {
+          expect(account).toStrictEqual({ providerSubjectId });
+          expect(sends.count).toBe(2);
         }),
       ),
     );
@@ -752,6 +860,7 @@ it.effect('a Communications replay rule that holds the previous issuance owed se
   const owed = Layer.succeed(CommercePortalAuthVerificationReplay, {
     begin: () => Effect.succeed('NO_NEW_ISSUANCE'),
     release: () => Effect.void,
+    requireOriginalRoute: () => Effect.void,
   });
   return replayCreate(owed, sends).pipe(
     Effect.tap((account) =>
@@ -770,6 +879,7 @@ it.effect(
     const stopped = Layer.succeed(CommercePortalAuthVerificationReplay, {
       begin: () => Effect.fail(new VerificationReplayUnavailable({ reason: 'PREVIOUS_ISSUANCE_STOPPED' })),
       release: () => Effect.void,
+      requireOriginalRoute: () => Effect.void,
     });
     return Effect.flip(replayCreate(stopped, sends)).pipe(
       Effect.tap((failure) =>
@@ -794,6 +904,8 @@ it.effect('maps a malformed Better Auth success response to unavailable', () => 
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(true),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -831,6 +943,8 @@ it.effect('maps an indeterminate Better Auth provider failure to unavailable wit
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -874,6 +988,8 @@ it.effect('maps a wrapped Better Auth storage failure to unavailable after one p
     runGatewayCreate(
       auth,
       {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -910,6 +1026,8 @@ it.effect('rejects raw password and missing owner invocation before any gateway 
     },
   };
   const accountLookup: CommercePortalAuthAccountLookup = {
+    emailRouteOfSubject: () => Effect.succeedNone,
+    emailVerifiedOfSubject: () => Effect.succeed(false),
     existsByEmail: () => Effect.succeed(false),
     existsByProviderSubject: () => Effect.succeed(true),
     subjectForOwnerInvocation: () => Effect.succeedNone,
@@ -1199,6 +1317,8 @@ it.effect('normalizes the address once before the duplicate guard, the provider 
     },
   };
   return makeAccountGateway(auth, {
+    emailRouteOfSubject: () => Effect.succeedNone,
+    emailVerifiedOfSubject: () => Effect.succeed(false),
     existsByEmail: ({ email }) =>
       Effect.sync(() => {
         probedEmails.push(email);

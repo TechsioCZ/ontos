@@ -168,6 +168,7 @@ export const currentSupportedCurrenciesRead = defineRead(
       callers: ['commerce-customer-context'],
       reason: "Customer Context reads supported currencies to admit a buyer's purchase currency.",
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.pricing.currency-support.read-current',

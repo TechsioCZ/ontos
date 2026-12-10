@@ -1,6 +1,7 @@
 import { trustVerifiedGatewayPrincipalContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { Effect, Exit, Option, Schema } from 'effect';
+import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { ConfigProvider, Effect, Exit, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { BindPreVerificationSubjectPayloadSchema } from '../../shared/actions/pre-verification-binding-operations.ts';
@@ -33,6 +34,8 @@ import { PreVerificationBindingRepository } from '../../src/persistence/pre-veri
 import {
   bindPreVerificationSubject,
   evaluatePreVerificationEligibilityRequest,
+  PRE_VERIFICATION_BINDING_POLICIES_KEY,
+  preVerificationBindingPolicies,
 } from '../../src/services/pre-verification-binding.service.ts';
 
 /**
@@ -56,6 +59,7 @@ const policyOf = (
   overrides: Partial<typeof PreVerificationBindingPolicySchema.Encoded> = {},
 ): PreVerificationBindingPolicy =>
   Schema.decodeUnknownSync(PreVerificationBindingPolicySchema)({
+    channelRefs: ['email'],
     effectiveFrom: '2026-11-01T00:00:00.000Z',
     legalBasisRef: 'fictional-legal-basis:contract',
     policyRef: 'fictional-policy:verify',
@@ -150,7 +154,7 @@ describe('#1406 D.8 the policy of an exact use', () => {
     });
   });
 
-  it('names several policies, a policy outside its validity and another operation distinctly', () => {
+  it('names several policies and a policy outside its validity distinctly', () => {
     expect(resolvePreVerificationPolicy([policyOf(), policyOf({ revision: 'r2' })], tenantQuery, asOf)).toEqual({
       kind: 'NOT_EVALUATED',
       reasonCode: 'MULTIPLE_CONTEXTS',
@@ -158,10 +162,6 @@ describe('#1406 D.8 the policy of an exact use', () => {
     expect(
       resolvePreVerificationPolicy([policyOf({ effectiveFrom: '2026-11-23T00:00:00.000Z' })], tenantQuery, asOf),
     ).toEqual({ kind: 'NOT_EVALUATED', reasonCode: 'CONTEXT_NOT_CURRENT' });
-    expect(resolvePreVerificationPolicy([policyOf()], { ...tenantQuery, operation: 'OTHER' }, asOf)).toEqual({
-      kind: 'NOT_EVALUATED',
-      reasonCode: 'NO_CONTEXT',
-    });
   });
 
   it('refuses a policy that ends before it starts', () => {
@@ -300,7 +300,15 @@ describe('#1406 D.8 nothing secret has a field in the published contract', () =>
       expect(Exit.isFailure(exit)).toBe(true);
     }
     expect(new Set(Object.keys(PreVerificationEligibilityRequestSchema.fields))).toEqual(
-      new Set(['bindingRef', 'consumerModuleId', 'operation', 'sourcePurposeRef']),
+      new Set([
+        'bindingRef',
+        'channel',
+        'consumerModuleId',
+        'dataCategoryRefs',
+        'intendedUse',
+        'recipientRef',
+        'sourcePurposeRef',
+      ]),
     );
   });
 });
@@ -374,22 +382,78 @@ const bindAs = (appId: string | null, payload = bindPayload, policies = farPolic
 const rejectedFor = (reason: PreVerificationBindingRejected['reason']) =>
   new PreVerificationBindingRejected({ code: 'pre_verification_binding_rejected', reason });
 
-const eligibilityRequest = Schema.decodeUnknownSync(PreVerificationEligibilityRequestSchema)({
+const requestFacts = {
   bindingRef,
+  channel: 'email',
   consumerModuleId: 'communications.core',
-  operation: 'FICTIONAL_SEND',
+  intendedUse: { ref: 'fictional-policy:verify', version: 'fictional-r1' },
+  recipientRef: source,
   sourcePurposeRef: 'fictional.source.verify',
-});
+};
+const requestOf = (overrides: Partial<typeof PreVerificationEligibilityRequestSchema.Encoded> = {}) =>
+  Schema.decodeUnknownSync(PreVerificationEligibilityRequestSchema)({ ...requestFacts, ...overrides });
+const eligibilityRequest = requestOf();
+
+const askOver = (
+  scope: OperationalScope,
+  request = eligibilityRequest,
+  options: {
+    readonly bindings?: readonly PreVerificationBindingRecord[];
+    readonly policies?: readonly PreVerificationBindingPolicy[];
+    readonly recorded?: readonly PrivacyProcessingIntervention[];
+  } = {},
+) =>
+  evaluatePreVerificationEligibilityRequest(request, scope, {
+    policies: options.policies ?? farPolicies,
+    repository: memoryRepository(options.bindings ?? [bindingOf({ validUntil: FAR })], options.recorded ?? []),
+  });
 
 const askAs = (
   appId: string | null,
   request = eligibilityRequest,
   recorded: readonly PrivacyProcessingIntervention[] = [],
-) =>
-  evaluatePreVerificationEligibilityRequest(request, scopeFrom(appId), {
-    policies: farPolicies,
-    repository: memoryRepository([bindingOf({ validUntil: FAR })], recorded),
-  });
+) => askOver(scopeFrom(appId), request, { recorded });
+
+/** A call as the Shell delivers it for a registered workload: a sealed workload claim and no delegated actor. */
+const workloadScope = (overrides: Readonly<Record<string, string>> = {}): OperationalScope =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:fixture:run:1',
+        authMethod: 'system',
+        principalId,
+        tenantId,
+      }),
+      correlationId: 'fixture:pre-verification',
+    },
+    'e'.repeat(64),
+    undefined,
+    undefined,
+    Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+      admissionInvocationId: '60000000-0000-4000-8000-0000000000e2',
+      bindingIncarnation: '60000000-0000-4000-8000-0000000000e3',
+      declarationKey: 'privacy.core.pre-verification-eligibility.read',
+      entrypointKey: 'privacy.core.api.pre-verification-eligibility',
+      jobKey: 'communications.core.message-handoff',
+      legalEntityScope: 'optional',
+      originalOwnerBindingIncarnation: '60000000-0000-4000-8000-0000000000e6',
+      originalPrincipalId: '40000000-0000-4000-8000-0000000000e2',
+      originalWorkloadBindingIncarnation: '60000000-0000-4000-8000-0000000000e5',
+      originalWorkloadKey: 'fixture.source-admit',
+      runReference: '60000000-0000-4000-8000-0000000000e2',
+      schemaVersion: '1',
+      sourceAppId: 'communications',
+      sourceBuildMarker: 'fixture-build',
+      sourceMode: 'admission',
+      workloadKey: 'privacy.core.communications-pre-verification-check',
+      ...overrides,
+    }),
+  );
+
+const notEvaluatedFor = (reasonCode: string) => ({
+  eligibility: { outcome: 'NOT_EVALUATED', reasonCode },
+  outcome: 'DENIED',
+});
 
 describe('#1406 D.8 only the source owner binds, and only Communications asks', () => {
   it.live("binds for the verified source module and returns the policy scope with Privacy's own subject", () =>
@@ -460,10 +524,202 @@ describe('#1406 D.8 a recorded intervention reaches the published answer (P1)', 
   );
 });
 
+describe('#1752 Privacy resolves the intended use by its reference from the dynamic facts', () => {
+  it.live('answers ALLOWED with the resolved scope and echoes the reference and every dynamic fact', () =>
+    Effect.gen(function* echoed() {
+      const answer = yield* askAs('communications', requestOf({ dataCategoryRefs: ['fictional:contact'] }));
+      expect(answer).toMatchObject({
+        facts: {
+          bindingRef,
+          channel: 'email',
+          dataCategoryRefs: ['fictional:contact'],
+          recipientRef: source,
+          sourcePurposeRef: 'fictional.source.verify',
+        },
+        intendedUse: requestFacts.intendedUse,
+        outcome: 'ALLOWED',
+      });
+      expect(answer.outcome === 'ALLOWED' && answer.evidence.evaluatedScope).toMatchObject({
+        controllerRef: 'fictional-controller',
+        operation: 'FICTIONAL_SEND',
+        subjectRef: { resourceId: bindingRef },
+      });
+      expect(Exit.isSuccess(Schema.encodeExit(PreVerificationEligibilityResponseSchema)(answer))).toBe(true);
+    }),
+  );
+
+  it.live('evaluates the same reference for two subjects as their own scopes and never shares an ALLOWED', () =>
+    Effect.gen(function* twoSubjects() {
+      const otherSource = { ...source, resourceId: 'fictional-provider-subject-2' };
+      const otherRef = PreVerificationBindingRefSchema.make('20000000-0000-4000-8000-0000000000b2');
+      const bindings = [
+        bindingOf({ validUntil: FAR }),
+        bindingOf({
+          bindingRef: otherRef,
+          source: otherSource,
+          status: 'WITHDRAWN',
+          validUntil: FAR,
+          withdrawal,
+        }),
+      ];
+      const mine = yield* askOver(scopeFrom('communications'), eligibilityRequest, { bindings });
+      expect(mine.outcome).toBe('ALLOWED');
+      // the other account under the very same intended use is its own scope, here a proven prohibition
+      const theirs = yield* askOver(
+        scopeFrom('communications'),
+        requestOf({ bindingRef: otherRef, recipientRef: otherSource }),
+        { bindings },
+      );
+      expect(theirs).toMatchObject({ eligibility: { outcome: 'NOT_ALLOWED' }, outcome: 'DENIED' });
+      // a recipient that is not the bound account takes over nobody's answer
+      for (const recipientRef of [otherSource, { ...source, resourceType: 'fictional.other' }]) {
+        const swapped = yield* askOver(scopeFrom('communications'), requestOf({ recipientRef }), { bindings });
+        expect(swapped).toMatchObject(notEvaluatedFor('RECIPIENT_MISMATCH'));
+      }
+    }),
+  );
+
+  it('refuses a subject locator where the reference belongs, and the reverse', () => {
+    const decode = Schema.decodeUnknownExit(PreVerificationEligibilityRequestSchema, { onExcessProperty: 'error' });
+    for (const swapped of [
+      { intendedUse: bindingRef },
+      { bindingRef: requestFacts.intendedUse },
+      { bindingRef: requestFacts.intendedUse.ref },
+      { operation: 'FICTIONAL_SEND' },
+      { controllerRef: 'fictional-controller' },
+    ]) {
+      expect(Exit.isFailure(decode({ ...requestFacts, ...swapped }))).toBe(true);
+    }
+  });
+
+  it.live('evaluates only the configured version of the reference, never another one silently', () =>
+    Effect.gen(function* versions() {
+      for (const intendedUse of [
+        { ref: bindingRef, version: 'fictional-r1' },
+        { ref: 'fictional-policy:unknown', version: 'fictional-r1' },
+        { ref: 'fictional-policy:verify', version: 'fictional-r0' },
+        { ref: 'fictional-policy:verify', version: 'fictional-r2' },
+      ]) {
+        expect(yield* askAs('communications', requestOf({ intendedUse }))).toMatchObject(
+          notEvaluatedFor('INTENDED_USE_NOT_CURRENT'),
+        );
+      }
+      // the configuration moved on while a message waited: the stored version stops, the new meaning is never applied
+      const moved = [policyOf({ revision: 'fictional-r2', validUntil: FAR })];
+      expect(yield* askOver(scopeFrom('communications'), eligibilityRequest, { policies: moved })).toMatchObject(
+        notEvaluatedFor('INTENDED_USE_NOT_CURRENT'),
+      );
+      const doubled = [...farPolicies, policyOf({ revision: 'fictional-r2', validUntil: FAR })];
+      expect(yield* askOver(scopeFrom('communications'), eligibilityRequest, { policies: doubled })).toMatchObject(
+        notEvaluatedFor('MULTIPLE_CONTEXTS'),
+      );
+      const lapsed = [policyOf({ effectiveFrom: '2020-01-01T00:00:00.000Z', validUntil: '2020-02-01T00:00:00.000Z' })];
+      expect(yield* askOver(scopeFrom('communications'), eligibilityRequest, { policies: lapsed })).toMatchObject(
+        notEvaluatedFor('CONTEXT_NOT_CURRENT'),
+      );
+      expect(yield* askAs('communications', requestOf({ sourcePurposeRef: 'fictional.source.another' }))).toMatchObject(
+        notEvaluatedFor('INTENDED_USE_NOT_CURRENT'),
+      );
+    }),
+  );
+
+  it.live('evaluates nothing for a data category outside the intended use', () =>
+    Effect.gen(function* categories() {
+      const answer = yield* askAs(
+        'communications',
+        requestOf({ dataCategoryRefs: ['fictional:contact', 'fictional:health'] }),
+      );
+      expect(answer).toMatchObject(notEvaluatedFor('DATA_CATEGORY_OUTSIDE_USE'));
+    }),
+  );
+
+  it.live('evaluates the channel against the intended use: another channel is never covered (T3-41)', () =>
+    Effect.gen(function* channels() {
+      // the policy covers e-mail only: an SMS question is not an evaluation of that use, never an ALLOWED echoing `sms`,
+      // and it names its own reason: the use is current, only its channel is not covered
+      expect(yield* askAs('communications', requestOf({ channel: 'sms' }))).toMatchObject(
+        notEvaluatedFor('CHANNEL_NOT_COVERED'),
+      );
+      expect(yield* askAs('communications', requestOf({ channel: 'email' }))).toMatchObject({
+        facts: { channel: 'email' },
+        outcome: 'ALLOWED',
+      });
+      // a policy that names SMS too covers both
+      const both = [policyOf({ channelRefs: ['email', 'sms'], validUntil: FAR })];
+      expect(
+        yield* askOver(scopeFrom('communications'), requestOf({ channel: 'sms' }), { policies: both }),
+      ).toMatchObject({ facts: { channel: 'sms' }, outcome: 'ALLOWED' });
+    }),
+  );
+
+  it('refuses a policy that names no channel: a channel is configured, never defaulted', () => {
+    expect(() => policyOf({ channelRefs: [] })).toThrow();
+    const { channelRefs: _absent, ...withoutChannels } = Schema.encodeSync(PreVerificationBindingPolicySchema)(
+      policyOf(),
+    );
+    expect(() => Schema.decodeUnknownSync(PreVerificationBindingPolicySchema)(withoutChannels)).toThrow();
+  });
+});
+
+describe('#1752 a registered workload, not the holder of its key, calls the pre-verification operations', () => {
+  it.live('admits the registered Communications workload to ask and the source worker to bind', () =>
+    Effect.gen(function* admitted() {
+      expect(yield* askOver(workloadScope())).toMatchObject({ outcome: 'ALLOWED' });
+      const bound = yield* bindPreVerificationSubject(
+        bindPayload,
+        workloadScope({
+          declarationKey: 'privacy.core.pre-verification-subject.bind',
+          entrypointKey: 'privacy.core.bind-pre-verification-subject',
+          sourceAppId: 'commerce-customer-context',
+          workloadKey: 'privacy.core.pre-verification-subject-source',
+        }),
+        { newBindingRef: Effect.succeed(bindingRef), policies: farPolicies, repository: memoryRepository() },
+      );
+      expect(bound.status).toBe('ACTIVE');
+    }),
+  );
+
+  it.live('refuses another module, another workload key and a principal calling as itself', () =>
+    Effect.gen(function* refused() {
+      const refusals = [
+        workloadScope({ sourceAppId: 'commerce-customer-context' }),
+        workloadScope({ workloadKey: 'privacy.core.source-processing-check' }),
+        workloadScope({ workloadKey: 'privacy.core.pre-verification-subject-source' }),
+        scopeFrom(null),
+      ];
+      for (const scope of refusals) {
+        // nothing is evaluated and no reason is given
+        expect(yield* askOver(scope)).toEqual({
+          evaluatedAt: expect.any(String),
+          outcome: 'DENIED',
+          reason: 'AUTHORITY_NOT_CURRENT',
+        });
+      }
+      const bindAsWorkload = (overrides: Readonly<Record<string, string>>) =>
+        Effect.flip(
+          bindPreVerificationSubject(bindPayload, workloadScope(overrides), {
+            newBindingRef: Effect.succeed(bindingRef),
+            policies: farPolicies,
+            repository: memoryRepository(),
+          }),
+        );
+      for (const overrides of [
+        { workloadKey: 'privacy.core.pre-verification-subject-source' },
+        { sourceAppId: 'commerce-customer-context' },
+      ]) {
+        expect(yield* bindAsWorkload(overrides)).toEqual(rejectedFor('CALLER_NOT_SOURCE'));
+      }
+    }),
+  );
+});
+
 describe('#1406 D.8 governed registrations', () => {
   it('declares the Read and both Actions Tenant-scoped with an optional Legal Entity and exact callers', () => {
     expect(preVerificationEligibilityRead.descriptor.legalEntityScope).toBe('optional');
     expect(preVerificationEligibilityRead.descriptor.accessActor?.callers).toEqual(['communications']);
+    expect(preVerificationEligibilityRead.descriptor.accessWorkload?.workloads).toEqual([
+      'privacy.core.communications-pre-verification-check',
+    ]);
     expect(bindPreVerificationSubjectAction.descriptor.legalEntityScope).toBe('optional');
     expect(bindPreVerificationSubjectAction.descriptor.accessActor?.callers).toEqual(['commerce-customer-context']);
     expect(withdrawPreVerificationBindingAction.descriptor.legalEntityScope).toBe('optional');
@@ -502,6 +758,60 @@ describe('#1406 D.8 a Privacy operator locates the binding of a source account (
         { services },
       );
       expect(other).toEqual({ evidence: { resultCount: 0 }, result: { bindings: [] } });
+    }),
+  );
+});
+
+const policiesFrom = (environment: Readonly<Record<string, string>>) =>
+  preVerificationBindingPolicies.pipe(
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+    Effect.exit,
+  );
+
+describe('the deployment variable that carries the Privacy owner policies', () => {
+  it.effect('names exactly the key the deployment passes to the Privacy service', () =>
+    Effect.sync(() => {
+      expect(PRE_VERIFICATION_BINDING_POLICIES_KEY).toBe('ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES');
+    }),
+  );
+
+  it.effect('reads no policy when it is unset, empty or a reference the platform left unresolved', () =>
+    Effect.gen(function* notSet() {
+      for (const environment of [
+        {},
+        { [PRE_VERIFICATION_BINDING_POLICIES_KEY]: '' },
+        { [PRE_VERIFICATION_BINDING_POLICIES_KEY]: '  ' },
+        // the literal reference text the platform leaves when it cannot resolve a variable
+        {
+          [PRE_VERIFICATION_BINDING_POLICIES_KEY]: ['$', '{migrator_', PRE_VERIFICATION_BINDING_POLICIES_KEY, '}'].join(
+            '',
+          ),
+        },
+      ]) {
+        expect(yield* policiesFrom(environment)).toStrictEqual(Exit.succeed([]));
+      }
+    }),
+  );
+
+  it.effect('reads the policies of a valid array, which are the Privacy owner values', () =>
+    Effect.gen(function* configured() {
+      const encoded = yield* Schema.encodeEffect(
+        Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema)),
+      )([policyOf()]);
+      expect(yield* policiesFrom({ [PRE_VERIFICATION_BINDING_POLICIES_KEY]: encoded })).toStrictEqual(
+        Exit.succeed([policyOf()]),
+      );
+    }),
+  );
+
+  it.effect('makes the operations unavailable, never "no policy", when a set value is not a policy array', () =>
+    Effect.gen(function* unusable() {
+      for (const value of ['not json', '{}', '[{"policyRef":"fictional-policy:verify"}]']) {
+        const exit = yield* policiesFrom({ [PRE_VERIFICATION_BINDING_POLICIES_KEY]: value });
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(JSON.stringify(exit)).toContain('operation_context_unavailable');
+        expect(JSON.stringify(exit)).not.toContain('fictional-policy');
+      }
     }),
   );
 });

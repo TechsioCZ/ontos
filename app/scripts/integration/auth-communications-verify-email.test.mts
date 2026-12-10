@@ -12,6 +12,7 @@ import {
   EnrollmentAttemptIdSchema,
   EnrollmentTenantIdSchema,
   PortalAuthIssuanceRefSchema,
+  headersOf,
   user,
   verification,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
@@ -76,7 +77,8 @@ const setup = Effect.fn('VerifyEmailE2E.setup')(function* setupWorld(
   gateway?: { readonly withReplay: boolean },
 ) {
   const world = yield* authWorld(options ?? { mode: 'B' });
-  const realm = yield* makePostgresRealm(world, 'verify');
+  // a deployment without the Communications replay rule is a DIRECT one (#1681)
+  const realm = yield* makePostgresRealm(world, 'verify', gateway?.withReplay === false ? 'DIRECT' : 'COMMUNICATIONS');
   const enrollment = enrollmentOf(realm);
   const create = yield* makeEnrollmentGateway(world, realm, gateway ?? { withReplay: true });
   // the creation commits the account, the issuance and its request; one relay tick then submits what it committed
@@ -287,6 +289,41 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
+  it.live('[AUTH-COM-07 #1678] a queued older link stops as superseded; only the newer link is sent, once', () =>
+    Effect.gen(function* supersededLink() {
+      const { create, realm, world } = yield* setup();
+      yield* create();
+      const older = yield* onlyIntent(world);
+      // the account holder asks Auth again while the first message is still queued: Auth's own operation, a new issuance.
+      // A verification link is a signed token with a one-second issue time: two within one second are the same link.
+      yield* Effect.sleep('1100 millis');
+      yield* Effect.promise(
+        async () =>
+          await realm.auth.api.sendVerificationEmail({ body: { email: realm.email }, headers: headersOf(realm.ip) }),
+      );
+      yield* world.relay;
+      const [, newer] = pendingIntentsOf(world);
+      assert(newer !== undefined, 'the second verification request decided no pending intent');
+      const [firstToken, secondToken] = realm.issued.verification;
+      expect(secondToken).not.toBe(firstToken);
+
+      expect((yield* step(world, world.messageHandoff, older)).kind).not.toBe('HANDED_OFF');
+      expect(world.mailbox).toHaveLength(0);
+      expect(yield* attemptsOf(world)).toHaveLength(0);
+      // the newer message, not yet evaluated, reads HANDOFF_NOT_EVALUATED (#1672): the older one is told by its own headline
+      const { items } = yield* (yield* historyReads(world)).list();
+      const reasons = items.find(({ intentId }) => intentId === older)?.headline.reasonCodes ?? [];
+      expect(reasons[0]).toBe('SOURCE_SUPERSEDED');
+
+      expect((yield* step(world, world.messageHandoff, newer)).kind).toBe('HANDED_OFF');
+      // a redelivery of either intent adds nothing
+      yield* step(world, world.messageHandoff, older);
+      yield* step(world, world.messageHandoff, newer);
+      expect(world.mailbox).toHaveLength(1);
+      expect(Option.getOrThrow(tokenFromLink(textOf(world.mailbox[0])))).toBe(secondToken);
+    }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
   it.live(
     '[AUTH-COM-04] the ORIGINAL address is bound: a later address change of the account does not redirect the message',
     () =>
@@ -351,7 +388,7 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
 
         world.providerAnswer.current = () => ({
           kind: 'ACCEPTED',
-          providerKey: 'fictional-provider',
+          providerKey: 'fixture-provider',
           providerRef: 'fictional-ref-2',
         });
         yield* step(world, world.messageHandoff, intentId);
@@ -529,9 +566,9 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
   );
 
   it.live(
-    '[regression] a deployment WITHOUT Communications keeps the direct behaviour: a replay reissues the link',
+    '[regression #1681] a deployment WITHOUT Communications keeps the direct behaviour: a replay reissues the link once',
     () =>
-      Effect.gen(function* legacy() {
+      Effect.gen(function* direct() {
         const { create, realm } = yield* setup({ mode: 'B' }, { withReplay: false });
         yield* create();
         yield* create();

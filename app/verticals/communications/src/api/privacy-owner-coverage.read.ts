@@ -91,11 +91,12 @@ export const privacyOwnerCoverageRead = defineRead(
     policies: [],
     readKey: 'communications.core.api.privacy-owner-coverage',
     resultSchema: PrivacyOwnerCoverageResponseSchema,
-    schemaVersion: '1',
+    // 2: PRIOR_ACCOUNT_SAME_PROVIDER and the required provider capability and obligation handoff per copy (AD-7)
+    schemaVersion: '2',
   },
   readPrivacyOwnerCoverage,
   (transaction, scope) =>
-    Effect.succeed({
-      privacy: privacyOwnerCoverageForScope(transaction, scope, productionPrivacyOwnerInputSource(scope).coverage),
-    }),
+    productionPrivacyOwnerInputSource(scope).pipe(
+      Effect.map(({ coverage }) => ({ privacy: privacyOwnerCoverageForScope(transaction, scope, coverage) })),
+    ),
 );

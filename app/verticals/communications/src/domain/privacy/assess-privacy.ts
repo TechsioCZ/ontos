@@ -18,10 +18,9 @@ import type { ProcessingScope } from './processing-scope.ts';
 /**
  * What Communications concludes from one Privacy answer for ONE exact scope (#1396, BR-01, BR-03, BR-04). Four
  * outcomes, none of them convertible into another:
- * - `Allowed`: the owner evidenced a Current ALLOWED for the scope it ECHOED (controller, activity, processing scope,
- *   purpose version, data and recipients); the channel, catalog purpose and subject locator are only DECLARED by the
- *   adapter and not echoed by Privacy (`DECLARED_NOT_ECHOED`). It permits only to CONTINUE into the
- *   independent recipient, source and channel checks; it is not Permission, not a send and not a delivery.
+ * - `Allowed`: the owner evidenced a Current ALLOWED for exactly the question asked, which it ECHOED (intended use and
+ *   dynamic facts). It permits only to CONTINUE into the independent recipient, source and channel checks; it is not
+ *   Permission, not a send and not a delivery.
  * - `NotAllowed`: the owner PROVED a prohibition of this scope, with its own evidence.
  * - `Indeterminate`: the owner answered but could not evidence a decision; no prohibition is proven.
  * - `Unavailable`: no decision was reached (denied access, owner outage, ambiguous context). It is not an owner decision.
@@ -52,38 +51,62 @@ const sameSet = (a: readonly string[], b: readonly string[]) => {
   return left.size === a.length && right.size === b.length && left.size === right.size && a.every((x) => right.has(x));
 };
 
+const sameRecipient = (left: ProcessingScope['recipient'], right: ProcessingScope['recipient']) =>
+  left.moduleId === right.moduleId && left.resourceType === right.resourceType && left.resourceId === right.resourceId;
+
 /**
- * The decision is for exactly the use that was asked about, in the two ways the evidence can say so, kept apart:
- * - ECHOED by Privacy (`evaluatedScope`): controller, activity, processing scope, purpose and its version, data and
- *   recipient dimensions. Only these are verified against the owner's own answer;
- * - DECLARED by the adapter, NOT echoed (`declaredScope`): the subject locator, the catalog purpose and the channel.
- *   Privacy's published scope has none of them, so ALLOWED proves nothing about them; they are only the adapter's request
- *   binding, compared so that an answer an adapter correlated with another message, subject, purpose or channel is refused.
- * A decision for another scope is never applied, in either direction.
+ * The decision is for exactly the question that was asked (#1752):
+ * - for a subject Privacy bound, Privacy ECHOES the intended-use reference and version and the dynamic facts it evaluated
+ *   (binding, original recipient, channel, purpose, data categories), its evidence cites that very policy revision, and
+ *   the subject it RESOLVED is the binding that was asked about;
+ * - for a source record or a Party target (AD-1), Privacy echoes nothing: the adapter's own declaration for THIS answer
+ *   must be exactly the scope (locator with its activity, intended use, recipient, channel, catalog purpose), and the
+ *   activity Privacy resolved must be the one declared;
+ * - every declared data category is in the scope Privacy resolved.
+ * The rest of the resolved scope (controller, purpose version, recipients) is Privacy's own: the source never declares it.
+ * A decision for another question is never applied, in either direction.
  */
+type Echo = EligibilityEvidence['echo'];
+type DeclaredEcho = Extract<Echo, { readonly basis: 'DECLARED_NOT_ECHOED' }>;
+
+const sameUse = (echo: Echo, scope: ProcessingScope) =>
+  echo.intendedUse.ref === scope.intendedUse.ref && echo.intendedUse.version === scope.intendedUse.version;
+
 /**
- * A subject Privacy itself bound is the one locator Privacy CAN echo: its own subject reference must be that binding.
- * The other locators carry no Privacy identity, so for them only the declared binding below is compared.
+ * A source-processing answer applies only to the question asked. Privacy itself enforces the intended use and the Legal Entity
+ * when it matches its context; the echo compared here is the adapter's own copy of the asked scope, so what Communications really
+ * checks of Privacy's answer is the activity it evaluated (`evaluatedScope.operation`).
  */
-const subjectEchoMatches = (scope: ProcessingScope, privacySubjectRef: string) =>
-  scope.subject.kind !== 'PRIVACY_BINDING' || scope.subject.bindingRef === privacySubjectRef;
+const declarationCoversScope = (echo: DeclaredEcho, evidence: EligibilityEvidence, scope: ProcessingScope) =>
+  scope.subject.kind !== 'PRIVACY_BINDING' &&
+  subjectLocatorKey(echo.subject) === subjectLocatorKey(scope.subject) &&
+  evidence.evaluatedScope.operation === scope.subject.operation &&
+  sameUse(echo, scope) &&
+  sameRecipient(echo.recipient, scope.recipient) &&
+  echo.channel === scope.channel &&
+  echo.catalogPurposeRef === scope.catalogPurposeRef;
 
 const evidenceCoversScope = (evidence: EligibilityEvidence, scope: ProcessingScope) => {
-  const echoed = evidence.evaluatedScope;
-  const declared = evidence.declaredScope;
+  const { echo, evaluatedScope } = evidence;
+  const declaredCategories = scope.dataCategoryRefs ?? [];
+  const evaluatedCategories = new Set(evaluatedScope.dataCategoryRefs);
+  const categoriesCovered = declaredCategories.every((category) => evaluatedCategories.has(category));
+  if ('basis' in echo) {
+    return declarationCoversScope(echo, evidence, scope) && categoriesCovered;
+  }
   return (
-    echoed.controllerRef === scope.controllerRef &&
-    echoed.operation === scope.operation &&
-    echoed.purposeRef === scope.purposeRef &&
-    echoed.purposeVersionId === scope.purposeVersionId &&
-    echoed.processingScopeRef.scopeId === scope.processingScopeRef.scopeId &&
-    echoed.processingScopeRef.scopeType === scope.processingScopeRef.scopeType &&
-    sameSet(echoed.dataCategoryRefs, scope.dataCategoryRefs) &&
-    sameSet(echoed.recipientRefs, scope.recipientRefs) &&
-    subjectEchoMatches(scope, echoed.privacySubjectRef) &&
-    subjectLocatorKey(declared.subject) === subjectLocatorKey(scope.subject) &&
-    declared.catalogPurposeRef === scope.catalogPurposeRef &&
-    declared.channel === scope.channel
+    scope.subject.kind === 'PRIVACY_BINDING' &&
+    echo.bindingRef === scope.subject.bindingRef &&
+    evaluatedScope.privacySubjectRef === scope.subject.bindingRef &&
+    sameUse(echo, scope) &&
+    evidence.policyRevisions.some(
+      ({ policyRef, revision }) => policyRef === scope.intendedUse.ref && revision === scope.intendedUse.version,
+    ) &&
+    sameRecipient(echo.recipient, scope.recipient) &&
+    echo.channel === scope.channel &&
+    echo.sourcePurposeRef === scope.catalogPurposeRef &&
+    sameSet(echo.dataCategoryRefs ?? [], declaredCategories) &&
+    categoriesCovered
   );
 };
 

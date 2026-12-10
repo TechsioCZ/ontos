@@ -41,6 +41,9 @@
       "path": "../../packages/gateway-principal-verifier"
     },
     {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
       "path": "../../packages/customer-payment-term-contracts"
     },
     {
@@ -57,6 +60,9 @@
     },
     {
       "path": "../../packages/portal-auth-contracts"
+    },
+    {
+      "path": "../../packages/counterparty-invitation-contracts"
     },
     {
       "path": "../../packages/pricing-contracts"

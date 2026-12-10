@@ -24,6 +24,15 @@ import {
 } from '@app/core-runtime/outbox/worker';
 import { communicationsRegistration } from '../../vertical.registration.ts';
 import { activateCommunications, publishComposition } from '../support/production-composition.fixture.ts';
+import {
+  bindWorkload,
+  REQUEST_SOURCE,
+  seedSourceWorkerDelivery,
+  SOURCE_MODULE,
+  sourceWorkerClaims,
+  SUBMIT_PATH,
+} from '../support/source-worker-delivery.fixture.ts';
+import type { SourceWorkerCall } from '../support/source-worker-delivery.fixture.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import { templateContractOf } from '../../src/domain/catalog/template-contract.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
@@ -52,10 +61,9 @@ import {
   GatewayDelegatedContextRequestSchema,
   PRIVACY_DISPATCH_GATEWAY_ASSERTION_VERSION,
   privacyDispatchConsumers,
-  WORKLOAD_GATEWAY_ASSERTION_VERSION,
 } from '@app/shared-contracts';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { ConfigProvider, Context, DateTime, Deferred, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { Exit } from 'effect';
@@ -90,7 +98,7 @@ import { PrivacyMeasureReporter, privacyMeasureReporterService } from '../../src
 import type { PrivacyMeasureReporterService } from '../../src/services/privacy-measure-reporter.ts';
 import { handleReceivePrivacyMeasure } from '../../src/workers/receive-privacy-measure.worker.ts';
 import { reportPrivacyOwnerOutcomeWorker } from '../../src/workers/report-privacy-owner-outcome.worker.ts';
-import { decideOne, step } from '../support/history-world.ts';
+import { decideOne, step, targetOf } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import type { SetLanguagePolicyPayloadSchema } from '../../shared/language-policy.ts';
 import { EffectiveLanguagePolicySchema, SetLanguagePolicyResultSchema } from '../../shared/language-policy.ts';
@@ -99,7 +107,11 @@ import { MessageHistoryListResultSchema } from '../../shared/message-history-rea
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
-import { communicationRequests, messageIntents } from '../../src/database/schema.ts';
+import { communicationRequests, messageIntents, providerObservations } from '../../src/database/schema.ts';
+import { executeIngestProviderObservationWithAuthorization } from '../../src/api/ingest-provider-observation-action-client.ts';
+import { invocationKeyOf } from '../../src/integrations/resend/resend-webhook.service.ts';
+import { answers, attemptsOf } from '../support/recovery-world.ts';
+import { step22Double } from '../support/step22-observation-double.ts';
 import type { SubmitCommunicationRequestPayloadSchema } from '../../shared/communication-intake.ts';
 import { PortalAuthIssuanceRefSchema } from '@app/portal-auth-contracts/portal-auth-issuance';
 import { portalAuthVerificationRequest } from '../support/portal-auth-request.fixture.ts';
@@ -338,7 +350,8 @@ const post = Effect.fnUntraced(function* post(
   token: string,
   path: string,
   body: RequestBody,
-  idempotent: boolean,
+  /** `true` sends a fresh Idempotency-Key, a string sends exactly that one, `false` sends none. */
+  idempotent: boolean | string,
 ) {
   const correlationId = `communications-production-http-${randomUUID()}`;
   const headers = new Headers({
@@ -347,8 +360,8 @@ const post = Effect.fnUntraced(function* post(
     origin: ORIGIN,
     'x-correlation-id': correlationId,
   });
-  if (idempotent) {
-    headers.set('idempotency-key', randomUUID());
+  if (idempotent !== false) {
+    headers.set('idempotency-key', idempotent === true ? randomUUID() : idempotent);
   }
   const response = yield* Effect.promise(() =>
     runtime.handler(new Request(`${ORIGIN}${path}`, { body: JSON.stringify(body), headers, method: 'POST' })),
@@ -1569,9 +1582,21 @@ describe('Built-in template defaults with the real authorization engine (SpiceDB
 
           // ALLOWED: day one, the manager sees every seed text with nothing in force and no own revision
           const dayOne = Option.getOrThrow((yield* review(manager)).result);
-          expect(dayOne.entries).toHaveLength(6);
+          // the six Portal Auth seed texts and the two of the Counterparty invitation (#1405)
+          expect(dayOne.entries).toHaveLength(8);
           expect(dayOne.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
-          expect(dayOne.entries.every((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toBe(true);
+          // the six Portal Auth texts stay pending; the two invitation texts carry the owner's approval of the wording
+          expect(dayOne.entries.filter((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toHaveLength(
+            6,
+          );
+          expect(
+            dayOne.entries
+              .filter((entry) => entry.builtInDefault.approval !== 'PENDING-APPROVER')
+              .map((entry) => [entry.identity.language, entry.builtInDefault.approval]),
+          ).toEqual([
+            ['cs', { approvedBy: 'product owner and invitation owner', approvedOn: '2026-12-09', state: 'APPROVED' }],
+            ['en', { approvedBy: 'product owner and invitation owner', approvedOn: '2026-12-09', state: 'APPROVED' }],
+          ]);
           expect(dayOne.entries.every((entry) => entry.revisions.length === 0)).toBe(true);
           // DENIED: a member without the capability reads nothing
           expect((yield* review(reader)).reply.status).toBe(403);
@@ -1692,163 +1717,16 @@ const serveAuthOwnerPeer = Effect.fnUntraced(function* serveAuthOwnerPeer(
   return { origin: `http://127.0.0.1:${server.address.port}`, received };
 });
 
-const SUBMIT_PATH = '/communications/actions/submit-communication-request';
-const REQUEST_SOURCE = 'communications.core.request-source';
-const SOURCE_MODULE = 'commerce.customer-context';
-const SOURCE_APP = 'commerce-customer-context';
-const SOURCE_JOB = 'commerce.customer-context.submit-portal-auth-communication-request';
-const SOURCE_ADMISSION_WORKLOAD = 'commerce.customer-context.source-write';
-
-/**
- * What the Shell and Core establish when the Portal Auth source worker delivers a request, written here as the rows Core's gate
- * reads (the Shell issuing the assertion and Core's native admission Action are NOT run, so these rows are seeded):
- * - a real `system` principal of the Tenant bound to the registered workload `communications.core.request-source`
- *   (`bound: false` leaves it unregistered);
- * - the original integration principal of the source application with its admission and owner bindings, and the open
- *   execution fence of its original admission;
- * - the source's own claimed Outbox delivery that the worker runs in (`processing`, not expired).
- */
-const bindWorkload = (tenantId: string, principalId: string, workload: string, incarnation: string) =>
-  sql`insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
-      values (${randomUUID()}::uuid, ${tenantId}::uuid, ${principalId}::uuid, ${workload}, ${incarnation}::uuid, 'active')`;
-
-const seedSourceWorkerDelivery = (
-  core: Effect.Success<ReturnType<typeof publishComposition>>['core'],
-  tenantId: string,
-  options: { readonly bound: boolean },
-) =>
-  Effect.gen(function* seedWorker() {
-    const ids = {
-      admissionInvocationId: randomUUID(),
-      claimId: `claim-${randomUUID()}`,
-      deliveryId: randomUUID(),
-      domainEventId: randomUUID(),
-      messageId: randomUUID(),
-      originalPrincipalId: randomUUID(),
-      originalWorkloadIncarnation: randomUUID(),
-      ownerIncarnation: randomUUID(),
-      principalId: randomUUID(),
-      workerIncarnation: randomUUID(),
-    };
-    yield* core.transaction((transaction) =>
-      Effect.gen(function* insertRows() {
-        for (const [principalId, kind] of [
-          [ids.principalId, 'system'],
-          [ids.originalPrincipalId, 'integration'],
-        ] as const) {
-          yield* transaction.execute(
-            sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-                values (${principalId}::uuid, ${tenantId}::uuid, ${kind}, 'FICTIONAL source application principal', 'active')`,
-            'objects',
-          );
-        }
-        if (options.bound) {
-          yield* transaction.execute(
-            bindWorkload(tenantId, ids.principalId, REQUEST_SOURCE, ids.workerIncarnation),
-            'objects',
-          );
-        }
-        yield* transaction.execute(
-          bindWorkload(tenantId, ids.originalPrincipalId, REQUEST_SOURCE, ids.ownerIncarnation),
-          'objects',
-        );
-        yield* transaction.execute(
-          bindWorkload(tenantId, ids.originalPrincipalId, SOURCE_ADMISSION_WORKLOAD, ids.originalWorkloadIncarnation),
-          'objects',
-        );
-        yield* transaction.execute(
-          sql`insert into core.source_execution_fences (tenant_id, admission_invocation_id, state)
-              values (${tenantId}::uuid, ${ids.admissionInvocationId}::uuid, 'open')`,
-          'objects',
-        );
-        yield* transaction.execute(
-          sql`insert into core.action_invocations (action_invocation_id, tenant_id, principal_id, auth_method, auth_context_ref,
-                action_key, status, request_hash, started_at, completed_at)
-              values (${ids.admissionInvocationId}::uuid, ${tenantId}::uuid, ${ids.originalPrincipalId}::uuid, 'system',
-                ${`job:${SOURCE_ADMISSION_WORKLOAD}:run:${ids.admissionInvocationId}`}, 'commerce.customer-context.fictional-source-write',
-                'succeeded', ${'a'.repeat(64)}, now() - interval '1 minute', now() - interval '1 minute')`,
-          'objects',
-        );
-        yield* transaction.execute(
-          sql`insert into core.domain_events (domain_event_id, tenant_id, action_invocation_id, producer_module_key, event_type,
-                subject_module_key, subject_resource_type, subject_resource_id, payload_json)
-              values (${ids.domainEventId}::uuid, ${tenantId}::uuid, ${ids.admissionInvocationId}::uuid, ${SOURCE_MODULE},
-                'commerce.customer-context.fictional-source-event.v1', ${SOURCE_MODULE}, 'commerce.customer-context.fictional-source',
-                'fictional-1', '{}'::jsonb)`,
-          'objects',
-        );
-        yield* transaction.execute(
-          sql`insert into core.outbox_messages (outbox_message_id, tenant_id, domain_event_id, producer_module_key, topic, payload_json)
-              values (${ids.messageId}::uuid, ${tenantId}::uuid, ${ids.domainEventId}::uuid, ${SOURCE_MODULE},
-                'commerce.customer-context.fictional-source-event.v1', '{}'::jsonb)`,
-          'objects',
-        );
-        yield* transaction.execute(
-          sql`insert into core.outbox_deliveries (outbox_delivery_id, outbox_message_id, worker_key, consumer_module_key, status,
-                attempts_count, claimed_by, claimed_at, claim_expires_at)
-              values (${ids.deliveryId}::uuid, ${ids.messageId}::uuid, ${SOURCE_JOB}, ${SOURCE_MODULE}, 'processing', 1,
-                ${ids.claimId}, now(), now() + interval '1 hour')`,
-          'objects',
-        );
-      }),
-    );
-    return ids;
-  });
-
 /**
  * One workload assertion in the Shell-signed shape (version 4) of a Portal Auth source-worker delivery calling the
  * registered workload `communications.core.request-source`. It is signed here with the test key the runtime trusts: the Shell
  * issuing it is NOT run (see the suite header).
  */
-const workloadAssertionFor = Effect.fnUntraced(function* workloadAssertionFor(input: {
-  readonly compositionRevision: string;
-  readonly gateway: Gateway;
-  readonly seed: Effect.Success<ReturnType<typeof seedSourceWorkerDelivery>>;
-  readonly sourceBuildMarker: string;
-  readonly sourceModule: string;
-  readonly tenantId: string;
-  readonly workloadKey: string;
-}) {
-  const { seed } = input;
-  const issuedAt = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000);
-  return yield* signAssertion(
-    input.gateway,
-    {
-      compositionRevision: input.compositionRevision,
-      principal: {
-        authContextRef: `job:${SOURCE_JOB}:run:${seed.deliveryId}`,
-        authMethod: 'system',
-        principalId: seed.principalId,
-        tenantId: input.tenantId,
-      },
-      targetBuildMarker: ultramodernApiMarker.buildMarker,
-      ver: WORKLOAD_GATEWAY_ASSERTION_VERSION,
-      workload: {
-        admissionInvocationId: seed.admissionInvocationId,
-        bindingIncarnation: seed.workerIncarnation,
-        claimId: seed.claimId,
-        declarationKey: 'communications.core.communication-request.submit',
-        entrypointKey: 'communications.core.submit-communication-request',
-        jobKey: SOURCE_JOB,
-        legalEntityScope: 'optional',
-        originalOwnerBindingIncarnation: seed.ownerIncarnation,
-        originalPrincipalId: seed.originalPrincipalId,
-        originalWorkloadBindingIncarnation: seed.originalWorkloadIncarnation,
-        originalWorkloadKey: SOURCE_ADMISSION_WORKLOAD,
-        runReference: seed.deliveryId,
-        schemaVersion: '1',
-        sourceAppId: SOURCE_APP,
-        sourceBuildMarker: input.sourceBuildMarker,
-        sourceMode: 'worker',
-        workerKey: SOURCE_JOB,
-        workerModuleKey: input.sourceModule,
-        workloadKey: input.workloadKey,
-      },
-    },
-    seed.principalId,
-    issuedAt,
-  );
-});
+const workloadAssertionFor = (input: SourceWorkerCall & { readonly gateway: Gateway }) =>
+  Effect.gen(function* signedWorkerAssertion() {
+    const issuedAt = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000);
+    return yield* signAssertion(input.gateway, sourceWorkerClaims(input), input.seed.principalId, issuedAt);
+  });
 
 /** What Auth's published Read answers while a scenario runs. */
 interface AuthBehavior {
@@ -1870,17 +1748,16 @@ const submitHarness = Effect.fnUntraced(function* submitHarness() {
       if (authBehavior.current === 'UNAVAILABLE') {
         return { body: {}, status: 503 };
       }
-      const facts = {
-        issuanceRef: asked.issuanceRef,
-        kind: 'FACTS',
-        latestRevision: 1,
-        state: 'commerce.customer-context.portal-auth.issuance-current',
-      };
+      const facts = { kind: 'FACTS', latestRevision: 1, verdict: { kind: 'CURRENT' } };
       return {
         body:
           asked.recipientSubjectId === undefined
-            ? facts
-            : { ...facts, originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' } },
+            ? { ...facts, binding: { issuanceRef: asked.issuanceRef } }
+            : {
+                ...facts,
+                binding: { issuanceRef: asked.issuanceRef, recipientSubjectId: asked.recipientSubjectId },
+                originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' },
+              },
         status: 200,
       };
     }),
@@ -1953,6 +1830,7 @@ const submitHarness = Effect.fnUntraced(function* submitHarness() {
   return {
     authBehavior,
     authPeer,
+    core,
     foreign,
     foreignWorker,
     gateway,
@@ -2075,13 +1953,287 @@ describe('submit-communication-request over real HTTP, the registered workload g
           const replayed = yield* submitOnce();
           expect(replayed.body).toMatchObject({ outcome: 'DECIDED', replayed: true });
           expect((yield* stored).tenant).toEqual(afterDecision.tenant);
-          // every ask of Auth carried fresh delegated authority
+          // every ask of Auth carried fresh delegated authority. The intake Action asks ONCE per decision for both the occurrence
+          // and the recipient (#1632): once while Auth was down, once for the stored decision, and never for the replay
           const asks = (yield* Ref.get(authPeer.received)).filter(({ path }) =>
             path.endsWith('/reads/portal-auth-issuance-source'),
           );
-          expect(asks.length).toBeGreaterThanOrEqual(2);
+          expect(asks).toHaveLength(2);
           expect(asks.every(({ authorization }) => authorization === 'Bearer fictional-auth-owner-token')).toBe(true);
         }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
       ),
+  );
+
+  /**
+   * [#1679] "Same identity, other purpose". The purpose is part of the REQUEST identity (D21 I-02), so what refuses it is
+   * Core's invocation ledger: the source worker sends the request's own idempotency key as the Idempotency-Key, and Core keys
+   * an invocation by (Tenant, Action, principal, that key) and refuses another body under it. That is the whole of the
+   * protection, and the two controls show its limit: under another header key, or from another principal, the same
+   * occurrence with another purpose IS a new request and may become another message.
+   */
+  it.live(
+    '[#1679] the same Idempotency-Key with another purpose is refused by Core and stores nothing; another key or principal is a new request',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* otherPurpose() {
+          const harness = yield* submitHarness();
+          const { gateway, requestOf, revision, runtime, sourceBuildMarker, stored, tenant, worker } = harness;
+          const request = yield* requestOf(tenant.tenantId);
+          const otherUse = { ...request, purpose: `${SOURCE_MODULE}.portal-auth.reset-password` };
+          const sendAs = Effect.fnUntraced(function* sendAs(seed: typeof worker, body: typeof request, key: string) {
+            const token = yield* workloadAssertionFor({
+              compositionRevision: revision,
+              gateway,
+              seed,
+              sourceBuildMarker,
+              sourceModule: SOURCE_MODULE,
+              tenantId: tenant.tenantId,
+              workloadKey: REQUEST_SOURCE,
+            });
+            return yield* post(runtime, token, SUBMIT_PATH, body, key);
+          });
+          const database = yield* makeRuntimeDatabase().pipe(Effect.provide(nativeServices));
+          /** Everything of the Tenant a second request would leave behind, in Communications' rows and Core's outbox. */
+          const written = database
+            .everyRowOf(tenant.tenantId, { schemas: ['communications'], tables: ['core.outbox_messages'] })
+            .pipe(
+              // every HTTP call redeems its own assertion, whatever it is answered
+              Effect.map((tables) =>
+                tables.filter(({ table }) => table !== 'communications.gateway_assertion_redemptions'),
+              ),
+              Effect.provide(nativeServices),
+            );
+
+          const first = yield* sendAs(worker, request, request.idempotency.key);
+          expect(first.status, JSON.stringify(first.body)).toBe(200);
+          const afterFirst = yield* written;
+          const afterFirstOwner = (yield* stored).tenant;
+          expect([afterFirstOwner.requests.length, afterFirstOwner.intents.length]).toEqual([1, 1]);
+
+          const refused = yield* sendAs(worker, otherUse, request.idempotency.key);
+          expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+          expect(refused.body).toMatchObject({ code: 'action_request_hash_conflict' });
+          expect(yield* written).toEqual(afterFirst);
+
+          // the limit, first control: the same worker under another header key
+          const otherKey = yield* sendAs(worker, otherUse, `${request.idempotency.key}.again`);
+          expect(otherKey.status, JSON.stringify(otherKey.body)).toBe(200);
+          expect(otherKey.body).toMatchObject({ outcome: 'DECIDED', replayed: false });
+          expect((yield* stored).tenant.requests).toHaveLength(2);
+
+          // second control: another registered principal under the very same header key, with a third purpose
+          const another = yield* seedSourceWorkerDelivery(harness.core, tenant.tenantId, { bound: true });
+          const otherPrincipal = yield* sendAs(
+            another,
+            { ...request, purpose: `${SOURCE_MODULE}.portal-auth.otp` },
+            request.idempotency.key,
+          );
+          expect(otherPrincipal.status, JSON.stringify(otherPrincipal.body)).toBe(200);
+          expect((yield* stored).tenant.requests).toHaveLength(3);
+        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
+      ),
+  );
+});
+
+/**
+ * [#1622] Who the PUBLIC ingest Action admits over HTTP: the generated client under a content-derived invocation
+ * identity, the production HTTP assembly (real gate, real redemption, real SpiceDB, native PostgreSQL) and the real
+ * scoped ingest routine. The Messaging Adapter itself does not call over HTTP: it runs this Action in process under its
+ * enrolled system Principal (`provider-callback-handoff.test.ts`). LABELLED: the assertions are Shell-shaped and signed
+ * here, the principals and their workload bindings are seeded rows, and the evidence is the labelled step 22 double.
+ */
+const MESSAGING_ADAPTER = 'communications.core.messaging-adapter';
+
+interface IngestCaller {
+  readonly legalEntityId?: string;
+  readonly principal: Principal;
+}
+
+/** One principal of the Tenant with its API key binding, holding exactly `workloads`. */
+const seedKeyPrincipal = Effect.fnUntraced(function* seedKeyPrincipal(
+  core: Effect.Success<ReturnType<typeof publishComposition>>['core'],
+  tenantId: string,
+  kind: 'agent' | 'integration',
+  workloads: readonly string[],
+) {
+  const principalId = randomUUID();
+  const authBindingId = randomUUID();
+  const providerKeyId = `fictional-key-${principalId}`;
+  yield* core.transaction((transaction) =>
+    Effect.gen(function* insertRows() {
+      yield* transaction.execute(
+        sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+            values (${principalId}::uuid, ${tenantId}::uuid, ${kind}, 'FICTIONAL adapter principal', 'active')`,
+        'objects',
+      );
+      yield* transaction.execute(
+        sql`insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id,
+              authentication_namespace_id, provider, subject_type, provider_subject_id, status)
+            values (${authBindingId}::uuid, ${tenantId}::uuid, ${principalId}::uuid, ${STAFF_AUTHENTICATION_NAMESPACE_ID},
+              'better_auth', 'api_key', ${providerKeyId}, 'active')`,
+        'objects',
+      );
+      for (const workload of workloads) {
+        yield* transaction.execute(bindWorkload(tenantId, principalId, workload, randomUUID()), 'objects');
+      }
+    }),
+  );
+  return {
+    authBindingId,
+    authContextRef: `better-auth-api-key:${providerKeyId}`,
+    authMethod: 'api_key',
+    principalId,
+    tenantId,
+  } satisfies Principal;
+});
+
+describe('provider observation ingest by the Messaging Adapter workload over real HTTP (#1622)', () => {
+  it.live(
+    'records only what the bound workload of the Tenant hands over; every other caller is refused and changes nothing',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* ingest() {
+          const { core, document, snapshot } = yield* publishComposition();
+          const { revision } = snapshot.composition;
+          const gateway = yield* makeGateway();
+          const runtime = yield* mountRuntime(gateway, document);
+          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+            const fixture = yield* makeLiveOperationFixture({
+              access: 'allowed',
+              additionalLegalEntity: 'same-tenant',
+              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+              compositionRevision: revision,
+              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+            });
+            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+            yield* activateCommunications(core, fixture.tenantId);
+            return fixture;
+          });
+          const tenant = yield* fixtureOf();
+          const foreign = yield* fixtureOf();
+          const { tenantId } = tenant;
+
+          // one accepted attempt of the Tenant, which evidence can be about
+          const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId }).pipe(
+            Effect.provide(nativeServices),
+          );
+          const { intentId } = yield* decideOne(world).pipe(Effect.provide(nativeServices));
+          yield* step(world, handoffDouble(answers.accepted, 'fixture-provider'), intentId).pipe(
+            Effect.provide(nativeServices),
+          );
+          const [attempt] = yield* attemptsOf(world, intentId);
+          const target = targetOf(world, intentId, attempt?.attemptId ?? '');
+          const delivered = (observedAt: string) =>
+            step22Double.delivered(target, {
+              key: 'fictional-provider-event-1',
+              observedAt: DateTime.makeUnsafe(observedAt),
+              providerKey: 'fixture-provider',
+              providerRef: 'ref-1',
+            });
+          const stored = world.read((transaction) =>
+            transaction
+              .select({ kind: providerObservations.kind })
+              .from(providerObservations)
+              .where(eq(providerObservations.tenantId, tenantId)),
+          );
+
+          const callers = new Map<string, IngestCaller>([
+            ['adapter', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) }],
+            ['unbound', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', []) }],
+            [
+              'other-workload',
+              {
+                principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [
+                  'communications.core.handoff-relay',
+                ]),
+              },
+            ],
+            [
+              'second-adapter',
+              { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) },
+            ],
+            // a bound adapter principal of its own: Core keeps its refusal for the principal that asked
+            [
+              'company',
+              {
+                legalEntityId: Option.getOrThrow(Option.fromNullishOr(tenant.secondaryLegalEntity?.legalEntityId)),
+                principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]),
+              },
+            ],
+            ['agent', { principal: yield* seedKeyPrincipal(core, tenantId, 'agent', []) }],
+            ['person', { principal: tenant.manager }],
+            [
+              'foreign-adapter',
+              { principal: yield* seedKeyPrincipal(core, foreign.tenantId, 'integration', [MESSAGING_ADAPTER]) },
+            ],
+          ]);
+
+          /** The status the production runtime answered each handover with, in order. */
+          const statuses: number[] = [];
+          const wire = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const response = await runtime.handler(new Request(input, init));
+            statuses.push(response.status);
+            return response;
+          };
+          /** One handover as one caller: the owner's outcome, or the refusal's own tag. */
+          const handOver = (caller: string, observation: ReturnType<typeof delivered>) =>
+            Effect.gen(function* handOverAs() {
+              const { legalEntityId, principal } = yield* Effect.fromOption(
+                Option.fromUndefinedOr(callers.get(caller)),
+              );
+              const token = yield* assertionFor(
+                gateway,
+                revision,
+                legalEntityId === undefined ? principal : { ...principal, legalEntityId },
+              );
+              const idempotencyKey = yield* invocationKeyOf(observation);
+              return yield* executeIngestProviderObservationWithAuthorization(
+                observation,
+                `Bearer ${token}`,
+                idempotencyKey,
+                { baseUrl: ORIGIN, compositionRevision: revision, idempotencyKey },
+              ).pipe(
+                Effect.match({
+                  onFailure: ({ _tag }) => _tag,
+                  onSuccess: ({ outcome }) => outcome,
+                }),
+                Effect.provide(FetchHttpClient.layer),
+                Effect.provideService(FetchHttpClient.Fetch, wire),
+              );
+            });
+          const REFUSED = 'IngestProviderObservationActionForbiddenProblem';
+          const first = delivered('2026-11-30T10:00:00.000Z');
+
+          // every caller but the bound workload of this Tenant is refused, and nothing is stored
+          for (const caller of ['person', 'agent', 'unbound', 'other-workload', 'company']) {
+            expect([caller, yield* handOver(caller, first)]).toEqual([caller, REFUSED]);
+          }
+          expect(statuses).toHaveLength(5);
+          expect(
+            statuses.every((status) => status === 403),
+            JSON.stringify(statuses),
+          ).toBe(true);
+          // the bound workload of ANOTHER Tenant is admitted in its own Tenant: the claimed Tenant binds nothing
+          expect(yield* handOver('foreign-adapter', first)).toBe('UNBOUND');
+          expect(yield* stored).toEqual([]);
+
+          const late = Option.getOrThrow(Option.fromNullishOr(callers.get('unbound'))).principal;
+          yield* core.transaction((transaction) =>
+            transaction.execute(bindWorkload(tenantId, late.principalId, MESSAGING_ADAPTER, randomUUID()), 'objects'),
+          );
+          // Core keeps the refused invocation: binding that principal afterwards does not reopen it ...
+          expect(yield* handOver('unbound', first)).toBe(REFUSED);
+          expect(yield* stored).toEqual([]);
+          // ... another bound principal records the evidence, and Core replays that one invocation to its repeat
+          expect(yield* handOver('adapter', first)).toBe('RECORDED');
+          expect(yield* handOver('adapter', first)).toBe('RECORDED');
+          // the same evidence under yet another principal is a duplicate, other content under the same event a conflict
+          expect(yield* handOver('second-adapter', first)).toBe('DUPLICATE');
+          expect(yield* handOver('adapter', delivered('2026-11-30T11:00:00.000Z'))).toBe('CONFLICT');
+          expect(yield* stored).toHaveLength(1);
+        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
+      ),
+    240_000,
   );
 });

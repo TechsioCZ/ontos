@@ -147,6 +147,15 @@ export interface GateAnswer {
 export interface AccessAdminCase {
   /** The case's own admin connection, for reading back what a write persisted. */
   readonly admin: PgClient.PgClient;
+  /**
+   * Gives one persona a new role holding exactly these capabilities, in a company or, when none is named, in the tenant
+   * context, and reconciles it into the engine as the owner's command would.
+   */
+  readonly assignRole: (input: {
+    readonly capabilityKeys: readonly string[];
+    readonly legalEntityId?: string;
+    readonly persona: Persona;
+  }) => Effect.Effect<void>;
   /** The published catalog this case bootstrapped: exactly the declarations the gate can decide. */
   readonly catalog: readonly AccessCatalogModule[];
   readonly companies: readonly string[];
@@ -1062,8 +1071,35 @@ export const withAccessAdminCase = <Value, Failure>(
         });
       }
 
+      const assignRole = (input: Parameters<AccessAdminCase['assignRole']>[0]) =>
+        Effect.gen(function* assignOneRole() {
+          const role = { roleId: yield* crypto.uuidV4(), roleRevisionId: yield* crypto.uuidV4() };
+          const scopeId = yield* companyScopeIdFor(input.legalEntityId);
+          yield* insertRole(admin, {
+            ...role,
+            capabilityKeys: input.capabilityKeys,
+            catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
+            createdBy: ownerPrincipal,
+            mode: 'run',
+            name: `P14 role ${role.roleId}`,
+            scopeId,
+            tenantId,
+          });
+          yield* insertAssignment(admin, {
+            ...role,
+            assignedBy: ownerPrincipal,
+            holderColumn: holderColumnOf(input.persona),
+            incarnationId: yield* crypto.uuidV4(),
+            principalId: holderOf(input.persona),
+            scopeId,
+            tenantId,
+          });
+          yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') });
+        }).pipe(Effect.orDie);
+
       return yield* run({
         admin,
+        assignRole,
         catalog,
         companies,
         databases,

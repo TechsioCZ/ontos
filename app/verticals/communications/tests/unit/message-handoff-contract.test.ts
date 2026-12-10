@@ -1,6 +1,7 @@
 import {
   HandoffIndeterminateSchema,
   HandoffMessageInvalidSchema,
+  HandoffNotAttemptedSchema,
   HandoffRejectedSchema,
   HandoffUnavailableSchema,
 } from '@app/communications-contracts/message-handoff';
@@ -54,8 +55,18 @@ describe('the handoff contract and the provider seam name the same closed reason
     expect(sorted(HandoffUnavailableSchema.fields.reason.literals)).toEqual(sorted(Object.keys(unavailable)));
   });
 
+  it('names the two cases only Communications and the call boundary produce, and no preparation stop (#1617)', () => {
+    expect(sorted(HandoffNotAttemptedSchema.members.map(({ fields }) => fields.reason.literal))).toEqual([
+      'CALL_NOT_AUTHORIZED',
+      'NO_ADAPTER_CONFIGURED',
+    ]);
+  });
+
   it('lists exactly the field and reason of an invalid message', () => {
     expect(sorted(HandoffMessageInvalidSchema.fields.reason.literals)).toEqual(sorted(Object.keys(invalidReason)));
-    expect(sorted(HandoffMessageInvalidSchema.fields.field.literals)).toEqual(sorted(Object.keys(invalidField)));
+    // and the one field only the adapter itself proves: a prepared document it cannot carry (#1649 GOLD F7)
+    expect(sorted(HandoffMessageInvalidSchema.fields.field.literals)).toEqual(
+      sorted([...Object.keys(invalidField), 'documents']),
+    );
   });
 });

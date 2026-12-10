@@ -149,7 +149,7 @@ const ownerOperationProviders = [
   {
     moduleId: privacyModuleId,
     requiredOperations: [
-      { entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '1' },
+      { entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' },
       { entrypointKey: 'privacy.core.api.measure-execution-eligibility', schemaVersion: '1' },
     ],
   },
@@ -296,7 +296,7 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
         provider: {
           entrypointKey: 'privacy.core.api.source-processing-eligibility',
           moduleId: privacyModuleId,
-          schemaVersion: '1',
+          schemaVersion: '2',
         },
       },
       {

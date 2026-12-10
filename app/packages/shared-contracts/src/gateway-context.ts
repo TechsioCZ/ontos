@@ -71,6 +71,27 @@ export const GatewayAudienceSchema = nonEmptyString.check(
   ),
 );
 
+/** The Commerce Storefront API edge. Only Shell's OAuth 2.0 token endpoint issues an assertion for this audience. */
+export const STOREFRONT_API_AUDIENCE = 'commerce-storefront-api' as const;
+/** The Core workload binding that makes a service Principal a Storefront Client, and its API key token-only. */
+export const STOREFRONT_CLIENT_WORKLOAD_KEY = 'commerce.storefront-client' as const;
+/** The Core workload binding with which a Storefront Client reads its own binding at Storefront Registry. */
+export const STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD_KEY = 'commerce.storefront-registry.storefront-client' as const;
+/** Marks the version 2 assertion Shell's token endpoint issued to a Storefront Client; nothing else sets it. */
+export const STOREFRONT_ACCESS_TOKEN_USE = 'storefront_client_access' as const;
+
+/**
+ * The one owner operation a customer assertion may be restricted to (ADR-0034 amendment of 8 December 2026): a signed-in
+ * Commerce portal customer accepting a Counterparty access invitation, who may hold no portal role in the inviting
+ * company yet. Shell issues such an assertion without asking whether the customer may select the company, and only for
+ * Customer Context; every receiving route refuses it unless it names this operation.
+ */
+export const INVITATION_ACCEPTANCE_GATEWAY_OPERATION =
+  'commerce.customer-context.accept-counterparty-access-invitation';
+export const INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE = 'commerce-customer-context';
+export const GatewayOperationSchema = Schema.Literal(INVITATION_ACCEPTANCE_GATEWAY_OPERATION);
+export type GatewayOperation = typeof GatewayOperationSchema.Type;
+
 export const GatewayTrustedPrincipalContextSchema = TrustedPrincipalContextSchema;
 
 export type GatewayTrustedPrincipalContext = TrustedPrincipalContext;
@@ -119,6 +140,23 @@ export const GatewayContextClaimsSchema = Schema.Struct({
   }),
 );
 
+/** An operation-restricted assertion is a customer session of one Storefront, for that operation's audience only. */
+const operationRestrictionHolds = (claims: {
+  readonly aud: string;
+  readonly operation?: GatewayOperation;
+  readonly principal: typeof GatewayTrustedPrincipalContextSchema.Type;
+  readonly routeScope?: unknown;
+  readonly tokenUse?: unknown;
+}): boolean =>
+  claims.operation === undefined ||
+  (claims.aud === INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE &&
+    claims.routeScope === undefined &&
+    claims.tokenUse === undefined &&
+    claims.principal.authMethod === 'session' &&
+    claims.principal.impersonatedByPrincipalId === undefined &&
+    claims.principal.legalEntityId !== undefined &&
+    claims.principal.trustedStorefrontId !== undefined);
+
 /** Version 2 retains the signing and lifetime contract; admission remains a receiving-runtime duty. */
 export const GatewayContextV2ClaimsSchema = Schema.Struct({
   aud: GatewayAudienceSchema,
@@ -127,13 +165,24 @@ export const GatewayContextV2ClaimsSchema = Schema.Struct({
   iat: epochSeconds,
   iss: nonEmptyString,
   jti: uuid,
+  /** Restricts the assertion to this one owner operation; see `INVITATION_ACCEPTANCE_GATEWAY_OPERATION`. */
+  operation: Schema.optionalKey(GatewayOperationSchema),
   principal: GatewayTrustedPrincipalContextSchema,
   routeScope: Schema.optionalKey(RegisteredGatewayRouteScopeSchema),
   sub: uuid,
   targetBuildMarker,
+  tokenUse: Schema.optionalKey(Schema.Literal(STOREFRONT_ACCESS_TOKEN_USE)),
   ver: Schema.Literal(EXTERNAL_GATEWAY_ASSERTION_VERSION),
 }).check(
   Schema.makeFilter((claims) => [
+    ...(operationRestrictionHolds(claims)
+      ? []
+      : [
+          {
+            issue: 'An operation-restricted assertion requires its audience and a customer session of one Storefront',
+            path: ['operation'],
+          },
+        ]),
     ...(claims.exp - claims.iat === GATEWAY_ASSERTION_TTL_SECONDS
       ? []
       : [{ issue: EXACT_LIFETIME_ISSUE, path: ['exp'] }]),
@@ -145,6 +194,19 @@ export const GatewayContextV2ClaimsSchema = Schema.Struct({
       claims.principal.legalEntityId === claims.routeScope.legalEntityId)
       ? []
       : [{ issue: 'A route scope requires its exact API-key principal, tenant, and company', path: ['routeScope'] }]),
+    ...(claims.tokenUse === undefined ||
+    (claims.aud === STOREFRONT_API_AUDIENCE &&
+      claims.routeScope === undefined &&
+      claims.principal.authMethod === 'api_key' &&
+      claims.principal.legalEntityId !== undefined &&
+      claims.principal.trustedStorefrontId !== undefined)
+      ? []
+      : [
+          {
+            issue: 'A storefront access token requires its audience, API-key principal, company, and Storefront',
+            path: ['tokenUse'],
+          },
+        ]),
     ...(claims.principal.authenticationNamespaceId === undefined
       ? [{ issue: 'version 2 requires an explicit authentication namespace', path: ['principal'] }]
       : []),
@@ -809,6 +871,7 @@ export const shellGatewayContextContract = {
   issueApiKeyGatewayContextPath: '/shell-super-app-api/auth/api-key/gateway-context',
   issueDelegatedGatewayContextPath: '/shell-super-app-api/auth/delegated/gateway-context',
   issueGatewayContextPath: '/shell-super-app-api/auth/gateway-context',
+  issueStorefrontClientTokenPath: '/shell-super-app-api/auth/oauth2/token',
   ownerId: 'shell-super-app',
 } as const;
 
@@ -835,6 +898,14 @@ export const gatewayContextAuthorizationEntrypoints = [
     entrypointKey: 'shell.gateway-context.issue.api-key',
     owner: shellGatewayContextContract.ownerId,
     path: shellGatewayContextContract.issueApiKeyGatewayContextPath,
+    surface: 'capability_issuance',
+  },
+  {
+    authorization: { credential: 'api_key', kind: 'capability_issuance' },
+    deployment: shellGatewayContextContract.ownerId,
+    entrypointKey: 'shell.gateway-context.issue.storefront-client-token',
+    owner: shellGatewayContextContract.ownerId,
+    path: shellGatewayContextContract.issueStorefrontClientTokenPath,
     surface: 'capability_issuance',
   },
 ] as const;

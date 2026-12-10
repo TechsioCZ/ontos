@@ -8,7 +8,12 @@ import {
   hasPublishedGeneratedActionContractShim,
   hasGeneratedGovernedServerContract,
 } from '../generated-governed-http-boundary.mts';
-import { hasGeneratedModuleApiContract, hasGeneratedSourceHeader } from '../generated-module-api-boundary.mts';
+import {
+  hasGeneratedModuleApiContract,
+  hasGeneratedModuleApiReadContract,
+  hasGeneratedSourceHeader,
+  hasMatchingPublishedSchemaVersion,
+} from '../generated-module-api-boundary.mts';
 import { assertPublishedOutboxContractSource } from '../published-outbox-contracts.mts';
 import {
   PRIVATE_COLOCATED_CALLABLE_CASE,
@@ -78,6 +83,7 @@ import {
   problemKinds,
   governedServerFixture,
   moduleContractFixture,
+  moduleReadFixture,
   assertRejectedSources,
   makeFixture,
   ENGAGEMENT_REGISTRATION_FILE,
@@ -192,7 +198,7 @@ it.live(
         ),
         validRead.replace("owningModuleKey: 'inventory.stock'", "owningModuleKey: 'attacker.module'"),
         validRead.replace("readKey: 'inventory.stock.api.stock-list'", "readKey: 'attacker.read'"),
-        validRead.replace(SCHEMA_VERSION_ONE, "schemaVersion: '2'"),
+        validRead.replace(SCHEMA_VERSION_ONE, "schemaVersion: '0'"),
       ],
       /module APIs require an approved Codesmith generator/u,
     );
@@ -1229,24 +1235,34 @@ it.live(
     const contractFile = 'apps/shell-super-app/shared/api.ts';
     const gatewayFile = GATEWAY_CONTRACT_FILE;
     const source = yield* Effect.promise(() => readFile(new URL(`../../${contractFile}`, import.meta.url), 'utf-8'));
+    // The token endpoint is an issuer only together with the boundary that limits it.
+    const unbounded = source.replace('.middleware(StorefrontClientTokenBoundary)', '');
+    expect(unbounded).not.toBe(source);
     const gatewaySource = yield* Effect.promise(() =>
       readFile(new URL(`../../${gatewayFile}`, import.meta.url), 'utf-8'),
     );
     yield* write(root, contractFile, source);
     yield* write(root, gatewayFile, gatewaySource);
     yield* checkModuleEntrypointBoundaries(root);
-    yield* write(root, contractFile, source.replace('.add(GatewayContextApiGroup)', '.add(UnrelatedApiGroup)'));
-    yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/mounted gateway contract/u),
-      onSuccess: () => {
-        throw new Error(EXPECTED_EFFECT_FAILURE);
-      },
-    });
+    for (const tampered of [source.replace('.add(GatewayContextApiGroup)', '.add(UnrelatedApiGroup)'), unbounded]) {
+      yield* write(root, contractFile, tampered);
+      yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
+        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/mounted gateway contract/u),
+        onSuccess: () => {
+          throw new Error(EXPECTED_EFFECT_FAILURE);
+        },
+      });
+    }
     yield* write(root, contractFile, source);
   }),
 );
 
-for (const handler of ['issueGatewayContext', 'issueApiKeyGatewayContext', 'issueDelegatedGatewayContext'] as const) {
+for (const handler of [
+  'issueGatewayContext',
+  'issueApiKeyGatewayContext',
+  'issueDelegatedGatewayContext',
+  'issueStorefrontClientToken',
+] as const) {
   it.live(`requires the mounted issuer handler rather than an identifier: ${handler}`, () =>
     Effect.gen(function* missingIssuerHandler() {
       const root = yield* makeFixture();
@@ -1260,7 +1276,7 @@ for (const handler of ['issueGatewayContext', 'issueApiKeyGatewayContext', 'issu
         `${modifiedRuntime}\nexport const ${handler} = true;\nexport const unusedText = ".handle('${handler}', unused)";\n// .handle('${handler}', unused)`,
       );
       yield* Effect.matchCause(checkModuleEntrypointBoundaries(root), {
-        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/all three classified capability issuers/u),
+        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/all four classified capability issuers/u),
         onSuccess: () => {
           throw new Error(EXPECTED_EFFECT_FAILURE);
         },
@@ -2059,3 +2075,68 @@ for (const [owner, file, specifier, publicBinding] of [
     );
   }
 }
+
+/**
+ * AD-7 (docs/pr-2211-d22-audit-decisions.md): a generated read may declare a schema version above 1, but only as a plain
+ * positive integer string, and only when the published operation reference declares the same version.
+ */
+const STOCK_READ_SOURCE = moduleReadFixture(STOCK_LIST_STEM, 'StockList', 'stockList');
+const withReadVersion = (declaration: string) => STOCK_READ_SOURCE.replace(SCHEMA_VERSION_ONE, declaration);
+const stockReadAccepted = (source: string) =>
+  hasGeneratedModuleApiReadContract(source, 'inventory.stock', STOCK_LIST_STEM);
+
+it('accepts a plain positive integer read schema version, with or without a version above 1', () => {
+  expect(stockReadAccepted(STOCK_READ_SOURCE)).toBe(true);
+  expect(stockReadAccepted(withReadVersion("schemaVersion: '2'"))).toBe(true);
+  expect(stockReadAccepted(withReadVersion("schemaVersion: '9999'"))).toBe(true);
+});
+
+it.each([
+  ['zero', "schemaVersion: '0'"],
+  ['a leading zero', "schemaVersion: '01'"],
+  ['trailing text', "schemaVersion: '2x'"],
+  ['an empty string', "schemaVersion: ''"],
+  ['five digits', "schemaVersion: '10000'"],
+  ['a negative number string', "schemaVersion: '-1'"],
+  ['a decimal string', "schemaVersion: '1.5'"],
+  ['a number', 'schemaVersion: 2'],
+  ['a template literal', 'schemaVersion: `2`'],
+  ['an identifier', 'schemaVersion: version'],
+  ['a spread-in duplicate', "schemaVersion: '2', ...{ schemaVersion: '3' }"],
+])('rejects a read schema version that is %s', (_label, declaration) => {
+  expect(stockReadAccepted(withReadVersion(declaration))).toBe(false);
+});
+
+it('rejects a read with a duplicated or missing schema version', () => {
+  expect(stockReadAccepted(withReadVersion("schemaVersion: '1', schemaVersion: '2'"))).toBe(false);
+  expect(stockReadAccepted(withReadVersion(''))).toBe(false);
+});
+
+const operationContract = (version: string, key = 'inventory.stock.api.stock-list') =>
+  `${moduleContractFixture(STOCK_LIST_STEM, 'StockList', 'stockList')}
+export const stockListOperation = moduleOperation({
+  kind: 'read',
+  path: '/reads/stock-list',
+  provider: { entrypointKey: '${key}', moduleId: 'inventory.stock', schemaVersion: '${version}' },
+  request: StockListRequestSchema,
+  response: StockListResponseSchema,
+});`;
+
+const matches = (version: string, contract: string) =>
+  hasMatchingPublishedSchemaVersion(
+    withReadVersion(`schemaVersion: '${version}'`),
+    contract,
+    'inventory.stock',
+    STOCK_LIST_STEM,
+  );
+
+it('holds a read above version 1 to the version its published operation reference declares', () => {
+  expect(matches('2', operationContract('2'))).toBe(true);
+  expect(matches('2', operationContract('1'))).toBe(false);
+  expect(matches('2', operationContract('3'))).toBe(false);
+  expect(matches('2', operationContract('2', 'inventory.stock.api.other'))).toBe(false);
+  expect(matches('2', moduleContractFixture(STOCK_LIST_STEM, 'StockList', 'stockList'))).toBe(false);
+  expect(matches('1', operationContract('2'))).toBe(false);
+  expect(matches('1', operationContract('1'))).toBe(true);
+  expect(matches('1', moduleContractFixture(STOCK_LIST_STEM, 'StockList', 'stockList'))).toBe(true);
+});

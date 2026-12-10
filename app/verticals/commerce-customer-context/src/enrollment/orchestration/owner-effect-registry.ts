@@ -563,8 +563,9 @@ const bindProfileEntry = (
  * Reconcile-only: the credential-carrying dispatch belongs to the enrollment start route alone, and
  * so does the Existing-account ownership proof — only the start request holds the caller's portal
  * session. Existing-account verification reconciles through the exact-subject provider lookup;
- * account creation additionally reissues verification to the account correlated to the original
- * owner invocation, because its provider commit is not usable evidence of successful delivery.
+ * account creation additionally observes, read-only, whether the account correlated to the
+ * original owner invocation is verified (OD-4): it never sends, and stays unresolved until the
+ * user verifies.
  */
 const portalAccountEntry =
   (

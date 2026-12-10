@@ -1,29 +1,36 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { Effect, Layer, Option } from 'effect';
 
 import { CommercePortalAuthAccountCreationUnavailable } from '../../../api/portal-auth/provider/account-creation-unavailable.ts';
-import { CommercePortalAuthAccountCreationProviderService } from '../../../api/portal-auth/provider/account-creation-provider-service.ts';
 import { CommercePortalAuthAccountCreationReconciliationService } from '../../../api/portal-auth/provider/account-creation-reconciliation-service.ts';
 import type { CommercePortalAuthAccountCreationReconciliation } from '../../../api/portal-auth/provider/account-creation-reconciliation-service.ts';
 import { CommercePortalAuthDatabase } from './portal-auth-database.ts';
 import type { CommercePortalAuthDatabaseExecutor } from './portal-auth-database-types.ts';
 import { user } from './portal-auth-tables.ts';
 
-const reconciliationUnavailable = (reason: string, cause: unknown): CommercePortalAuthAccountCreationUnavailable =>
-  Object.defineProperty(new CommercePortalAuthAccountCreationUnavailable({ reason }), 'cause', {
-    configurable: false,
-    enumerable: false,
-    value: cause,
-  });
+const reconciliationUnavailable = (reason: string, cause?: unknown): CommercePortalAuthAccountCreationUnavailable => {
+  const failure = new CommercePortalAuthAccountCreationUnavailable({ reason });
+  return cause === undefined
+    ? failure
+    : Object.defineProperty(failure, 'cause', { configurable: false, enumerable: false, value: cause });
+};
 
+const NOT_VERIFIED_REASON =
+  'The Commerce portal account is not verified yet; reconciliation sends nothing and waits for the user to verify';
+
+/**
+ * OD-4 (#1616): the enrollment continuation only OBSERVES the account an owner invocation created. It reads `user.id` and
+ * `user.emailVerified` by `enrollmentOwnerInvocationId` and never calls the provider: no account is `None`, a verified one is
+ * the correlated subject, and an unverified one is unavailable, so the operation stays unresolved. A new link then comes only
+ * from the user's own Auth verification request.
+ */
 const makeCommercePortalAuthAccountCreationReconciliation = (
   database: CommercePortalAuthDatabaseExecutor,
-  provider: CommercePortalAuthAccountCreationProviderService['Service'],
 ): CommercePortalAuthAccountCreationReconciliation => ({
-  reissueVerificationEmail: Effect.fn('CommercePortalAuthAccountCreationReconciliation.reissueVerificationEmail')(
-    function* reissueVerificationEmail({ ownerInvocationId }) {
-      const correlated = yield* database
-        .select({ email: user.email, providerSubjectId: user.id })
+  settleCreatedAccount: Effect.fn('CommercePortalAuthAccountCreationReconciliation.settleCreatedAccount')(
+    function* settleCreatedAccount({ ownerInvocationId }) {
+      const [account] = yield* database
+        .select({ emailVerified: user.emailVerified, providerSubjectId: user.id })
         .from(user)
         .where(eq(user.enrollmentOwnerInvocationId, ownerInvocationId))
         .limit(1)
@@ -35,38 +42,13 @@ const makeCommercePortalAuthAccountCreationReconciliation = (
             ),
           ),
         );
-      const [account] = correlated;
       if (account === undefined) {
         return Option.none();
       }
-
-      yield* provider.api
-        .sendVerificationEmail({ body: { email: account.email } })
-        .pipe(
-          Effect.mapError((cause) =>
-            reconciliationUnavailable(
-              'Commerce portal account reconciliation could not reissue the verification email',
-              cause,
-            ),
-          ),
-        );
-
-      const persisted = yield* database
-        .select({ providerSubjectId: user.id })
-        .from(user)
-        .where(and(eq(user.id, account.providerSubjectId), eq(user.enrollmentOwnerInvocationId, ownerInvocationId)))
-        .limit(1)
-        .pipe(
-          Effect.mapError((cause) =>
-            reconciliationUnavailable(
-              'The Commerce portal account correlation could not be confirmed after verification delivery',
-              cause,
-            ),
-          ),
-        );
-      return persisted[0] === undefined
-        ? Option.none()
-        : Option.some({ providerSubjectId: persisted[0].providerSubjectId });
+      if (!account.emailVerified) {
+        return yield* reconciliationUnavailable(NOT_VERIFIED_REASON);
+      }
+      return Option.some({ providerSubjectId: account.providerSubjectId });
     },
   ),
 });
@@ -75,7 +57,6 @@ export const CommercePortalAuthAccountCreationReconciliationLive = Layer.effect(
   CommercePortalAuthAccountCreationReconciliationService,
   Effect.gen(function* makeCommercePortalAuthAccountCreationReconciliationLive() {
     const database = yield* CommercePortalAuthDatabase;
-    const provider = yield* CommercePortalAuthAccountCreationProviderService;
-    return makeCommercePortalAuthAccountCreationReconciliation(database.executor, provider);
+    return makeCommercePortalAuthAccountCreationReconciliation(database.executor);
   }),
 );

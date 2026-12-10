@@ -6,6 +6,7 @@ import {
   CommercePortalAuthPasswordResetRequestSchema,
   CommercePortalAuthPasswordResetSchema,
   CommercePortalAuthRecoveryReconciliationConflictClassSchema,
+  CommercePortalAuthVerificationResendRequestSchema,
 } from '../../api/portal-auth/provider/recovery/contracts.ts';
 
 const recoveryToken = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048));
@@ -73,6 +74,10 @@ export const CommercePortalAuthPasswordResetPendingResultSchema = Schema.Struct(
   callbackURL: Schema.optionalKey(Schema.String),
   outcome: Schema.Literal('PASSWORD_RESET_PENDING'),
 });
+/** The one answer for every address: it says the request was taken, never whether an account or a message exists. */
+const CommercePortalAuthEmailVerificationRequestedResultSchema = Schema.Struct({
+  outcome: Schema.Literal('EMAIL_VERIFICATION_REQUESTED'),
+});
 const CommercePortalAuthEmailVerificationCompletedResultSchema = Schema.Struct({
   outcome: Schema.Literal('EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT'),
 });
@@ -94,6 +99,13 @@ export class CommercePortalAuthRecoverySchemaErrorMiddleware extends HttpApiMidd
 const providerRouteProblems = [
   CommercePortalAuthRecoveryInvalidProblemSchema,
   CommercePortalAuthRecoveryRejectedProblemSchema,
+  CommercePortalAuthRecoveryForbiddenProblemSchema,
+  CommercePortalAuthRecoveryRateLimitedProblemSchema,
+  CommercePortalAuthRecoveryUnavailableProblemSchema,
+] as const;
+/** No rejection: a rejection of one address and not another would enumerate accounts. */
+const verificationResendProblems = [
+  CommercePortalAuthRecoveryInvalidProblemSchema,
   CommercePortalAuthRecoveryForbiddenProblemSchema,
   CommercePortalAuthRecoveryRateLimitedProblemSchema,
   CommercePortalAuthRecoveryUnavailableProblemSchema,
@@ -122,7 +134,7 @@ const verificationRouteProblems = [
  *
  * The same checker reads declared routes syntactically, so each path is written as a literal
  * rather than composed from `COMMERCE_PORTAL_AUTH_INTERNAL_BASE_PATH`; each literal below is that
- * base path followed by one declared recovery route. Declaring exactly these four routes is what
+ * base path followed by one declared recovery route. Declaring exactly these five routes is what
  * keeps sign-up and unrelated Better Auth endpoints unreachable.
  */
 const commercePortalAuthRecoveryGroupDefinition = HttpApiGroup.make('portalAuthRecovery')
@@ -149,6 +161,13 @@ const commercePortalAuthRecoveryGroupDefinition = HttpApiGroup.make('portalAuthR
       params: Schema.Struct({ token: recoveryToken }),
       query: Schema.Struct({ callbackURL: Schema.optionalKey(callbackURL) }),
       success: CommercePortalAuthPasswordResetPendingResultSchema,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post('requestEmailVerification', '/api/portal-auth/send-verification-email', {
+      error: verificationResendProblems,
+      payload: Schema.toEncoded(CommercePortalAuthVerificationResendRequestSchema),
+      success: CommercePortalAuthEmailVerificationRequestedResultSchema,
     }),
   )
   .add(

@@ -2,9 +2,11 @@ import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { expect, it } from 'effect-rstest';
 import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { TestClock } from 'effect/testing';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import type { ActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { AccessPortalProjection } from '@app/core-runtime/access/portal';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
 import type { DomainEventContractMap } from '../../../../packages/core-runtime/src/actions/events.ts';
 import {
@@ -16,10 +18,10 @@ import {
 import {
   CounterpartyAccessContractViolation,
   CounterpartyInvitationClaimAuthority,
-  CounterpartyInvitationProofDelivery,
+  CounterpartyInvitationProofSealer,
   CounterpartyInvitationProofLifecycle,
   unavailableCounterpartyInvitationClaimAuthority,
-  unavailableCounterpartyInvitationProofDelivery,
+  unavailableCounterpartyInvitationProofSealer,
   unavailableCounterpartyInvitationProofLifecycle,
 } from '../../shared/domain/access-port.ts';
 import {
@@ -72,6 +74,8 @@ const invitationRef = {
 const scope = { kind: 'counterparty' } as const;
 const grantedAt = '2026-09-09T10:00:00.000Z';
 const expiresAt = '2026-09-10T10:00:00.000Z';
+/** When the invitations of these tests are created: one day before they lapse, within the 7-day lifetime. */
+const createdAtMillis = Date.parse(grantedAt);
 const actionInvocationId = '50000000-0000-4000-8000-000000000005';
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size));
 const unusedAccessDependencies = Layer.mergeAll(
@@ -88,8 +92,8 @@ const unusedAccessDependencies = Layer.mergeAll(
     unavailableCounterpartyInvitationClaimAuthority('not used by the injected test service'),
   ),
   Layer.succeed(
-    CounterpartyInvitationProofDelivery,
-    unavailableCounterpartyInvitationProofDelivery('not used by the injected test service'),
+    CounterpartyInvitationProofSealer,
+    unavailableCounterpartyInvitationProofSealer('not used by the injected test service'),
   ),
   Layer.succeed(
     CounterpartyInvitationProofLifecycle,
@@ -140,7 +144,7 @@ const invitation = {
   claimProofVersion: 'commerce-invitation-proof.v1',
   createdAt: grantedAt,
   deliveryMethod: 'VERIFIED_CONTACT_POINT',
-  deliveryReference: 'contact-point-ref-1',
+  deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
   expiresAt,
   grantProgress: [
     {
@@ -153,6 +157,14 @@ const invitation = {
   reason: 'Onboard buyer',
   state: 'PENDING',
 } as const;
+
+interface NotDeliverableStop {
+  readonly invitationId: string;
+  readonly proofReference: string;
+}
+
+/** A contact-shaped binding is messageable: no stop may be recorded for it. */
+const noMessageStop = () => Effect.die('a messageable invitation records no message stop');
 
 const actionContext = <DomainEvents extends DomainEventContractMap, Services>(
   collector: ActionCollector<DomainEvents>,
@@ -169,6 +181,7 @@ const actionContext = <DomainEvents extends DomainEventContractMap, Services>(
     {
       authBindingId: '80000000-0000-4000-8000-000000000008',
       authContextRef: 'better-auth-api-key:access-outbox-contract',
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       authMethod: 'api_key' as const,
       correlationId: 'access-outbox-contract',
       legalEntityId,
@@ -209,7 +222,7 @@ it('publishes exact, secret-safe access event contracts', () => {
         ...commonInvitationPayload,
         createdAt: grantedAt,
         deliveryMethod: 'VERIFIED_CONTACT_POINT',
-        deliveryReference: 'contact-point-ref-1',
+        deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
         expiresAt,
         intendedPermissions: ['counterparty.purchase.prepare'],
         invitedBy: actor,
@@ -220,7 +233,7 @@ it('publishes exact, secret-safe access event contracts', () => {
       {
         ...commonInvitationPayload,
         deliveryMethod: 'VERIFIED_CONTACT_POINT',
-        deliveryReference: 'contact-point-ref-1',
+        deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
         expiresAt: '2026-09-10T10:00:00.000Z',
         resentBy: actor,
       },
@@ -425,6 +438,7 @@ it.effect('publishes the revoked event only for a grant this Action revoked', ()
 
 it.effect('attaches invitation-created outbox only for a new invitation', () =>
   Effect.gen(function* invitationCreateAttachment() {
+    yield* TestClock.setTime(createdAtMillis);
     const payload = {
       counterpartyRef,
       deliveryMethod: invitation.deliveryMethod,
@@ -445,6 +459,8 @@ it.effect('attaches invitation-created outbox only for a new invitation', () =>
         payload,
         actionContext(collector, {
           create: () => Effect.succeed({ invitation, outcome }),
+          recordMessageNotDeliverable: noMessageStop,
+          requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
         }),
       ).pipe(Effect.map(() => collector.snapshot()));
     };
@@ -476,6 +492,8 @@ it.effect('attaches invitation-resent outbox only for an actual resend', () =>
       return getActionHandler(resendCounterpartyAccessInvitationAction)(
         payload,
         actionContext(collector, {
+          recordMessageNotDeliverable: noMessageStop,
+          requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
           resend: () => Effect.succeed({ invitation, outcome }),
         }),
       ).pipe(Effect.map(() => collector.snapshot()));
@@ -492,6 +510,238 @@ it.effect('attaches invitation-resent outbox only for an actual resend', () =>
     const replay = yield* run('ALREADY_SENT');
     expect(replay.domainEvents).toHaveLength(0);
     expect(replay.outboxMessages).toHaveLength(0);
+  }).pipe(provideUnusedAccessPort),
+);
+
+it.effect(
+  'accepts at Create and at Resend every binding #326 publishes and stops only the message of one without a contact (AD-2)',
+  () =>
+    Effect.gen(function* notMessageable() {
+      yield* TestClock.setTime(createdAtMillis);
+      const sealedProof = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
+      const collectorOf = <Action extends typeof createCounterpartyAccessInvitationAction>(action: Action) =>
+        createActionCollector(
+          action.descriptor.domainEvents,
+          'commerce.customer-context',
+          action.descriptor.accessEvidencePolicy,
+          action.descriptor.auditEvidenceSchema,
+          compositionRevision,
+        );
+      const noContact = [
+        { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: 'contact-point-ref-1' },
+        { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1' },
+        { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1:0' },
+        { deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY', deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1' },
+      ] as const;
+      for (const delivery of noContact) {
+        const asked: string[] = [];
+        const stops: NotDeliverableStop[] = [];
+        const collector = collectorOf(createCounterpartyAccessInvitationAction);
+        const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+          {
+            counterpartyRef,
+            ...delivery,
+            expiresAt,
+            intendedPermissions: ['counterparty.purchase.prepare'],
+            reason: 'Onboard buyer',
+            scope,
+          },
+          actionContext(collector, {
+            create: (input: { readonly contactRule?: string | undefined }) => {
+              asked.push(`create:${input.contactRule ?? 'none'}`);
+              return Effect.succeed({
+                deliveryRequest: sealedProof,
+                invitation: { ...invitation, ...delivery },
+                outcome: 'CREATED' as const,
+              });
+            },
+            recordMessageNotDeliverable: (stop: NotDeliverableStop) =>
+              Effect.sync(() => {
+                stops.push(stop);
+              }),
+            requireReadableContact: () => {
+              asked.push('contact');
+              return Effect.succeed('COMPANY_TIE' as const);
+            },
+          }),
+        );
+        expect(created).toMatchObject({ outcome: 'CREATED' });
+        // no contact to ask about: the inviter's own kind (staff here) is the rule recorded
+        expect(asked).toStrictEqual(['create:PARTY_READ']);
+        // the invitation is created as before D22: its created event is published, its D22 delivery message is not
+        expect(collector.snapshot().outboxMessages.map(({ message }) => message.topic)).toStrictEqual([
+          'commerce.customer-context.counterparty-access-invitation-created.v1',
+        ]);
+        expect(stops).toStrictEqual([
+          { invitationId: invitation.invitationRef.resourceId, proofReference: sealedProof.proofReference },
+        ]);
+      }
+
+      const stops: NotDeliverableStop[] = [];
+      const collector = createActionCollector(
+        resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+        resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        compositionRevision,
+      );
+      const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+        { counterpartyRef, expectedRevision: 1, invitationRef, scope },
+        actionContext(collector, {
+          recordMessageNotDeliverable: (stop: NotDeliverableStop) =>
+            Effect.sync(() => {
+              stops.push(stop);
+            }),
+          requireReadableContact: () => Effect.die('a binding without a contact asks no contact rule'),
+          resend: () =>
+            Effect.succeed({
+              deliveryRequest: sealedProof,
+              invitation: {
+                ...invitation,
+                deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY' as const,
+                deliveryReference: 'discovery-ref-1',
+              },
+              outcome: 'RESENT' as const,
+            }),
+        }),
+      );
+      expect(resent).toMatchObject({ outcome: 'RESENT' });
+      expect(collector.snapshot().outboxMessages.map(({ message }) => message.topic)).toStrictEqual([
+        'commerce.customer-context.counterparty-access-invitation-resent.v1',
+      ]);
+      expect(stops).toStrictEqual([
+        { invitationId: invitation.invitationRef.resourceId, proofReference: sealedProof.proofReference },
+      ]);
+    }).pipe(provideUnusedAccessPort),
+);
+
+const deliveryRequest = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
+
+it.effect('writes nothing when the inviter may not read the delivery contact', () =>
+  Effect.gen(function* unreadableContact() {
+    yield* TestClock.setTime(createdAtMillis);
+    const refusal = new CounterpartyAccessContractViolation({
+      code: 'invitation_invalid',
+      reason: 'FICTIONAL contact refusal',
+    });
+    const created: string[] = [];
+    const createCollector = createActionCollector(
+      createCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
+    );
+    const createFailure = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+      {
+        counterpartyRef,
+        deliveryMethod: invitation.deliveryMethod,
+        deliveryReference: invitation.deliveryReference,
+        expiresAt,
+        intendedPermissions: invitation.intendedPermissions,
+        reason: invitation.reason,
+        scope,
+      },
+      actionContext(createCollector, {
+        create: () => {
+          created.push('create');
+          return Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const });
+        },
+        recordMessageNotDeliverable: noMessageStop,
+        requireReadableContact: () => Effect.fail(refusal),
+      }),
+    ).pipe(Effect.flip);
+    const resendCollector = createActionCollector(
+      resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
+    );
+    const resendFailure = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+      { counterpartyRef, expectedRevision: 1, invitationRef, scope },
+      actionContext(resendCollector, {
+        recordMessageNotDeliverable: noMessageStop,
+        requireReadableContact: () => Effect.fail(refusal),
+        resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
+      }),
+    ).pipe(Effect.flip);
+
+    expect([createFailure, resendFailure]).toStrictEqual([refusal, refusal]);
+    // Create never reaches the owner; Resend fails with its rotation uncommitted, so Core rolls it back
+    expect(created).toStrictEqual([]);
+    for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
+      expect(material.outboxMessages).toHaveLength(0);
+      expect(material.domainEvents).toHaveLength(0);
+    }
+  }).pipe(provideUnusedAccessPort),
+);
+
+const deliveryTopic = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
+/** The whole of what the delivery message says: references and times, no proof, address or Permission. */
+const deliveryReferences = {
+  counterpartyRef,
+  expiresAt,
+  invitationRef,
+  issueActionInvocationId: actionInvocationId,
+  issuedAt: grantedAt,
+  legalEntityId,
+  proofReference: 'sealed-proof-ref-1',
+};
+
+it.effect('publishes a reference-only delivery request with each newly sealed invitation proof', () =>
+  Effect.gen(function* invitationDeliveryRequest() {
+    yield* TestClock.setTime(createdAtMillis);
+    const createCollector = createActionCollector(
+      createCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
+    );
+    const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+      {
+        counterpartyRef,
+        deliveryMethod: invitation.deliveryMethod,
+        deliveryReference: invitation.deliveryReference,
+        expiresAt,
+        intendedPermissions: invitation.intendedPermissions,
+        reason: invitation.reason,
+        scope,
+      },
+      actionContext(createCollector, {
+        create: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const }),
+        recordMessageNotDeliverable: noMessageStop,
+        requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
+      }),
+    );
+    const resendCollector = createActionCollector(
+      resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
+    );
+    const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+      { counterpartyRef, expectedRevision: 1, invitationRef, scope },
+      actionContext(resendCollector, {
+        recordMessageNotDeliverable: noMessageStop,
+        requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
+        resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
+      }),
+    );
+
+    // the Action result carries no proof reference
+    expect(created).toEqual({ invitation, outcome: 'CREATED' });
+    expect(resent).toEqual({ invitation, outcome: 'RESENT' });
+    for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
+      const delivery = material.outboxMessages.find(({ message }) => message.topic === deliveryTopic);
+      expect(delivery?.message.payloadJson).toEqual(deliveryReferences);
+      // no completion debt: the reference may wait within the invitation's validity and holds no release drain (T3-31)
+      expect(delivery?.completion).toBeUndefined();
+      expect(delivery?.domainEventIndex).toBe(0);
+      expect(material.outboxMessages).toHaveLength(2);
+    }
   }).pipe(provideUnusedAccessPort),
 );
 

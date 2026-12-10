@@ -197,9 +197,12 @@ const gatewayClientCallerUnits = (): readonly string[] => {
     verticalSourceFiles(verticals)
       .filter((file) => {
         const source = readFileSync(file, 'utf-8');
+        // A channel edge presents the storefront access token, which is no redeemed scope, to the delegated issuer.
         return (
-          source.includes("'@app/shared-contracts/gateway-context-server'") &&
-          source.includes('acquireDelegatedGatewayContext')
+          (source.includes("'@app/shared-contracts/gateway-context-server'") &&
+            source.includes('acquireDelegatedGatewayContext')) ||
+          (source.includes("'@app/shared-contracts/server/gateway-context-api-key'") &&
+            source.includes('issueDelegatedGatewayContext'))
         );
       })
       .map((file) => path.relative(verticals, file).split(path.sep)[0] ?? ''),

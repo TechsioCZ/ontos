@@ -17,6 +17,11 @@ export interface EmailDeliveryMessage {
   /** An opaque provider idempotency key; this adapter never retries a submission automatically. */
   readonly idempotencyKey?: string;
   readonly subject: string;
+  /**
+   * Opaque correlation labels the provider keeps with the submission and repeats in its events. Never an address, a name or
+   * any other content; the provider's own rules for names and values apply.
+   */
+  readonly tags?: Readonly<Record<string, string>>;
   readonly text: Redacted.Redacted;
   readonly to: string;
 }

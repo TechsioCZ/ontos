@@ -179,12 +179,16 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1225-whole-candidate'
         | 'stabilization-1225-cart-population'
         | 'stabilization-1280-person-owner'
-        | 'implementation-1810-worker-restart';
+        | 'implementation-1810-worker-restart'
+        | 'implementation-1633-owner-read-admission'
+        | 'implementation-1752-privacy-admission'
+        | 'implementation-1618-owner-admission';
     }
   | {
       readonly mode: 'empty';
       readonly purpose:
         | 'implementation-1118-symmy-job-admission'
+        | 'implementation-1417-storefront-client-binding'
         | 'stabilization-1287-core-operation-fence'
         | 'stabilization-1229-payment-entitlement'
         | 'stabilization-1234-outbox-clock'
@@ -201,6 +205,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1248-price-group-effective-period'
         | 'stabilization-1281-party-legacy'
         | 'party-verification-removal'
+        | 'github-325-portal-permission-backfill'
         | typeof exactDeadlinePurpose;
     }
 ) & {
@@ -285,10 +290,14 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1225-cart-population',
         'stabilization-1280-person-owner',
         'implementation-1810-worker-restart',
+        'implementation-1633-owner-read-admission',
+        'implementation-1752-privacy-admission',
+        'implementation-1618-owner-admission',
       ].includes(input.purpose)
     : input.mode === 'empty' &&
       [
         'implementation-1118-symmy-job-admission',
+        'implementation-1417-storefront-client-binding',
         'stabilization-1287-core-operation-fence',
         'stabilization-1229-payment-entitlement',
         'stabilization-1234-outbox-clock',
@@ -305,6 +314,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1248-price-group-effective-period',
         'stabilization-1281-party-legacy',
         'party-verification-removal',
+        'github-325-portal-permission-backfill',
         exactDeadlinePurpose,
       ].includes(input.purpose);
 

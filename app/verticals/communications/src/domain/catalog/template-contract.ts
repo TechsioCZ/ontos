@@ -24,6 +24,11 @@ const TemplatePlaceholderContractSchema = Schema.Struct({
    * optional placeholder without this rule must have a value. Never valid for a required or owner-rendered placeholder.
    */
   omission: Schema.optionalKey(Schema.Literal('omit-paragraph')),
+  /**
+   * The source owner supplies the value with its protected release for each attempt (#1631). Communications asks for it by
+   * name and renders it like any generic value; only a `text` placeholder can be one.
+   */
+  ownerSupplied: Schema.optionalKey(Schema.Literal(true)),
   /** A revision of the type MUST declare and use a required placeholder, or it cannot be activated. */
   required: Schema.Boolean,
 });
@@ -54,12 +59,19 @@ const placeholdersAreConsistent = Schema.makeFilter((placeholders: readonly Temp
     : 'only an optional, non-secret placeholder may be omitted',
 );
 
+const onlyTextIsOwnerSupplied = Schema.makeFilter((placeholders: readonly TemplatePlaceholderContract[]) =>
+  placeholders.every(({ kind, ownerSupplied }) => ownerSupplied === undefined || kind === 'text')
+    ? undefined
+    : 'only a text placeholder may be supplied by the source owner',
+);
+
 export const TemplateContractSchema = Schema.Struct({
   /** Absent means the type publishes no link, so a link value is never approved for it. */
   linkPolicy: Schema.optionalKey(LinkPolicySchema),
   placeholders: Schema.Array(TemplatePlaceholderContractSchema).check(
     placeholderNamesAreUnique,
     placeholdersAreConsistent,
+    onlyTextIsOwnerSupplied,
   ),
 });
 export type TemplateContract = typeof TemplateContractSchema.Type;

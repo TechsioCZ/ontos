@@ -97,6 +97,8 @@ sensitive reads and measures wait for their required assurance.
 
 **Privacy Subject Binding** — Privacy-owned reference used as a supported locator for resolving a subject context. It does not independently prove a verified identity, a Permission, or Current Processing Eligibility. It is distinct from a Canonical Intended-use Reference. _Avoid_: unqualified Privacy Binding when the intended meaning is a subject locator or an intended-use reference.
 
+**Pre-verification Subject Binding** — A Privacy Subject Binding of a subject its source owner has not verified: a Portal Auth account before its address is confirmed, or the recipient of one Counterparty invitation. A withdrawal, objection or restriction applies to that bound reference alone. For an invitee it applies to one invitation: its Resends keep it, and a new invitation of the same person does not inherit an earlier objection.
+
 **Requester** — Person or supported request context submitting a privacy request or choice, including
 a DSR. It is not automatically the Data Subject, Representative, or Principal executing the protected
 system Action. Knowledge of a Contact Point does not establish authority.
@@ -200,6 +202,14 @@ time where different. Publication, a render/send attempt, queue receipt, or a pa
 been visited is not proof for that interaction. Each supported channel defines sufficient provision
 evidence; proof of reading or comprehension is not invented as a universal technical requirement.
 
+**Marketing Consent Notice** — The one Privacy Notice Version a shop shows every customer before they give
+marketing Consent on one Communication Channel, for one Purpose Version of one Controller. Its applicability is
+closed: the operation `MARKETING_CONSENT_OFFER` and exactly one Controller, Processing Purpose, Purpose Version and
+channel fact, nothing else. It names no Privacy Subject and no Consent Scope; the Privacy Notice Provision recorded
+when a customer gives Consent after seeing it binds it to their Subject and scope.
+_Avoid_: a Notice stating a further condition (a jurisdiction, a site, a recipient) as a marketing Consent Notice:
+that condition cannot be verified when the customer gives Consent.
+
 **Material Privacy Change** — Change in meaning or material processing conditions, not textual diff
 size. Affected subjects must be informed no later than application of that changed condition under the
 approved contract. Where the new scope requires Consent, information alone is insufficient: a new
@@ -274,6 +284,35 @@ linking cannot rewrite who historically made a decision. Retail portal self-serv
 Retail Portal Profile Binding and the concrete `retail.consent.manage` Permission under Commerce
 contracts; non-account flows are strictly operation-scoped and still use governed system entrypoints.
 A verification token is sensitive access material, not durable Consent evidence.
+
+**Own Marketing Consent** — What a signed-in storefront customer sees and decides about themselves (#332, #1412).
+Each term below is decided by Privacy on every request.
+
+- _Own_: a Consent Scope of any Data Subject whose Party is the Party of the Retail profile the customer is bound
+  to. Customer Context states the binding and its `retail.consent.manage` grant to Privacy, as the customer.
+- _Offered_: a Communication Channel of a marketing Purpose. That Purpose is an ACTIVE Processing Purpose whose
+  current Purpose Version requires the Communication Channel dimension and Consent, and for which a Marketing
+  Consent Notice with wording is effective now.
+- The customer is listed their own marketing scopes, one per channel. They are also listed each offered channel
+  they have decided nothing on, as not given. A scope whose decisions contradict each other is listed as
+  unresolved. Every other own scope (another Purpose, or more than a channel) is listed without a channel while it
+  is given or unresolved, only to withdraw.
+- A scope the customer refused is shown exactly as one never decided: not given, with no decision or time.
+- The customer gives only an offered scope that is not given, stating the Notice they were shown. That Notice must
+  be the current Marketing Consent Notice of the scope. Privacy records its Notice Provision with the decision, and
+  the decision cites it. Giving a scope already given is refused like an unknown one, and appends nothing.
+- The customer may withdraw any own scope that is given or unresolved, also one that is no longer offered, wherever
+  Privacy can record the withdrawal. An unresolved scope it cannot record one for (its decisions name different
+  Subjects, or its Purpose Version ended over an ambiguous history) is not listed. The withdrawal cites the evidence
+  of the decision it withdraws.
+- A foreign or unknown scope is not listed, and changing one is refused exactly like an unknown one.
+- The storefront names a Consent by an opaque id Privacy derives from the scope reference, never the reference
+  itself, and by a revision, which is the number of retained decisions. A change that names another revision is
+  refused as stale, also when two changes race: Privacy holds the scope and checks the revision again just before it
+  appends.
+- Only a customer signed in through a storefront qualifies. Support impersonation, staff sessions and keys do not.
+  _Avoid_: reading the list as a subscription or communication preference. Neither the list nor a change touches
+  Communications.
 
 ## Processing Eligibility
 

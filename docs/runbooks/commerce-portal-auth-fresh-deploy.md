@@ -20,6 +20,7 @@ and `app/verticals/commerce-customer-context/scripts/portal-auth-database-config
 | `COMMERCE_PORTAL_AUTH_NODE_ENV` | no | Empty defaults to non-production; `secureCookies` is also forced on whenever the base URL is `https:`. |
 | `COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS` | no | Comma-separated extra origins beyond the base URL. |
 | `COMMERCE_PORTAL_AUTH_TRUSTED_PROXIES` | no | Exact reverse-proxy peer addresses; only these may supply a trusted forwarded-for hop. |
+| `COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` | set it | `DIRECT` where Communications is not used. Create it before deploying; see the [e-mail route runbook](../../app/docs/architecture/DEPLOYMENT.md#portal-auth-e-mail-route). |
 
 The three **admission keys** the composition root uses to decide whether the realm is installed at
 all are `COMMERCE_PORTAL_AUTH_URL`, `COMMERCE_PORTAL_AUTH_DATABASE_URL` and

@@ -67,9 +67,14 @@ const contract = (
     requirements: { intrinsic: [], operations },
   },
 });
-const carrier = (entrypointKey: string, workloads: readonly string[], declarationKey = `${entrypointKey}.read`) => ({
+const carrier = (
+  entrypointKey: string,
+  workloads: readonly string[],
+  declarationKey = `${entrypointKey}.read`,
+  schemaVersion = '1',
+) => ({
   entrypoint: { entrypointKey },
-  schemaVersion: '1',
+  schemaVersion,
   workloadCarrier: { declarationKey, workloads },
 });
 /** The receiving side of every worker call Symmy registers for one entrypoint, exactly as Symmy registers it. */
@@ -160,7 +165,7 @@ const privacyCheck = {
   entrypointKey: 'privacy.core.api.source-processing-eligibility',
   jobKey: SYMMY_JOB_KEY,
   legalEntityScope: 'required' as const,
-  schemaVersion: '1',
+  schemaVersion: '2',
   sourceWorkloadKey: 'commerce.customer-context.source-write',
   workloadKey: 'privacy.core.source-processing-check',
 };
@@ -369,7 +374,12 @@ describe('Symmy route bindings', () => {
     );
     const privacy = contract('privacy', 'privacy.core', {
       operationContracts: [
-        carrier(privacyCheck.entrypointKey, [privacyCheck.workloadKey], privacyCheck.declarationKey),
+        carrier(
+          privacyCheck.entrypointKey,
+          [privacyCheck.workloadKey],
+          privacyCheck.declarationKey,
+          privacyCheck.schemaVersion,
+        ),
         carrier(
           'privacy.core.admit-source-processing-subject',
           [privacyCheck.workloadKey],
@@ -509,7 +519,12 @@ describe('Symmy route bindings', () => {
       'privacy.core',
       {
         operationContracts: [
-          carrier(privacyCheck.entrypointKey, [privacyCheck.workloadKey], privacyCheck.declarationKey),
+          carrier(
+            privacyCheck.entrypointKey,
+            [privacyCheck.workloadKey],
+            privacyCheck.declarationKey,
+            privacyCheck.schemaVersion,
+          ),
           carrier(
             'privacy.core.admit-source-processing-subject',
             [privacyCheck.workloadKey],
@@ -531,7 +546,7 @@ describe('Symmy route bindings', () => {
     ).toEqual([
       {
         code: 'call_not_declared',
-        detail: `The installed privacy.core requires party.registry party.registry.api.organization-record-facts@1 for privacy.core.api.source-processing-eligibility@1 (requirement privacy.core.requirement.customer-intake-organization-party) and registers no call to it under ${privacyCheck.workloadKey}`,
+        detail: `The installed privacy.core requires party.registry party.registry.api.organization-record-facts@1 for privacy.core.api.source-processing-eligibility@2 (requirement privacy.core.requirement.customer-intake-organization-party) and registers no call to it under ${privacyCheck.workloadKey}`,
       },
     ]);
   });

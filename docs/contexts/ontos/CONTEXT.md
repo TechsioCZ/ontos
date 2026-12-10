@@ -67,11 +67,11 @@ business behavior.
 **Shell** — The staff application boundary that authenticates staff, resolves trusted context, and
 composes governed module entrypoints. It is not a business fact owner.
 
-**CoreSDK** — The server-side boundary for public writes and governed reads, through which Core
-applies shared scope, authorization, policy, evidence, transaction, event, and outbox semantics.
-It is not a BFF business layer or a direct database path. Under the proposed target in ADR-0032,
-every Module is authored against and executed through one CoreSDK. Platform Modules and Tenant
-Modules would use the same CoreSDK, differing in what they are granted, not in how they are written.
+**CoreSDK** — Currently, Core's server-side boundary for public writes and governed reads, with
+shared scope, authorization, policy, evidence, transaction, event, and outbox guarantees. Under the
+accepted target in ADR-0032, it is also the one Module authoring and interface API for Platform and
+Tenant Modules, which differ in their grants rather than their authoring model.
+It is not a BFF business layer or a direct database path.
 _Avoid_: Module SDK, customer SDK, a second or simplified SDK for Tenant Modules.
 
 **UltraModern.js MicroVertical** — A cohesive full-stack capability behind a strict independently
@@ -95,9 +95,9 @@ and it is not a Core company registry or a corporate ownership ledger.
 system variant, for consistent discovery and governance. It is not tenant-optional business logic.
 
 **Platform Module** — A Foundational or Business Module whose implementation OntOS publishes and
-maintains for every Tenant. A Tenant never changes a Platform Module's implementation. Under the
-proposed target in ADR-0032, it configures the module, builds a Tenant Module on its public contract,
-or, in a later version, uses a Module Replacement.
+maintains for every Tenant. A Tenant never changes a Platform Module's implementation. Under
+ADR-0032, a Tenant configures a Platform Module or builds a Tenant Module on its public contract.
+Module Replacement is direction, settled when Tenant Modules are designed.
 _Avoid_: native module, core module, forking or patching a module for one Tenant.
 
 **Tenant Module** — A proposed post-V0 Business Module authored for and owned by one Tenant and available only inside
@@ -121,12 +121,17 @@ _Avoid_: override, fork, redirecting a module's address.
 **Application Composition** — A named dependency-closed graph of compatible Foundational and
 Business Modules serving a coherent purpose.
 
-**Release Channel** — Under the proposed target in ADR-0032, a named selection of one version of
+**Release Channel** — Under the accepted target in ADR-0033, a named selection of one version of
 every Platform Module, owned by OntOS operators, that decides which Platform Module versions serve
 the people it applies to. A Tenant
 never chooses a Release Channel or the version of a Platform Module.
 _Avoid_: tag, track, bare channel (a Release Channel is not a Commerce Channel, a Channel
 Application, or a Communication Channel).
+
+**Coordinated Cutover** — Under the accepted target in ADR-0033, an operator-approved replacement of
+one complete affected selection of Module versions that cannot serve together. It is a release
+transition, not a Module Replacement for one Tenant.
+_Avoid_: forced channel switch, compatibility override, Module Replacement for a version upgrade.
 
 **Customer Configuration** — Declarative selection of permitted modules, implementations,
 policies, settings, locales, clients, connectors, and Integration Routes for one customer. It cannot
@@ -158,6 +163,10 @@ version. Its compatibility claim is distinct from the serialized deployment-cont
 artifact digest and Build Revision. Equal document formats do not establish operation compatibility;
 a different build alone does not create a new business owner or Permission target.
 
+**Read** — A Module's declared public operation that returns business information without changing
+business facts. Core still governs access and records the required evidence.
+_Avoid_: direct repository access as a public Read, ungoverned query.
+
 **Intrinsic Module Requirement** — Required compatible capability that belongs to installation,
 activation and the module's governed execution closure. These requirements form the dependency DAG;
 reciprocal calls made by separate business operations do not themselves form an intrinsic cycle.
@@ -177,10 +186,15 @@ business obligations.
 semantics while excluding private tables, migrations, handlers, registrations, routes, fixtures,
 and tests. The exact current and target fields are owned by app-local manifest guidance.
 
-**Module Definition** — Under the proposed target in ADR-0032, the one authored description of what
+**Module Definition** — Under the accepted target in ADR-0032, the one authored description of what
 a Module publishes and what it needs from outside itself. Every other description of that Module
 would follow from it; current Modules migrate to this form gradually.
 _Avoid in that target_: a second, separately maintained description of the same Module.
+
+**Form Draft** — Under the accepted target in ADR-0033, unsubmitted entries in a Module form that
+the same person and Tenant can recover in the same browser after a version change. A Form Draft is
+not a committed business record or evidence that an operation succeeded.
+_Avoid_: draft Resource, saved business record, automatic resubmission.
 
 **Module Blueprint** — A named, repeatable pattern from which the business structure of an ordinary
 Module, or part of one, is produced once from explicit inputs. The result belongs to its author and
@@ -226,9 +240,18 @@ use is not a Published Event.
 to the Module that declares it, such as a payment provider's notification or a partner's call.
 _Avoid_: webhook, which does not say which side sends.
 
+**Schedule** — A Module's declaration that named work is to start at specified times. It does not
+create a separate execution for every live build of that Module.
+_Avoid_: private timer loop, one schedule per live version.
+
 **Module Audience** — The people outside staff who register and sign in to use one particular
 Module within one Tenant, such as the players of a game.
 _Avoid_: bare audience, user base, portal users, staff user.
+
+**Interface Contribution** — A Module's declared offering to an interface host, such as a page,
+navigation entry, or public component. A public component is one kind of contribution, not every
+private component used to build the Module's UI.
+_Avoid_: private helper as a public contribution, public component as a synonym for every contribution.
 
 **Interface Slot** — A named place in a Module's interface that the Module offers so that other
 Modules can show a public component there.

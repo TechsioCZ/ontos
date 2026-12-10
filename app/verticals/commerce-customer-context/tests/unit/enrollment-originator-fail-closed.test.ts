@@ -117,12 +117,14 @@ const registryLive = CommerceEnrollmentOwnerEffectRegistryLive.pipe(
         baseUrl: 'https://core-identity.invalid',
       }),
       Layer.succeed(CommercePortalAuthAccountLookupService, {
+        emailRouteOfSubject: unreachable('emailRouteOfSubject'),
+        emailVerifiedOfSubject: unreachable('emailVerifiedOfSubject'),
         existsByEmail: unreachable('existsByEmail'),
         existsByProviderSubject: unreachable('existsByProviderSubject'),
         subjectForOwnerInvocation: unreachable('subjectForOwnerInvocation'),
       }),
       Layer.succeed(CommercePortalAuthAccountCreationReconciliationService, {
-        reissueVerificationEmail: unreachable('reissueVerificationEmail'),
+        settleCreatedAccount: unreachable('settleCreatedAccount'),
       }),
       nodeCryptoLayer,
     ),

@@ -207,7 +207,10 @@ export const providerObservationFor = Effect.fn('CommerceEnrollmentPortalAuthOwn
   },
 );
 
-/** Account creation is complete only after the correlated account's verification email is reissued. */
+/**
+ * Account creation is complete only once the correlated account is verified (OD-4). Until then the transition stays
+ * unresolved; reconciliation is a read-only observation and sends nothing (#1616).
+ */
 export const providerAccountCreationObservationFor = Effect.fn(
   'CommerceEnrollmentPortalAuthOwnerPreparation.providerAccountCreationObservation',
 )(function* providerAccountCreationObservationEffect(
@@ -227,24 +230,24 @@ export const providerAccountCreationObservationFor = Effect.fn(
         }),
     ),
   );
-  // Keep provider delivery behind the local Attempt decode: malformed durable evidence must fail
-  // closed before reconciliation performs an externally visible email send.
-  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Evidence validation intentionally gates verification delivery and fixes their failure ordering.
-  const reissued = yield* reconciliation
-    .reissueVerificationEmail({ ownerInvocationId })
+  // Keep the account observation behind the local Attempt decode: malformed durable evidence must
+  // fail closed before anything about the provider account is read.
+  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Evidence validation intentionally gates the account observation and fixes their failure ordering.
+  const reconciled = yield* reconciliation
+    .settleCreatedAccount({ ownerInvocationId })
     .pipe(
       Effect.mapError((failure) =>
         reconciliationUnavailable(
-          'The Commerce portal verification email could not be reissued for account reconciliation',
+          'The Commerce portal account creation could not be reconciled with its verification message',
           failure,
         ),
       ),
     );
-  if (Option.isNone(reissued)) {
+  if (Option.isNone(reconciled)) {
     return { evidenceRef, outcome: 'NOT_FOUND' as const };
   }
   const providerSubjectId = yield* Schema.decodeEffect(EnrollmentProviderSubjectIdSchema)(
-    reissued.value.providerSubjectId,
+    reconciled.value.providerSubjectId,
   ).pipe(
     Effect.mapError((cause) =>
       reconciliationUnavailable('The reconciled Commerce portal account names no usable subject', cause),

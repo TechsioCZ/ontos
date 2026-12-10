@@ -160,6 +160,7 @@ import type {
   FlushActionSuccessInput,
   LoadActionCommittedReplyInput,
 } from './repository.ts';
+import { recordFailedActionRequest } from './request-record.ts';
 import {
   ActionRepository,
   computeActionRequestHash,
@@ -409,7 +410,7 @@ export interface ActionRuntimeOptions {
   readonly resolveServiceFactory?: typeof getActionServiceFactory;
 }
 
-const logInvocationPersistenceFailure = (
+export const logInvocationPersistenceFailure = (
   failure: ActionInvocationPersistenceError,
   annotations: Readonly<Record<string, string>>,
 ): Effect.Effect<void> => logActionInvocationPersistenceFailureCause(failure, annotations);
@@ -844,7 +845,7 @@ const StoppedCheckpointPayloadSchema = Schema.Struct({
   checkpoint: Schema.Literal('stopped'),
 });
 
-const validatePrincipal = <Input, Registration extends object = object, Payload = undefined>(
+export const validatePrincipal = <Input, Registration extends object = object, Payload = undefined>(
   input: Input,
   actionRegistration?: Registration,
   payload?: Payload,
@@ -919,7 +920,9 @@ const validatePrincipal = <Input, Registration extends object = object, Payload 
     ),
   );
 
-const validateTransport = <Input>(input: Input): Effect.Effect<ActionTransportMetadata, ActionPayloadValidationError> =>
+export const validateTransport = <Input>(
+  input: Input,
+): Effect.Effect<ActionTransportMetadata, ActionPayloadValidationError> =>
   Schema.decodeUnknownEffect(ActionTransportMetadataSchema, { onExcessProperty: 'error' })(input).pipe(
     Effect.mapError((cause) =>
       attachFailureCause(
@@ -947,7 +950,65 @@ const policyEvidence = <Payload, Owner extends string>(policy: ActionPolicy<Payl
         scope: policy.scope,
       };
 
-const validateInvocationId = <Input>(
+/** The canonical encoded form of a decoded payload: the one its request hash is built from. */
+export const normalizeActionPayload = <PayloadSchema extends Schema.ConstraintDecoder<unknown>>(
+  schema: PayloadSchema,
+  payload: PayloadSchema['Type'],
+) =>
+  Effect.try({
+    catch: (cause) =>
+      attachFailureCause(
+        new ActionPayloadValidationError({
+          code: 'action_payload_invalid',
+          reason: 'The decoded Action payload cannot be encoded safely',
+        }),
+        cause,
+      ),
+    try: () =>
+      Result.getOrThrow(
+        Schema.encodeUnknownResult(Schema.make<Schema.ConstraintEncoder<unknown>>(schema.ast))(payload),
+      ),
+  });
+
+export const unnormalizablePayload = <FailureCause>(cause: FailureCause) =>
+  attachFailureCause(
+    new ActionPayloadValidationError({
+      code: 'action_payload_invalid',
+      reason: 'The decoded Action payload cannot be normalized safely',
+    }),
+    cause,
+  );
+
+export const invocationNotFound = () =>
+  new ActionInvocationNotFound({
+    code: 'action_invocation_not_found',
+    reason: 'The Action invocation does not exist in this principal scope',
+  });
+
+/** What one recorded invocation proves: committed, open and therefore repeatable, or terminally not committed. */
+export const commitStateOf = Effect.fnUntraced(function* commitStateOfInvocation(
+  invocation: ActionInvocationRecord,
+  invocationId: ActionCommitOpen['invocationId'],
+) {
+  if (invocation.status === 'succeeded') {
+    return yield* alreadyCommitted(invocation.actionInvocationId);
+  }
+  if (
+    (invocation.status === 'received' || invocation.status === 'running' || invocation.status === 'indeterminate') &&
+    invocation.completedAt === null
+  ) {
+    return Object.freeze({
+      _tag: 'ActionCommitOpen',
+      invocationId,
+    }) satisfies ActionCommitOpen;
+  }
+  return yield* new ActionInvocationStateError({
+    code: 'action_invocation_state_invalid',
+    reason: 'This Action invocation has a terminal non-committed state',
+  });
+});
+
+export const validateInvocationId = <Input>(
   input: Input,
 ): Effect.Effect<typeof ActionInvocationIdSchema.Type, ActionPayloadValidationError> =>
   Schema.decodeUnknownEffect(ActionInvocationIdSchema)(input).pipe(
@@ -1053,6 +1114,8 @@ interface ActionAttemptState<Payload, Success, DomainError> {
   commitObserved: boolean;
   committedRejection: DomainError | undefined;
   disposition: 'unstarted' | 'uncommitted' | 'indeterminate' | 'committed';
+  /** The durable invocation of this request, once Core has created or resolved it. */
+  invocationId: string | undefined;
   original: ActionAttemptOriginal<Payload> | undefined;
   /**
    * The replay decision for a staged saved reply: `true` answers it, `false` refuses the replay (its
@@ -1376,6 +1439,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       commitObserved: false,
       committedRejection: undefined,
       disposition: 'unstarted',
+      invocationId: undefined,
       original: undefined,
       replayAllowed: undefined,
       revision: undefined,
@@ -1820,22 +1884,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         governedTransport: ActionTransportMetadata,
         scope: OperationalScope,
       ) {
-        const normalizedPayload = yield* Effect.try({
-          catch: (cause) =>
-            attachFailureCause(
-              new ActionPayloadValidationError({
-                code: 'action_payload_invalid',
-                reason: 'The decoded Action payload cannot be encoded safely',
-              }),
-              cause,
-            ),
-          try: () =>
-            Result.getOrThrow(
-              Schema.encodeUnknownResult(
-                Schema.make<Schema.ConstraintEncoder<unknown>>(input.registration.descriptor.payloadSchema.ast),
-              )(payload),
-            ),
-        });
+        const normalizedPayload = yield* normalizeActionPayload(input.registration.descriptor.payloadSchema, payload);
         const privacyDispatch = readVerifiedGatewayPrivacyDispatch(scope);
         if (
           privacyDispatch !== undefined &&
@@ -1849,14 +1898,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         // Even a cached ordinary Action response requires this finite source's current authority.
         yield* requireCurrentPrivacyDispatch(scope);
         const requestHash = yield* Effect.try({
-          catch: (cause) =>
-            attachFailureCause(
-              new ActionPayloadValidationError({
-                code: 'action_payload_invalid',
-                reason: 'The decoded Action payload cannot be normalized safely',
-              }),
-              cause,
-            ),
+          catch: (cause) => unnormalizablePayload(cause),
           try: () =>
             computeActionRequestHash({
               actionKey: input.registration.descriptor.actionKey,
@@ -1883,6 +1925,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               }),
             ),
           );
+        attempt.invocationId = invocation.actionInvocationId;
         notifyStage('invocation_prepared');
         if (postAttemptHook !== undefined && invocation.requestHash === requestHash) {
           const ownedPayload = freezeActionPostAttemptValue(
@@ -2230,6 +2273,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
        * recorded and no preflight, Policy or owner transaction runs. An unreadable answer is the
        * retryable 503, never a silent allow.
        */
+      let replayGateDecision: AccessDecision | undefined;
       const replayAccessAllowed = Effect.fn('ActionRuntime.replayAccessAllowed')(function* replayAccessAllowedEffect() {
         if (!usesAccessGate) {
           return !(yield* hasPermissionDenial(false));
@@ -2239,6 +2283,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         }
         const now = yield* DateTime.nowAsDate;
         const decision = yield* decideAccessThroughGate(now);
+        replayGateDecision = decision;
         if (decision.outcome === 'UNAVAILABLE') {
           return yield* permissionUnavailable();
         }
@@ -2269,6 +2314,68 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         }
         return fieldWrites.failure === undefined;
       });
+
+      /**
+       * The owner's current permission decision for a replay, for an overlay that opted in
+       * (`authorizeReplay`): asked on a scoped transaction that only reads, with the facts the first
+       * request was decided on. An overlay without it is never asked, and an unreadable answer is the
+       * retryable failure, never an allow.
+       */
+      const replayOwnerPermissionAllowed = Effect.fn('ActionRuntime.replayOwnerPermissionAllowed')(
+        function* replayOwnerPermissionAllowedEffect() {
+          const { authorizeReplay } = ownerAuthorizationOverlay;
+          if (authorizeReplay === undefined) {
+            return true;
+          }
+          const operationAt = yield* DateTime.now;
+          const decision = yield* database.executor
+            .transaction((transaction) =>
+              installScope(transaction, scope).pipe(
+                Effect.flatMap((installed) => {
+                  // The owner rule sees the workload branch this replay's own access decision selected, as a
+                  // first call's does; the admission is closed again when the decision has been read.
+                  const admission = bindScopedWorkloadAdmission(
+                    installed,
+                    { carrier: declaredCarrier, scope },
+                    replayGateDecision,
+                  );
+                  return authorizeReplay(
+                    admission.transaction,
+                    Object.freeze(
+                      withOptionalProperty(
+                        withOptionalProperty(
+                          {
+                            capabilityKey:
+                              declaredCarrier.accessDeclaration?.key ?? input.registration.descriptor.actionKey,
+                            operation: 'action' as const,
+                            operationAt,
+                            operationKey: input.registration.descriptor.actionKey,
+                            owningModuleKey: input.registration.descriptor.owningModuleKey,
+                            scope,
+                            targets: frozenOwnerAuthorizationTargets,
+                          },
+                          Option.isSome(accessTarget),
+                          'target',
+                          Option.getOrUndefined(accessTarget),
+                          {},
+                        ),
+                        Option.isSome(accessOwnerFacts),
+                        'ownerFacts',
+                        Option.getOrUndefined(accessOwnerFacts),
+                        {},
+                      ),
+                    ),
+                  ).pipe(Effect.ensuring(Effect.sync(admission.close)));
+                }),
+              ),
+            )
+            .pipe(Effect.mapError((cause) => attachFailureCause(permissionUnavailable(), cause)));
+          if (decision === 'unavailable') {
+            return yield* permissionUnavailable();
+          }
+          return decision === 'allowed';
+        },
+      );
 
       /**
        * This deployment's admission of the Action and the composition revision it runs under, refused
@@ -2338,14 +2445,24 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             );
             yield* moduleEntrypointGateway.check(moduleStateSnapshot, entrypoint);
             attempt.revision = yield* admitComposition();
-            return yield* replayAccessAllowed();
+            if (!(yield* replayAccessAllowed())) {
+              return 'refused' as const;
+            }
+            return (yield* replayOwnerPermissionAllowed()) ? ('allowed' as const) : ('owner_denied' as const);
           }).pipe(
             // A module state that definitely denies the entrypoint refuses the replay; one that cannot be
             // read stays the retryable failure.
-            Effect.catchIf(Schema.is(ModuleStateDeniedError), () => Effect.succeed(false)),
+            Effect.catchIf(Schema.is(ModuleStateDeniedError), () => Effect.succeed('refused' as const)),
           ),
         );
-        attempt.replayAllowed = Exit.isSuccess(allowed) && allowed.value;
+        attempt.replayAllowed = Exit.isSuccess(allowed) && allowed.value === 'allowed';
+        if (Exit.isSuccess(allowed) && allowed.value === 'owner_denied') {
+          // The owner's permission was withdrawn after the commit: the answer is the denial a new call gets.
+          return yield* new ActionPermissionDenied({
+            code: 'action_permission_denied',
+            reason: 'The owner-local authorization state denies this Action',
+          });
+        }
         return yield* Exit.isSuccess(allowed) ? Effect.fail(committed) : Effect.failCause(allowed.cause);
       });
 
@@ -3387,10 +3504,16 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       }
       return yield* exit;
     });
+    const recordFailure = <Failure>(cause: Cause.Cause<Failure>) =>
+      recordFailedActionRequest(cause, attempt.invocationId);
     if (postAttemptHook === undefined) {
-      return yield* Effect.exit(executeAttempt()).pipe(Effect.map(answerSavedReply), Effect.flatMap(answer));
+      return yield* Effect.exit(executeAttempt()).pipe(
+        Effect.map(answerSavedReply),
+        Effect.flatMap(answer),
+        Effect.tapCause(recordFailure),
+      );
     }
-    return yield* answer(yield* Effect.exit(settleWithOwner(postAttemptHook)));
+    return yield* answer(yield* Effect.exit(settleWithOwner(postAttemptHook))).pipe(Effect.tapCause(recordFailure));
   });
 
   /**
@@ -3472,22 +3595,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         ),
       );
 
-    if (invocation.status === 'succeeded') {
-      return yield* alreadyCommitted(invocation.actionInvocationId);
-    }
-    if (
-      (invocation.status === 'received' || invocation.status === 'running' || invocation.status === 'indeterminate') &&
-      invocation.completedAt === null
-    ) {
-      return Object.freeze({
-        _tag: 'ActionCommitOpen',
-        invocationId,
-      }) satisfies ActionCommitOpen;
-    }
-    return yield* new ActionInvocationStateError({
-      code: 'action_invocation_state_invalid',
-      reason: 'This Action invocation has a terminal non-committed state',
-    });
+    return yield* commitStateOf(invocation, invocationId);
   });
 
   return Object.freeze({ resolveActionCommit, runAction });

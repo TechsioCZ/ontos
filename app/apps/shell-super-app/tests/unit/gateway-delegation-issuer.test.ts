@@ -5,6 +5,7 @@ import {
   OperationContextUnavailable,
   PrincipalResolver,
   PrincipalBindingMissingError,
+  PrincipalResolverUnavailableError,
   TenantModuleStateReadUnavailableError,
   TenantModuleStateService,
   TenantModuleStateRecordSchema,
@@ -98,6 +99,8 @@ interface DelegationCase {
   readonly originatorLegalEntityId?: string;
   readonly principal?: Partial<typeof GatewayTrustedPrincipalContextSchema.Type>;
   readonly providerKeyId?: string;
+  /** Which identity lookup the Principal resolver cannot answer. */
+  readonly resolverOutage?: 'caller' | 'subject';
   readonly signerUnavailable?: boolean;
   readonly source?: Omit<Partial<typeof GatewayContextV2ClaimsSchema.Encoded>, 'ver'> & {
     readonly act?: unknown;
@@ -389,6 +392,9 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
         PrincipalResolver,
         makePrincipalResolverDouble({
           resolveBetterAuthApiKey: (keyId) => {
+            if (input.resolverOutage === (keyId === callerKeyId ? 'caller' : 'subject')) {
+              return Effect.fail(new PrincipalResolverUnavailableError({ reason: 'Controlled resolver outage' }));
+            }
             if (keyId === callerKeyId) {
               return Effect.succeed({ ...callerIdentity, principalKind: callerKind });
             }
@@ -845,6 +851,8 @@ const cryptoNegatives: readonly (readonly [string, DelegationCase, GatewayDelega
   ['revoked-original-binding', { originalBindingRevoked: true }, 'forbidden'],
   ['unavailable-module-state', { moduleState: 'unavailable' }, 'unavailable'],
   ['unavailable-auth-database', { authUnavailable: true }, 'unavailable'],
+  ['unavailable-caller-principal-resolver', { resolverOutage: 'caller' }, 'unavailable'],
+  ['unavailable-subject-principal-resolver', { resolverOutage: 'subject' }, 'unavailable'],
   ['disabled-original-key', { authRows: [[[false, null]]] }, 'forbidden'],
   ['unavailable-verification', { verificationUnavailable: true }, 'unavailable'],
   ['unavailable-current-catalog', { catalogUnavailable: true }, 'unavailable'],

@@ -389,7 +389,7 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     entrypointKey: 'privacy.core.api.source-processing-eligibility',
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'required',
-    schemaVersion: '1',
+    schemaVersion: '2',
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: 'privacy.core.source-processing-check',
   },

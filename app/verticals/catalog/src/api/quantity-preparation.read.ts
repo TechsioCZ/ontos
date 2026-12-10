@@ -59,10 +59,11 @@ export const readQuantityPreparation = Effect.fn('QuantityPreparationRead.read')
 export const quantityPreparationRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-cart', 'commerce-customer-context'],
+      callers: ['commerce-cart', 'commerce-customer-context', 'commerce-storefront-api'],
       reason:
-        'The Cart and Customer Context services prepare catalog quantity for a selection of the buyer during cart and approval work',
+        'The Cart and Customer Context services prepare catalog quantity for a selection of the buyer during cart and approval work, and the Storefront API edge prepares the one line of a display price',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.catalog.quantity-preparation.read',

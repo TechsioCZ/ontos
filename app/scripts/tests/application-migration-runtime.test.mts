@@ -229,6 +229,7 @@ it.effect(
         'party-registry-contacts',
         'party-registry',
         'payment-term-catalog',
+        'availability',
         'price-group-catalog',
         'assortment',
         'commerce-customer-context',
@@ -246,6 +247,7 @@ it.effect(
         'payment',
         'promotion',
         'communications',
+        'content',
       ]);
       // Controller metadata is asserted at its actual source inventory, rather than its former inline location.
       expect(
@@ -256,6 +258,7 @@ it.effect(
       ).toEqual([
         'assortment',
         'auth',
+        'availability',
         'catalog',
         'commerce_cart',
         'commerce_customer_context',
@@ -263,6 +266,7 @@ it.effect(
         'commerce_order',
         'communications',
         'contacts',
+        'content',
         'core',
         'inventory',
         'party',
