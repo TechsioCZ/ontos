@@ -472,11 +472,18 @@ export const drainApplicationCompositionAuthority = Effect.fn('ApplicationCompos
   },
 );
 
+/**
+ * Outbox work the old release still owes: unmatched messages and deliveries that are in progress, dead, or due.
+ * A pending delivery scheduled for later, such as a periodic reconcile wake, is not owed yet; it stays pending
+ * and the next release's worker claims it when it falls due.
+ */
+const outstandingOutboxWork = sql`exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or exists(select 1 from ${outboxDeliveries} where ${outboxDeliveries.status} in ('processing', 'dead') or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.availableAt} <= clock_timestamp()))`;
+
 const requireDrainedWork = Effect.fn('ApplicationCompositionAuthority.requireDrainedWork')(
   function* requireDrainedWorkEffect(transaction: CoreTransaction) {
     yield* requireNoPendingDurableWork(transaction);
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or exists(select 1 from ${outboxDeliveries} where ${outboxDeliveries.status} not in ('done', 'released')) as blocked`,
+      sql`select ${outstandingOutboxWork} as blocked`,
       'objects',
     );
     if (work?.blocked !== false) {
@@ -498,7 +505,7 @@ export const isApplicationCompositionWorkDrained = Effect.fn('ApplicationComposi
       return yield* unavailable('Only the exact draining or sealed Application Composition can report drain progress');
     }
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${applicationCompositionDurableWork}) or exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or exists(select 1 from ${outboxDeliveries} where ${outboxDeliveries.status} not in ('done', 'released')) as blocked`,
+      sql`select exists(select 1 from ${applicationCompositionDurableWork}) or ${outstandingOutboxWork} as blocked`,
       'objects',
     );
     if (work === undefined) {

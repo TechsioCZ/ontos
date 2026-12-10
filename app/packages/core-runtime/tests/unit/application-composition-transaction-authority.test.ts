@@ -5,6 +5,7 @@ import {
   ApplicationCompositionAuthorityError,
   lockApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
+  sealApplicationCompositionAuthority,
 } from '../../src/modules/application-composition-authority.ts';
 import { makeTestDatabase } from '../support/database.ts';
 
@@ -118,5 +119,28 @@ it.effect('sealed and migrated authority reject every old-release operation and 
       .transaction((transaction) => lockApplicationCompositionAuthority(transaction, revision, 'read'))
       .pipe(Effect.flip);
     expect(Schema.is(ApplicationCompositionAuthorityError)(failedRead)).toBe(true);
+  }),
+);
+
+it.effect('sealing waits only for Outbox deliveries that are due, running, or dead, not for future wakes', () =>
+  Effect.gen(function* sealDrainPredicate() {
+    const statements: string[] = [];
+    const database = yield* makeTestDatabase((statement) => {
+      statements.push(statement);
+      if (statement.includes('transaction_isolation')) {
+        return Effect.succeed([{ isolation: 'read committed' }]);
+      }
+      if (statement.includes(' as blocked')) {
+        return Effect.succeed([{ blocked: false }]);
+      }
+      return Effect.succeed(statement.startsWith('update') ? [{ revision }] : []);
+    });
+    yield* database.transaction((transaction) => sealApplicationCompositionAuthority(transaction, revision));
+    const outboxDrain = statements.find((statement) => statement.includes('"outbox_deliveries"'));
+    expect(outboxDrain).toContain(`"status" in ('processing', 'dead')`);
+    expect(outboxDrain).toContain(
+      `"status" = 'pending' and "core"."outbox_deliveries"."available_at" <= clock_timestamp()`,
+    );
+    expect(outboxDrain).toContain('"matched_at" is null');
   }),
 );
