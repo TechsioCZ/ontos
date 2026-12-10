@@ -455,29 +455,42 @@ const enrollProjectionWorkload = (input: StorefrontSetupInput) =>
 /**
  * The Tenant's configuration head as its history shows it: the draft version (every storefront's draft edit advances
  * the one Tenant draft) and the active generation (every activation in the Tenant advances it), which a validation and
- * an activation must name.
+ * an activation must name. The history is newest first and paged, and every validation attempt adds an item, so the
+ * whole history is read: a later page can hold the last revision or activation.
  */
-const configurationHead = (input: StorefrontSetupInput) =>
-  Effect.gen(function* head() {
-    const step = `${CONFIGURATION_STEP} head`;
-    const owner = yield* ownerCallContext(input.session, PHASE, step, SEARCH);
-    const page = yield* executeSearchConfigurationRevisionsWithAuthorization(
-      { limit: 100 },
-      Redacted.value(owner.credential),
-      yield* newId,
-      { baseUrl: owner.baseUrl, compositionRevision: owner.compositionRevision },
-    ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SEARCH, describeFailure(error))));
-    return {
-      draftVersion: Math.max(
-        0,
-        ...page.items.map((item) => (item.kind === 'REVISION' ? item.revision.revisionNumber : 0)),
-      ),
-      generation: Math.max(
-        0,
-        ...page.items.map((item) => (item.kind === 'ACTIVATION' ? item.activation.generation : 0)),
-      ),
-    };
-  });
+interface ConfigurationHead {
+  readonly draftVersion: number;
+  readonly generation: number;
+}
+
+const configurationHead = (input: StorefrontSetupInput) => {
+  const step = `${CONFIGURATION_STEP} head`;
+  const fold = (
+    seen: ConfigurationHead,
+    cursor?: string,
+  ): Effect.Effect<ConfigurationHead, HarnessStepError, HttpClient.HttpClient | SecureRandom.SecureRandom> =>
+    Effect.gen(function* readPage() {
+      const owner = yield* ownerCallContext(input.session, PHASE, step, SEARCH);
+      const page = yield* executeSearchConfigurationRevisionsWithAuthorization(
+        cursor === undefined ? { limit: 100 } : { cursor, limit: 100 },
+        Redacted.value(owner.credential),
+        yield* newId,
+        { baseUrl: owner.baseUrl, compositionRevision: owner.compositionRevision },
+      ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SEARCH, describeFailure(error))));
+      const head = {
+        draftVersion: Math.max(
+          seen.draftVersion,
+          ...page.items.map((item) => (item.kind === 'REVISION' ? item.revision.revisionNumber : 0)),
+        ),
+        generation: Math.max(
+          seen.generation,
+          ...page.items.map((item) => (item.kind === 'ACTIVATION' ? item.activation.generation : 0)),
+        ),
+      };
+      return page.next === undefined ? head : yield* fold(head, page.next);
+    });
+  return fold({ draftVersion: 0, generation: 0 });
+};
 
 /**
  * The storefront's own search configuration, saved, validated and activated through Search's Actions. It turns off
