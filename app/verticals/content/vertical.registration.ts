@@ -17,6 +17,7 @@ import { contentSelectionListRead } from './src/api/content-selection-list.read.
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
 import { publishedContentRead } from './src/api/published-content.read.ts';
+import { publishedContentSearchRead } from './src/api/published-content-search.read.ts';
 import { publishedContentSetRead } from './src/api/published-content-set.read.ts';
 import { publishedWordingRead } from './src/api/published-wording.read.ts';
 import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
@@ -50,6 +51,7 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
       'content-revision-preview': () => import('@app/content-contracts/content-revision-preview/client'),
       'content-selection-list': () => import('@app/content-contracts/content-selection-list/client'),
       'published-content': () => import('@app/content-contracts/published-content/client'),
+      'published-content-search': () => import('@app/content-contracts/published-content-search/client'),
       'published-content-set': () => import('@app/content-contracts/published-content-set/client'),
       'published-wording': () => import('@app/content-contracts/published-wording/client'),
       // </generated-module-registration-apis>
@@ -87,6 +89,7 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
     contentRevisionPreviewRead,
     contentSelectionListRead,
     publishedContentRead,
+    publishedContentSearchRead,
     publishedContentSetRead,
     publishedWordingRead,
     // </generated-module-registration-reads>

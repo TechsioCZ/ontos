@@ -16,7 +16,7 @@ import { storefrontSearchOperation } from '@app/commerce-search-contracts/storef
 import { storefrontProductSearchRead } from '../../src/api/storefront-product-search.read.ts';
 import { storefrontSearchSuggestionsRead } from '../../src/api/storefront-search-suggestions.read.ts';
 import { storefrontSearchRead } from '../../src/api/storefront-search.read.ts';
-import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { discoveryGroupCalls, discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const anotherTenant = '22222222-2222-4222-8222-222222222222';
@@ -422,16 +422,18 @@ describe('truthful public outcomes', () => {
 });
 
 describe('storefront read calls', () => {
-  it('declares exactly the Guest and combined coverage calls of the discovery pipeline', () => {
+  it('declares the Guest and coverage calls, and the Category and Content calls of Full Search and suggestions', () => {
+    const productSearchKey = 'commerce.search.api.storefront-product-search';
+    expect(getReadCalls(storefrontProductSearchRead)).toEqual(discoveryQueryCalls(productSearchKey));
+    expect(Object.keys(getReadCalls(storefrontProductSearchRead))).toEqual(['coverage', 'guest']);
     for (const [read, entrypointKey] of [
-      [storefrontProductSearchRead, 'commerce.search.api.storefront-product-search'],
       [storefrontSearchRead, 'commerce.search.api.storefront-search'],
       [storefrontSearchSuggestionsRead, 'commerce.search.api.storefront-search-suggestions'],
     ] as const) {
       const calls = getReadCalls(read);
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
-      expect(Object.keys(calls)).toEqual(['coverage', 'guest']);
-      expect(calls).toEqual(discoveryQueryCalls(entrypointKey));
+      expect(Object.keys(calls)).toEqual(['categories', 'content', 'coverage', 'guest']);
+      expect(calls).toEqual(discoveryGroupCalls(entrypointKey));
     }
   });
 });

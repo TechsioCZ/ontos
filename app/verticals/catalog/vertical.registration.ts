@@ -99,6 +99,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'product-size-current': () => import('./src/api/product-size-current-client.ts'),
       'product-variant-snapshot': () => import('./src/api/product-variant-snapshot-client.ts'),
       'promote-package-definition-recovery': () => import('./src/api/promote-package-definition-recovery-client.ts'),
+      'public-category-search': () => import('@app/catalog-selection-contracts/public-category-search/client'),
       'publish-product-configuration-recovery': () =>
         import('./src/api/publish-product-configuration-recovery-client.ts'),
       'quantity-basis-compatibility': () => import('./src/api/quantity-basis-compatibility-client.ts'),

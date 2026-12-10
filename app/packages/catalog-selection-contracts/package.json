@@ -36,6 +36,8 @@
     "./product-current": "./src/domain/product-current.ts",
     "./product-detail": "./src/apis/product-detail.ts",
     "./product-detail/client": "./src/api/product-detail-client.ts",
+    "./public-category-search": "./src/apis/public-category-search.ts",
+    "./public-category-search/client": "./src/api/public-category-search-client.ts",
     "./resources/product": "./src/resources/product.ts",
     "./resources/product-category": "./src/resources/product-category.ts",
     "./resources/product-unit": "./src/resources/product-unit.ts",
@@ -67,7 +69,8 @@
       "catalog-search-source",
       "discovery-classifications",
       "guest-product-classification",
-      "product-detail"
+      "product-detail",
+      "public-category-search"
     ],
     "moduleId": "commerce.catalog",
     "packageName": "@app/catalog"

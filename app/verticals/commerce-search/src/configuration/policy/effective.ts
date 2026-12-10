@@ -205,7 +205,6 @@ const categoryPublic = 'catalog.category-public';
 const contentPublication = 'content.publication';
 const listingPrice = 'pricing.listing-price';
 const listingAvailability = 'availability.listing-availability';
-const storefrontRoute = 'storefront.route';
 const requirement = (
   capability: CapabilityRequirement['capability'],
   ...path: [string, ...string[]]
@@ -249,6 +248,14 @@ const UnsupportedSortProblemSchema = Schema.Struct({
 });
 export type UnsupportedSortProblem = typeof UnsupportedSortProblemSchema.Type;
 
+/** Texts no group owner matches: Catalog's public Category search reads the label, Content's page search the title. */
+const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION', 'CONTENT_TEXT']);
+const UnsupportedFieldProblemSchema = Schema.Struct({
+  code: Schema.Literal('UNSUPPORTED_FIELD'),
+  path: Schema.Tuple([Schema.Literal(FIELDS), unsupportedFields, Schema.Literal(ENABLED)]),
+});
+export type UnsupportedFieldProblem = typeof UnsupportedFieldProblemSchema.Type;
+
 const facetCapability = (key: FacetSelectionKey): CapabilityRequirement['capability'] =>
   Match.value(key).pipe(
     Match.discriminators('kind')({
@@ -281,6 +288,32 @@ const collectSortRequirements = (
   return problems;
 };
 
+/** Requirements of the enabled fields of the active groups; a field no group owner matches is refused instead. */
+const collectFieldRequirements = (
+  fields: SearchOptions['fields'],
+  activeGroups: readonly SearchGroup[],
+  requirements: CapabilityRequirement[],
+  catalogUses: CatalogUseRequirement[],
+): readonly UnsupportedFieldProblem[] => {
+  const fieldProblems: UnsupportedFieldProblem[] = [];
+  const isUnsupportedField = Schema.is(unsupportedFields);
+  for (const { enabled, key } of fields) {
+    const groups = activeGroups.filter((group) => discoveryFieldAppliesToGroup(key, group));
+    if (enabled && groups.length > 0 && isUnsupportedField(key.kind)) {
+      fieldProblems.push({ code: 'UNSUPPORTED_FIELD', path: [FIELDS, key.kind, ENABLED] });
+    } else if (enabled) {
+      const path = [FIELDS, fieldKeyText(key), ENABLED] as const;
+      for (const group of groups) {
+        requirements.push(requirement(fieldCapabilities[group], ...path));
+      }
+      if (groups.some((group) => group !== CONTENT_GROUP)) {
+        catalogUses.push({ key, path, use: 'MATCH' });
+      }
+    }
+  }
+  return fieldProblems;
+};
+
 const collectRequirements = ({ options, scope }: EffectivePolicy) => {
   const catalogUses: CatalogUseRequirement[] = [];
   const activeGroups: SearchGroup[] = [PRODUCTS_GROUP];
@@ -298,27 +331,13 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       activeGroups.push(searchGroup);
     }
     if (search) {
-      requirements.push(requirement(capability, FULL_SEARCH, group), requirement(storefrontRoute, FULL_SEARCH, group));
+      requirements.push(requirement(capability, FULL_SEARCH, group));
     }
     if (suggestions) {
-      requirements.push(
-        requirement(capability, AUTOCOMPLETE_LIMITS, group),
-        requirement(storefrontRoute, AUTOCOMPLETE_LIMITS, group),
-      );
+      requirements.push(requirement(capability, AUTOCOMPLETE_LIMITS, group));
     }
   }
-  for (const { enabled, key } of options.fields) {
-    if (enabled) {
-      const path = [FIELDS, fieldKeyText(key), ENABLED] as const;
-      const groups = activeGroups.filter((group) => discoveryFieldAppliesToGroup(key, group));
-      for (const group of groups) {
-        requirements.push(requirement(fieldCapabilities[group], ...path));
-      }
-      if (groups.some((group) => group !== CONTENT_GROUP)) {
-        catalogUses.push({ key, path, use: 'MATCH' });
-      }
-    }
-  }
+  const fieldProblems = collectFieldRequirements(options.fields, activeGroups, requirements, catalogUses);
   for (const { enabled, key } of options.facetSelections) {
     if (enabled) {
       const capability = facetCapability(key);
@@ -332,7 +351,7 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
   if (options.priceAvailabilityPolicy === 'MATCHING_SELECTIONS') {
     requirements.push(requirement(listingPrice, 'priceAvailabilityPolicy'));
   }
-  const problems = collectSortRequirements(options.allowedSorts, requirements);
+  const problems = [...fieldProblems, ...collectSortRequirements(options.allowedSorts, requirements)];
   if (options.morphologyEnabled && scope.languageTag.split('-')[0] === 'cs') {
     requirements.push(requirement('morphology.cs', 'morphologyEnabled'));
   }

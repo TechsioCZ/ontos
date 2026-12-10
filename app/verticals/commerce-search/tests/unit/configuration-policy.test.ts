@@ -297,7 +297,6 @@ describe('effective policy readiness', () => {
         path: ['fullSearch', 'categories'],
       });
       expect(requirements).toContainEqual({ capability: 'content.publication', path: ['fullSearch', 'content'] });
-      expect(requirements).toContainEqual({ capability: 'storefront.route', path: ['fullSearch', 'categories'] });
       expect(requirements).not.toContainEqual({ capability: 'semantic.text-embedding', path: ['semanticEnabled'] });
       expect(validation.outcome).toBe('BLOCKED');
     }),
@@ -324,10 +323,7 @@ describe('effective policy readiness', () => {
       expect(problems).toEqual([{ code: 'UNSUPPORTED_SORT', path: ['allowedSorts', 'AVAILABLE_FIRST'] }]);
       expect(
         requirements.some(
-          ({ capability }) =>
-            capability === 'catalog.category-public' ||
-            capability === 'content.publication' ||
-            capability === 'storefront.route',
+          ({ capability }) => capability === 'catalog.category-public' || capability === 'content.publication',
         ),
       ).toBe(false);
       expect(requirements).toContainEqual({ capability: 'pricing.listing-price', path: ['allowedSorts', 'PRICE_ASC'] });
@@ -392,7 +388,7 @@ describe('effective policy readiness', () => {
         [...inherited.provenance].filter(([path]) => path.startsWith('fields.')),
       );
       const { catalogUses, requirements } = yield* effectiveCapabilityRequirements(dormant);
-      const groupCapabilities = new Set(['catalog.category-public', 'content.publication', 'storefront.route']);
+      const groupCapabilities = new Set(['catalog.category-public', 'content.publication']);
       expect(requirements.filter(({ capability }) => groupCapabilities.has(capability))).toStrictEqual([]);
       expect(catalogUses).toContainEqual({
         key: { kind: 'CATEGORY' },
@@ -421,8 +417,8 @@ describe('effective policy readiness', () => {
       expect((yield* effectiveCapabilityRequirements(disabled)).requirements).toStrictEqual(requirements);
       yield* Effect.forEach(
         [
-          { capability: 'catalog.category-public', field: 'CATEGORY_DESCRIPTION', group: 'categories' },
-          { capability: 'content.publication', field: 'CONTENT_TEXT', group: 'content' },
+          { capability: 'catalog.category-public', field: 'CATEGORY_TITLE', group: 'categories' },
+          { capability: 'content.publication', field: 'CONTENT_TITLE', group: 'content' },
         ],
         ({ capability, field, group }) =>
           Effect.gen(function* checkGroup() {
@@ -435,19 +431,22 @@ describe('effective policy readiness', () => {
               autocompleteLimits: { ...dormantOptions.autocompleteLimits, [group]: 1 },
             }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
             expect(fullSearch.requirements).toContainEqual({ capability, path: ['fullSearch', group] });
-            expect(fullSearch.requirements).toContainEqual({
-              capability: 'storefront.route',
-              path: ['fullSearch', group],
-            });
             expect(autocomplete.requirements).toContainEqual({ capability, path: ['autocompleteLimits', group] });
-            expect(autocomplete.requirements).toContainEqual({
-              capability: 'storefront.route',
-              path: ['autocompleteLimits', group],
-            });
             expect(fullSearch.requirements).toContainEqual({ capability, path: ['fields', field, 'enabled'] });
             expect(autocomplete.requirements).toContainEqual({ capability, path: ['fields', field, 'enabled'] });
           }),
       );
+      // No group owner matches the Category description or the Content text: enabling them is refused.
+      const texts = yield* assess({
+        fields: [
+          { enabled: true, key: { kind: 'CATEGORY_DESCRIPTION' } },
+          { enabled: true, key: { kind: 'CONTENT_TEXT' } },
+        ],
+      }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
+      expect(texts.problems).toEqual([
+        { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CATEGORY_DESCRIPTION', 'enabled'] },
+        { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CONTENT_TEXT', 'enabled'] },
+      ]);
     }),
   );
 
@@ -504,7 +503,10 @@ describe('effective policy readiness', () => {
         { code: 'UNSUPPORTED_SORT', path: ['allowedSorts', 'RATING'] },
         { code: 'UNSUPPORTED_SORT', path: ['allowedSorts', 'NEWEST'] },
       ]);
-      const validation = validateCapabilityRequirements(commerceSearchCapabilityStates, requirements);
+      const validation = validateCapabilityRequirements(
+        { ...commerceSearchCapabilityStates, 'content.publication': { kind: 'not_installed' } },
+        requirements,
+      );
       expect(validation.outcome === 'BLOCKED' ? validation.problems : []).toEqual(
         expect.arrayContaining([
           {
@@ -513,7 +515,6 @@ describe('effective policy readiness', () => {
             path: ['allowedSorts', 'PRICE_ASC'],
           },
           { capability: 'content.publication', code: 'CAPABILITY_NOT_INSTALLED', path: ['fullSearch', 'content'] },
-          { capability: 'storefront.route', code: 'CAPABILITY_NOT_INSTALLED', path: ['fullSearch', 'content'] },
         ]),
       );
     }),
@@ -582,8 +583,8 @@ describe('index-time discovery profile', () => {
       expect(discoveryFieldRole(field.key)).toBe('a.abcdefabcdef');
       const category = yield* discoveryStructuredProfile({ ...profileInput(policy.options), group: 'CATEGORIES' });
       const content = yield* discoveryStructuredProfile({ ...profileInput(policy.options), group: 'CONTENT' });
-      expect(category.roles.map(({ key }) => key)).toStrictEqual(['c', 'd']);
-      expect(content.roles.map(({ key }) => key)).toStrictEqual(['t', 'd']);
+      expect(category.roles.map(({ key }) => key)).toStrictEqual(['c']);
+      expect(content.roles.map(({ key }) => key)).toStrictEqual(['t']);
       const collision = yield* resolve([
         {
           kind: 'TENANT',

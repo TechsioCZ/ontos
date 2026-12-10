@@ -16,7 +16,7 @@ import {
   discoveryBuildWorkloadCalls,
 } from './src/projection/owner-sources/requirements.ts';
 import { discoveryProjectionSystemWorkload } from './src/projection/run/registration.ts';
-import { discoveryQueryRequirements } from './src/requirements/query-calls.ts';
+import { discoveryGroupRequirements, discoveryQueryRequirements } from './src/requirements/query-calls.ts';
 // <generated-module-manifest-imports>
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
@@ -239,8 +239,8 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       ...productTitleCatalogWorkloadRequirements,
       ...discoveryBuildOperationRequirements,
       ...discoveryQueryRequirements('commerce.search.api.storefront-product-search'),
-      ...discoveryQueryRequirements('commerce.search.api.storefront-search'),
-      ...discoveryQueryRequirements('commerce.search.api.storefront-search-suggestions'),
+      ...discoveryGroupRequirements('commerce.search.api.storefront-search'),
+      ...discoveryGroupRequirements('commerce.search.api.storefront-search-suggestions'),
     ],
     schemaVersion: '1',
   },

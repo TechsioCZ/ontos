@@ -76,8 +76,8 @@ const currentContent = blocker(
 );
 const defaultGroups = blocker(
   1599,
-  `${category} (catalog.category-public), ${content} (content.publication), Storefront (storefront.route)`,
-  'Install the three capabilities and exercise the real Full Search and suggestions relays under unmodified defaults.',
+  `${category} (catalog.category-public), ${content} (content.publication)`,
+  'Exercise the installed Category and Content readers through the real Full Search and suggestions relays under unmodified defaults.',
 );
 const productsOnly = 'Explicit Tenant/Storefront configuration disables Categories and Content.';
 const browser = blocker(1575, d25, 'Exercise server BFF, safe Current URL and detail recheck in an actual storefront.');

@@ -12,7 +12,8 @@ const searchableField = (
   kind: Exclude<FieldOptions['key']['kind'], 'ATTRIBUTE'>,
   weightClass: FieldOptions['weightClass'],
   typo: boolean,
-): FieldOptions => ({ enabled: true, key: { kind }, typo, weightClass });
+  enabled = true,
+): FieldOptions => ({ enabled, key: { kind }, typo, weightClass });
 
 const builtInFacet = (
   kind: Exclude<FacetSelectionKey['kind'], 'DESCRIPTIVE_ATTRIBUTE' | 'VARIANT_AXIS'>,
@@ -25,7 +26,8 @@ const builtInFacet = (
  * installed capability at validation and at the request, never by rewriting a default. Semantic
  * retrieval is off, with EXPAND as the membership mode it gets once it is explicitly enabled.
  * Descriptive attributes are neither searched nor faceted until a Tenant opts them in. Category
- * and Content fields are weighted inside their own group. A semantic-only match ranks below every
+ * and Content fields are weighted inside their own group; the Category description and Content text
+ * are off, as no group owner matches them yet. A semantic-only match ranks below every
  * other ordinary tier.
  */
 export const discoveryDefaultsV1: BusinessDefaults = {
@@ -48,9 +50,9 @@ export const discoveryDefaultsV1: BusinessDefaults = {
       searchableField('VARIANT_AXIS_VALUE', 'B', true),
       searchableField('CATEGORY_TITLE', 'C', true),
       searchableField('PRODUCT_DESCRIPTION', 'D', false),
-      searchableField('CATEGORY_DESCRIPTION', 'D', false),
+      searchableField('CATEGORY_DESCRIPTION', 'D', false, false),
       searchableField('CONTENT_TITLE', 'A', true),
-      searchableField('CONTENT_TEXT', 'D', false),
+      searchableField('CONTENT_TEXT', 'D', false, false),
     ],
     fullSearch: { categories: true, content: true, products: true },
     groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],

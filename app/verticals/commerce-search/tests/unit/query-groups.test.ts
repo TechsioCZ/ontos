@@ -1094,7 +1094,6 @@ describe('commerce discovery groups', () => {
         ...commerceSearchCapabilityStates,
         'catalog.category-public': installed,
         'content.publication': installed,
-        'storefront.route': installed,
       };
       const generic = { search: () => Effect.die('generic search'), searchPage: () => Effect.die('generic search') };
       const operations = {
@@ -1563,7 +1562,6 @@ describe('commerce discovery groups', () => {
         ...commerceSearchCapabilityStates,
         'catalog.category-public': installed,
         'content.publication': installed,
-        'storefront.route': installed,
       };
       const { context, listingOptions, options, profile, provide, requests, unit } = yield* fixture({
         patch: { ...disabledOptions, classWeights: { B: 713 } },
@@ -1647,7 +1645,6 @@ describe('commerce discovery groups', () => {
         ...commerceSearchCapabilityStates,
         'catalog.category-public': installed,
         'content.publication': installed,
-        'storefront.route': installed,
       };
       const category = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
         identity: {
@@ -1662,10 +1659,10 @@ describe('commerce discovery groups', () => {
         title: 'Furniture',
       });
       const readers = { categories: () => Effect.succeed([category]), content: () => Effect.succeed([]) };
-      const missing = ['catalog.category-public', 'content.publication', 'storefront.route'] as const;
+      const missing = ['catalog.category-public', 'content.publication'] as const;
       const testMissing = Effect.fnUntraced(function* testMissing(key: (typeof missing)[number]) {
         const { context, options, provide, requests } = yield* fixture({
-          states: { ...states, [key]: commerceSearchCapabilityStates[key] },
+          states: { ...states, [key]: { kind: 'not_installed' } },
         });
         expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
         expect(requests).toEqual([]);
@@ -1701,7 +1698,6 @@ describe('commerce discovery groups', () => {
         ...commerceSearchCapabilityStates,
         'catalog.category-public': installed,
         'content.publication': installed,
-        'storefront.route': installed,
       };
       const { context, options, provide, requests } = yield* fixture({
         patch: { fullSearch: disabledOptions.fullSearch, groupOrder: ['CONTENT', 'PRODUCTS', 'CATEGORIES'] },

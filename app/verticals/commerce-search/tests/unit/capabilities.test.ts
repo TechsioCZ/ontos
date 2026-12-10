@@ -27,7 +27,6 @@ const canonicalKeys = [
   'catalog.search-source',
   'catalog.category-public',
   'content.publication',
-  'storefront.route',
   'pricing.listing-price',
   'availability.listing-availability',
   'customer.retail-discovery',
@@ -43,6 +42,7 @@ const canonicalKeys = [
 const withAdapters: CommerceSearchCapabilityStates = {
   ...commerceSearchCapabilityStates,
   'catalog.search-source': { adapterRevision: 'catalog-search-source.v1', kind: 'installed' },
+  'content.publication': { kind: 'not_installed' },
   'morphology.cs': { adapterRevision: 'cs-inflection-lexicon.v1', data: seedLexicon, kind: 'installed' },
 };
 
@@ -75,7 +75,7 @@ const withRerank = (adapterRevision: string): CommerceSearchCapabilityStates => 
 describe('capability registry', () => {
   it('knows exactly the canonical keys', () => {
     const decodeKey = Schema.decodeUnknownResult(CapabilityKeySchema);
-    expect(canonicalKeys).toHaveLength(15);
+    expect(canonicalKeys).toHaveLength(14);
     expect([...commerceSearchCapabilityKeys]).toEqual(canonicalKeys);
     expect(Object.keys(commerceSearchCapabilityStates).toSorted()).toEqual(canonicalKeys.toSorted());
     expect(canonicalKeys.every((key) => Result.isSuccess(decodeKey(key)))).toBe(true);

@@ -455,7 +455,6 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness() {
       'catalog.search-source': installed,
       'content.publication': installed,
       'pricing.listing-price': installed,
-      'storefront.route': installed,
     },
     lexiconBounds: { maxAlternatives: 4, maxDirections: 10, maxPhraseTokens: 4, maxRules: 20 },
     scopeFacts: ({ storefrontAppId }) => {
