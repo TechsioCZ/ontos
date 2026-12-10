@@ -7,7 +7,7 @@ import {
   OntosModuleDeploymentContractSchema,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
-import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import {
   GATEWAY_ASSERTION_TTL_SECONDS,
@@ -164,7 +164,7 @@ export const sourceImportGatewayFixture = Effect.fn('InventorySourceImportTest.g
     principalId,
     tenantId: input.tenantId,
   };
-  const database = yield* makeCoreDatabase(input.admin);
+  const database = yield* makeCoreDatabase(input.admin, DATABASE_POOLS.operator);
   // These suites model the upstream source using a local signer and the existing fixture gate.
   // Keep Core's real receiver verification and transaction-time source fence in the execution path.
   yield* database.executor.transaction((transaction) =>

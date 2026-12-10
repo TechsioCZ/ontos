@@ -58,7 +58,7 @@ import { bootstrapScopesOf, writeBootstrapScopes } from '@app/core-runtime/acces
 import { LegalEntityIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { GatewayAssertionRedemptionInput } from '@app/core-runtime';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import {
   readVerifiedGatewayRecovery,
   readVerifiedGatewayOrganizationProcessingRead,
@@ -939,12 +939,12 @@ it.live(
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         });
-        const admin = yield* makeCoreDatabase(fixture.connections.admin);
-        const runtime = yield* makeCoreDatabase(fixture.connections.runtime);
+        const admin = yield* makeCoreDatabase(fixture.connections.admin, DATABASE_POOLS.operator);
+        const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.shellRuntime);
         const partyConfiguration = yield* parseDatabaseConfig({
           DATABASE_URL: replaceIdentity(fixture.connections.runtime.connectionString, 'party_registry_runtime'),
         });
-        const party = yield* makeCoreDatabase(partyConfiguration);
+        const party = yield* makeCoreDatabase(partyConfiguration, DATABASE_POOLS.ownerRequest);
         const reactivity = yield* Reactivity.make;
         const issuerClient = yield* PgClient.make({
           url: Redacted.make(replaceIdentity(fixture.connections.runtime.connectionString, 'shell_gateway_issuer')),

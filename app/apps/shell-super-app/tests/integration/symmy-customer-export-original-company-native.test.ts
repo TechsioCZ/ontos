@@ -9,7 +9,7 @@ import {
   readVerifiedGatewayRouteScope,
   readVerifiedOriginalAdmissionCustody,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
@@ -52,8 +52,8 @@ it.live('revoking the original customer-export company fences mint, onward selec
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         });
-        const admin = yield* makeCoreDatabase(fixture.connections.admin);
-        const runtime = yield* makeCoreDatabase(fixture.connections.runtime);
+        const admin = yield* makeCoreDatabase(fixture.connections.admin, DATABASE_POOLS.operator);
+        const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.shellRuntime);
         const tenantId = yield* crypto.uuidV4();
         const companyId = yield* crypto.uuidV4();
         const otherCompanyId = yield* crypto.uuidV4();

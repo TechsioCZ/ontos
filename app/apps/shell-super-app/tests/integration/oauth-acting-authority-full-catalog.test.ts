@@ -31,7 +31,7 @@ import {
   AccessPrincipalKindSourceLive,
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { PgClient } from '@effect/sql-pg';
 import { Config, DateTime, Effect, FileSystem, Layer, Match, Option, Path, Ref, Schema, Tracer } from 'effect';
@@ -187,7 +187,7 @@ const inspectionLayer = (input: {
   Layer.unwrap(
     Effect.gen(function* buildInspection() {
       const configuration = yield* loadSpiceDbConfig();
-      const database = yield* makeCoreDatabase(input.authorityCase.runtime);
+      const database = yield* makeCoreDatabase(input.authorityCase.runtime, DATABASE_POOLS.shellRuntime);
       const rpc = yield* Effect.acquireRelease(
         Effect.sync(() => spiceDbTransport.open(configuration, SPICEDB_CHECK_TIMEOUT_MS)),
         (opened) => Effect.sync(() => opened.close()),

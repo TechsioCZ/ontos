@@ -6,6 +6,8 @@ import { PgClient as PgClientService } from '@effect/sql-pg';
 import { v1 } from '@authzed/authzed-node';
 import {
   AccessDeclarationSchema,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfig,
   DatabaseIdentityEnrollmentContext,
   loadDatabaseConnectionPair,
@@ -937,7 +939,10 @@ const releaseTenants = (client: v1.ZedClientInterface, tenantIds: ReadonlySet<st
 export const buildAccessGraph = (input: { readonly adminUrl: string; readonly configuration: SpiceDbConfigValue }) =>
   Effect.gen(function* buildGraph() {
     const databaseConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: input.adminUrl }).pipe(Effect.orDie);
-    const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)));
+    const database = CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+    );
     const engine = Layer.effect(
       AccessProjectionCompiler,
       Effect.acquireRelease(

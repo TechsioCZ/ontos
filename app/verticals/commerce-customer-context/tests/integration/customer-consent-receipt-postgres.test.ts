@@ -2,7 +2,7 @@ import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runti
 import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
 import { CommerceEnrollmentOwnerTransactionRunnerLive } from '../../src/enrollment/orchestration/owner-transaction-runner.ts';
 import { CustomerConsentReceiptSchema, customerNewsletterScope } from '../../api/portal-auth/consent/model.ts';
 import {
@@ -123,7 +123,7 @@ it.live(
   Effect.fn('CustomerConsentReceipt.adapterPostgres')(function* receiptAdapterPostgres() {
     const connections = yield* loadDatabaseConnectionPair();
     const admin = yield* makeTestPgClient(connections.admin.connectionString);
-    const database = yield* makeCoreDatabase(connections.runtime);
+    const database = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
     const cleanup = admin.withTransaction(
       Effect.gen(function* cleanAdapterReceipt() {
         yield* admin`set local session_replication_role = 'replica'`;

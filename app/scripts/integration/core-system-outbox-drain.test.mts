@@ -17,7 +17,7 @@ import { Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Layer, Option
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import type { CoreDbExecutor } from '../../packages/core-runtime/src/db/types.ts';
 import {
   applicationCompositionAuthority,
@@ -113,8 +113,8 @@ const fixture = Effect.fn('coreSystemDrainFixture')(function* coreSystemDrainFix
   yield* isolated.migrateCoreSchema();
   const old = yield* snapshotFor(`${FIXTURE_NAME}-old`, 3600);
   yield* isolated.publishInitialComposition(old);
-  const admin = yield* makeCoreDatabase(isolated.connections.admin);
-  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime);
+  const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.worker);
   const runtimeTarget = {
     databaseName: isolated.connections.runtime.database,
     host: isolated.connections.runtime.host,
