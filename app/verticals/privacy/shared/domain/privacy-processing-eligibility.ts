@@ -239,8 +239,9 @@ const currentExactIntervention = (
 
 /**
  * The refusal or withdrawal that still governs a standing use. Every authorization of a route is its own processing
- * scope, so the subject's decisions on the route's earlier scopes and on the current one are one history: the latest
- * of them decides, and only a later GRANTED releases a refusal or withdrawal.
+ * scope, so the subject's decisions of the intended purpose (any version) on the route's earlier scopes and on the
+ * current one are one history. A later GRANTED releases a refusal or withdrawal only when it was given to the intended
+ * Controller; a refusal carries whichever Controller it was given to. Only a refusal is ever returned, never a grant.
  */
 export const standingConsentRefusal = (
   decisions: readonly ConsentDecision[],
@@ -255,6 +256,8 @@ export const standingConsentRefusal = (
     if (
       scopeRefs.has(decision.scope.scopeRef) &&
       subjectIds.has(decision.scope.privacySubjectRef.resourceId) &&
+      decision.scope.processingPurposeRef.resourceId === intendedScope.purposeRef &&
+      (decision.decision !== 'GRANTED' || decision.scope.controllerRef === intendedScope.controllerRef) &&
       isPrivacyInstantAtOrBefore(decision.effectiveAt, asOf)
     ) {
       const order =
@@ -275,7 +278,6 @@ export const standingConsentRefusal = (
           ...refusal.scope,
           controllerRef: intendedScope.controllerRef,
           privacySubjectRef: intendedScope.subjectRef,
-          processingPurposeRef: { ...refusal.scope.processingPurposeRef, resourceId: intendedScope.purposeRef },
           purposeVersionRef: intendedScope.purposeVersionId,
           scopeRef: intendedScope.processingScopeRef.scopeId,
         },

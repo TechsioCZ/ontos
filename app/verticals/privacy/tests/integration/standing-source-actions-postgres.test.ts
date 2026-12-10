@@ -525,6 +525,37 @@ it.live(
         const rejectedBasis = yield* ledger();
         const partyAdmission = { childSources: [], source: { ...partyRecord, recordId: 'client:two' } };
         expect(yield* Effect.flip(admit(yield* nextId(), partyAdmission))).toMatchObject(rejected);
+        const partyPreparation = () =>
+          Effect.gen(function* preparePartyChild() {
+            return yield* admit(yield* nextId(), {
+              childSources: [{ ...partyRecord, recordId: 'contact:party' }],
+              preparation: { invocationId: yield* nextId(), preparationId: yield* nextId() },
+              source: partyRecord,
+            });
+          });
+        expect(yield* Effect.flip(partyPreparation())).toMatchObject(rejected);
+        // Stale Controller: a second Controller of the route's scope leaves it without one current Controller. The Read
+        // reports lost authority, and the Action fails as unavailable so the caller retries, not refuses.
+        const secondController = makeStandingSourceFixture({
+          authorizationId: partyRouteId,
+          evaluatedAt: now,
+          legalEntityId,
+          principalId,
+          purposeId: purposeRef.resourceId,
+          responsibilityId: yield* nextId(),
+          tenantId,
+          versionId,
+        }).controller;
+        yield* ownerLedger((transaction) =>
+          Effect.gen(function* assignSecondController() {
+            const repository = yield* privacyOperationRepositoryForScope(transaction, integration);
+            yield* repository.assignResponsibility(tenantId, legalEntityId, yield* nextId(), secondController);
+          }),
+        );
+        const unavailable = { code: 'privacy_operation_persistence_unavailable' };
+        expect(yield* partyUse(null)).toMatchObject(refused);
+        expect(yield* Effect.flip(admit(yield* nextId(), partyAdmission))).toMatchObject(unavailable);
+        expect(yield* Effect.flip(partyPreparation())).toMatchObject(unavailable);
         expect(yield* ledger()).toEqual(rejectedBasis);
 
         // Stale scope: the pinned purpose version is superseded while the grant stays active.

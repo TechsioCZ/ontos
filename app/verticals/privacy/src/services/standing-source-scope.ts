@@ -145,8 +145,15 @@ interface StandingScopeLedgers {
   >;
 }
 
-/** Controller, purpose version, applicability and legal basis of the route template, none of which names a subject. */
-export const isStandingScopeCurrent = Effect.fn('Privacy.isStandingScopeCurrent')(function* currentScope(
+/** The eligibility Read's own denial reason for a stale fact of the route template. */
+export const StandingScopeStalenessSchema = Schema.Literals(['AUTHORITY_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED']);
+export type StandingScopeStaleness = typeof StandingScopeStalenessSchema.Type;
+
+/**
+ * Controller, purpose version, applicability and legal basis of the route template, none of which names a subject. The
+ * first stale one decides the reason, in the order the Read checks them.
+ */
+export const standingScopeStaleness = Effect.fn('Privacy.standingScopeStaleness')(function* staleness(
   authorization: SourceProcessingAuthorization,
   scope: Pick<OperationalScope, 'tenantId'>,
   { purposes, repository }: StandingScopeLedgers,
@@ -167,15 +174,17 @@ export const isStandingScopeCurrent = Effect.fn('Privacy.isStandingScopeCurrent'
     },
     { concurrency: 1 },
   );
-  return (
-    controller &&
-    isCurrentPurposeVersion(purpose, scopeTemplate.purposeVersionId, evaluatedAt) &&
-    isCurrentApplicability(
-      standingApplicabilityAuthority(authorization, evaluatedAt),
-      history,
-      policies,
-      evaluatedAt,
-    ) &&
-    currentLegalBasisAssignment(bases, scopeTemplate, evaluatedAt) !== undefined
-  );
+  let stale: StandingScopeStaleness | undefined;
+  if (!controller) {
+    stale = 'AUTHORITY_NOT_CURRENT';
+  } else if (!isCurrentPurposeVersion(purpose, scopeTemplate.purposeVersionId, evaluatedAt)) {
+    stale = 'PROCESSING_NOT_ALLOWED';
+  } else if (
+    !isCurrentApplicability(standingApplicabilityAuthority(authorization, evaluatedAt), history, policies, evaluatedAt)
+  ) {
+    stale = 'AUTHORITY_NOT_CURRENT';
+  } else if (currentLegalBasisAssignment(bases, scopeTemplate, evaluatedAt) === undefined) {
+    stale = 'PROCESSING_NOT_ALLOWED';
+  }
+  return Option.fromUndefinedOr(stale);
 });

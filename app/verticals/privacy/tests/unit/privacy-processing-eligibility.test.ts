@@ -831,7 +831,12 @@ describe('standing consent refusal across the authorizations of one route', () =
     scopeRef: string,
     decision: ConsentDecision['decision'],
     day: number,
-    subjectId = 'subject:one',
+    {
+      controllerRef = 'controller:one',
+      purposeRef = 'purpose:one',
+      purposeVersionRef = 'purpose-version:one',
+      subjectId = 'subject:one',
+    } = {},
   ): ConsentDecision => {
     const at = `2026-11-0${day}T00:00:00.000Z`;
     return {
@@ -844,17 +849,17 @@ describe('standing consent refusal across the authorizations of one route', () =
       provenanceRefs: ['evidence:provenance'],
       recordedAt: at,
       scope: {
-        controllerRef: 'controller:one',
+        controllerRef,
         materialDimensions: [],
         privacySubjectRef: { ...standingScopeOf(scopeRef).subjectRef, resourceId: subjectId },
         processingPurposeRef: {
           moduleId: 'privacy.core',
-          resourceId: 'purpose:one',
+          resourceId: purposeRef,
           resourceType: 'privacy.core.processing-purpose',
           tenantId: 'tenant:one',
         },
         purposeMeaning: 'Fixture purpose',
-        purposeVersionRef: 'purpose-version:one',
+        purposeVersionRef,
         scopeRef,
       },
     };
@@ -870,6 +875,27 @@ describe('standing consent refusal across the authorizations of one route', () =
     expect(refusalOf(refused, decided('current', 'GRANTED', 8))).toMatchObject({ decision: 'REFUSED' });
     expect(refusalOf(refused, decided('current', 'GRANTED', 2))).toMatchObject({ decision: 'REFUSED' });
     expect(refusalOf(decided('unrelated', 'REFUSED', 2))).toBeUndefined();
-    expect(refusalOf(decided('ended', 'REFUSED', 2, 'subject:two'))).toBeUndefined();
+    expect(refusalOf(decided('ended', 'REFUSED', 2, { subjectId: 'subject:two' }))).toBeUndefined();
+  });
+
+  it('counts only the intended purpose, in any version', () => {
+    const refused = decided('ended', 'REFUSED', 2);
+    const otherPurpose = { purposeRef: 'purpose:two' };
+    expect(refusalOf(refused, decided('current', 'GRANTED', 3, otherPurpose))).toMatchObject({ decision: 'REFUSED' });
+    expect(refusalOf(decided('ended', 'REFUSED', 2, otherPurpose))).toBeUndefined();
+    expect(refusalOf(decided('ended', 'WITHDRAWN', 2, { purposeVersionRef: 'purpose-version:old' }))).toMatchObject({
+      decision: 'WITHDRAWN',
+      scope: { purposeVersionRef: 'purpose-version:one' },
+    });
+  });
+
+  it('releases a refusal only by a grant to the intended Controller, and carries it from any Controller', () => {
+    const otherController = { controllerRef: 'controller:two' };
+    const refused = decided('ended', 'REFUSED', 2, otherController);
+    expect(refusalOf(refused)).toMatchObject({ decision: 'REFUSED', scope: { controllerRef: 'controller:one' } });
+    expect(refusalOf(refused, decided('current', 'GRANTED', 3, otherController))).toMatchObject({
+      decision: 'REFUSED',
+    });
+    expect(refusalOf(refused, decided('current', 'GRANTED', 3))).toBeUndefined();
   });
 });
