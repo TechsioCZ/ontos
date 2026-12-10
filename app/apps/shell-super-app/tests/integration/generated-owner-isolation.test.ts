@@ -1007,7 +1007,7 @@ it.live(
               generated.detail,
               '/reads/resource-detail',
               { resourceId: ref.resourceId },
-              authorization,
+              Redacted.value(authorization),
               correlationId,
             );
             if (!response.ok) {
@@ -1027,7 +1027,7 @@ it.live(
               generated.list,
               '/reads/resource-list',
               { resourceId: ref.resourceId },
-              authorization,
+              Redacted.value(authorization),
               correlationId,
             );
             if (!response.ok) {
@@ -1075,7 +1075,8 @@ it.live(
             readonly compositionRevision: string;
             readonly context: TrustedPrincipalContext;
           }) {
-            return yield* issueProviderAuthorization(context, compositionRevision);
+            const authorization = yield* issueProviderAuthorization(context, compositionRevision);
+            return { apiBaseUrl: 'https://isolation-owner.example.test', authorization: Redacted.make(authorization) };
           },
           Effect.catchCause(() => Effect.fail(new ShellProviderUnavailableError())),
         ),

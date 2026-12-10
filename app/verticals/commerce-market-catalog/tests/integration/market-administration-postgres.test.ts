@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -498,10 +498,7 @@ it.live('enforces CAS, idempotency, temporal associations, terminal retirement, 
         ),
       );
       expect(listed).toMatchObject({ lifecycle: 'ACTIVE', version: '5' });
-      const decodeInstant = Schema.decodeUnknownSync(Schema.DateTimeUtcFromString);
-      expect(DateTime.toEpochMillis(decodeInstant(listed['retirementEffectiveAt']))).toBe(
-        DateTime.toEpochMillis(decodeInstant(retirementEffectiveAt)),
-      );
+      expect(listed['retirementEffectiveAtEpochMillis']).toBe(Date.parse(retirementEffectiveAt));
       expectOutcome(
         oneOutcome(yield* transition('ACTIVE', 'e3463000-0000-4000-8000-000000000013', '2032-02-01T00:00:00.000Z', 5)),
         'invalid_lifecycle_transition',

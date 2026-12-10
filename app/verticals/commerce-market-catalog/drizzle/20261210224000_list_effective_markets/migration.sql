@@ -29,7 +29,7 @@ begin
     'marketCode', market.business_code,
     'marketId', market.market_id,
     'purpose', definition.purpose,
-    'retirementEffectiveAt', retirement.effective_from,
+    'retirementEffectiveAtEpochMillis', floor(extract(epoch from retirement.effective_from) * 1000)::bigint,
     'sellingLegalEntityId', market.selling_legal_entity_id,
     'supportedLocales', definition.supported_locales,
     'version', market.aggregate_revision::text
