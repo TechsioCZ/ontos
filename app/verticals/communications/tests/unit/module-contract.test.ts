@@ -253,7 +253,15 @@ describe('Communications module contract', () => {
     // plus the two protected releases, which only the handoff worker may ask (#1632, #1405)
     const releases = ['AUTH_PROTECTED_RELEASE', 'INVITATION_RELEASE'] as const satisfies readonly OwnerAsk[];
     // plus the two Privacy owner outcome reports and Core's delivery state of each history Read (#1660, #1672)
-    expect(operations).toHaveLength(4 + asks.length * consumers.length + releases.length);
+    // and the one document decision, asked only by the handoff worker's pre-handoff step (#1791)
+    expect(operations).toHaveLength(4 + asks.length * consumers.length + releases.length + 1);
+    expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, 'DOCUMENT_DISCLOSURE')).toBeUndefined();
+    expect(operations.filter(({ key }) => key.includes('catalog-document'))).toEqual([
+      expect.objectContaining({
+        entrypointKey: 'communications.core.prepare-message-handoff',
+        provider: OWNER_ASKS.DOCUMENT_DISCLOSURE.provider,
+      }),
+    ]);
     for (const release of releases) {
       expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, release)).toBeUndefined();
     }

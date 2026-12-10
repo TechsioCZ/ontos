@@ -75,6 +75,7 @@ import { bindInitialVariantSourceRecoveryReadApiLive } from './bind-initial-vari
 import { brandCurrentReadApiLive } from './brand-current-read-server.ts';
 import { brandHistoryReadApiLive } from './brand-history-read-server.ts';
 import { catalogDocumentCurrentReadApiLive } from './catalog-document-current-read-server.ts';
+import { catalogDocumentDisclosureReadApiLive } from './catalog-document-disclosure-read-server.ts';
 import { catalogMediaCurrentReadApiLive } from './catalog-media-current-read-server.ts';
 import { catalogSourceProductPageReadApiLive } from './catalog-source-product-page-read-server.ts';
 import { catalogSourceProductsReadApiLive } from './catalog-source-products-read-server.ts';
@@ -437,6 +438,11 @@ export const makeCatalogApiRuntime = (
     brandCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     brandHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogDocumentCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogDocumentDisclosureReadApiLive.pipe(
+      GovernedReadLayer.provide(governedReadRuntimeLive),
+      // the one outbound call of that decision: Core Media's answer about the asset, asked of the Shell (#1791)
+      Layer.provide(nativeHttpClientLive),
+    ),
     catalogMediaCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

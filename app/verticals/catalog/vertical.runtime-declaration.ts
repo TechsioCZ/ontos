@@ -43,6 +43,8 @@ import { BrandCurrentApi } from './shared/apis/brand-current.ts';
 import { BrandHistoryApi } from './shared/apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './shared/apis/catalog-document-current.ts';
 import { catalogDocumentCurrentRead } from './src/api/catalog-document-current.read.ts';
+import { CatalogDocumentDisclosureApi } from './shared/apis/catalog-document-disclosure.ts';
+import { catalogDocumentDisclosureRead } from './src/api/catalog-document-disclosure.read.ts';
 import { CatalogMediaCurrentApi } from './shared/apis/catalog-media-current.ts';
 import { CatalogSourceProductPageApi } from './shared/apis/catalog-source-product-page.ts';
 import { catalogSourceProductPageRead } from './src/api/catalog-source-product-page.read.ts';
@@ -403,6 +405,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'brand-current': BrandCurrentApi,
       'brand-history': BrandHistoryApi,
       'catalog-document-current': CatalogDocumentCurrentApi,
+      'catalog-document-disclosure': CatalogDocumentDisclosureApi,
       'catalog-media-current': CatalogMediaCurrentApi,
       'catalog-source-product-page': CatalogSourceProductPageApi,
       'catalog-source-products': CatalogSourceProductsApi,
@@ -558,6 +561,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'bind-initial-variant-source-recovery',
         operationKey: 'bindInitialVariantSourceRecovery.execute',
         registration: bindInitialVariantSourceRecoveryRead,
+      },
+      {
+        apiKey: 'catalog-document-disclosure',
+        operationKey: 'catalogDocumentDisclosure.execute',
+        registration: catalogDocumentDisclosureRead,
       },
       {
         apiKey: 'catalog-source-product-page',
@@ -822,6 +830,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     assortmentProductClassificationV1Read,
     bindInitialVariantSourceRecoveryRead,
     catalogDocumentCurrentRead,
+    catalogDocumentDisclosureRead,
     catalogSourceProductPageRead,
     catalogSourceProductsRead,
     confirmGtinRecoveryRead,

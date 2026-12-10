@@ -3136,6 +3136,7 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
   readonly mediaAssetId: string;
   readonly principal: TrustedPrincipalContext;
   readonly request: HttpServerRequest.HttpServerRequest;
+  readonly statOnly?: boolean | undefined;
 }) {
   const runtime = yield* ReadRuntime;
   let offered = Option.none<MediaVerifiableAssetOffer>();
@@ -3173,7 +3174,7 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
   }
   // HEAD falls back to this GET route: it is its own decision too. It stats the stored object and reads no byte,
   // so it never answers success for an object GET would refuse before its first byte.
-  if (input.request.method === 'HEAD') {
+  if (input.statOnly === true || input.request.method === 'HEAD') {
     yield* checkConfirmedBytes(offered.value).pipe(
       Effect.catchTags({
         MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
@@ -3295,7 +3296,12 @@ const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
               ),
             ),
           );
-        return yield* deliverCoreMediaBytes({ mediaAssetId: payload.mediaAssetRef.resourceId, principal, request });
+        return yield* deliverCoreMediaBytes({
+          mediaAssetId: payload.mediaAssetRef.resourceId,
+          principal,
+          request,
+          statOnly: payload.statOnly,
+        });
       }).pipe(
         recoverUnexpectedDefect(request, 'Unexpected Core Media document download defect', () =>
           failIdentityProblem(shellInternalProblem()),

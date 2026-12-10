@@ -1135,7 +1135,8 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
       HttpApiEndpoint.post('downloadDocumentAsset', '/core/media/document-downloads', {
         error: identityErrors,
         headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
-        payload: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema }),
+        // `statOnly` answers as HEAD does: the whole decision and the stored object's facts, and no byte.
+        payload: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema, statOnly: Schema.optionalKey(Schema.Boolean) }),
         success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
       }),
     ),

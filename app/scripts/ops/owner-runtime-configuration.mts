@@ -134,7 +134,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     credentialVariables: [],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(CATALOG_UNIT),
-    operatorValues: [],
+    // The public Shell API base of the link a message recipient opens (#1791). Without it Catalog decides no
+    // document disclosure.
+    operatorValues: [reference('ONTOS_DOCUMENT_LINK_BASE_URL')],
     unitId: CATALOG_UNIT,
   },
   {

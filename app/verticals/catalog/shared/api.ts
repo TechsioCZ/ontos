@@ -31,6 +31,7 @@ import { BindInitialVariantSourceRecoveryApi } from './apis/bind-initial-variant
 import { BrandCurrentApi } from './apis/brand-current.ts';
 import { BrandHistoryApi } from './apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
+import { CatalogDocumentDisclosureApi } from './apis/catalog-document-disclosure.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';
@@ -271,6 +272,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof BrandCurrentApi
   | typeof BrandHistoryApi
   | typeof CatalogDocumentCurrentApi
+  | typeof CatalogDocumentDisclosureApi
   | typeof CatalogMediaCurrentApi
   | typeof CatalogSourceProductPageApi
   | typeof CatalogSourceResolutionApi
@@ -486,6 +488,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(BrandCurrentApi)
   .addHttpApi(BrandHistoryApi)
   .addHttpApi(CatalogDocumentCurrentApi)
+  .addHttpApi(CatalogDocumentDisclosureApi)
   .addHttpApi(CatalogMediaCurrentApi)
   .addHttpApi(CatalogSourceProductPageApi)
   .addHttpApi(CatalogSourceProductsApi)
@@ -869,6 +872,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'catalog-document',
     permission: 'commerce.catalog.read.catalog-document-current',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-document-disclosure': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'catalog-document',
+    permission: 'commerce.catalog.read.catalog-document-disclosure',
     scope: 'tenant',
     version: '1',
   },
@@ -2452,6 +2463,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.import-source-assertion-recovery',
     'commerce.catalog.read.release-local-override-recovery',
     'commerce.catalog.read.catalog-document-current',
+    'commerce.catalog.read.catalog-document-disclosure',
     'commerce.catalog.read.catalog-source-resolution',
     'commerce.catalog.read.external-target-resolution',
     'commerce.catalog.read.selection-evidence',

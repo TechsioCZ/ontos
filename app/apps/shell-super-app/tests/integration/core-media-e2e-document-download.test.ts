@@ -1,10 +1,17 @@
+import { catalogDocumentLink } from '@app/catalog/api/catalog-document-disclosure';
+import {
+  CatalogDocumentAssetCheck,
+  fetchCatalogDocumentBytes,
+} from '@app/catalog/integrations/core-media-document-bytes';
 import { CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { ConfigProvider, Effect, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
 
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
+import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
@@ -12,7 +19,7 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
 import { MEDIA_CAPABILITIES, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld, ShellEdge } from '../support/core-media-e2e-fixture.ts';
-import { bytesOf, putBytes, refOf, reserve } from '../support/core-media-e2e-steps.ts';
+import { bytesOf, downloadOf, putBytes, refOf, reserve } from '../support/core-media-e2e-steps.ts';
 
 /*
  * EVIDENCE: INTEGRATION EXECUTED (#1791). The two real HTTP routes of the first document owner path on the production
@@ -22,9 +29,12 @@ import { bytesOf, putBytes, refOf, reserve } from '../support/core-media-e2e-ste
  * enrolled workload over the real gate, PostgreSQL, SpiceDB and the real S3 adapter on an S3-compatible EMULATOR
  * (NOT R2).
  *
+ * The bytes are also fetched by Catalog's own client over the loopback server, and the path of the link Catalog
+ * prepares is opened on the content route by a permitted person, then refused to others and after a revoke.
+ *
  * Substituted: the person's authentication (a header names the seeded principal), the module's identity in the
  * installed composition (a contract fixture) and the deployment's credential binding (supplied as configuration).
- * The Catalog process does not run here: the request is the one it sends.
+ * The Catalog process does not run here.
  */
 
 const platform = {
@@ -101,6 +111,30 @@ const documentBytes = (
     path: '/core/media/document-downloads',
   });
 };
+
+/** The configuration of the Catalog deployment: its module credential and the Shell it calls. */
+const catalogDeployment = (edge: ShellEdge, apiKey: string) =>
+  ConfigProvider.fromUnknown({
+    ONTOS_GATEWAY_MODULE_API_KEY: apiKey,
+    ONTOS_SHELL_GATEWAY_BASE_URL: `${edge.origin}${shellAuthenticationApiContract.apiPrefix}`,
+  });
+
+const catalogClientOf = (edge: ShellEdge, tenantId: string, apiKey: string) => (mediaAssetId: string) =>
+  fetchCatalogDocumentBytes(refOf(tenantId, mediaAssetId), 'e2e-catalog-client').pipe(
+    Effect.flatMap((stream) => Stream.runCollect(stream)),
+    Effect.map((chunks) => Buffer.concat(chunks)),
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
+  );
+
+const catalogCheckOf = (edge: ShellEdge, tenantId: string, apiKey: string) => (mediaAssetId: string) =>
+  Effect.gen(function* askShell() {
+    const check = yield* CatalogDocumentAssetCheck;
+    return yield* check(refOf(tenantId, mediaAssetId), 'e2e-catalog-check');
+  }).pipe(
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
+  );
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media end to end: the document owner links an asset and fetches its bytes (#1791)',
@@ -183,6 +217,35 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 const fetched = yield* bytesFor(linked, catalogKey);
                 expect(fetched.status).toBe(200);
                 expect(fetched.bytes).toEqual(content);
+                // Catalog's own client, with its own configuration, gets the same bytes.
+                const throughCatalog = catalogClientOf(edge, world.tenantId, catalogKey);
+                expect(new Uint8Array(yield* throughCatalog(linked))).toEqual(content);
+                expect(yield* Effect.flip(throughCatalog(unlinked))).toMatchObject({
+                  reason: 'REFUSED',
+                  status: 404,
+                });
+                // The check Catalog asks before it approves a disclosure: its production default, over the same route.
+                const readable = catalogCheckOf(edge, world.tenantId, catalogKey);
+                expect(yield* readable(linked)).toBe(true);
+                expect(yield* readable(unlinked)).toBe(false);
+                // The link Catalog puts into a message opens only for a person who may download that exact asset now.
+                const { apiPrefix } = shellAuthenticationApiContract;
+                const opened = new URL(
+                  catalogDocumentLink(new URL(`https://shell.example.test${apiPrefix}`), linked),
+                ).pathname.slice(apiPrefix.length);
+                const openAs = (actor?: E2eActor) => edge.request({ actor, method: 'GET', path: opened });
+                const recipient = person(world, 'downloader');
+                const recipientGrant = yield* world.grant(recipient, [MEDIA_CAPABILITIES.download], {
+                  targets: [linked],
+                });
+                const read = yield* openAs(recipient);
+                expect(read.status).toBe(200);
+                expect(read.bytes).toEqual(content);
+                expect((yield* openAs()).status).toBe(401);
+                expect((yield* openAs(nobody)).status).toBe(403);
+                expect((yield* downloadOf(edge, recipient, unlinked)).status).toBe(403);
+                yield* world.revoke(recipientGrant.incarnationId);
+                expect((yield* openAs(recipient)).status).toBe(403);
                 // Exactly the linked asset, in its own tenant.
                 expect((yield* bytesFor(unlinked, catalogKey)).status).toBe(404);
                 expect((yield* bytesFor(linked, catalogKey, '00000000-0000-4000-8000-0000000000aa')).status).toBe(403);
@@ -207,6 +270,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                   (yield* changeLink(edge, owner, world, { ...link, change: 'END', idempotencyKey: 'end-1' })).status,
                 ).toBe(200);
                 expect((yield* bytesFor(linked, catalogKey)).status).toBe(404);
+                expect(yield* readable(linked)).toBe(false);
               }),
             ),
           { contracts: [catalogContract()] },

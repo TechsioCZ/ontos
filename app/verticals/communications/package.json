@@ -38,6 +38,7 @@
     "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
   },
   "dependencies": {
+    "@app/catalog": "workspace:*",
     "@app/communications-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/counterparty-invitation-contracts": "workspace:*",

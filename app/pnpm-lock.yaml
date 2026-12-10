@@ -2366,6 +2366,9 @@ importers:
 
   verticals/communications:
     dependencies:
+      '@app/catalog':
+        specifier: workspace:*
+        version: link:../catalog
       '@app/communications-contracts':
         specifier: workspace:*
         version: link:../../packages/communications-contracts

@@ -83,7 +83,17 @@ One document owner, Catalog, may read exact bytes without a person. Two things a
 
 The request must also select exactly the asset's company (none for a company-less asset). A missing or ended link, another asset, another tenant and another company are all the answer of an absent asset. Every request is a new decision, so ending the link or the binding stops the next download, while a transfer already started finishes. The branch needs no engine decision; it leaves the same data access event as a person's download. The person path of the download is unchanged and needs no link.
 
-**Not built:** no HTTP route hands bytes to a workload (the content route authenticates a session), no Catalog code calls this Read, and nothing resolves a document for Communications, which still composes the unavailable document owner. No recipient open route exists.
+### Byte route for the document owner
+
+`POST /core/media/document-downloads` with `{ mediaAssetRef, statOnly? }` hands those bytes to the Catalog deployment (#1791). It authenticates the deployment's module credential (`x-api-key`), never a session: the key must be bound to `catalog` in the current release. The Shell, which alone holds the object store, then runs the download Read as the asset tenant's one enrolled `core.media.catalog-document-download` system principal, so the enrolment and the link above still decide. That principal selects no company, so only a company-less asset is delivered. `statOnly` answers as `HEAD` does: the whole decision and the stored object's facts, `204`, no byte. Catalog's client is `integrations/core-media-document-bytes.ts`.
+
+### Catalog's decision for a message (#1791)
+
+Communications asks `commerce.catalog.api.catalog-document-disclosure` from its handoff worker. Catalog approves only its own active `DOCUMENT` assignment of one Core Media asset, and only when the byte route says it could read that asset now; an ended link, an unconfirmed or a damaged asset is `MEDIA_UNAVAILABLE`, so no message goes out. The asking recipient is echoed, not assessed: Catalog keeps no recipient rule.
+
+### The link a recipient opens
+
+The approval carries `<ONTOS_DOCUMENT_LINK_BASE_URL>/core/media/assets/:mediaAssetId/content`, the ordinary session content route. The URL is no permission: every open needs the reader's own Ontos session and current download permission for that exact asset. A recipient with neither, for example a customer who has no Ontos principal, is refused; no other recipient authentication or open route exists. Attachments are not sent (#1668).
 
 ## Enrolling the integrity principal
 
