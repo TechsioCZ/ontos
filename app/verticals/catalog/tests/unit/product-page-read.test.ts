@@ -22,7 +22,7 @@ import type {
 } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import { ProductPageRequestSchema } from '../../shared/apis/product-page.ts';
 import type { ProductPageRequest } from '../../shared/apis/product-page.ts';
-import { ProductDetailRequestSchema } from '../../shared/apis/product-detail.ts';
+import { ProductDetailRequestSchema } from '@app/catalog-selection-contracts/product-detail';
 import { CatalogLocaleSchema } from '../../shared/domain/product-descriptive-facts.ts';
 import { CatalogMediaAssignmentSchema, selectCatalogMediaSet } from '../../shared/domain/catalog-media-assignment.ts';
 import { ProductSchema } from '../../shared/domain/product.ts';
@@ -199,9 +199,11 @@ describe('Catalog product page admission and SQL', () => {
       selectors: [],
     });
     expect(descriptor.legalEntityScope).toBe('optional');
-    // The question the read asks for RETIRED targets a declaration no workload is admitted to.
+    // The RETIRED question does not admit the storefront workload; title projection has its own narrow workload.
     expect(productDetailRead.descriptor.accessDeclaration?.key).toBe(detailCapability);
-    expect(productDetailRead.descriptor.accessWorkload).toBeUndefined();
+    expect(productDetailRead.descriptor.accessWorkload?.workloads).toEqual([
+      'commerce.search.product-title-projection',
+    ]);
   });
 
   it.effect('admits the bound storefront workload to ACTIVE Products in one tenant-scoped page', () =>

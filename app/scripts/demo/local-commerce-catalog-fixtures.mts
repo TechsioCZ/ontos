@@ -89,7 +89,7 @@ import {
 import {
   ProductDetailRequestSchema,
   ProductDetailResponseSchema,
-} from '../../verticals/catalog/shared/apis/product-detail.ts';
+} from '@app/catalog-selection-contracts/product-detail';
 import { SkuLookupRequestSchema, SkuLookupResponseSchema } from '../../verticals/catalog/shared/apis/sku-lookup.ts';
 import {
   DefinePricePayloadSchema,
