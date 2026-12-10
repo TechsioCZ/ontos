@@ -1047,7 +1047,12 @@ it.live(
           for (const write of writes) {
             const refused = yield* Effect.result(write);
             assert(Result.isFailure(refused));
-            expect(refused.failure, state).toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+            expect(refused.failure, state).toMatchObject({
+              code: 'PERSISTENCE_UNAVAILABLE',
+              reason:
+                'Customer Commerce Policy routine failed (customer-commerce-policy.persist-market-bootstrap-policy-state)',
+              retryable: true,
+            });
           }
           const rewritten = yield* rewriteRetainedRow;
           expect(
