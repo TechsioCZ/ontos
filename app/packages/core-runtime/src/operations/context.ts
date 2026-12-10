@@ -222,6 +222,12 @@ const validateRequestedScope = (
       reason: 'This operation does not accept legal-entity context',
     });
   }
+  if (legalEntityScope !== 'forbidden' && principal.tenantContextOnly === true) {
+    return new OperationContextDenied({
+      code: 'operation_context_denied',
+      reason: 'This assertion authorizes only operations that take no legal entity',
+    });
+  }
   if (principal.authMethod === 'system' && !isTrustedSystemPrincipalContext(principal)) {
     return new OperationAuthenticationRequired({
       code: 'operation_authentication_required',

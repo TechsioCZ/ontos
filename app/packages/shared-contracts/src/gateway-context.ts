@@ -586,6 +586,17 @@ export const GatewayContextRequestSchema = Schema.Struct({
 export type GatewayContextRequest = typeof GatewayContextRequestSchema.Encoded;
 
 /**
+ * The session endpoint's request. `tenantActionKey` names an Action of the audience whose release declares that it
+ * takes no Legal Entity; the Shell then asserts the person in the Tenant context, and the receiver runs no other kind
+ * of operation under that assertion.
+ */
+export const SessionGatewayContextRequestSchema = Schema.Struct({
+  ...GatewayContextRequestSchema.fields,
+  tenantActionKey: Schema.optionalKey(GatewaySourceActionKeySchema),
+});
+export type SessionGatewayContextRequest = typeof SessionGatewayContextRequestSchema.Encoded;
+
+/**
  * Whom a module call is done for. `Assertion` carries the verified incoming token of a live request;
  * `Originator` names the action invocation of asynchronous work whose requester the call acts for, and may
  * name the one company that work belongs to when the invocation itself ran in the tenant context. The Shell
@@ -827,7 +838,7 @@ export const GatewayContextApiGroup = HttpApiGroup.make('gatewayContext')
         GatewayUnavailableProblemSchema,
         GatewayInternalProblemSchema,
       ],
-      payload: GatewayContextRequestSchema,
+      payload: SessionGatewayContextRequestSchema,
       success: GatewayContextResponseSchema,
     }),
   )
@@ -941,10 +952,10 @@ const gatewayContextClient = makeEffectHttpApiClient(GatewayContextApi, {
 });
 
 export const issueGatewayContext = (
-  payload: GatewayContextRequest,
+  payload: SessionGatewayContextRequest,
   options: GatewayContextClientOptions = {},
 ): GatewayContextClientEffect<GatewayContextResponse> =>
-  Schema.decodeEffect(GatewayContextRequestSchema)(payload).pipe(
+  Schema.decodeEffect(SessionGatewayContextRequestSchema)(payload).pipe(
     Effect.flatMap((decodedPayload) =>
       gatewayContextClient.pipe(
         Effect.flatMap((client) => client.gatewayContext.issueGatewayContext({ payload: decodedPayload })),

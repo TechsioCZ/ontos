@@ -25,6 +25,8 @@ const TrustedPrincipalContextFieldsSchema = Schema.Struct({
   impersonatedByPrincipalId: Schema.optionalKey(ImpersonatedByPrincipalIdSchema),
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   principalId: PrincipalIdSchema,
+  /** Set by the Shell: this assertion runs only operations that refuse a Legal Entity. */
+  tenantContextOnly: Schema.optionalKey(Schema.Literal(true)),
   tenantId: TenantIdSchema,
   trustedStorefrontId: Schema.optionalKey(TrustedStorefrontIdSchema),
 });
@@ -83,6 +85,9 @@ export const TrustedPrincipalContextSchema = TrustedPrincipalContextFieldsSchema
             path: ['trustedStorefrontId'],
           },
         ]
+      : []),
+    ...(context.tenantContextOnly === true && context.legalEntityId !== undefined
+      ? [{ issue: 'a Tenant-context-only principal carries no legal entity', path: ['tenantContextOnly'] }]
       : []),
   ]),
 );

@@ -4,7 +4,8 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
-import { GatewayContextV2ClaimsSchema } from '@app/shared-contracts';
+import { issueGatewayContext } from '@app/shared-contracts';
+import type { SessionGatewayContextRequest } from '@app/shared-contracts';
 import { executeRecordOwnerExecutionEvidenceWithAuthorization } from '@app/communications/api/client';
 import { scopePartRefs } from '@app/communications/privacy-owner/inventory';
 import { executeDispatchPrivacyMeasureWithAuthorization } from '@app/privacy/api/client';
@@ -16,7 +17,6 @@ import { expect, it } from 'effect-rstest';
 import { Duration, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { makeTestTenantRoleAccess } from '../../packages/core-runtime/src/testing/tenant-access-roles.ts';
 import { decideOne, step } from '../../verticals/communications/tests/support/history-world.ts';
@@ -46,12 +46,12 @@ const DISPATCH = 'privacy.core.privacy-measure.dispatch';
 const RECORD_OUTCOME = 'privacy.core.owner-execution-outcome.record';
 const RECEIPT_READ = 'communications.core.privacy-owner-execution-outcome.read';
 const EVIDENCE_RECORD = 'communications.core.owner-execution-evidence.record';
+const EVIDENCE_ACTION = 'communications.core.record-owner-execution-evidence';
 const RECEIVE_WORKER = 'communications.core.receive-privacy-measure';
 const CONTINUATION_WORKER = 'communications.core.report-privacy-owner-outcome';
+const FIRST_EVIDENCE = 'FICTIONAL-evidence-1';
 /** One fictional recipient per measure, so each measure's targets are all the content its own subject has. */
 const recipients = { first: 'customer-1', second: 'customer-2', third: 'customer-3' } as const;
-
-const JwksSchema = Schema.Struct({ keys: Schema.Array(Schema.Record(Schema.String, Schema.Json)) });
 
 class OwnerOutcomeNativeFailure extends Schema.TaggedError<OwnerOutcomeNativeFailure>()('OwnerOutcomeNativeFailure', {
   reason: Schema.String,
@@ -200,19 +200,6 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
     keys.set(provider.sourceAppId, Redacted.value(key.secret));
   }
 
-  // SUBSTITUTE: Shell's session endpoint always stamps a selected company, and this confirmation takes none. A test key
-  // Communications also trusts signs the claims of a real Shell session without it; nothing else is changed.
-  const harnessKey = yield* Effect.promise(async () => await generateKeyPair('EdDSA', { crv: 'Ed25519' }));
-  const harnessJwk = {
-    ...(yield* Effect.promise(async () => await exportJWK(harnessKey.publicKey))),
-    alg: 'EdDSA',
-    kid: 'INTERNAL-company-less-session',
-    use: 'sig',
-  };
-  const jwks = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(JwksSchema))(shell.publicJwks);
-  const communicationsJwks = yield* Schema.encodeEffect(Schema.fromJsonString(JwksSchema))({
-    keys: [...jwks.keys, harnessJwk],
-  });
   const environment = {
     APP_ENV_PATH: '/dev/null',
     DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
@@ -230,14 +217,10 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
     if (contract === undefined || moduleKey === undefined) {
       return yield* new OwnerOutcomeNativeFailure({ reason: `The ${appId} deployment or credential is missing` });
     }
-    const ownerEnvironment = { ...environment, ONTOS_GATEWAY_MODULE_API_KEY: moduleKey };
-    if (appId === communicationsApp) {
-      ownerEnvironment.ONTOS_GATEWAY_PUBLIC_JWKS = communicationsJwks;
-    }
     const owner = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,
-      environment: ownerEnvironment,
+      environment: { ...environment, ONTOS_GATEWAY_MODULE_API_KEY: moduleKey },
       port: yield* portOf(appId),
       prefix: `/${appId}-api`,
     });
@@ -298,6 +281,30 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
       tenantId,
     });
   });
+  /** The signed-in person's own browser request to the Shell's session endpoint. */
+  const signedInGateway = Effect.fn('CommunicationsPrivacyOutcomeNative.sessionGateway')(function* sessionGateway(
+    request: Omit<SessionGatewayContextRequest, 'compositionRevision'>,
+  ) {
+    const session = yield* shell.fixtureHumanSession();
+    return yield* issueGatewayContext(
+      { ...request, compositionRevision: snapshot.composition.revision },
+      { baseUrl: `${shell.baseUrl}/shell-super-app-api`, cookie: Redacted.value(session.cookie) },
+    );
+  });
+  /** A second company of the person, so a new look at the session finds several and none selected. */
+  const addSecondCompany = Effect.gen(function* secondCompany() {
+    const second = randomUUID();
+    yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
+      values(${second},${tenantId},'INTERNAL second company','CZ','INTERNAL_SECOND','active')`;
+    yield* grantTestTenantRoleAccess({
+      adminConnectionString,
+      assignmentScope: 'companies',
+      holders: [{ capabilityKeys: [DISPATCH], principalId: human.principalId }],
+      legalEntityIds: [second],
+      spiceDb,
+      tenantId,
+    });
+  });
   const optionsFor = (origin: string, prefix: string, idempotencyKey: string) => ({
     baseUrl: new URL(prefix, origin),
     compositionRevision: snapshot.composition.revision,
@@ -342,17 +349,10 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
       where tenant_id=${tenantId} and idempotency_key=${handoff.idempotencyKey}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(handoffRows)),
       );
-    const issued = yield* shell.issueFixtureSetupGateway({ audience: communicationsApp, legalEntityId });
-    const claims = yield* Schema.decodeUnknownEffect(
-      Schema.fromJsonString(Schema.toEncoded(GatewayContextV2ClaimsSchema)),
-    )(Buffer.from(issued.token.split('.')[1] ?? '', 'base64url').toString());
-    const { legalEntityId: _selectedCompany, ...principal } = claims.principal;
-    const token = yield* Effect.promise(
-      async () =>
-        await new SignJWT({ ...claims, jti: randomUUID(), principal })
-          .setProtectedHeader({ alg: 'EdDSA', kid: harnessJwk.kid, typ: 'JWT' })
-          .sign(harnessKey.privateKey),
-    );
+    const issued = yield* signedInGateway({
+      audience: communicationsApp,
+      tenantActionKey: EVIDENCE_ACTION,
+    });
     const result = yield* executeRecordOwnerExecutionEvidenceWithAuthorization(
       {
         evidenceRef,
@@ -361,7 +361,7 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
         phase: 'COMPLETED',
         results: handoff.resourceRefs.map((contentRef) => ({ contentRef, result: 'RESTRICTED' as const })),
       },
-      `Bearer ${token}`,
+      `Bearer ${issued.token}`,
       `INTERNAL_OWNER_OUTCOME:${evidenceRef}`,
       optionsFor(communicationsOrigin, '/communications-api', idempotencyKey),
     );
@@ -384,16 +384,19 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
     });
   });
   return {
+    addSecondCompany,
     confirm,
     deliveries,
     diagnose,
     dispatch,
     evidenceRole,
     handoffOf,
+    legalEntityId,
     outcomes,
     receiptRelay,
     receiptRole,
     reportRelay,
+    signedInGateway,
   };
 });
 
@@ -427,7 +430,6 @@ it.live(
             fixture.deliveries(workerKey, measureId),
             ({ succeeded, unfinished }) => succeeded === count && unfinished === 0,
           );
-        yield* fixture.evidenceRole.grant();
 
         // DENIED, then granted: Privacy may not read the owner's receipt without the human's current Tenant-wide grant.
         const first = yield* fixture.handoffOf('first');
@@ -438,9 +440,25 @@ it.live(
         yield* settled(RECEIVE_WORKER, first.measureId, 1);
         expect(yield* fixture.outcomes(first.measureId)).toEqual([received]);
 
+        // WITHOUT THE CAPABILITY: the Shell asserts the person, and the owner still refuses the confirmation.
+        expect(
+          yield* Effect.flip(fixture.confirm(first, FIRST_EVIDENCE, 'INTERNAL-evidence-1-ungranted')),
+        ).toMatchObject({ status: 403 });
+        yield* fixture.evidenceRole.grant();
+
+        // COMPANY-FREE ONLY: the Shell asserts no company for any Action that does not refuse one, or with one named.
+        const refusedRequests = [
+          { audience: communicationsApp, tenantActionKey: 'communications.core.submit-communication-request' },
+          { audience: privacyApp, tenantActionKey: 'privacy.core.record-owner-execution-outcome' },
+          { audience: privacyApp, tenantActionKey: EVIDENCE_ACTION },
+          { audience: communicationsApp, legalEntityId: fixture.legalEntityId, tenantActionKey: EVIDENCE_ACTION },
+        ];
+        for (const request of refusedRequests) {
+          expect(yield* Effect.flip(fixture.signedInGateway(request))).toMatchObject({ status: 403 });
+        }
         // REVOKED: a later confirmation is stored by the owner, but Privacy records nothing until the grant is current.
         yield* fixture.receiptRole.revoke();
-        expect(yield* fixture.confirm(first, 'FICTIONAL-evidence-1', 'INTERNAL-evidence-1')).toBe('RECORDED');
+        expect(yield* fixture.confirm(first, FIRST_EVIDENCE, 'INTERNAL-evidence-1')).toBe('RECORDED');
         yield* failedOnce(CONTINUATION_WORKER, first.measureId);
         expect(yield* fixture.outcomes(first.measureId)).toEqual([received]);
         yield* fixture.receiptRole.grant();
@@ -448,7 +466,7 @@ it.live(
         expect(yield* fixture.outcomes(first.measureId)).toEqual([received, unverifiable]);
 
         // DUPLICATE: the same confirmation and the same dispatch again add no outcome and no delivery.
-        expect(yield* fixture.confirm(first, 'FICTIONAL-evidence-1', 'INTERNAL-evidence-1-again')).toBe('EXISTS');
+        expect(yield* fixture.confirm(first, FIRST_EVIDENCE, 'INTERNAL-evidence-1-again')).toBe('EXISTS');
         yield* fixture.dispatch(first, 'INTERNAL-dispatch-first');
         expect(yield* fixture.outcomes(first.measureId)).toEqual([received, unverifiable]);
         expect(yield* fixture.deliveries(RECEIVE_WORKER, first.measureId)).toMatchObject({ succeeded: 1 });
@@ -468,11 +486,11 @@ it.live(
         // CONCURRENT: two submissions of one confirmation store it once and report one next attempt.
         const submissions = yield* Effect.all(
           ['a', 'b'].map((submission) =>
-            fixture.confirm(second, 'FICTIONAL-evidence-2', `INTERNAL-evidence-2-${submission}`).pipe(Effect.exit),
+            fixture.confirm(second, 'FICTIONAL-evidence-2', `INTERNAL-evidence-2-${submission}`),
           ),
           { concurrency: 2 },
         );
-        expect(submissions.filter((exit) => Exit.isSuccess(exit) && exit.value === 'RECORDED')).toHaveLength(1);
+        expect(submissions.toSorted()).toEqual(['EXISTS', 'RECORDED']);
         yield* settled(CONTINUATION_WORKER, second.measureId, 1);
         expect(yield* fixture.outcomes(second.measureId)).toEqual([received, unverifiable]);
 
@@ -485,6 +503,15 @@ it.live(
         yield* fixture.receiptRelay.lose(false);
         yield* settled(RECEIVE_WORKER, third.measureId, 1);
         expect(yield* fixture.outcomes(third.measureId)).toEqual([received]);
+
+        // SEVERAL COMPANIES, NONE SELECTED: no company assertion exists, and the confirmation is still recorded.
+        yield* fixture.addSecondCompany;
+        expect(yield* Effect.flip(fixture.signedInGateway({ audience: communicationsApp }))).toMatchObject({
+          status: 401,
+        });
+        expect(yield* fixture.confirm(third, 'FICTIONAL-evidence-3', 'INTERNAL-evidence-3')).toBe('RECORDED');
+        yield* settled(CONTINUATION_WORKER, third.measureId, 1);
+        expect(yield* fixture.outcomes(third.measureId)).toEqual([received, unverifiable]);
       }),
     ).pipe(Effect.provide(services)),
   600_000,

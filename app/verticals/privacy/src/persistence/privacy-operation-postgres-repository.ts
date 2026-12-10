@@ -58,6 +58,7 @@ import {
   applyDsrCaseLifecycleMutation,
   canCloseDsrCase,
   canFinalizeDsrResponse,
+  dsrResponseCoversCurrentDecisions,
   hasValidDsrOwnerTaskAuthorityProvenance,
   isDsrDeliveryEvidenceNewerThanResponse,
   materializeDsrResponse,
@@ -2855,12 +2856,14 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             );
           }
           // The locked Case row serializes resolvers: only one of them can give the current final response.
+          // A final response that no longer covers the current decisions may be corrected by a new one.
           if (
             workflow.responses.some(
               (earlier) =>
                 earlier.final &&
                 earlier.responseRef !== response.responseRef &&
-                !dsrResponseIsSuperseded(earlier, later),
+                !dsrResponseIsSuperseded(earlier, later) &&
+                dsrResponseCoversCurrentDecisions(caseRecord, workflow.decisions, earlier),
             )
           ) {
             return yield* conflict('DSR Case already has a current final response');

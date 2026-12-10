@@ -2410,27 +2410,78 @@ export const PaymentGatewayDefectSeamLive = Layer.succeed(PaymentGatewayDefectSe
   recover: (message, fail) => recoverUnexpectedDefect({ headers: {} }, message, fail, describePaymentGatewayDefect),
 });
 
+/** The caller as a tenant-wide principal, for a company-free operation (a tenant's theme, a reserved upload's row). */
+const withoutSelectedLegalEntity = ({ legalEntityId: _selected, ...tenantWide }: TrustedPrincipalContext) => tenantWide;
+
+/** The session person as the assertion carries them by default: with the company they have selected. */
+const selectedCompanyPrincipal = Effect.fn('ShellGateway.selectedCompanyPrincipal')(function* selectedCompany(
+  authentication: AuthenticationService['Service'],
+  legalEntityId: string | undefined,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const session = yield* authentication
+    .resolveShellContext(requestHeaders(request.headers))
+    .pipe(Effect.catch((error) => pipe(error, gatewayAuthenticationProblem, failGatewayProblem)));
+  yield* forwardSetCookieHeaders(session.setCookieHeaders);
+  if (session.state !== 'authenticated') {
+    return yield* failGatewayProblem(gatewayAuthenticationRequiredProblem());
+  }
+  if (legalEntityId !== undefined && legalEntityId !== session.principal.legalEntityId) {
+    return yield* failGatewayProblem(gatewayForbiddenProblem());
+  }
+  return session.principal;
+});
+
+/**
+ * The session person in the Tenant context, for an Action the audience's own release declares company-free. The
+ * declared scope decides, never the caller: any other Action is refused here, and the receiving Core runs only
+ * company-free operations under the resulting assertion. Who may run the Action stays the owner's decision.
+ */
+const tenantActionPrincipal = Effect.fn('ShellGateway.tenantActionPrincipal')(function* tenantAction(
+  authentication: AuthenticationService['Service'],
+  payload: {
+    readonly audience: string;
+    readonly legalEntityId?: string | undefined;
+    readonly tenantActionKey?: string | undefined;
+  },
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const session = yield* authentication
+    .resolveTenantContext(requestHeaders(request.headers))
+    .pipe(Effect.catch((error) => pipe(error, gatewayAuthenticationProblem, failGatewayProblem)));
+  yield* forwardSetCookieHeaders(session.setCookieHeaders);
+  if (session.state !== 'authenticated') {
+    return yield* failGatewayProblem(gatewayAuthenticationRequiredProblem());
+  }
+  const catalog = yield* (yield* ShellInstalledModuleCatalog).load.pipe(
+    Effect.catchTag('InstalledModuleCatalogUnavailableError', () =>
+      failGatewayProblem(gatewayAuthenticationUnavailableProblem()),
+    ),
+  );
+  const declared = catalog.contracts
+    .find((contract) => contract.deployment.appId === payload.audience)
+    ?.manifest.publicSurface.actions.find((action) => action.actionKey === payload.tenantActionKey);
+  if (payload.legalEntityId !== undefined || declared?.legalEntityScope !== 'forbidden') {
+    return yield* failGatewayProblem(gatewayForbiddenProblem());
+  }
+  return { ...withoutSelectedLegalEntity(session.principal), tenantContextOnly: true as const };
+});
+
 const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'gatewayContext', (handlers) =>
   handlers
     .handle('issueGatewayContext', ({ payload, request }) =>
       Effect.gen(function* issueGatewayContextHandler() {
         yield* requireGatewayRelease(payload.compositionRevision);
         const authentication = yield* AuthenticationService;
-        const sessionResult = yield* authentication
-          .resolveShellContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, gatewayAuthenticationProblem, failGatewayProblem)));
-        yield* forwardSetCookieHeaders(sessionResult.setCookieHeaders);
-        if (sessionResult.state !== 'authenticated') {
-          return yield* failGatewayProblem(gatewayAuthenticationRequiredProblem());
-        }
-        if (payload.legalEntityId !== undefined && payload.legalEntityId !== sessionResult.principal.legalEntityId) {
-          return yield* failGatewayProblem(gatewayForbiddenProblem());
-        }
+        const principal =
+          payload.tenantActionKey === undefined
+            ? yield* selectedCompanyPrincipal(authentication, payload.legalEntityId, request)
+            : yield* tenantActionPrincipal(authentication, payload, request);
 
         return yield* issueGatewayContextAssertion({
           audience: payload.audience,
           compositionRevision: payload.compositionRevision,
-          principal: sessionResult.principal,
+          principal,
         }).pipe(
           Effect.tapError((error) => logGatewayIssuerFailure('session', request, error)),
           Effect.catch((error) => pipe(error, gatewayIssuerProblem, failGatewayProblem)),
@@ -2661,9 +2712,6 @@ const coreReadAssetMetadataGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
-
-/** The caller as a tenant-wide principal, for a company-free operation (a tenant's theme, a reserved upload's row). */
-const withoutSelectedLegalEntity = ({ legalEntityId: _selected, ...tenantWide }: TrustedPrincipalContext) => tenantWide;
 
 // @ontos-core-read tenant-theme
 const coreReadTenantThemeGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'coreReadTenantTheme', (handlers) =>

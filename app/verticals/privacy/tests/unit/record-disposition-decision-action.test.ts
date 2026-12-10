@@ -196,7 +196,7 @@ describe('record disposition decision Action', () => {
     }),
   );
 
-  it.effect('fails closed in the default assembly, before any disposition is decided', () =>
+  it.effect('answers unavailable when only the unavailable disposition authority is bound', () =>
     Effect.gen(function* rejectUnavailableDisposition() {
       const authority = yield* RetentionDispositionAuthority;
       const error = yield* Effect.flip(
