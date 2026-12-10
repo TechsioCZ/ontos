@@ -280,7 +280,7 @@ const verifySearchIsolation = (expectedCorePolicies: ExpectedCorePolicies) =>
       !coreSearchDocumentConstraintMatches(documentCheck.definition)
     ) {
       return yield* new DatabaseVerificationError({
-        reason: 'Core Search requires the exact active-v2 document and bounded aggregate constraint',
+        reason: 'Core Search requires the exact document and bounded aggregate constraint',
       });
     }
     return yield* Effect.void;
@@ -1004,6 +1004,7 @@ const verifyAuthBindingIndexes = Effect.gen(function* verifyAuthBindingIndexesEf
 export const verifyCoreDatabaseSchema = (enrollment: DatabaseIdentityEnrollment) => {
   const expectedCorePolicies = corePolicyExpectations(coreIdentityPolicyDescriptors(enrollment));
   const requestRoles = new Set(enrollment.owners.map(({ request }) => request.role));
+  // The readers `core_application_composition_authority_select` names: Core's own logins and every owner's.
   const compositionAuthorityRoles = [
     SHARED_ROLE,
     ASSORTMENT_REQUEST_IDENTITY.role,

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Console, Effect, Layer, Option, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Console, Effect, Exit, Layer, Option, Order, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -220,9 +220,22 @@ export const validateVerifierConcurrency = (
         verificationFailure(`Expected --concurrency with an integer between 1 and ${String(MAX_VERIFIER_CONCURRENCY)}`),
       );
 
-/** Preserve canonical source order while joining every isolated child, including on cancellation. */
+/**
+ * Preserve canonical source order while joining every isolated child, including on cancellation. Every owner verifier
+ * runs to its end, so one release check reports each owner whose schema does not match, not only the first.
+ */
 export const verifyOwnerSchemas = (paths: readonly string[], concurrency = 4) =>
-  Effect.forEach(paths, verifyOwnerSchema, { concurrency, discard: true });
+  Effect.forEach(paths, (path) => Effect.exit(verifyOwnerSchema(path)), { concurrency }).pipe(
+    Effect.flatMap((exits) => {
+      const failed = paths.filter((_, index) => {
+        const exit = exits[index];
+        return exit !== undefined && Exit.isFailure(exit);
+      });
+      return failed.length === 0
+        ? Effect.void
+        : Effect.fail(verificationFailure(`Owner database verifiers failed: ${failed.join(', ')}`));
+    }),
+  );
 
 const verifyRoleManifest = (client: PgClient.PgClient) =>
   assertDatabaseRoleManifestComplete(client).pipe(Effect.mapError((failure) => verificationFailure(failure.reason)));
