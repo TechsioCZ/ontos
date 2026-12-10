@@ -5,11 +5,19 @@ import { COMMERCE_PORTAL_COOKIE_PREFIX } from '@app/commerce-customer-context-co
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { ByteSize, Context, Duration, Effect, Option, Record, Redacted, Result, Schema, pipe } from 'effect';
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpEffect,
+  HttpIncomingMessage,
+  HttpServerResponse,
+} from 'effect/http';
 import { toSetCookieHeaders } from 'effect/http/Cookies';
 import type { HttpServerRequest } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import { DEMO_OWNER_SET_COOKIES_HEADER, DEMO_OWNER_STATUS_HEADER } from '../../shared/demo-owner-requests.ts';
 import type { DemoOwnerAnswer, DemoOwnerRequest } from '../../shared/demo-owner-requests.ts';
 import { channelOutboundTransport, refuseOwnerFailure, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { portalCredential } from './customer-session.ts';
@@ -135,11 +143,32 @@ const callOwner = Effect.fn('DemoOwnerRequests.call')(function* callOwner(
   const answer: DemoOwnerAnswer = {
     ...Record.getSomes({ location: answered.location, retryAfter: answered.retryAfter }),
     ...Record.getSomes({ body: decodeJsonText(answered.text) }),
-    setCookies: answered.setCookies,
     status: answered.status,
   };
-  return answer;
+  return { answer, setCookies: answered.setCookies };
 });
+
+const encodeCookies = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+/**
+ * The owner's status and portal cookies also travel as response headers, ahead of the body: a storefront keeps a
+ * session revocation or rotation even when it cannot read the answer's body. They are not `Set-Cookie`, so no browser
+ * ever applies them to this host.
+ */
+const announceOwnerAnswer = (status: number, setCookies: readonly string[]) =>
+  encodeCookies(setCookies).pipe(
+    Effect.orDie,
+    Effect.flatMap((cookies) =>
+      HttpEffect.appendPreResponseHandler((_request, response) =>
+        Effect.succeed(
+          HttpServerResponse.setHeaders(response, {
+            [DEMO_OWNER_SET_COOKIES_HEADER]: cookies,
+            [DEMO_OWNER_STATUS_HEADER]: String(status),
+          }),
+        ),
+      ),
+    ),
+  );
 
 const AccountSchema = Schema.Struct({
   account: Schema.Struct({
@@ -157,7 +186,7 @@ const admittedAccount = Effect.fn('DemoOwnerRequests.account')(function* admitte
   if (Option.isNone(shopper.cookie)) {
     return yield* channel.refuse(sessionInvalid);
   }
-  const answer = yield* callOwner(
+  const { answer } = yield* callOwner(
     channel,
     { method: 'GET', owner: PORTAL_REALM, path: `${PORTAL_PREFIX}customer-account` },
     shopper,
@@ -233,7 +262,11 @@ const relay = Effect.fn('DemoOwnerRequests.relay')(function* relay({
 }: {
   readonly payload: DemoOwnerRequest;
   readonly request: HttpServerRequest.HttpServerRequest;
-}): Effect.fn.Return<DemoOwnerAnswer, StorefrontProblem, HttpClient.HttpClient | StorefrontChannelRequest> {
+}): Effect.fn.Return<
+  DemoOwnerAnswer,
+  StorefrontProblem,
+  HttpClient.HttpClient | HttpServerRequest.HttpServerRequest | StorefrontChannelRequest
+> {
   const channel = yield* StorefrontChannelRequest;
   if (!isRelayed(payload)) {
     return yield* channel.refuse(notPermitted);
@@ -244,7 +277,9 @@ const relay = Effect.fn('DemoOwnerRequests.relay')(function* relay({
     origin: request.headers['origin'],
   };
   yield* admitOwnerBody(channel, payload, shopper);
-  return yield* callOwner(channel, payload, shopper);
+  const { answer, setCookies } = yield* callOwner(channel, payload, shopper);
+  yield* announceOwnerAnswer(answer.status, setCookies);
+  return answer;
 });
 
 export const demoOwnerRequestsChannelIngressLive = HttpApiBuilder.group(

@@ -34,15 +34,19 @@ export const DemoOwnerRequestSchema = Schema.Struct({
 });
 export type DemoOwnerRequest = typeof DemoOwnerRequestSchema.Type;
 
-/** The owner's answer as it was given: its status, its JSON body and, from the portal realm only, its cookies. */
+/** The owner's answer as it was given: its status and JSON body. */
 export const DemoOwnerAnswerSchema = Schema.Struct({
   /** Absent when the owner answered no JSON. */
   body: Schema.optionalKey(Schema.Json),
   location: Schema.optionalKey(Schema.String),
   retryAfter: Schema.optionalKey(Schema.String),
-  setCookies: Schema.Array(Schema.String),
   status: Schema.Int,
 });
+
+/** The owner's status, also stated ahead of the body. */
+export const DEMO_OWNER_STATUS_HEADER = 'ontos-owner-status';
+/** The portal realm's `Set-Cookie` values of the answer as a JSON array of strings; `[]` from any other owner. */
+export const DEMO_OWNER_SET_COOKIES_HEADER = 'ontos-owner-set-cookies';
 export type DemoOwnerAnswer = typeof DemoOwnerAnswerSchema.Type;
 
 export const DEMO_OWNER_REQUESTS_PATH = '/storefront-demo/v1/owner-requests';
