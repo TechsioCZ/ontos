@@ -19,7 +19,7 @@ import type { MediaVerifiableAsset } from './verified-read.ts';
  *
  * A changed pin (`pin: 'changed'`) beside verified bytes is the expected result of a copy or a restore (the provider
  * derives another ETag): it is neither corruption nor a licence to re-confirm or delete. Nothing is claimed about a
- * backup copy, a retention period or an erasure: those stay with the owner issues #1557 and #1558.
+ * backup copy, a retention period or an erasure: `docs/architecture/CORE_MEDIA.md` states those rules (#1557, #1558).
  */
 
 /** The row facts the pass needs, beside the identity of the row it was read from. */
