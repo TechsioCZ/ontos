@@ -108,6 +108,12 @@ Application. Its own rotatable credentials authenticate the application. A prote
 operation separately establishes the acting Principal, the target and the required Current
 Permissions.
 
+**Storefront Client Binding** — Authorized association of a **Storefront Client** with one
+**Storefront Application** in the same **Tenant** and an explicitly permitted set of **Selling Legal
+Entities**. It is distinct from a **Storefront Host Binding** and grants no visitor **Permission**.
+_Avoid_: host binding for a client association, customer binding, client credentials as customer
+authority.
+
 **Commerce Storefront API** — Native server-to-server Channel edge for the backend of a Storefront
 Application. It verifies the Storefront Client, establishes the acting Principal or Guest context
 required by the operation, resolves trusted Commerce Purchasing Context, and exposes explicitly
@@ -160,21 +166,40 @@ visibility.
 
 ## Storefront routing and public presentation
 
-**Storefront Host Binding** — Authorized association of one public hostname with exactly one
-Storefront Application and its Tenant in the applicable serving scope. The association identifies
-presentation scope, not Commerce Market, Selling Legal Entity, Price or a visitor's Permission.
+**Storefront Host Binding** — Authorized association of a public hostname with one **Storefront
+Application** and its **Tenant**, with at most one Current binding for that hostname in the
+governed public host space. It identifies presentation scope, not Commerce Market, Selling Legal
+Entity, Price or a visitor's Permission.
+_Avoid_: Storefront Client Binding, hostname as Market or customer authority.
 
 **Storefront Route Target** — Explicit typed subject of a Storefront page: a Product, Product
-Category or Content with its exact page use; its identity persists when Current public use is
-unavailable. A Variant can be an exact choice within a Product page; a homepage is the Storefront
-presentation root, not a new Catalog or Content Resource.
+Category, Content with its approved page use and exact **Content Scope**, or the Storefront's
+own homepage root. Its identity persists when Current public use is unavailable; a Variant
+is a choice within a Product page, and the homepage is not a Catalog or Content Resource.
 _Avoid_: slug as Resource identity, unqualified Category, implicit Content use.
 
-**Canonical Storefront URL** — The preferred public address of an exact Storefront Route Target
-in one Storefront Application and actual language; a Product has at most one indexable canonical
-address in that scope. It neither grants public visibility nor changes with a visitor's purchasing
-context, Product Category ordering or Variant choice.
+**Storefront Address Assignment** — Durable, authorized association of a public address with an
+exact **Storefront Route Target**, **Storefront Application** and actual language, owned by that
+application. Its existence is not evidence that the target is Current or publicly disclosable.
+_Avoid_: URL cache, slug as Resource identity, address assignment as a disclosure grant.
+
+**Canonical Storefront URL** — The preferred public address of an exact **Storefront Route Target**
+in one **Storefront Application** and actual language, on that language's explicitly preferred host;
+a Product has at most one indexable canonical address in that scope. It neither grants public
+visibility nor changes with a visitor's purchasing context, Product Category ordering or Variant choice.
 _Avoid_: first Product Category URL, Variant canonical, Storefront URL as Catalog Selection.
+
+**Storefront Deep Link** — An address of a Product detail that denotes an exact supported choice of
+**Catalog Selection Target** within that Product, with any further explicitly supported selection
+parameters. It is not a second **Canonical Storefront URL**, a purchase-ready Catalog Selection,
+a price or an availability guarantee.
+_Avoid_: Variant canonical, guessed offer URL, optional navigation hint as an exact deep link.
+
+**Storefront Navigation Hint** — An optional requested preselection of an exact **Catalog
+Selection Target** accompanying an independently requested Product navigation; the hint may be
+explicitly unapplied without invalidating that Product navigation. It is not a required
+**Storefront Deep Link**, **Catalog Selection** or purchase authority.
+_Avoid_: exact deep link with silent fallback, inferred default Variant.
 
 **Storefront URL Alias** — A historical public address reserved for its original target and
 Storefront scope after an authorized URL change. It preserves address continuity without transferring
@@ -185,10 +210,23 @@ _Avoid_: Resource Alias used for a URL change, reusable slug, automatic alias ex
 approved usable replacement. It preserves the historical address reservation and is distinct from
 Content Withdrawal, missing translation, denied visibility or an owner outage.
 
-**Storefront URL Resolution** — Current result establishing whether an exact Storefront Route Target
-has a safely usable address for the requested Storefront, actual language and disclosure context.
-Each Content language representation requires its own explicit Content Variant Selection for the
-same page use, without automatic substitution by language or scope.
+**Storefront URL Resolution** — Current, purpose-scoped result establishing whether an exact
+**Storefront Route Target** has a safely usable address for the requested **Storefront
+Application**, actual language and authorized disclosure context, including commercial context
+where material. Each Content language representation requires its own explicit **Content
+Variant Selection** for the approved page use and exact **Content Scope**, without automatic
+substitution by language or scope.
+
+**Storefront Site Scope** — An explicitly approved public host and applicable path boundary of one
+**Storefront Application**, within which eligible public representations in their actual languages
+are determined. It remains distinguishable when no representation is currently eligible; it is
+not the eligible set, a Commerce Market or a separate application identity.
+_Avoid_: whole Tenant as site, all hosts of an application as one implicit publication scope.
+
+**Storefront Address Inventory** — Owner-governed set of **Storefront Address Assignments** and
+their relevant address dispositions in an explicitly authorized scope. Completeness of this set
+does not by itself prove completeness of currently disclosable, indexable or purchasable targets.
+_Avoid_: Product listing as complete URL inventory, public eligible set as the durable address state.
 
 ## Commerce Search
 
@@ -936,9 +974,15 @@ Its position and the relationships that give it meaning, such as which Product a
 comparison value, are part of the Content Revision. A separately selected block has its own variant
 and revision.
 
+**Content Scope** — The Tenant, a specified Channel in that Tenant, or a specified **Storefront
+Application** in a Channel within that Tenant, identifying a variant's intended applicability
+or a selection's exact target. A scope is not a Commerce Market, language, hostname or permission.
+_Avoid_: implicit scope precedence, host as scope authority, scope as publication or access grant.
+
 **Content Variant Selection** — The Tenant's explicit choice of one Content Variant, or none, for a
-particular use, actual language and target scope. Several uses may select the same shared variant.
-An absent or unusable selection authorizes no substitution by language, scope or publication date.
+particular use, actual language and exact target **Content Scope**. Several uses may select the
+same shared variant; an absent or unusable selection authorizes no substitution by language,
+scope or publication date.
 
 **Content Publication** — The authorized release of one exact Content Revision for its variant.
 At most one revision is published as Current per variant. A new draft leaves that revision in place. Public use also requires a matching Content Variant Selection.
@@ -1346,6 +1390,19 @@ absence. Product alone, Storefront, Cart, Order, Purchase Demand Occurrence, Qua
 or write time are not Price identity dimensions. An exact Price is looked up by its complete key;
 there is no Product-to-Variant, Channel-only, Storefront, or multi-axis specificity inheritance.
 _Avoid_: Product Price, Storefront Price, broad runtime Price rule, cheapest/latest Price winner.
+
+**Display Price** — Informational **Pricing** result for browsing before a **Cart**, for one exact
+**Catalog Selection** with requested **Quantity** and **Unit**, within an explicit **Pricing
+Commercial Scope** and currency. Its amount is the total before **Tax** for that quantity, not a
+reusable **Price** fact, a **Pricing Quotation**, a **Reservation** or a purchase commitment.
+_Avoid_: Storefront Price, quoted price, guaranteed price, unit price for a quantity total.
+
+**Display Price Context** — Bounded commercial context issued by the owner of customer commercial
+context solely for a **Display Price** before a **Cart**, bound to the trusted **Tenant**,
+**Selling Legal Entity**, **Channel** and **Storefront Application**, with an owner-resolved
+**Commerce Market** and purchase currency. It is not a **Guest session** or proof of a
+**Guest Purchase Context**, and grants no authority for a **Cart**, **Pricing Quotation** or **Order**.
+_Avoid_: Guest session, Guest purchase evidence, Cart context, purchasing authority.
 
 **Price Revision** — Immutable version of one Price when amount, effectivity, or provenance changes
 without changing the Price identity. Changing the exact Variant/selection meaning, Selling Legal
