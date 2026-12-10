@@ -287,6 +287,17 @@ export const makePostgresCoreSearchStructuredStore = (
 };
 
 /**
+ * Core's search stores read only in a top-level transaction they own and refuse to run as a savepoint. A
+ * caller reading them from inside another transaction on the Core database wraps each read with the function
+ * this returns: the read leaves that transaction for the pool and reads its own snapshot.
+ */
+export const coreSearchReadOutsideTransaction = Effect.gen(function* coreSearchReadOutsideTransaction() {
+  const { transactionService } = (yield* CoreDatabase).executor.$client;
+  return <Value, Failure>(read: Effect.Effect<Value, Failure>): Effect.Effect<Value, Failure> =>
+    Effect.updateContext(read, (context: Context.Context<never>) => Context.omit(transactionService)(context));
+});
+
+/**
  * Binds the deployment registrations to the Core database. `StructuredMorphologyLexicons` and
  * `MorphologyDictionary` are taken when provided (morphology profiles need both), when the layer
  * is built, never from the fiber of a request.
