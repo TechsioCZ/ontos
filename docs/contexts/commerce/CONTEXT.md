@@ -166,10 +166,10 @@ visibility.
 
 ## Storefront routing and public presentation
 
-**Storefront Host Binding** — Authorized association of one public hostname with exactly one
-**Storefront Application** and its **Tenant** in the applicable serving scope; concurrent claims
-across applications or Tenants are not valid. It identifies presentation scope, not Commerce Market,
-Selling Legal Entity, Price or a visitor's Permission.
+**Storefront Host Binding** — Authorized association of a public hostname with one **Storefront
+Application** and its **Tenant**, with at most one Current binding for that hostname in the
+governed public host space. It identifies presentation scope, not Commerce Market, Selling Legal
+Entity, Price or a visitor's Permission.
 _Avoid_: Storefront Client Binding, hostname as Market or customer authority.
 
 **Storefront Route Target** — Explicit typed subject of a Storefront page: a Product, Product
@@ -195,6 +195,12 @@ parameters. It is not a second **Canonical Storefront URL**, a purchase-ready Ca
 a price or an availability guarantee.
 _Avoid_: Variant canonical, guessed offer URL, optional navigation hint as an exact deep link.
 
+**Storefront Navigation Hint** — An optional requested preselection of an exact **Catalog
+Selection Target** accompanying an independently requested Product navigation; the hint may be
+explicitly unapplied without invalidating that Product navigation. It is not a required
+**Storefront Deep Link**, **Catalog Selection** or purchase authority.
+_Avoid_: exact deep link with silent fallback, inferred default Variant.
+
 **Storefront URL Alias** — A historical public address reserved for its original target and
 Storefront scope after an authorized URL change. It preserves address continuity without transferring
 Resource identity or granting permission to disclose the destination.
@@ -210,8 +216,9 @@ Each Content language representation requires its own explicit Content Variant S
 same page use, without automatic substitution by language or scope.
 
 **Storefront Site Scope** — An explicitly approved public host and applicable path boundary of one
-**Storefront Application**, containing its eligible public representations in their actual languages.
-It is a publication boundary, not a Commerce Market or a separate application identity.
+**Storefront Application**, within which eligible public representations in their actual languages
+are determined. It remains distinguishable when no representation is currently eligible; it is
+not the eligible set, a Commerce Market or a separate application identity.
 _Avoid_: whole Tenant as site, all hosts of an application as one implicit publication scope.
 
 ## Commerce Search
