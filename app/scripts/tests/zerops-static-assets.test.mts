@@ -44,10 +44,11 @@ try {
   const originalStat = fs.stat, originalExists = fs.pathExists;
   fs.stat = (...args) => { if (args[0] === filename) stats++; return originalStat(...args); };
   fs.pathExists = (...args) => { if (args[0] === filename + '.br' || args[0] === filename + '.gz') probes++; return originalExists(...args); };
+  const responders = createStaticExtensionResponders({ immutableAssets: optimized, precompressedAssets: !optimized });
   const app = new Hono();
   app.use('*', core.createStaticMiddleware({
     pwd: directory, routes: [], output: {}, html: {}, server: {},
-    ...createStaticExtensionResponders(),
+    ...responders,
   }));
   const request = (name, encoding) => app.request(name, { headers: { 'accept-encoding': encoding } });
   const first = await request('/static/asset.js', 'identity');
@@ -80,10 +81,8 @@ try {
   if (optimized) {
     let syntheticStats = 0;
     fs.stat = () => { syntheticStats++; return Promise.resolve({ isFile: () => true, size: 1 }); };
-    const context = { header() {} };
-    const synthetic = index => core.serveStaticAsset(context, {
-      filename: path.join(directory, 'bounded', String(index) + '.js'), kind: 'static',
-    }, () => new Response('fixture'));
+    assert.equal(typeof responders.stat, 'function');
+    const synthetic = index => responders.stat(path.join(directory, 'bounded', String(index) + '.js'));
     for (let index = 0; index < 8193; index++) await synthetic(index);
     const afterFill = syntheticStats;
     await synthetic(8192);
@@ -105,8 +104,6 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
         const result = yield* collectToolingProcess(
           ChildProcess.make(process.execPath, ['--input-type=module', '--eval', staticAssetsProbe, format, mode], {
             env: {
-              MODERN_SERVER_IMMUTABLE_ASSETS: mode === 'optimized' ? 'true' : 'false',
-              MODERN_SERVER_PRECOMPRESSED_ASSETS: mode === 'optimized' ? 'false' : 'true',
               NODE_ENV: 'production',
             },
             extendEnv: true,
