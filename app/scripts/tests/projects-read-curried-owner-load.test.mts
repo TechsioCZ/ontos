@@ -24,7 +24,7 @@ const readSources = (directory: string, sources = new Map<string, string>()): Ma
     if (entry.isDirectory()) {
       readSources(file, sources);
     } else if (entry.name.endsWith('.ts') || entry.name === 'package.json') {
-      sources.set(file, readFileSync(path.join(root, file), 'utf-8'));
+      sources.set(file, readFileSync(path.join(root, file), 'utf-8').replaceAll('\r\n', '\n'));
     }
   }
   return sources;
@@ -58,7 +58,19 @@ it('proves the actual curried Projects Read load and its bound owner scoped fact
   ).toBe(true);
 });
 
+const nativeEffectImport = "import { Effect, Match, pipe } from 'effect';";
+
 const controls: readonly (readonly [string, string, string])[] = [
+  [
+    'foreign functional pipe',
+    nativeEffectImport,
+    "import { Effect, Match } from 'effect';\nimport { pipe } from './foreign.ts';",
+  ],
+  [
+    'shadowed functional pipe',
+    'export const makeReadProjectHandler',
+    'const pipe = foreign;\nexport const makeReadProjectHandler',
+  ],
   [
     'swapped curried services and tenant',
     'context.services,\n        context.scope.tenantId,',
@@ -85,13 +97,13 @@ const controls: readonly (readonly [string, string, string])[] = [
   ['dropped Match.exhaustive', '        Match.exhaustive,\n', ''],
   [
     'foreign Match namespace',
-    "import { Effect, Match } from 'effect';",
-    "import { Effect } from 'effect';\nimport { Match } from './foreign-match.ts';",
+    nativeEffectImport,
+    "import { Effect, pipe } from 'effect';\nimport { Match } from './foreign-match.ts';",
   ],
   [
     'foreign Effect namespace',
-    "import { Effect, Match } from 'effect';",
-    "import { Match } from 'effect';\nimport { Effect } from './foreign-effect.ts';",
+    nativeEffectImport,
+    "import { Match, pipe } from 'effect';\nimport { Effect } from './foreign-effect.ts';",
   ],
   ['foreign success branch', '? Effect.succeed(value)', '? foreign.succeed(value)'],
   ['foreign failure construction', 'new ReadHandlerNotFound({ code:', 'new ForeignReadHandlerNotFound({ code:'],

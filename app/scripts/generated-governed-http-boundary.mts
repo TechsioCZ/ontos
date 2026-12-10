@@ -22067,8 +22067,24 @@ const curriedOwnerReadHelperMember = (
 };
 
 /** The one native pipeline an owner-local curried handler body is: a scoped member read plus two combinators. */
-const curriedOwnerReadHelperSteps = (body: string): CurriedOwnerReadHelperSteps | undefined => {
-  const pipeline = outputPipeExpression(body);
+const nativeOwnerReadPipeExpression = (source: string, expression: string): OutputPipeExpression | undefined => {
+  const memberPipeline = outputPipeExpression(expression);
+  if (memberPipeline !== undefined) {
+    return memberPipeline;
+  }
+  const args = wholeCallArguments(expression, /^pipe\(/u, true);
+  const base = args?.[0];
+  return base !== undefined &&
+    args !== undefined &&
+    args.length > 1 &&
+    hasExactValueImport(source, 'pipe', 'effect') &&
+    hasStableReadFactoryBindingsStaged(source, new Map([['pipe', 0]]), '')
+    ? { base, transforms: args.slice(1) }
+    : undefined;
+};
+
+const curriedOwnerReadHelperSteps = (source: string, body: string): CurriedOwnerReadHelperSteps | undefined => {
+  const pipeline = nativeOwnerReadPipeExpression(source, body);
   if (pipeline === undefined || pipeline.transforms.length !== 2) {
     return undefined;
   }
@@ -22077,7 +22093,8 @@ const curriedOwnerReadHelperSteps = (body: string): CurriedOwnerReadHelperSteps 
   const flatArguments = wholeCallArguments(pipeline.transforms[1] ?? '', /^Effect\.flatMap\(/u, true);
   const lookup = flatArguments?.[0];
   const lookupReturned = lookup === undefined ? undefined : callbackReturnedExpressionStaged(lookup);
-  const matchPipeline = lookupReturned === undefined ? undefined : outputPipeExpression(lookupReturned);
+  const matchPipeline =
+    lookupReturned === undefined ? undefined : nativeOwnerReadPipeExpression(source, lookupReturned);
   const tags =
     matchPipeline === undefined ? undefined : objectArgument(matchPipeline.transforms[0] ?? '', /^Match\.tags\(/u);
   return {
@@ -22208,7 +22225,7 @@ const hasCurriedOwnerReadHelper = (
   if (callables === undefined) {
     return false;
   }
-  const steps = curriedOwnerReadHelperSteps(callables.body);
+  const steps = curriedOwnerReadHelperSteps(source, callables.body);
   if (steps === undefined) {
     return false;
   }
