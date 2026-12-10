@@ -119,6 +119,7 @@ const everyPersonGranted = Layer.effect(
       decideMany: real.decideMany,
       list: real.list,
       listMany: real.listMany,
+      listResolutions: real.listResolutions,
       selectableLegalEntities: real.selectableLegalEntities,
     };
     return gate;

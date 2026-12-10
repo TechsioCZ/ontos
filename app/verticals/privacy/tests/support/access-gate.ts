@@ -52,6 +52,7 @@ export const makePrivacyCompletionAccessGate = (
     decideMany: gate.decideMany,
     list: gate.list,
     listMany: gate.listMany,
+    listResolutions: gate.listResolutions,
     selectableLegalEntities: scopeAccess.selectableLegalEntities,
   });
   return Object.freeze({
