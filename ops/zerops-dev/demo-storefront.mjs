@@ -158,6 +158,9 @@ export const registerClientScript = ({ legalEntityId, operatorKey, principalId, 
     ...REMOTE_PREAMBLE,
     `ONTOS_OPERATOR_API_KEY="$(printf %s ${quoted(base64(operatorKey))} | base64 -d)"`,
     'export ONTOS_OPERATOR_API_KEY',
+    // A finite command owns its pools, as the app host runs its one-shot children (finiteProcessEnvironment); the
+    // container's shared-pool setting needs a registry only the long-running hosts install.
+    'export ONTOS_DATABASE_POOL_SHARED=false',
     // The app host's public port on loopback: the Shell, without a round trip through the balancer.
     `node scripts/storefront-client.mts register --shell-origin http://127.0.0.1:3000 --tenant-id ${tenantId} ` +
       `--principal-id ${principalId} --storefront-app-id ${quoted(storefrontAppId)} --legal-entity-id ${legalEntityId} ` +
