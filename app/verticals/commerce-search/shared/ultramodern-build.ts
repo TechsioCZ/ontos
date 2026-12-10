@@ -1,5 +1,36 @@
-import buildArtifact = require('./ultramodern-build.json');
 import { resolveUltramodernBuildArtifact } from '@modern-js/backend-federation-contracts';
+
+const buildArtifact = {
+  deliveryUnit: {
+    appId: 'commerce-search',
+    deployProfile: 'cloudflare-ssr-mf-effect-v1',
+    kind: 'microvertical-delivery-unit',
+    packageName: '@app/commerce-search',
+    schemaVersion: 1,
+    sourceRevision: 'workspace',
+    unitId: 'app/commerce-search',
+    version: '0.1.0',
+    buildMarker: '90b851d5528c0238',
+    build: '90b851d5528c0238',
+  },
+  kind: 'ultramodern-build-artifact',
+  schemaVersion: 2,
+  surfaces: {
+    api: {
+      appId: 'commerce-search',
+      deployProfile: 'cloudflare-ssr-mf-effect-v1',
+      kind: 'microvertical-delivery-unit',
+      packageName: '@app/commerce-search',
+      schemaVersion: 1,
+      sourceRevision: 'workspace',
+      unitId: 'app/commerce-search',
+      version: '0.1.0',
+      buildMarker: '90b851d5528c0238',
+      build: '90b851d5528c0238',
+      surface: 'api',
+    },
+  },
+} as const;
 
 declare const ULTRAMODERN_BUILD_MARKER: string;
 declare const ULTRAMODERN_SOURCE_REVISION: string;
