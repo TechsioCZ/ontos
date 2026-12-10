@@ -1,21 +1,25 @@
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
+import { LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
 import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
+import { accessPortalWritesForTransaction, defineAccessPortalRole } from '@app/core-runtime/access/portal';
 import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
-import { CoreDatabaseLive } from '@app/core-runtime/db/client';
+import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { AuthenticationService } from '../../api/auth/service.ts';
 import type { AuthenticationServiceContract } from '../../api/auth/service.ts';
 import { makeShellAuthenticationApiRuntime, shellProductionRuntimeArguments } from '../../api/index.ts';
 import {
   DecideAccessChangesResponseSchema,
   ListAccessApprovalsResponseSchema,
+  ListAccessAssignmentsResponseSchema,
   ListAccessChangesResponseSchema,
   ListAccessPeopleOptionsResponseSchema,
   ListAccessPeopleResponseSchema,
@@ -552,6 +556,159 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
               }),
             ),
           { bootstrapCatalog: olderBuild },
+        ),
+      { timeout: 150_000 },
+    );
+  },
+);
+
+// ---------------------------------------------------------------------------------------------
+// Provenance of a machine's write
+// ---------------------------------------------------------------------------------------------
+
+const PORTAL_ROLE = defineAccessPortalRole({
+  capabilities: ['commerce.inventory.inventory-reservation.read'],
+  key: 'commerce.inventory.portal-reader',
+  moduleKey: 'commerce.inventory',
+  name: 'Portal reader',
+});
+const MACHINE = '00000000-0000-4000-8000-00000000e001';
+const SOURCE = 'enrollment:p1780:1';
+
+/** The owner's portal write as a background job makes it: Core's writes in one transaction of its own scope. */
+const writeAsMachine = Effect.fn('ProvenanceProof.write')(function* writeEffect(
+  accessCase: AccessAdminCase,
+  change: 'grant' | 'revoke',
+) {
+  const [companyA = ''] = accessCase.companies;
+  const person = accessCase.ids.get('member')?.principalId ?? '';
+  const scope = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+    authContextRef: 'job:portal-enrollment:run:1',
+    authMethod: 'system',
+    principalId: MACHINE,
+    tenantId: accessCase.tenantId,
+  }).pipe(
+    Effect.map((context) => ({ ...context, correlationId: 'portal-enrollment' })),
+    Effect.orDie,
+  );
+  const configuration = yield* parseDatabaseConfig({
+    DATABASE_URL: accessCase.databases.runtime.connectionString,
+  }).pipe(Effect.orDie);
+  return yield* Effect.gen(function* inOwnerTransaction() {
+    const { executor } = yield* CoreDatabase;
+    return yield* executor.transaction((transaction) =>
+      Effect.gen(function* write() {
+        const scoped = yield* installOperationalScope(transaction, scope);
+        const writes = accessPortalWritesForTransaction(scoped, scope);
+        return yield* writes[change]({
+          legalEntityId: LegalEntityIdSchema.make(companyA),
+          principalId: PrincipalIdSchema.make(person),
+          role: PORTAL_ROLE,
+          source: SOURCE,
+        });
+      }),
+    );
+  }).pipe(
+    Effect.provide(CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)))),
+    Effect.orDie,
+  );
+});
+
+/** The member's assignments as one reader of the Shell is answered, with the answer's own text. */
+const assignmentsOfMember = Effect.fn('ProvenanceProof.assignments')(function* assignmentsEffect(
+  accessCase: AccessAdminCase,
+  handler: ShellHandler,
+  persona: Persona,
+) {
+  const response = yield* post(handler, {
+    path: '/shell/access/people/assignments',
+    payload: { limit: 50, principalId: accessCase.ids.get('member')?.principalId },
+    persona,
+  });
+  expect({ status: response.status, text: response.status === 200 ? '' : response.text }).toEqual({
+    status: 200,
+    text: '',
+  });
+  return { ...(yield* decodeBody(ListAccessAssignmentsResponseSchema, response.text)), text: response.text };
+});
+
+/** Every human decision of the tenant: a mandate, a change decision or a consent. */
+const decisionsRecorded = (accessCase: AccessAdminCase) =>
+  accessCase.admin
+    .unsafe<{ readonly count: number }>(
+      `select ((select count(*) from core.access_mandates where tenant_id = '${accessCase.tenantId}')
+             + (select count(*) from core.access_change_decisions where tenant_id = '${accessCase.tenantId}')
+             + (select count(*) from core.access_consent_snapshots where tenant_id = '${accessCase.tenantId}'))::int
+           as count`,
+    )
+    .pipe(
+      Effect.map((rows) => rows[0]?.count ?? -1),
+      Effect.orDie,
+    );
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 seconds' })(
+  'the Shell reads back who really changed access',
+  (suite) => {
+    suite.effect(
+      'names the machine that granted and revoked over HTTP, apart from the person, and only to authority readers',
+      () =>
+        withAccessAdminCase((accessCase) =>
+          Effect.scoped(
+            Effect.gen(function* machineProvenance() {
+              yield* accessCase.admin.unsafe(
+                `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+                 values ('${MACHINE}', '${accessCase.tenantId}', 'system', 'Enrollment job', 'active')`,
+              );
+              const member = accessCase.ids.get('member')?.principalId ?? '';
+              const decisionsBefore = yield* decisionsRecorded(accessCase);
+              const granted = yield* writeAsMachine(accessCase, 'grant');
+              const handler = yield* shellHandlerFor(accessCase);
+              const recorded = {
+                authMethod: 'system',
+                executorKind: 'system',
+                executorPrincipalId: MACHINE,
+                sourceModuleKey: 'commerce.inventory',
+                state: 'recorded',
+              };
+
+              const active = yield* assignmentsOfMember(accessCase, handler, 'owner');
+              expect(active.items).toMatchObject([
+                {
+                  incarnationId: granted.assignmentIncarnationId,
+                  principalId: member,
+                  provenance: { attributedToPrincipalId: member, created: recorded },
+                },
+              ]);
+              expect(active.items[0]?.provenance?.ended).toBeUndefined();
+
+              yield* writeAsMachine(accessCase, 'revoke');
+              const ended = yield* assignmentsOfMember(accessCase, handler, 'owner');
+              expect(ended.items).toMatchObject([
+                { provenance: { attributedToPrincipalId: member, created: recorded, ended: recorded } },
+              ]);
+              // Neither the owner's source key nor any credential or session reference leaves Core.
+              for (const secret of [SOURCE, 'job:portal-enrollment', 'portal-enrollment']) {
+                expect(ended.text).not.toContain(secret);
+              }
+
+              // A row written without provenance says so; the person it is attributed to is no substitute.
+              const people = yield* post(handler, {
+                path: '/shell/access/people/list',
+                payload: { limit: 50 },
+                persona: 'owner',
+              });
+              const listed = yield* decodeBody(ListAccessPeopleResponseSchema, people.text);
+              const memberships = listed.items.find(({ principalId }) => principalId === member)?.memberships ?? [];
+              expect(memberships.map(({ provenance }) => provenance?.created.state)).toContain('unknown');
+
+              // A company administrator reads the same rows without the authority metadata.
+              const narrowed = yield* assignmentsOfMember(accessCase, handler, 'companyAdmin');
+              expect(narrowed.items.map(({ provenance }) => provenance)).toEqual([undefined]);
+
+              // The machine approved and consented to nothing.
+              expect(yield* decisionsRecorded(accessCase)).toBe(decisionsBefore);
+            }),
+          ),
         ),
       { timeout: 150_000 },
     );

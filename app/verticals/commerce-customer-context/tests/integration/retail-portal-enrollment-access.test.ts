@@ -489,7 +489,11 @@ it.live(
         });
         const written = { change: 'created', executor: scenario.realm.storefrontPrincipalId, kind: 'system' };
         expect(yield* customerAccessExecutors(scenario)).toStrictEqual(
-          ['assignment', 'membership', 'membership'].map((record) => ({ ...written, record })),
+          // One assignment per portal role, and the person's tenant and company memberships.
+          ['assignment', 'assignment', 'assignment', 'membership', 'membership'].map((record) => ({
+            ...written,
+            record,
+          })),
         );
 
         // The customer now reads its own profile and may manage its consents, through the real gate.
