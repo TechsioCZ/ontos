@@ -60,9 +60,38 @@ const customerProfile: OwnerRead = {
   name: 'customer-profile-read',
   owner: 'verticals/commerce-customer-context',
 };
+const portalSubjects: OwnerRead = {
+  moduleId: 'commerce.customer-context',
+  name: 'portal-access-subjects',
+  owner: 'verticals/commerce-customer-context',
+};
 const configuration = assortment('configuration');
 const configurationLoadCall = 'context.services.configuration.read(input)';
 const purchase = assortment('purchase');
+
+it('proves a zero-argument scoped service read with pure evidence projection', () => {
+  const diagnostics: string[] = [];
+  expect(accepts(portalSubjects, readSource(portalSubjects), diagnostics), diagnostics.join('\n')).toBe(true);
+});
+
+it('rejects undeclared scoped methods and executable evidence in a zero-argument read', () => {
+  const original = readSource(portalSubjects);
+  for (const [before, after] of [
+    ['.readSubjects()', '.forged()'],
+    ['context.services', 'foreign.services'],
+    ['Effect.map((result)', 'foreign.map((result)'],
+    ['resultCount: resultCountOf(result)', 'resultCount: fetch(result)'],
+    ['retailProfiles.length', "(fetch('/private'), retailProfiles.length)"],
+    ['resultCountOf(result)', 'foreignCount(result)'],
+    ['resultCount: resultCountOf(result) }, result', 'resultCount: resultCountOf(result) }, result: input'],
+    ['readonly readSubjects:', 'readSubjects:'],
+  ] as const) {
+    const invalid = original.replace(before, after);
+    expect(invalid).not.toBe(original);
+    expect(parseSync(readFile(portalSubjects), invalid).errors).toEqual([]);
+    expect(accepts(portalSubjects, invalid), after).toBe(false);
+  }
+});
 
 it('proves the real owner-dependency and typed-services native scoped Read loads', () => {
   for (const read of [
