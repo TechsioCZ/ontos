@@ -19,9 +19,9 @@ mise exec -- node scripts/with-demo-env.mjs build --webpack > "$ROOT/.scratch/de
 mise exec -- node --input-type=module - "$ROOT/.env.demo.local" <<'NODE'
 import {existsSync,readdirSync,readFileSync} from 'node:fs';
 if(existsSync(process.argv[2]))process.loadEnvFile(process.argv[2]);
-const key=process.env.ONTOS_AKROS_STOREFRONT_API_KEY;
-function scan(path){for(const item of readdirSync(path,{withFileTypes:true})){const file=`${path}/${item.name}`;if(item.isDirectory())scan(file);else if(key&&readFileSync(file).includes(Buffer.from(key)))throw new Error('API key found in browser output');}}
-scan('.next/static');console.log('[akros] Browser output: no API key');
+const key=process.env.ONTOS_STOREFRONT_CLIENT_SECRET;
+function scan(path){for(const item of readdirSync(path,{withFileTypes:true})){const file=`${path}/${item.name}`;if(item.isDirectory())scan(file);else if(key&&readFileSync(file).includes(Buffer.from(key)))throw new Error('Storefront client secret found in browser output');}}
+scan('.next/static');console.log('[akros] Browser output: no client secret');
 NODE
 pidfile="$ROOT/.scratch/demo-pids/akros-storefront.pid"
 if [ -f "$pidfile" ]; then

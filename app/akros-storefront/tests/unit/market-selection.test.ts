@@ -16,6 +16,14 @@ import type {
 
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  relayedAnswer,
+  relayedRequest,
+  stubStorefrontClient,
+  withAccessToken,
+} from "../support/owner-relay";
 
 const AKROS = "71000000-0000-4000-8000-000000000024";
 const AKROS_STOREFRONT = { appId: "akros-storefront", legalEntityId: AKROS };
@@ -140,7 +148,6 @@ const merchandiseCatalog = (marketId: string) => ({
 
 const GatewayRead = Schema.Struct({
   audience: Schema.String,
-  legalEntityId: Schema.String,
   query: Schema.Unknown,
   readName: Schema.String,
 });
@@ -166,12 +173,9 @@ let catalogBody: Pick<typeof catalog, "associations" | "markets">;
 let failure: { _tag?: string; code: string; status: number } | null;
 let beforeOffer: ((marketId: string) => Promise<Response | undefined>) | null;
 const verifyGatewayRequest = (request: Request) => {
-  expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
+  expect(new URL(request.url).pathname).toBe(RELAY_PATH);
   expect(request.method).toBe("POST");
-  expect(request.headers.get("x-api-key")).toBe("market-selection-key");
-};
-const verifyGatewaySeller = (legalEntityId: string) => {
-  expect(legalEntityId).toBe(process.env.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
+  expect(request.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
 };
 beforeEach(async () => {
   vi.resetModules();
@@ -179,46 +183,47 @@ beforeEach(async () => {
   catalogBody = catalog;
   failure = null;
   beforeOffer = null;
-  network = await serveHttp(async (request) => {
-    verifyGatewayRequest(request);
-    const body = Schema.decodeUnknownSync(GatewayRead)(await request.json());
-    verifyGatewaySeller(body.legalEntityId);
-    reads.push(body);
-    if (failure !== null) {
-      return Response.json(failure, { status: failure.status });
-    }
-    let response: typeof catalogBody | ReturnType<typeof merchandiseCatalog>;
-    if (body.audience === "commerce-market-catalog" && body.readName === "current-market-catalog") {
-      Schema.decodeUnknownSync(CatalogQuery)(body.query);
-      response = catalogBody;
-    } else if (body.audience === "merchandise" && body.readName === "records") {
-      const {
-        view: {
-          storefrontCatalog: { marketId },
-        },
-      } = Schema.decodeUnknownSync(OfferQuery)(body.query);
-      const override = await beforeOffer?.(marketId);
-      if (override) {
-        return override;
+  network = await serveHttp(
+    withAccessToken(async (request) => {
+      verifyGatewayRequest(request);
+      const owner = await relayedRequest(request);
+      const body = Schema.decodeUnknownSync(GatewayRead)({
+        audience: owner.owner,
+        query: owner.body,
+        readName: owner.readName,
+      });
+      reads.push(body);
+      // The edge's own refusal of the relay.
+      if (failure !== null) {
+        return Response.json(failure, { status: failure.status });
       }
-      response = merchandiseCatalog(marketId);
-    } else {
-      throw new Error(`unexpected read ${body.audience}/${body.readName}`);
-    }
-    return Response.json(response, {
-      headers: {
-        "x-ontos-gateway-context": JSON.stringify({
-          apiBaseUrl: `/shell-super-app-api/module-api/${body.audience}`,
-          compositionRevision: "a".repeat(64),
-          expiresAt: Math.floor(Date.now() / 1000) + 300,
-          token: `market-selection-${reads.length}`,
-        }),
-      },
-    });
-  });
+      let response: typeof catalogBody | ReturnType<typeof merchandiseCatalog>;
+      if (
+        body.audience === "commerce-market-catalog" &&
+        body.readName === "current-market-catalog"
+      ) {
+        Schema.decodeUnknownSync(CatalogQuery)(body.query);
+        response = catalogBody;
+      } else if (body.audience === "merchandise" && body.readName === "records") {
+        const {
+          view: {
+            storefrontCatalog: { marketId },
+          },
+        } = Schema.decodeUnknownSync(OfferQuery)(body.query);
+        const override = await beforeOffer?.(marketId);
+        if (override) {
+          return await relayedAnswer(override);
+        }
+        response = merchandiseCatalog(marketId);
+      } else {
+        throw new Error(`unexpected read ${body.audience}/${body.readName}`);
+      }
+      return await relayedAnswer(Response.json(response));
+    }),
+  );
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "market-selection-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", AKROS_STOREFRONT.appId);
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", AKROS_STOREFRONT.legalEntityId);
   market$ = await import("@/ontos/market");

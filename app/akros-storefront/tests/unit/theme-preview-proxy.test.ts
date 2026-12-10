@@ -4,6 +4,12 @@ import type { proxy as storefrontProxy } from "@/proxy";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { THEME_COOKIE, THEME_HEADER } from "@/theme-preview/config";
 import { serveHttp } from "../support/http";
+import {
+  TEST_ACCESS_TOKEN,
+  ownerDouble,
+  relayedCalls,
+  stubStorefrontClient,
+} from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const origin = "https://ontos-akros.web-revolution.cz";
@@ -40,21 +46,10 @@ let proxy: typeof storefrontProxy;
 aroundEach(async (runTest) => {
   vi.resetModules();
   vi.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", "1");
-  network = await serveHttp(() =>
-    Response.json(catalog, {
-      headers: {
-        "x-ontos-gateway-context": JSON.stringify({
-          apiBaseUrl: "/shell-super-app-api/module-api/commerce-market-catalog",
-          compositionRevision: "a".repeat(64),
-          expiresAt: Math.floor(Date.now() / 1000) + 300,
-          token: "same-principal-read",
-        }),
-      },
-    }),
-  );
+  network = await serveHttp(ownerDouble(() => Response.json(catalog)));
   try {
     vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-    vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "same-principal-key");
+    stubStorefrontClient();
     vi.stubEnv("ONTOS_STOREFRONT_APP_ID", appId);
     vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
     vi.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "true");
@@ -90,20 +85,17 @@ const targetOf = (response: Response) => {
   return new URL(target);
 };
 const expectSameOwner = async () => {
-  expect(network.requests).toHaveLength(1);
-  await Promise.all(
-    network.requests.map(async (request) => {
-      expect(request.method).toBe("POST");
-      expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
-      expect(request.headers.get("x-api-key")).toBe("same-principal-key");
-      expect(await request.json()).toEqual({
-        audience: "commerce-market-catalog",
-        legalEntityId,
-        query: { at: expect.any(String) },
-        readName: "current-market-catalog",
-      });
-    }),
-  );
+  const reads = await relayedCalls(network.requests);
+  expect(reads).toHaveLength(1);
+  for (const read of reads) {
+    expect(read).toMatchObject({
+      authorization: `Bearer ${TEST_ACCESS_TOKEN}`,
+      method: "POST",
+      owner: "commerce-market-catalog",
+      query: { at: expect.any(String) },
+      readName: "current-market-catalog",
+    });
+  }
 };
 
 describe("DEV theme routing on the real request and owner interfaces", () => {

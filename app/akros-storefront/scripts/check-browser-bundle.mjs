@@ -1,6 +1,6 @@
-// Fails when the storefront API key appears anywhere in the browser bundle (.next/static).
-// Usage after `next build`: ONTOS_AKROS_STOREFRONT_API_KEY=… node scripts/check-browser-bundle.mjs
-// The key is read from the environment (or ../.env.demo.local for the local demo) and never printed.
+// Fails when the storefront client secret appears anywhere in the browser bundle (.next/static).
+// Usage after `next build`: ONTOS_STOREFRONT_CLIENT_SECRET=… node scripts/check-browser-bundle.mjs
+// The secret is read from the environment (or ../.env.demo.local for the local demo) and never printed.
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import {
   Config,
@@ -14,7 +14,7 @@ import {
 } from "effect";
 import { parseEnv } from "node:util";
 
-const apiKey = Config.Redacted("ONTOS_AKROS_STOREFRONT_API_KEY").pipe(Config.option);
+const apiKey = Config.Redacted("ONTOS_STOREFRONT_CLIENT_SECRET").pipe(Config.option);
 /**
  * @param {Uint8Array} bytes One browser output file.
  * @param {Buffer} needle The API key bytes.
@@ -40,7 +40,7 @@ const main = Effect.gen(function* checkBrowserBundle() {
     return yield* failCheck(".next/static is missing; run next build first");
   }
   if (Option.isNone(key) || Redacted.value(key.value) === "") {
-    return yield* failCheck("ONTOS_AKROS_STOREFRONT_API_KEY is not set; nothing to check against");
+    return yield* failCheck("ONTOS_STOREFRONT_CLIENT_SECRET is not set; nothing to check against");
   }
   const needle = Buffer.from(Redacted.value(key.value));
   /** @type {(dir: string) => Effect.Effect<number, Error | import("effect/PlatformError").PlatformError>} */

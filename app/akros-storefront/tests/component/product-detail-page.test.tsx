@@ -22,6 +22,7 @@ import { MarketProvider } from "@/ontos/market-context";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { fixtureCatalog, fixtureProducts } from "../support/catalog-fixture";
 import { serveHttp } from "../support/http";
+import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 import { unmarketedMarket } from "../support/market-fixture";
 
@@ -101,44 +102,35 @@ const cleanup = () => {
   browser = null;
 };
 beforeEach(async () => {
-  network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read") {
-      return new Response("Unexpected endpoint", { status: 404 });
-    }
-    const { audience, query } = Schema.decodeUnknownSync(gatewayRead)(await request.json());
-    const headers = {
-      "x-ontos-gateway-context": JSON.stringify({
-        apiBaseUrl: "/shell-super-app-api/merchandise",
-        compositionRevision: "a".repeat(64),
-        expiresAt: Date.now() + 60_000,
-        token: "product-detail-test-assertion",
-      }),
-    };
-    if (audience === "commerce-market-catalog") {
-      return Response.json({ associations: [], markets: [] }, { headers });
-    }
-    if (audience !== "merchandise") {
-      return new Response("Unexpected audience", { status: 400 });
-    }
-    const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
-    const selected =
-      catalog.mode === "categories" || catalog.featured === true
-        ? []
-        : products.filter((product) => product.slug === catalog.slug).map(ownerProduct);
-    return Response.json(
-      {
+  network = await serveHttp(
+    ownerDouble(async (owner) => {
+      const { audience, query } = Schema.decodeUnknownSync(gatewayRead)({
+        audience: owner.owner,
+        query: owner.query,
+      });
+      if (audience === "commerce-market-catalog") {
+        return Response.json({ associations: [], markets: [] });
+      }
+      if (audience !== "merchandise") {
+        return new Response("Unexpected audience", { status: 400 });
+      }
+      const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
+      const selected =
+        catalog.mode === "categories" || catalog.featured === true
+          ? []
+          : products.filter((product) => product.slug === catalog.slug).map(ownerProduct);
+      return Response.json({
         categories,
         homepageFeaturedProductIds: [],
         page: 1,
         pageSize: 1,
         products: selected,
         total: selected.length,
-      },
-      { headers },
-    );
-  });
+      });
+    }),
+  );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "product-detail-test-key");
+  stubStorefrontClient();
   vi.stubEnv("STOREFRONT_BRAND", "akros");
 });
 afterEach(async () => {

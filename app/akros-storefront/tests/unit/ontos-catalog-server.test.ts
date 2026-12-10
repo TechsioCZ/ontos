@@ -19,6 +19,8 @@ import type { CatalogCategory } from "@/ontos/catalog-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { browserAt, serveHttp } from "../support/http";
 import type { nextRequest } from "../support/next-request";
+import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import type { OwnerCall } from "../support/owner-relay";
 
 interface Server {
   getCatalog: typeof getCatalog;
@@ -283,20 +285,12 @@ const renderConcurrentCatalog = async () => {
   return await promise;
 };
 
-const respondToCatalog = async (request: Request) => {
-  expect(new URL(request.url).pathname).toBe("/shell-super-app-api/auth/api-key/gateway-read");
-  expect(request.method).toBe("POST");
-  expect(request.headers.get("x-api-key")).toBe("catalog-server-test-key");
-  const input: unknown = await request.json();
+const respondToCatalog = (owner: OwnerCall) => {
+  expect(owner.method).toBe("POST");
+  expect(owner.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+  const input = { audience: owner.owner, query: owner.query, readName: owner.readName };
   const { audience } = parseAudience(input);
-  const headers = {
-    "x-ontos-gateway-context": JSON.stringify({
-      apiBaseUrl: "/shell-super-app-api/merchandise",
-      compositionRevision: "a".repeat(64),
-      expiresAt: Date.now() + 60_000,
-      token: "catalog-server-test-assertion",
-    }),
-  };
+  const headers = {};
   if (audience === "commerce-market-catalog") {
     return Response.json(marketCatalog(), { headers });
   }
@@ -374,10 +368,10 @@ beforeEach(async () => {
     }
     return result;
   };
-  network = await serveHttp(respondToCatalog);
+  network = await serveHttp(ownerDouble(respondToCatalog));
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "catalog-server-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   ({ nextRequest: requestContext } = await import("../support/next-request"));

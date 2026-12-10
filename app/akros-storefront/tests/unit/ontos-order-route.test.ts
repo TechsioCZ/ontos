@@ -7,6 +7,8 @@ import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 import { testMarket } from "../support/market-fixture";
 import { serveHttp } from "../support/http";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import type { OwnerCall } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const account = {
@@ -27,7 +29,6 @@ interface CustomerOrdersFixture {
 let customerOrders: CustomerOrdersFixture;
 const gatewayReadSchema = Schema.Struct({
   audience: Schema.String,
-  legalEntityId: Schema.String,
   query: Schema.Struct({
     at: Schema.optionalKey(Schema.String),
     view: Schema.optionalKey(
@@ -42,22 +43,23 @@ const gatewayReadSchema = Schema.Struct({
   readName: Schema.String,
 });
 const parseGatewayRead = Schema.decodeUnknownSync(gatewayReadSchema, { onExcessProperty: "error" });
-const compositionRevision = "a".repeat(64);
-const gatewayBase = "/shell-super-app-api/order-route-test";
-const actionPath = `${gatewayBase}/merchandise/actions/place-storefront-order`;
-const actions = () =>
-  network.requests.filter((request) => new URL(request.url).pathname === actionPath);
-const actionPayload = async () => await actions()[0].clone().json();
-const ownerReads = async () =>
-  await Promise.all(
-    network.requests
-      .filter((request) => new URL(request.url).pathname.endsWith("/gateway-read"))
-      .map(async (request) => parseGatewayRead(await request.clone().json())),
-  );
+const actionPath = "/merchandise/actions/place-storefront-order";
+const readOf = (owner: OwnerCall) =>
+  parseGatewayRead({ audience: owner.owner, query: owner.query, readName: owner.readName });
+const actions = async () =>
+  await relayedCalls(network.requests, (owner) => owner.path === actionPath);
+/** The placed order as the owner parses it. */
+const actionPayload = async () => {
+  const [placed] = await actions();
+  return await Response.json(placed?.query).json();
+};
+const ownerReads = async () => {
+  const reads = await relayedCalls(network.requests, (owner) => owner.readName !== undefined);
+  return reads.map(readOf);
+};
 const hasOwnerRead = async (query: Schema.JsonObject) => {
   expect(await ownerReads()).toContainEqual({
     audience: "merchandise",
-    legalEntityId: "71000000-0000-4000-8000-000000000024",
     query,
     readName: "records",
   });
@@ -81,41 +83,19 @@ beforeEach(async () => {
   unmarketed = false;
   customerOrders = { orders: [], totalOrders: 0 };
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
-  network = await serveHttp(async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/ontos/orders") {
-      const init: RequestInit = { headers: request.headers, method: request.method };
-      if (request.method === "POST") {
-        init.body = await request.text();
-      }
-      const context = nextRequest(request.url, init);
-      try {
-        return await context.run(() =>
-          request.method === "POST" ? POST(context.request) : GET(context.request),
-        );
-      } finally {
-        await context.close();
-      }
-    }
-    const context = {
-      apiBaseUrl: gatewayBase,
-      compositionRevision,
-      expiresAt: Date.now() + 60_000,
-      token: "order-route-test-assertion",
-    };
-    if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
-      return Response.json(context);
-    }
-    if (path === `${gatewayBase}/api/portal-auth/customer-account`) {
+  // The owners as the edge relays them: the portal realm, the Market catalog and merchandise.
+  const owners = ownerDouble((owner) => {
+    const { path } = owner;
+    if (path === "/api/portal-auth/customer-account") {
       return Response.json(
-        request.headers.get("cookie") === "commerce-portal.session_token=admitted"
+        owner.cookie === "commerce-portal.session_token=admitted"
           ? { account, state: "authenticated" }
           : { state: "anonymous" },
       );
     }
-    if (path === "/shell-super-app-api/auth/api-key/gateway-read") {
-      const input = parseGatewayRead(await request.json());
-      const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
+    if (owner.readName !== undefined) {
+      const input = readOf(owner);
+      const headers = {};
       if (input.audience === "commerce-market-catalog") {
         const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
         const sellingLegalEntityRef = { resourceId: "71000000-0000-4000-8000-000000000024" };
@@ -185,10 +165,28 @@ beforeEach(async () => {
         },
       });
     }
-    throw new Error(`Unexpected order-route HTTP request: ${request.method} ${path}`);
+    throw new Error(`Unexpected owner request: ${owner.method} ${path}`);
+  });
+  network = await serveHttp(async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/ontos/orders") {
+      const init: RequestInit = { headers: request.headers, method: request.method };
+      if (request.method === "POST") {
+        init.body = await request.text();
+      }
+      const context = nextRequest(request.url, init);
+      try {
+        return await context.run(() =>
+          request.method === "POST" ? POST(context.request) : GET(context.request),
+        );
+      } finally {
+        await context.close();
+      }
+    }
+    return await owners(request);
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "order-route-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
 });
@@ -303,7 +301,7 @@ describe("real order boundary", () => {
   it("does not turn a cut-to-length request into an ordinary order for the same metres", async () => {
     const response = await submit("Company", "PPL", {}, { cutLengthMm: 2500, pieceCount: 2 });
     expect(response.status).toBe(400);
-    expect(actions()).toHaveLength(0);
+    expect(await actions()).toHaveLength(0);
   });
 
   it("refuses an unquoted cut line from the persisted cart without invoking the order action", async () => {
@@ -318,26 +316,27 @@ describe("real order boundary", () => {
       },
     );
     expect(response.status).toBe(400);
-    expect(actions()).toHaveLength(0);
+    expect(await actions()).toHaveLength(0);
   });
 
   it("shares directory and selected offer through checkout and revision reads without switcher fanout", async () => {
     await verifySubmit(0);
     await verifySubmit(1);
-    expect(actions()).toHaveLength(2);
+    expect(await actions()).toHaveLength(2);
   });
 
   it("places against fresh revision using admitted identity and owner shipping prices, not browser identity", async () => {
     const response = await submit();
     expect(response.status).toBe(200);
-    const admission = network.requests.find((request) =>
-      new URL(request.url).pathname.endsWith("/customer-account"),
-    );
-    expect(admission?.headers.get("origin")).toBe(network.origin);
-    expect(admission?.headers.get("cookie")).toBe("commerce-portal.session_token=admitted");
-    // The storefront key is admitted only on the narrow storefront-order Action, never on apply-command.
-    expect(new URL(actions()[0].url).pathname).toBe(actionPath);
-    expect(actions()).toHaveLength(1);
+    const admissionSource = await relayedCalls(network.requests);
+    const admission = admissionSource.find((owner) => owner.path.endsWith("/customer-account"));
+    expect(admission?.origin).toBe(network.origin);
+    expect(admission?.cookie).toBe("commerce-portal.session_token=admitted");
+    // The storefront client is admitted only on the narrow storefront-order Action, never on apply-command.
+    const placed = await actions();
+    expect(placed).toHaveLength(1);
+    // The signed-in order carries the session, so the edge admits exactly that customer.
+    expect(placed[0]?.cookie).toBe("commerce-portal.session_token=admitted");
     const payload = await actionPayload();
     expect(payload).toMatchObject({
       command: {
@@ -427,7 +426,7 @@ describe("real order boundary", () => {
         differentDeliveryAddress: true,
       });
       expect(response.status).toBe(400);
-      expect(actions()).toHaveLength(0);
+      expect(await actions()).toHaveLength(0);
     },
   );
   it("places a guest order without a session: no customer account or Party, contact e-mail from the draft", async () => {
@@ -454,12 +453,12 @@ describe("real order boundary", () => {
     authenticated = false;
     const response = await submit("Company", "PPL", { email: "" });
     expect(response.status).toBe(400);
-    expect(actions()).toHaveLength(0);
+    expect(await actions()).toHaveLength(0);
   });
   it("rejects a delivery method absent from the current owner configuration", async () => {
     const response = await submit("Company", "zasilkovna");
     expect(response.status).toBe(400);
-    expect(actions()).toHaveLength(0);
+    expect(await actions()).toHaveLength(0);
   });
   it("retains customer note length limit without inserting a simulation disclaimer", async () => {
     const response = await submit("Ž".repeat(1200));
@@ -518,7 +517,7 @@ describe("order messages follow the market language", () => {
       const response = await postIn(locale, { cart, clientRequestId, draft: {} });
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ message });
-      expect(actions()).toHaveLength(0);
+      expect(await actions()).toHaveLength(0);
     },
   );
   it.each([

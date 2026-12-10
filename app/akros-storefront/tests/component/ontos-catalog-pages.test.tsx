@@ -19,6 +19,7 @@ import {
   fixtureCategoryProducts,
 } from "../support/catalog-fixture";
 import { serveHttp } from "../support/http";
+import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 import { StorefrontProviders } from "../support/storefront";
 
@@ -80,45 +81,38 @@ const browsers: Window[] = [];
 beforeEach(async () => {
   listingQueries.length = 0;
   answerListing = () => listingPage(100);
-  network = await serveHttp(async (incoming) => {
-    assert.equal(new URL(incoming.url).pathname, "/shell-super-app-api/auth/api-key/gateway-read");
-    assert.equal(incoming.headers.get("x-api-key"), "catalog-pages-test-key");
-    const body: { audience: string; query: { view?: { storefrontCatalog?: OwnerQuery } } } =
-      await incoming.json();
-    const result = (() => {
-      if (body.audience === "commerce-market-catalog") {
-        return { associations: [], markets: [] };
-      }
-      assert.equal(body.audience, "merchandise");
-      const query = body.query.view?.storefrontCatalog;
-      if (!query) {
-        throw new Error("Missing storefront catalog query");
-      }
-      if (query.mode === "categories") {
-        return { categories: fixtureCategories };
-      }
-      if (query.includeCategoryContent === true) {
-        return { ...listingPage(100), categories: fixtureCategories };
-      }
-      if (query.featured === true) {
-        return { ...listingPage(0), products: [] };
-      }
-      listingQueries.push(query);
-      return answerListing(query);
-    })();
-    return Response.json(result, {
-      headers: {
-        "x-ontos-gateway-context": JSON.stringify({
-          apiBaseUrl: "/shell-super-app-api/merchandise",
-          compositionRevision: "a".repeat(64),
-          expiresAt: Date.now() + 60_000,
-          token: "catalog-pages-token",
-        }),
-      },
-    });
-  });
+  network = await serveHttp(
+    ownerDouble(async (owner) => {
+      assert.equal(owner.authorization, `Bearer ${TEST_ACCESS_TOKEN}`);
+      // The read as JSON, as the owner parses it.
+      const body: { audience: string; query: { view?: { storefrontCatalog?: OwnerQuery } } } =
+        await Response.json({ audience: owner.owner, query: owner.query }).json();
+      const result = (() => {
+        if (body.audience === "commerce-market-catalog") {
+          return { associations: [], markets: [] };
+        }
+        assert.equal(body.audience, "merchandise");
+        const query = body.query.view?.storefrontCatalog;
+        if (!query) {
+          throw new Error("Missing storefront catalog query");
+        }
+        if (query.mode === "categories") {
+          return { categories: fixtureCategories };
+        }
+        if (query.includeCategoryContent === true) {
+          return { ...listingPage(100), categories: fixtureCategories };
+        }
+        if (query.featured === true) {
+          return { ...listingPage(0), products: [] };
+        }
+        listingQueries.push(query);
+        return answerListing(query);
+      })();
+      return Response.json(result);
+    }),
+  );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "catalog-pages-test-key");
+  stubStorefrontClient();
   request = nextRequest(`${network.origin}/cs`, { headers: { "x-akros-market-locale": "cs" } });
 });
 afterEach(async () => {
