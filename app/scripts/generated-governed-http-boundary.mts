@@ -16825,6 +16825,18 @@ const originalNativeCapturedReadMethod = (
     : undefined;
 };
 
+const scopedRoutineDescriptorArguments = (source: string, entries: readonly string[] | undefined) => {
+  const spread = entries?.[0]?.startsWith('...') === true ? entries[0] : undefined;
+  return {
+    inputs: entries?.slice(spread === undefined ? 2 : 1) ?? [],
+    scope:
+      spread === undefined
+        ? `[${entries?.slice(0, 2).join(',') ?? ''}] as const`
+        : constInitializerStaged(source, spread.slice(3)),
+    spread,
+  };
+};
+
 const scopedRoutineDescriptor = (source: string, binding: string, arity: number): boolean => {
   const initializer = constInitializerStaged(source, binding);
   const descriptor = initializer === undefined ? undefined : objectArgument(initializer, /^defineScopedRoutine\(/u);
@@ -16838,8 +16850,7 @@ const scopedRoutineDescriptor = (source: string, binding: string, arity: number)
           parameters.length - 1,
         ).filter(Boolean)
       : undefined;
-  const [spread, ...inputs] = entries ?? [];
-  const scope = spread?.startsWith('...') === true ? constInitializerStaged(source, spread.slice(3)) : undefined;
+  const { inputs, scope, spread } = scopedRoutineDescriptorArguments(source, entries);
   return (
     descriptor !== undefined &&
     hasClosedUniqueObjectKeys(descriptor) &&
@@ -16855,7 +16866,7 @@ const scopedRoutineDescriptor = (source: string, binding: string, arity: number)
       source,
       new Map([
         [binding, 1],
-        [spread?.slice(3) ?? '', 1],
+        ...(spread === undefined ? [] : [[spread.slice(3), 1] as const]),
         ['defineScopedRoutine', 0],
       ]),
       '',
@@ -21447,6 +21458,43 @@ const nativeReadProgramTokenFailure = (
     : undefined;
 };
 
+/** A data helper may bind plain fields of its argument; defaults, aliases, rest and computed keys are not this form. */
+const nativeReadDataParameterNames = (parameters: readonly string[]): readonly string[] | undefined => {
+  const names: string[] = [];
+  for (const parameter of parameters) {
+    const simple = nativeReadDeclaredNames([parameter]);
+    if (simple !== undefined) {
+      names.push(...simple);
+      continue;
+    }
+    const pattern = nativeReadParameterPattern(parameter);
+    const entries = pattern?.startsWith('{') === true ? topLevelObjectEntries(pattern) : undefined;
+    if (
+      entries === undefined ||
+      entries.length === 0 ||
+      !entries.every((entry) => /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(entry))
+    ) {
+      return undefined;
+    }
+    names.push(...entries);
+  }
+  return new Set(names).size === names.length ? names : undefined;
+};
+
+const nativeReadCallableProgram = (initializer: string, allowData: boolean) => {
+  const parameters = readCallableParameters(initializer);
+  const names =
+    nativeReadDeclaredNames(parameters) ??
+    (allowData && parameters !== undefined ? nativeReadDataParameterNames(parameters) : undefined);
+  const body =
+    readCallableBlock(initializer) ??
+    nativePhaseGeneratorBody(initializer) ??
+    callbackReturnedExpressionStaged(initializer);
+  return parameters === undefined || names === undefined || body === undefined
+    ? undefined
+    : { body, names, parameters };
+};
+
 const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
   if (input.depth > NATIVE_READ_PROGRAM_MAX_DEPTH) {
     return false;
@@ -21478,15 +21526,11 @@ const hasNativeReadProgram = (input: NativeReadProgramInput): boolean => {
         source: resolved.source,
       });
     }
-    const parameters = readCallableParameters(resolved.initializer);
-    const names = nativeReadDeclaredNames(parameters);
-    const body =
-      readCallableBlock(resolved.initializer) ??
-      nativePhaseGeneratorBody(resolved.initializer) ??
-      callbackReturnedExpressionStaged(resolved.initializer);
-    if (parameters === undefined || names === undefined || body === undefined || names.length !== parameters.length) {
+    const callable = nativeReadCallableProgram(resolved.initializer, input.servicesType === undefined);
+    if (callable === undefined) {
       return false;
     }
+    const { body, names, parameters } = callable;
     const { servicesType } = input;
     const serviceIndex =
       servicesType === undefined
@@ -25831,9 +25875,158 @@ const hasNativeReadPipeline = (
   );
 };
 
+const hasScopeOnlyRoutineArguments = (argument: string, scope: string): readonly string[] | undefined => {
+  if (!argument.startsWith('[') || matchingDelimiterEnd(argument, 0, '[', ']') !== argument.length - 1) {
+    return undefined;
+  }
+  const args = separatedSource(
+    argument,
+    topLevelSeparators(maskNonCode(argument), ',', 1, argument.length - 1),
+    1,
+    argument.length - 1,
+  ).filter(Boolean);
+  const trusted = new RegExp(
+    `^${escapeRegExp(scope)}\\.(?:tenantId|legalEntityId|principalId|trustedStorefrontId)(?:\\s*\\?\\?\\s*null)?$`,
+    'u',
+  );
+  return args.every((value) => trusted.test(value)) ? args : undefined;
+};
+
+const hasOwnedScopedRoutineDescriptor = (
+  owner: ReadPhaseOwner,
+  source: string,
+  binding: string,
+  arity: number,
+): boolean => {
+  const initializer = constInitializerStaged(source, binding);
+  const descriptor = initializer === undefined ? undefined : objectArgument(initializer, /^defineScopedRoutine\(/u);
+  const moduleId = governedOwnerModuleId(owner.sources.get(`${owner.ownerPath}/vertical.manifest.ts`));
+  return (
+    descriptor !== undefined &&
+    moduleId !== undefined &&
+    objectPropertyValue(descriptor, 'ownerModuleKey') === `'${moduleId}'` &&
+    scopedRoutineDescriptor(source, binding, arity)
+  );
+};
+
+const hasNativeReadExecutionEscape = (source: string): boolean => {
+  const tokens = tokenizeGovernedClient(source);
+  return tokens.some(
+    (token, index) =>
+      (token.kind === SyntaxKind.Identifier && NATIVE_READ_PROGRAM_FORBIDDEN_IDENTIFIERS.has(token.value)) ||
+      (NATIVE_READ_PROGRAM_FORBIDDEN_MEMBERS.has(token.value) &&
+        READ_FACTORY_MEMBER_SELECTORS.has(tokens[index - 1]?.kind ?? SyntaxKind.Unknown)),
+  );
+};
+
+const hasScopedRoutineRecordTransforms = (
+  owner: ReadPhaseOwner,
+  source: string,
+  pipeline: OutputPipeExpression,
+  names: readonly string[],
+): boolean => {
+  const transforms = pipeline.transforms.join(',\n');
+  return (
+    hasNativePhaseTransforms(owner, source, pipeline) &&
+    hasNativeReadProgram({
+      ancestors: new Set(),
+      body: transforms,
+      depth: 0,
+      locals: new Set([...names, ...nativeReadProgramLocalNames(transforms)]),
+      owner,
+      source,
+    })
+  );
+};
+
+/** A plain service record is built from a native scoped routine invoker; its methods receive no request authority. */
+const hasScopedRoutineRecordMethod = (
+  owner: ReadPhaseOwner,
+  source: string,
+  method: string,
+  names: readonly string[],
+): boolean => {
+  const returned = callbackReturnedExpressionStaged(method);
+  const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
+  const call =
+    pipeline === undefined
+      ? undefined
+      : wholeCallArguments(pipeline.base, new RegExp(`^${escapeRegExp(names[0] ?? '')}\\.invoke\\(`, 'u'), true);
+  const args = call?.length === 2 ? hasScopeOnlyRoutineArguments(call[1] ?? '', names[1] ?? '') : undefined;
+  return (
+    readCallableParameters(method)?.length === 0 &&
+    returned !== undefined &&
+    pipeline !== undefined &&
+    call !== undefined &&
+    args !== undefined &&
+    hasDirectReadCallbackExpression(method, returned) &&
+    hasOwnedScopedRoutineDescriptor(owner, source, call[0] ?? '', args.length) &&
+    hasStableReadFactoryBindingsStaged(returned, new Map(names.map((name): [string, number] => [name, 0])), '') &&
+    hasScopedRoutineRecordTransforms(owner, source, pipeline, names)
+  );
+};
+
+const hasScopedRoutineRecordFactory = (owner: ReadPhaseOwner, source: string, initializer: string): boolean => {
+  const parameters = readCallableParameters(initializer) ?? [];
+  const names = readDeclaredParameterNames(parameters);
+  const returned = callbackReturnedExpressionStaged(initializer);
+  const record = returned?.startsWith('(') === true ? returned.slice(1, -1).trim() : returned;
+  const entries = record === undefined ? undefined : topLevelObjectEntries(record);
+  return (
+    names?.length === 2 &&
+    returned !== undefined &&
+    record !== undefined &&
+    entries !== undefined &&
+    entries.length > 0 &&
+    hasScopedFactoryInputTypes(parameters, {
+      file: owner.readFile,
+      ownerPath: owner.ownerPath,
+      sources: owner.sources,
+    }) &&
+    hasDirectReadCallbackExpression(initializer, returned) &&
+    hasClosedUniqueObjectKeys(record) &&
+    hasExactValueImport(source, 'Effect', 'effect') &&
+    !hasNativeReadExecutionEscape(source) &&
+    entries.every((entry) => {
+      const key = objectEntryKey(entry);
+      const method = key === undefined ? undefined : objectPropertyValue(record, key);
+      return method !== undefined && hasScopedRoutineRecordMethod(owner, source, method, names);
+    })
+  );
+};
+
+/** The Read supplies its own trusted pair to a plain owner service factory inside Effect.succeed. */
+const hasWrappedScopedRoutineFactory = (
+  owner: ReadPhaseOwner,
+  source: string,
+  factory: string | undefined,
+): boolean => {
+  const names = factory === undefined ? undefined : readCallableParameterNames(factory);
+  const returned = factory === undefined ? undefined : callbackReturnedExpressionStaged(factory);
+  const value = returned === undefined ? undefined : nativeReadSucceedExpression(returned);
+  const call = value === undefined ? undefined : originalReadInvocation(owner, source, value);
+  return (
+    names?.length === 2 &&
+    returned !== undefined &&
+    factory !== undefined &&
+    call !== undefined &&
+    hasDirectReadCallbackExpression(factory, returned) &&
+    call.pipeline === undefined &&
+    hasExactSourceTokens(tokenizeGovernedClient(call.args.join(',')), names.join(',')) &&
+    hasExactValueImport(source, 'Effect', 'effect') &&
+    hasStableReadFactoryBindingsStaged(source, new Map([['Effect', 0]]), '') &&
+    hasScopedRoutineRecordFactory(
+      readCallableOwner(owner, source, call.binding),
+      call.target.source,
+      call.target.initializer,
+    )
+  );
+};
+
 const hasOriginalNativeReadFactory = (owner: ReadPhaseOwner, source: string, readExpression: string): boolean => {
   const factory = callArgument(readExpression, /^defineRead\(/u, 2);
   return (
+    hasWrappedScopedRoutineFactory(owner, source, factory) ||
     hasScopedReadServiceForwarder(owner.sources, owner.readFile, owner.ownerPath, source, factory, owner.diagnostics) ||
     hasOriginalServiceClosureFactory(owner, source, factory) ||
     originalAssociationFactoryForRead(owner, source) !== undefined

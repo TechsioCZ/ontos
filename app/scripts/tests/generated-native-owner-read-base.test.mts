@@ -55,19 +55,77 @@ const assortmentClassification = catalog('assortment-product-classification-v1')
 const assortmentClassificationBatch = catalog('assortment-product-classification-batch-v1');
 const customerProductPage = catalog('customer-product-page');
 const assortmentSetComposition = catalog('assortment-set-composition-v1');
-const customerProfile: OwnerRead = {
+const customerContext = (name: string): OwnerRead => ({
   moduleId: 'commerce.customer-context',
-  name: 'customer-profile-read',
+  name,
   owner: 'verticals/commerce-customer-context',
-};
-const portalSubjects: OwnerRead = {
-  moduleId: 'commerce.customer-context',
-  name: 'portal-access-subjects',
-  owner: 'verticals/commerce-customer-context',
-};
+});
+const customerProfile = customerContext('customer-profile-read');
+const portalSubjects = customerContext('portal-access-subjects');
+const portalCounterparties = customerContext('portal-counterparty-subjects');
 const configuration = assortment('configuration');
 const configurationLoadCall = 'context.services.configuration.read(input)';
 const purchase = assortment('purchase');
+
+it('proves an owner-local scoped routine record wrapped in the native Effect factory', () => {
+  const diagnostics: string[] = [];
+  expect(accepts(portalCounterparties, readSource(portalCounterparties), diagnostics), diagnostics.join('\n')).toBe(
+    true,
+  );
+});
+
+it('keeps the wrapped scoped routine factory tied to its own transaction and scope', () => {
+  const original = readSource(portalCounterparties);
+  for (const [before, after] of [
+    [
+      'counterpartySubjectServicesForTransaction(transaction, scope)',
+      'counterpartySubjectServicesForTransaction(scope, transaction)',
+    ],
+    [
+      'counterpartySubjectServicesForTransaction(transaction, scope)',
+      'counterpartySubjectServicesForTransaction(transaction, input.scope)',
+    ],
+    [
+      'Effect.succeed(counterpartySubjectServicesForTransaction',
+      'foreign.succeed(counterpartySubjectServicesForTransaction',
+    ],
+  ] as const) {
+    const invalid = original.replace(before, after);
+    expect(invalid).not.toBe(original);
+    expect(parseSync(readFile(portalCounterparties), invalid).errors).toEqual([]);
+    expect(accepts(portalCounterparties, invalid)).toBe(false);
+  }
+});
+
+it('rejects foreign invokers, unscoped routine descriptors and hidden I/O in the owner record', () => {
+  const file = 'verticals/commerce-customer-context/src/persistence/counterparty-subject-persistence.ts';
+  const original = sources.get(file) ?? '';
+  for (const [before, after] of [
+    ["Pick<ScopedTransactionExecutor, 'invoke'>", "Pick<ForeignExecutor, 'invoke'>"],
+    ["{ source: 'tenantId', type: 'uuid' }", "{ source: 'input', type: 'uuid' }"],
+    ['transaction.invoke(', 'foreign.invoke('],
+    ['[scope.principalId,', '[foreign.principalId,'],
+    ['defineScopedRoutine({', 'foreignRoutine({'],
+    ["ownerModuleKey: 'commerce.customer-context'", "ownerModuleKey: 'foreign.module'"],
+    ['Effect.mapError((failure)', 'foreign.mapError((failure)'],
+    ['{ counterparties }: typeof PayloadSchema.Type', '{ counterparties = foreign() }: typeof PayloadSchema.Type'],
+    ['subjectsOf(scope.tenantId, row.payload)', "(fetch('/private'), subjectsOf(scope.tenantId, row.payload))"],
+  ] as const) {
+    const invalid = original.replace(before, after);
+    expect(invalid).not.toBe(original);
+    expect(parseSync(file, invalid).errors).toEqual([]);
+    expect(
+      hasCompleteGeneratedModuleRead(
+        new Map([...sources, [file, invalid]]),
+        readFile(portalCounterparties),
+        portalCounterparties.owner,
+        portalCounterparties.moduleId,
+        portalCounterparties.name,
+      ),
+      after,
+    ).toBe(false);
+  }
+});
 
 it('proves a zero-argument scoped service read with pure evidence projection', () => {
   const diagnostics: string[] = [];
