@@ -21,6 +21,7 @@ import {
   ensureDemoEnv,
   ownerPlans,
   readDemoEnv,
+  readN1LocalEnvironment,
   StackOptions,
   StackStartupError,
 } from './local-stack-config.mts';
@@ -32,6 +33,7 @@ const scratch = path.join(app, '.scratch');
 const logDir = path.join(scratch, 'demo-logs');
 const node = process.execPath;
 const worker = 'outbox-worker-host';
+const n1Storefront = 'n1-storefront';
 const portalSettings = [
   'COMMERCE_CORE_IDENTITY_BASE_URL',
   'COMMERCE_TENANT_CREDENTIALS',
@@ -92,10 +94,12 @@ const up = Effect.gen(function* up() {
   const fs = yield* FileSystem.FileSystem;
   const processes = yield* StackProcesses;
   yield* ensureDemoEnv(app);
+  const initialEnvFile = yield* readDemoEnv(app);
+  const provider = ConfigProvider.orElse(ConfigProvider.fromEnv(), ConfigProvider.fromUnknown(initialEnvFile));
+  const options = yield* StackOptions.parse(provider);
+  const n1 = options.profile === 'n1' ? yield* readN1LocalEnvironment(app, options) : undefined;
   yield* processes.run('env-local-ensure', 'pnpm', ['env:local:ensure']);
   const envFile = yield* readDemoEnv(app);
-  const provider = ConfigProvider.orElse(ConfigProvider.fromEnv(), ConfigProvider.fromUnknown(envFile));
-  const options = yield* StackOptions.parse(provider);
   const password = yield* demoPassword.parse(provider);
   const demoDatabase = yield* Config.String('ONTOS_DEMO_DATABASE_NAME')
     .pipe(Config.withDefault('siampark_demo'))
@@ -107,6 +111,7 @@ const up = Effect.gen(function* up() {
   yield* fs.makeDirectory(evidence, { mode: 0o700, recursive: true });
   let env = {
     ...envFile,
+    ...n1?.backend,
     EMAIL_DISPATCHER_PORT: String(options.dispatcherPort),
     MISE_ARGV0: '',
     NEXT_TELEMETRY_DISABLED: '1',
@@ -145,7 +150,12 @@ const up = Effect.gen(function* up() {
   yield* fs.writeFileString(path.join(scratch, 'demo-verticals'), `${verticals.join(' ')}\n`);
   yield* run('containers', 'docker', [...COMPOSE_ARGS, 'up', '-d', '--wait']);
   yield* Effect.forEach(
-    [options.compositionPort, options.dispatcherPort, 3070, ...plans.all.map(({ port }) => port)],
+    [
+      options.compositionPort,
+      options.dispatcherPort,
+      n1 === undefined ? 3070 : 3071,
+      ...plans.all.map(({ port }) => port),
+    ],
     portAvailable,
     { discard: true },
   );
@@ -167,8 +177,9 @@ const up = Effect.gen(function* up() {
     command: string,
     args: readonly string[],
     credentialChannel: boolean,
+    environment?: Readonly<Record<string, string>>,
   ) {
-    const childEnv = { ...env };
+    const childEnv = { ...(environment ?? env) };
     if (label === plans.shell.id) {
       Object.assign(childEnv, { ONTOS_SHELL_RENDER_API_URL: `http://127.0.0.1:${plans.shell.port}` });
     }
@@ -302,13 +313,24 @@ const up = Effect.gen(function* up() {
     }
     yield* run('access-release', node, ['scripts/activate-access-catalog-release.mts']);
     yield* run('db-verify', 'pnpm', ['db:verify']);
+    if (n1 !== undefined) {
+      yield* run('n1-staff-search', node, [
+        'scripts/demo/reconcile-local-staff-search.mts',
+        '--tenant-id',
+        n1.storefront.ONTOS_STOREFRONT_TENANT_ID,
+        '--owner-principal-id',
+        n1.backend.N1_LOCAL_OWNER_PRINCIPAL_ID,
+      ]);
+    }
     yield* start('email-dispatcher', node, ['scripts/demo/email-dispatcher/main.mts'], false);
     yield* waitHttp(options.dispatcherPort, '/healthz', 'email-dispatcher', 60);
     const permissions = ['scripts/demo/reset-permissions.mts'];
     if (full) {
       permissions.push('--local-installed-modules');
     }
-    yield* run('demo-permissions', node, permissions);
+    if (n1 === undefined) {
+      yield* run('demo-permissions', node, permissions);
+    }
     yield* run('internal-workloads', node, ['scripts/demo/release-internal-workloads.mts']);
     const credentials = yield* issueAndHandOver('module-credentials-internal-workloads');
 
@@ -333,20 +355,22 @@ const up = Effect.gen(function* up() {
     yield* start(worker, node, [path.join(runtimeDir, 'worker.mjs')], true);
     yield* handOver(credentials, worker, Object.keys(credentials.credentials));
 
-    yield* run('accounts-admin-grants', node, ['scripts/demo/accounts-admin-grants.mts']);
-    yield* run('navigation-exclusions', node, ['scripts/demo/navigation-exclusions.mts']);
-    yield* run('company-welcome', node, ['scripts/demo/company-welcome.mts']);
-    yield* run('ai-profiles', node, ['scripts/demo/ai-profiles.mts', '--mode', 'apply'], {
-      ONTOS_AGENT_SETUP_EMAIL: 'obchod@demo.ontos',
-      ONTOS_AGENT_SETUP_PASSWORD: Redacted.value(password),
-    });
-    yield* run('commerce-portal', 'pnpm', ['demo:commerce-portal']);
-    const updated = yield* readDemoEnv(app);
-    env = { ...env, ...Object.fromEntries(portalSettings.map((key) => [key, updated[key]])) };
-    yield* restart(plans.shell, credentials);
-    const commerce = plans.modules.find(({ id }) => id === 'commerce-customer-context');
-    if (commerce !== undefined) {
-      yield* restart(commerce, credentials);
+    if (n1 === undefined) {
+      yield* run('accounts-admin-grants', node, ['scripts/demo/accounts-admin-grants.mts']);
+      yield* run('navigation-exclusions', node, ['scripts/demo/navigation-exclusions.mts']);
+      yield* run('company-welcome', node, ['scripts/demo/company-welcome.mts']);
+      yield* run('ai-profiles', node, ['scripts/demo/ai-profiles.mts', '--mode', 'apply'], {
+        ONTOS_AGENT_SETUP_EMAIL: 'obchod@demo.ontos',
+        ONTOS_AGENT_SETUP_PASSWORD: Redacted.value(password),
+      });
+      yield* run('commerce-portal', 'pnpm', ['demo:commerce-portal']);
+      const updated = yield* readDemoEnv(app);
+      env = { ...env, ...Object.fromEntries(portalSettings.map((key) => [key, updated[key]])) };
+      yield* restart(plans.shell, credentials);
+      const commerce = plans.modules.find(({ id }) => id === 'commerce-customer-context');
+      if (commerce !== undefined) {
+        yield* restart(commerce, credentials);
+      }
     }
 
     if (options.reset && verticals.includes('work-tasks')) {
@@ -357,10 +381,30 @@ const up = Effect.gen(function* up() {
         ONTOS_DEMO_SEED_PASSWORD: Redacted.value(password),
       });
     }
-    yield* run('build-akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'build', '--webpack']);
-    yield* run('check-akros-browser-bundle', node, ['akros-storefront/scripts/check-browser-bundle.mjs']);
-    yield* start('akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'start'], false);
-    yield* waitHttp(3070, '/cs', 'akros-storefront', 90);
+    if (n1 === undefined) {
+      yield* run('build-akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'build', '--webpack']);
+      yield* run('check-akros-browser-bundle', node, ['akros-storefront/scripts/check-browser-bundle.mjs']);
+      yield* start('akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'start'], false);
+      yield* waitHttp(3070, '/cs', 'akros-storefront', 90);
+    } else {
+      yield* start(
+        n1Storefront,
+        node,
+        [
+          `${n1Storefront}/node_modules/next/dist/bin/next`,
+          'dev',
+          n1Storefront,
+          '--webpack',
+          '--hostname',
+          '127.0.0.1',
+          '--port',
+          '3071',
+        ],
+        false,
+        { ...n1.storefront, NEXT_TELEMETRY_DISABLED: '1' },
+      );
+      yield* waitHttp(3071, '/cs', n1Storefront, 180);
+    }
     yield* waitHttp(plans.shell.port, '/cs/login', 'shell-super-app', 60);
   }).pipe(
     Effect.onError(() => processes.stopAll().pipe(Effect.ignore)),
@@ -396,7 +440,7 @@ const up = Effect.gen(function* up() {
     }
   }
   yield* say(
-    `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:3070/cs | Mailpit: http://localhost:8025`,
+    `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:${n1 === undefined ? 3070 : 3071}/cs | Mailpit: http://localhost:8025`,
   );
   return yield* say(`Logs: ${logDir} | Stop: mise run demo:down`);
 });
