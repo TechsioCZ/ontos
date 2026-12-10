@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.customer-context
 // @ontos-action-slug issue-guest-session
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ActionHandlerContext } from '@app/core-runtime';
 import { DateTime, Duration, Effect, Option } from 'effect';
 
 import {
@@ -12,7 +12,7 @@ import {
 } from '../../shared/actions/issue-guest-session.ts';
 import type { IssueGuestSessionPayload, IssueGuestSessionResult } from '../../shared/actions/issue-guest-session.ts';
 import { guestSessionRefOf } from '../../shared/domain/guest-session.ts';
-import { guestSessionPersistenceForTransaction } from '../persistence/guest-session-persistence.ts';
+import { guestSessionActionServicesForTransaction } from '../persistence/guest-session-persistence.ts';
 import type { GuestSessionPersistence } from '../persistence/guest-session-persistence.ts';
 import { guestSessionLifetime } from '../services/guest-session.service.ts';
 
@@ -108,8 +108,7 @@ export const issueGuestSessionAction = defineAction(
     schemaVersion: '1',
   },
   handleIssueGuestSession,
-  (transaction: ScopedTransactionExecutor, _scope: OperationalScope) =>
-    Effect.succeed({ sessions: guestSessionPersistenceForTransaction(transaction) }),
+  guestSessionActionServicesForTransaction,
 );
 
 export type { IssueGuestSessionPayload } from '../../shared/actions/issue-guest-session.ts';

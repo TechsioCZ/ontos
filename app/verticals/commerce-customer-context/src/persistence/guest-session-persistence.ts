@@ -119,3 +119,7 @@ export const guestSessionPersistenceForTransaction = (
       .invoke(revokeRoutine, [guestSessionId, revokedAt, actionInvocationId, actorPrincipalId])
       .pipe(Effect.map(([row]) => Option.fromUndefinedOr(row))),
 });
+
+/** Owner services of the Guest session Actions: the session routines bound to the Action's scoped transaction. */
+export const guestSessionActionServicesForTransaction = (transaction: ProfileScopedRoutineInvoker) =>
+  Effect.succeed({ sessions: guestSessionPersistenceForTransaction(transaction) });

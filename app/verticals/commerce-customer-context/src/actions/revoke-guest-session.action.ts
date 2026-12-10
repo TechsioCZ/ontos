@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.customer-context
 // @ontos-action-slug revoke-guest-session
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ActionHandlerContext } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 
 import {
@@ -12,7 +12,7 @@ import {
 } from '../../shared/actions/revoke-guest-session.ts';
 import type { RevokeGuestSessionPayload, RevokeGuestSessionResult } from '../../shared/actions/revoke-guest-session.ts';
 import { guestSessionIdOf } from '../../shared/domain/guest-session.ts';
-import { guestSessionPersistenceForTransaction } from '../persistence/guest-session-persistence.ts';
+import { guestSessionActionServicesForTransaction } from '../persistence/guest-session-persistence.ts';
 import type { GuestSessionPersistence } from '../persistence/guest-session-persistence.ts';
 
 const moduleKey = 'commerce.customer-context' as const;
@@ -90,8 +90,7 @@ export const revokeGuestSessionAction = defineAction(
     schemaVersion: '1',
   },
   handleRevokeGuestSession,
-  (transaction: ScopedTransactionExecutor, _scope: OperationalScope) =>
-    Effect.succeed({ sessions: guestSessionPersistenceForTransaction(transaction) }),
+  guestSessionActionServicesForTransaction,
 );
 
 export type { RevokeGuestSessionPayload } from '../../shared/actions/revoke-guest-session.ts';

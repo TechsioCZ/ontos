@@ -30,9 +30,6 @@
       "path": "../../packages/catalog-customer-product-contracts"
     },
     {
-      "path": "../../packages/catalog-selection-contracts"
-    },
-    {
       "path": "../../packages/shared-contracts"
     },
   ]

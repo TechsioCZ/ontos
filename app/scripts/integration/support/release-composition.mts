@@ -63,7 +63,7 @@ export const releaseIntentArtifacts = Effect.gen(function* releaseArtifacts() {
   const derived = yield* spawner.string(
     ChildProcess.make(
       process.execPath,
-      [path.join(import.meta.dirname, 'derive-module-contracts.mts'), ...intent.modules.map(({ appId }) => appId)],
+      [new URL('derive-module-contracts.mts', import.meta.url).pathname, ...intent.modules.map(({ appId }) => appId)],
       { cwd: appRoot },
     ),
   );
