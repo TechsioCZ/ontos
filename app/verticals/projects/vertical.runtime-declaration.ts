@@ -18,7 +18,7 @@ import { listProjectsRead } from './src/api/list-projects.read.ts';
 import { moveProjectAction } from './src/actions/move-project.action.ts';
 import { ProjectOwnerCandidatesApi } from './shared/apis/project-owner-candidates.ts';
 import { ReadProjectApi } from './shared/apis/read-project.ts';
-import { readProjectEntrypoint, readProjectRead } from './src/api/read-project.read.ts';
+import { readProjectRead } from './src/api/read-project.read.ts';
 import { unarchiveProjectAction } from './src/actions/unarchive-project.action.ts';
 import { updateProjectAction } from './src/actions/update-project.action.ts';
 // </generated-module-manifest-imports>
@@ -118,7 +118,7 @@ export const projectsRuntimeManifest: VerticalRuntimeRegistrationInput['manifest
             accessDeclaration: readProjectRead.descriptor.accessDeclaration,
             apiKey: 'projects.core.read-project',
             contributionKey: 'projects.core.detail.project',
-            entrypoint: readProjectEntrypoint,
+            entrypoint: readProjectRead.descriptor.entrypoint,
             resourceType: 'projects.project',
           }),
         ),
