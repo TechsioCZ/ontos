@@ -1698,6 +1698,31 @@ describe('commerce discovery groups', () => {
     }),
   );
 
+  it.effect('answers an independent group owner failure after one admission without running the search again', () =>
+    Effect.gen(function* checkOwnerFailure() {
+      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+      const { context, events, options, provide } = yield* fixture({
+        states: {
+          ...commerceSearchCapabilityStates,
+          'catalog.category-public': installed,
+          'content.publication': installed,
+          'storefront.route': installed,
+        },
+      });
+      const seen: string[] = [];
+      const readers = {
+        categories: () => Effect.sync(() => seen.push('category')).pipe(Effect.as([])),
+        content: () =>
+          Effect.sync(() => seen.push('content')).pipe(
+            Effect.andThen(Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true }))),
+          ),
+      };
+      expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
+      expect(seen).toEqual(['category', 'content']);
+      expect(events).toEqual(['lane', 'call:guest']);
+    }),
+  );
+
   it.effect('keeps 5/2/2 autocomplete quotas separate from Full Search settings', () =>
     Effect.gen(function* checkQuotas() {
       const installed = { adapterRevision: 'tests', kind: 'installed' } as const;

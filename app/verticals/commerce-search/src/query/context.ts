@@ -4,7 +4,7 @@ import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime'
 import type { OperationalScope } from '@app/core-runtime';
 import { TransactionAborted } from '@app/core-runtime/sdk';
 import type { TransactionCapability } from '@app/core-runtime/sdk';
-import { Effect, Option, Ref, Schema } from 'effect';
+import { Effect, Exit, Option, Ref, Schema } from 'effect';
 import type { DateTime } from 'effect';
 import { admitStorefrontGuest, storefrontEdgeRelay } from '../services/guest-admission.ts';
 import type { GuestAdmissionContext } from '../services/guest-admission.ts';
@@ -26,9 +26,13 @@ export interface DiscoveryContextServices {
 const CoverageVerdictSchema = Schema.Literals(['none', 'current', 'refused']);
 type CoverageVerdict = typeof CoverageVerdictSchema.Type;
 
+/** The lane a deferred request read: none yet, the market it resolved to, or a failed read. */
+type LaneRead = { readonly kind: 'unread' | 'failed' } | { readonly kind: 'resolved'; readonly marketId: string };
+
 /** A request that reads its lane before any admission, keyed by the trusted relay alone (P-5). */
 export interface DeferredAdmission {
   readonly key: DiscoveryLaneKey;
+  readonly lane: Ref.Ref<LaneRead>;
   readonly verdict: Ref.Ref<CoverageVerdict>;
 }
 
@@ -57,6 +61,14 @@ export const recordCoverageVerdict = (deferred: DeferredAdmission | undefined, c
   deferred === undefined
     ? Effect.void
     : Ref.update(deferred.verdict, (verdict) => (current && verdict !== 'refused' ? 'current' : 'refused'));
+
+const recordLaneRead = (deferred: DeferredAdmission | undefined, read: Exit.Exit<DiscoveryContext, unknown>) =>
+  deferred === undefined
+    ? Effect.void
+    : Ref.set<LaneRead>(
+        deferred.lane,
+        Exit.isSuccess(read) ? { kind: 'resolved', marketId: read.value.guest.marketId } : { kind: 'failed' },
+      );
 
 const laneKeyFields = GuestStorefrontDiscoveryContextSchema.fields;
 const decodeLaneKey = Schema.decodeUnknownOption(
@@ -106,12 +118,13 @@ const unadmittedLaneKey = (
  * Serve an unambiguous lane on the coverage verification's fresh admission alone (P-5): Assortment re-admits the
  * Guest for exactly the presented slice, market, seller and storefront, checks the material basis against the seal
  * and bounds CURRENT by the admission's boundaries, so a CURRENT answer is the admission the first call would have
- * returned. Every other outcome is decided as the admitted-first path decides it:
- * - a refused or failed coverage verification answers after the first admission, so a Guest that Customer Context
- *   denies is refused exactly as before (every other refusal was already unavailable);
- * - an outcome reached without any coverage verification (blank query, filter-only browse that never pages,
- *   invalid continuation, stale or missing lane, missing adapter, disabled group, an open market with several live
- *   slices) is discarded and the request runs admitted-first.
+ * returned. Every other outcome pays the first admission, so a Guest that Customer Context denies or cannot admit is
+ * answered exactly as before, and then:
+ * - an outcome that did not depend on the lane (blank query) or read the lane the admitted Guest is served under
+ *   (named market, or the open market's one live slice is the admitted market) stands as it is: a refused coverage
+ *   or an independent owner failure is not run again;
+ * - an outcome of an ambiguous lane (an open market whose lane read failed, e.g. several live slices, or resolved
+ *   another market than the admitted one) is discarded and the request runs again under the admitted key.
  */
 export const withDeferredAdmission = Effect.fnUntraced(function* withDeferredAdmission<
   Context extends DiscoveryRunContext,
@@ -129,16 +142,28 @@ export const withDeferredAdmission = Effect.fnUntraced(function* withDeferredAdm
     return yield* run(context);
   }
   const verdict = yield* Ref.make<CoverageVerdict>('none');
-  const deferred = yield* Effect.exit(run({ ...context, deferredAdmission: { key: key.value, verdict } }));
-  const decided = yield* Ref.get(verdict);
-  if (decided === 'current') {
+  const lane = yield* Ref.make<LaneRead>({ kind: 'unread' });
+  const deferred = yield* Effect.exit(run({ ...context, deferredAdmission: { key: key.value, lane, verdict } }));
+  if ((yield* Ref.get(verdict)) === 'current') {
     return yield* deferred;
   }
-  if (decided === 'refused') {
-    yield* admitDiscoveryGuest(languageTag, context, requestedMarketId);
+  const admitted = yield* admitDiscoveryGuest(languageTag, context, requestedMarketId);
+  const read = yield* Ref.get(lane);
+  const ambiguous =
+    key.value.marketId === undefined &&
+    (read.kind === 'failed' || (read.kind === 'resolved' && read.marketId !== admitted.marketId));
+  if (!ambiguous) {
     return yield* deferred;
   }
-  return yield* run(context);
+  // The Guest is admitted: the run reads its lane under the admitted key without a second admission.
+  return yield* run({
+    ...context,
+    deferredAdmission: {
+      key: admitted,
+      lane: yield* Ref.make<LaneRead>({ kind: 'unread' }),
+      verdict: yield* Ref.make<CoverageVerdict>('none'),
+    },
+  });
 });
 
 export const readDiscoveryContext = Effect.fn('CommerceSearch.readDiscoveryContext')(function* readDiscoveryContext(
@@ -179,6 +204,7 @@ export const withDiscoveryContext = Effect.fn('CommerceSearch.withDiscoveryConte
   return yield* context
     .transaction((services, { operationAt }) =>
       readDiscoveryContext(key, services.directory, context.scope, operationAt).pipe(
+        Effect.onExit((read) => recordLaneRead(context.deferredAdmission, read)),
         Effect.flatMap((discovery) => work.run(discovery, services)),
       ),
     )
