@@ -11,6 +11,7 @@ import type { setProductLocalizedFactsAction } from '../../src/actions/set-produ
 import { handleSetProductLocalizedFacts } from '../../src/actions/set-product-localized-facts.action.ts';
 import { LocalizedFactsPersistenceUnavailable } from '../../src/persistence/localized-product-facts-persistence.ts';
 import type { localizedProductFactsPersistenceForScope } from '../../src/persistence/localized-product-facts-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productRef = {
@@ -88,44 +89,48 @@ const context = (changeProduct: ChangeProduct) =>
 
 describe('committed localized Product description event', () => {
   it.effect('links one narrow Product-source event and outbox message to a committed locale revision', () =>
-    Effect.gen(function* changed() {
-      const state = yield* context(() => Effect.succeed({ kind: 'CHANGED', revision: 2 }));
-      yield* handleSetProductLocalizedFacts(payload, state.value);
-      expect(state.events).toHaveLength(1);
-      expect(state.events[0]).toMatchObject({
-        eventType: 'commerce.catalog.product-description-changed.v1',
-        payloadJson: { locale: 'en', productRef, revision: 2, tenantId },
-        subjectResourceId: productRef.resourceId,
-      });
-      expect(state.outbox).toHaveLength(1);
-      expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
-      expect(state.outbox[0]?.message).toMatchObject({
-        payloadJson: { locale: 'en', productRef, revision: 2, tenantId },
-        producerModuleKey: 'commerce.catalog',
-        topic: 'commerce.catalog.product-description-changed.v1',
-      });
-    }),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* changed() {
+        const state = yield* context(() => Effect.succeed({ kind: 'CHANGED', revision: 2 }));
+        yield* handleSetProductLocalizedFacts(payload, state.value);
+        expect(state.events).toHaveLength(1);
+        expect(state.events[0]).toMatchObject({
+          eventType: 'commerce.catalog.product-description-changed.v1',
+          payloadJson: { locale: 'en', productRef, revision: 2, tenantId },
+          subjectResourceId: productRef.resourceId,
+        });
+        expect(state.outbox).toHaveLength(1);
+        expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
+        expect(state.outbox[0]?.message).toMatchObject({
+          payloadJson: { locale: 'en', productRef, revision: 2, tenantId },
+          producerModuleKey: 'commerce.catalog',
+          topic: 'commerce.catalog.product-description-changed.v1',
+        });
+      }),
+    ),
   );
 
   it.effect('emits nothing for replay or rejected persistence', () =>
-    Effect.gen(function* unchanged() {
-      const replay = yield* context(() => Effect.succeed({ kind: 'REPLAYED', revision: 2 }));
-      yield* handleSetProductLocalizedFacts(payload, replay.value);
-      expect(replay.events).toHaveLength(0);
-      expect(replay.outbox).toHaveLength(0);
+    withUnrecordedStaffWrites(
+      Effect.gen(function* unchanged() {
+        const replay = yield* context(() => Effect.succeed({ kind: 'REPLAYED', revision: 2 }));
+        yield* handleSetProductLocalizedFacts(payload, replay.value);
+        expect(replay.events).toHaveLength(0);
+        expect(replay.outbox).toHaveLength(0);
 
-      const rejected = yield* context(() =>
-        Effect.fail(
-          new LocalizedFactsPersistenceUnavailable({
-            code: 'localized_facts_persistence_unavailable',
-            reason: 'Unavailable',
-          }),
-        ),
-      );
-      yield* handleSetProductLocalizedFacts(payload, rejected.value).pipe(Effect.flip);
-      expect(rejected.events).toHaveLength(0);
-      expect(rejected.outbox).toHaveLength(0);
-    }),
+        const rejected = yield* context(() =>
+          Effect.fail(
+            new LocalizedFactsPersistenceUnavailable({
+              code: 'localized_facts_persistence_unavailable',
+              reason: 'Unavailable',
+            }),
+          ),
+        );
+        yield* handleSetProductLocalizedFacts(payload, rejected.value).pipe(Effect.flip);
+        expect(rejected.events).toHaveLength(0);
+        expect(rejected.outbox).toHaveLength(0);
+      }),
+    ),
   );
 
   it('rejects cross-Tenant Product event payloads', () => {

@@ -435,6 +435,7 @@ const answerOf = (answer: Answer) =>
     Match.tag('NOT_COVERED', () => 'not covered'),
     Match.tag('OBSERVED', () => 'observed'),
     Match.tag('PAGE', () => 'page'),
+    Match.tag('PARTS', () => 'parts'),
     Match.tag('REBUILD', () => 'rebuild'),
     Match.tag('REFS', () => 'refs'),
     Match.tag('RESTART', () => 'restart'),

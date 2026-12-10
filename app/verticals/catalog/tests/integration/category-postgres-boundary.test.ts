@@ -16,6 +16,7 @@ import {
 } from '../../src/database/schema.ts';
 import type { CatalogTransaction } from '../../src/database/types.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 // Category rows are intentionally delete-protected. Allocate a fresh isolated Tenant namespace
 // for every run and leave immutable evidence in the disposable integration database.
@@ -154,14 +155,16 @@ it.live('serializes category moves and retirement against assignments while enfo
             }),
           ),
           withTenant(tenantA, (transaction) =>
-            Effect.gen(function* retireBeforeAssign() {
-              const service = yield* categoryService(transaction);
-              return yield* service.retireCategory({
-                ...mutation(tenantA, randomUUID()),
-                categoryId: retiringId,
-                expectedRevision: 1,
-              });
-            }),
+            withUnrecordedStaffWrites(
+              Effect.gen(function* retireBeforeAssign() {
+                const service = yield* categoryService(transaction);
+                return yield* service.retireCategory({
+                  ...mutation(tenantA, randomUUID()),
+                  categoryId: retiringId,
+                  expectedRevision: 1,
+                });
+              }),
+            ),
           ),
         ],
         { concurrency: 2 },
