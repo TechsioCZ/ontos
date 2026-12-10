@@ -235,6 +235,14 @@ it.live(
           registration: discoveryClassificationsRead,
           transport: { correlationId },
         });
+      const [retiredProduct, unchangedProduct] = yield* Effect.all([uuid, uuid]);
+      yield* admin.unsafe(
+        `insert into catalog.products
+          (tenant_id, product_id, name, lifecycle_state, created_by_action_invocation_id, created_by_principal_id)
+         values ($1, $2, 'Will retire', 'ACTIVE', gen_random_uuid(), $4),
+                ($1, $3, 'Unchanged', 'ACTIVE', gen_random_uuid(), $4)`,
+        [tenantId, retiredProduct, unchangedProduct, clientId],
+      );
       const [seededBasis] = yield* admin.unsafe<{
         incarnation: string;
         inventoryEpoch: string;
@@ -254,7 +262,7 @@ it.live(
         Schema.encodeSync(guestProductClassificationOperation.request)(
           Schema.decodeUnknownSync(guestProductClassificationOperation.request)({
             channel: 'B2C',
-            request: { expectedBasis, operation: observeFence },
+            request: { expectedBasis, operation: observeFence, productIds: [retiredProduct, unchangedProduct] },
             storefrontAppId,
           }),
         );
@@ -301,6 +309,13 @@ it.live(
         status: 'OBSERVED',
       });
       expect({ healthyCurrentness }).toEqual({ healthyCurrentness: { _tag: 'CURRENT' } });
+      yield* admin.unsafe(
+        `update catalog.products set lifecycle_state = 'RETIRED', retired_reason = 'Regression fixture',
+         retired_effective_at = clock_timestamp() - interval '1 second' where tenant_id = $1 and product_id = $2`,
+        [tenantId, retiredProduct],
+      );
+      const catchUp = yield* guestRead(yield* uuid);
+      expect(catchUp).toMatchObject({ impactedProductIds: [retiredProduct], searchBasis: 'STALE' });
 
       // A Catalog writer holds the fence row of an uncommitted classification change. The live Guest fence takes
       // no row lock, so it completes beside it and sees the last committed fence; the next read after the commit

@@ -489,7 +489,7 @@ const releaseContinuation = Effect.fnUntraced(function* releaseContinuation(
 const authorizedTotal = (page: CoreSearchStructuredPage, include: DiscoveryQueryInput<never, never>['include']) =>
   include.total ? page.total : undefined;
 
-const filterReleasedPage = (
+export const filterReleasedPage = (
   page: CoreSearchStructuredPage,
   proof: VerifiedDiscoveryRelease,
   completeInput: Option.Option<CompleteInput>,

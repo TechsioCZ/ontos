@@ -3,6 +3,7 @@
 // @ontos-outbox-worker-owner commerce.search
 // @ontos-outbox-worker-producer commerce.customer-context
 // @ontos-outbox-worker-topic commerce.customer-context.market-bootstrap-policy.changed
+import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
@@ -12,6 +13,13 @@ import {
 import { discoveryNoticeWorker } from './discovery-notice.ts';
 
 export const observeCustomerContextMarketBootstrapPolicyChangedWorker = discoveryNoticeWorker({
+  entrypoint: defineTenantModuleEntrypoint({
+    access: 'background',
+    authorization: { kind: 'owner_local_background' },
+    entrypointKey: 'commerce.search.observe-customer-context-market-bootstrap-policy-changed',
+    moduleKey: 'commerce.search',
+    role: 'worker',
+  }),
   payloadSchema: OutboxPayloadSchema,
   producerModuleKey: outboxProducerModuleKey,
   topic: outboxTopic,

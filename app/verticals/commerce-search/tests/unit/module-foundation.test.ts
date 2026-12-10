@@ -1,3 +1,4 @@
+import { outboxWorkers } from '../../src/workers/index.ts';
 import {
   CoreSearchProjectionStore,
   DatabaseConfig,
@@ -167,7 +168,7 @@ describe('native Commerce Search consumer module', () => {
     expect(commerceSearchRegistration.moduleId).toBe(COMMERCE_SEARCH_MODULE_ID);
   });
 
-  it('starts inactive and registers all configuration and projection actions and the worker', () => {
+  it('starts inactive and registers all configuration and projection actions and the hosted workers', () => {
     expect(commerceSearchManifest.activation.defaultState).toBe('inactive');
     expect(commerceSearchManifest.publicSurface.actions.map(({ descriptor }) => descriptor.actionKey)).toEqual(
       actionKeys,
@@ -180,7 +181,7 @@ describe('native Commerce Search consumer module', () => {
     expect(commerceSearchManifest.publicSurface.shellContributions?.pages).toEqual([]);
     expect(
       getVerticalRuntimeOutboxWorkers(commerceSearchRegistration).map(({ descriptor }) => descriptor.workerKey),
-    ).toEqual(['commerce.search.run-search-projection-work']);
+    ).toEqual(outboxWorkers.map(({ descriptor }) => descriptor.workerKey));
   });
 
   it('saves configuration drafts Tenant-wide, idempotently, with the risk of each section', () => {

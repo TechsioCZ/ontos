@@ -3,6 +3,7 @@
 // @ontos-outbox-worker-owner commerce.search
 // @ontos-outbox-worker-producer commerce.catalog
 // @ontos-outbox-worker-topic commerce.catalog.product-unit-revised.v1
+import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
@@ -12,6 +13,13 @@ import {
 import { discoveryNoticeWorker } from './discovery-notice.ts';
 
 export const observeCatalogProductUnitRevisedWorker = discoveryNoticeWorker({
+  entrypoint: defineTenantModuleEntrypoint({
+    access: 'background',
+    authorization: { kind: 'owner_local_background' },
+    entrypointKey: 'commerce.search.observe-catalog-product-unit-revised',
+    moduleKey: 'commerce.search',
+    role: 'worker',
+  }),
   payloadSchema: OutboxPayloadSchema,
   producerModuleKey: outboxProducerModuleKey,
   topic: outboxTopic,
