@@ -102,6 +102,7 @@ it.effect('keeps the production refusal for a gate that cannot prepare persisted
       decideMany: scripted.decideMany,
       list: scripted.list,
       listMany: scripted.listMany,
+      listResolutions: scripted.listResolutions,
       selectableLegalEntities: scripted.selectableLegalEntities,
     };
     const bound = bindAccessGate(unrebindable, {
@@ -133,8 +134,9 @@ const bundleReceiver = (entry: string) =>
     const cache = yield* fs.makeTempDirectoryScoped({ directory: parent, prefix: 'ontos-1274-binding-' });
     const artifact = path.join(cache, 'receiver.mjs');
     const build = yield* ChildProcess.make(
-      path.join(appRoot, 'node_modules/esbuild/bin/esbuild'),
+      process.execPath,
       [
+        path.join(appRoot, 'node_modules/esbuild/bin/esbuild'),
         path.join(directory, entry),
         '--bundle',
         '--platform=node',
