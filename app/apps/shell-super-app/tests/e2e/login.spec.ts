@@ -356,9 +356,22 @@ test('keeps authenticated Shell chrome on search and guarded direct-target route
   const header = page.locator('header[aria-label="Dashboard header"]');
   const searchbox = header.getByRole('searchbox', { exact: true, name: 'Search' });
   await searchbox.fill('Unit 1');
+  // This authentication fixture has no served staff-search corpus. Its unavailable answer must preserve
+  // the authenticated frame and must never be presented as a successful search with no matches.
+  const searchResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+        `${shellAuthenticationApiContract.apiPrefix}${ShellAuthenticationApi.groups.resources.endpoints.search.path}` &&
+      response.request().method() === 'POST',
+  );
   await searchbox.press('Enter');
   await expect(page).toHaveURL(/\/en\/search\?q=Unit%201$/u);
-  await expect(page.getByText('Nothing found for “Unit 1”.', { exact: true })).toBeVisible();
+  const searchResponse = await searchResponsePromise;
+  expect(searchResponse.status()).toBe(503);
+  await expect(page.getByText('Search is temporarily unavailable. Try again.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Nothing found for “Unit 1”.', { exact: true })).toHaveCount(0);
+  await expect(header).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeVisible();
 
   const expectPersistentShell = async (path: string, status: string) => {
     await page.goto(path);
