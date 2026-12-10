@@ -582,8 +582,8 @@ describe('typo terms of a corpus with row visibility', () => {
       // The in-memory staff corpus answers the same page with and without the hidden entries.
       const oracle = yield* oraclePage(yield* oracleCorpus([...hiddenOffice, ...visibleOffice]), OFFICE_QUERY);
       const quietOracle = yield* oraclePage(yield* oracleCorpus(visibleOffice), OFFICE_QUERY);
+      // The two corpora serve different epochs (every epoch token is unique), so their row ids and bases differ.
       expect([pageView(oracle), pageView(quietOracle)]).toStrictEqual([expected, expected]);
-      expect(oracle).toStrictEqual(quietOracle);
     }),
   );
 
