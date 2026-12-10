@@ -73,6 +73,10 @@ const linkedPolicy = (
   return Object.freeze({ ...scope, policy: Object.freeze(policy.link(table)), table });
 };
 
+/** The module that wrote a search row: its writer, or the source module for a row written before writers were kept. */
+const searchWriterOf = (table: typeof searchIndexEntries | typeof searchProjectionRebuilds) =>
+  sql`coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey})`;
+
 const ownerPolicies = (owner: DatabaseOwnerIdentityDescriptor): readonly CoreIdentityPolicyDescriptor[] => {
   const requestRole = owner.request.role;
   const workerRole = owner.worker.role;
@@ -275,7 +279,7 @@ const ownerPolicies = (owner: DatabaseOwnerIdentityDescriptor): readonly CoreIde
       pgPolicy(`core_search_index_entries_${owner.policyPrefix}_request_select`, {
         for: 'select',
         to: requestRole,
-        using: sql`${trustedTenantLegalEntityPredicate(searchIndexEntries.tenantId, searchIndexEntries.legalEntityId)} and ${searchIndexEntries.sourceModuleKey} = ${moduleKey}`,
+        using: sql`${trustedTenantLegalEntityPredicate(searchIndexEntries.tenantId, searchIndexEntries.legalEntityId)} and ${searchWriterOf(searchIndexEntries)} = ${moduleKey} and ${searchIndexEntries.sourceModuleKey} = ${moduleKey}`,
       }),
       { trustedLegalEntity: true, trustedTenant: true },
     ),
@@ -424,7 +428,11 @@ const workerSearchPolicies = (
     | typeof searchProjectionRebuilds,
   prefix: string,
 ): readonly CoreIdentityPolicyDescriptor[] => {
-  const predicate = sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} = ${moduleKeyPolicyLiteral(owner.moduleKey, '')}`;
+  const moduleKey = moduleKeyPolicyLiteral(owner.moduleKey, '');
+  const predicate =
+    'writerModuleKey' in table
+      ? sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${searchWriterOf(table)} = ${moduleKey} and ${table.sourceModuleKey} = ${moduleKey}`
+      : sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} = ${moduleKey}`;
   return [
     linkedPolicy(
       table,
@@ -466,9 +474,8 @@ const sharedSearchPolicies = (
   prefix: string,
   operations: readonly ('select' | 'insert' | 'update' | 'delete')[],
 ): readonly CoreIdentityPolicyDescriptor[] => {
-  const exclusions = enrollment.dedicatedModuleKeys.map(
-    (key) => sql`${table.sourceModuleKey} <> ${moduleKeyPolicyLiteral(key, '')}`,
-  );
+  const writer = 'writerModuleKey' in table ? searchWriterOf(table) : table.sourceModuleKey;
+  const exclusions = enrollment.dedicatedModuleKeys.map((key) => sql`${writer} <> ${moduleKeyPolicyLiteral(key, '')}`);
   const excludedModules = sql.join(exclusions, sql` and `);
   const exclusionPredicate = exclusions.length === 0 ? sql`` : sql` and ${excludedModules}`;
   const predicate = sql`${table.tenantId} = ${SESSION_TENANT_ID}${exclusionPredicate}`;
