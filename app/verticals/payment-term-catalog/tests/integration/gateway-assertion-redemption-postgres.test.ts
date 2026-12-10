@@ -143,35 +143,42 @@ it.layer(services, { excludeTestServices: true })('Payment Term Catalog durable 
               yield* test.runtime.unsafe('select jti from payment_term_catalog.gateway_assertion_redemptions'),
             ).toEqual([]);
 
-            // Durable atomic replay across concurrent callers and restarted instances, with
-            // audience identities kept separate.
-            const first = yield* test.redemption;
-            const second = yield* test.redemption;
             const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
-            const input = assertion(replayJti, now + 300);
-            const outcomes = yield* Effect.all(
-              [first.consume(input).pipe(Effect.result), second.consume(input).pipe(Effect.result)],
-              { concurrency: 2 },
+            // Durable atomic replay across concurrent callers and restarted instances, with
+            // audience identities kept separate. Their scope closes before the expiry checks, so no
+            // background sweep of these instances runs beside the sweep asserted below.
+            yield* Effect.scoped(
+              Effect.gen(function* replayAcrossInstances() {
+                const first = yield* test.redemption;
+                const second = yield* test.redemption;
+                const input = assertion(replayJti, now + 300);
+                const outcomes = yield* Effect.all(
+                  [first.consume(input).pipe(Effect.result), second.consume(input).pipe(Effect.result)],
+                  { concurrency: 2 },
+                );
+                expect(outcomes.filter(Result.isSuccess)).toHaveLength(1);
+                const failures = outcomes.filter(Result.isFailure);
+                expect(failures).toHaveLength(1);
+                for (const failure of failures) {
+                  expect(Schema.is(GatewayAssertionReplayError)(failure.failure)).toBe(true);
+                }
+                const restarted = yield* test.redemption;
+                const replay = yield* restarted.consume(input).pipe(Effect.result);
+                expect(Result.isFailure(replay)).toBe(true);
+                if (Result.isFailure(replay)) {
+                  expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
+                }
+                // Another audience's assertion is never redeemed by this owner and leaves no ledger row.
+                const foreign = yield* restarted
+                  .consume({ ...input, audience: 'other-owned-audience' })
+                  .pipe(Effect.flip);
+                expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
+                const rows = yield* test.runtime.unsafe(
+                  'select audience from payment_term_catalog.gateway_assertion_redemptions order by audience',
+                );
+                expect(rows).toHaveLength(1);
+              }),
             );
-            expect(outcomes.filter(Result.isSuccess)).toHaveLength(1);
-            const failures = outcomes.filter(Result.isFailure);
-            expect(failures).toHaveLength(1);
-            for (const failure of failures) {
-              expect(Schema.is(GatewayAssertionReplayError)(failure.failure)).toBe(true);
-            }
-            const restarted = yield* test.redemption;
-            const replay = yield* restarted.consume(input).pipe(Effect.result);
-            expect(Result.isFailure(replay)).toBe(true);
-            if (Result.isFailure(replay)) {
-              expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
-            }
-            // Another audience's assertion is never redeemed by this owner and leaves no ledger row.
-            const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
-            expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
-            const rows = yield* test.runtime.unsafe(
-              'select audience from payment_term_catalog.gateway_assertion_redemptions order by audience',
-            );
-            expect(rows).toHaveLength(1);
 
             // Expired input is rejected and changes nothing; the expiry sweep removes only the expired
             // identity, past the clock skew and the longest in-flight redemption, and leaves the live ones.
