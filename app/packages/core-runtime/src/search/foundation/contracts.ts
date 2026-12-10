@@ -1481,10 +1481,8 @@ export type CoreSearchStaffEntryWriteInput = typeof CoreSearchStaffEntryWriteSch
  * no read serves it and no write targets it. Its rows are deleted later, physically and in bounded
  * batches, by the shared runtime's retirement of dead staff epochs; nothing waits for that.
  *
- * `begin-first` is the first build of a provisioned unit: it opens a building epoch exactly like
- * `begin`, but only for a unit that has never served and builds nothing; otherwise it changes
- * nothing and answers the state without a building epoch, so an owner may ask it on every pass and
- * builds only what nobody serves or builds yet.
+ * `begin-first` opens or resumes the building epoch of a unit that has never served. After any epoch
+ * starts serving, the command changes nothing and returns only the serving epoch.
  */
 export const CoreSearchStaffEpochCommandSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(['begin', 'begin-first']), unit: CoreSearchStaffUnitSchema }),

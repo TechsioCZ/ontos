@@ -47,7 +47,7 @@ import { renameContentAction } from '../../src/actions/rename-content.action.ts'
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentStaffIndexUnit } from '../../src/search/content.staff-index.ts';
-import { rebuildContentStaffIndex } from '../../src/services/content-staff-index.service.ts';
+import { firstBuildContentStaffIndex } from '../../src/services/content-staff-index.service.ts';
 import type { ContentStaffRebuildTransactions } from '../../src/services/content-staff-index.service.ts';
 import { contentAuthoringService } from '../../src/services/content-authoring.service.ts';
 import { contentManifest } from '../../vertical.manifest.ts';
@@ -271,7 +271,7 @@ const staffWriterOf = (state: OpenTransaction): CoreSearchStaffWriterService => 
           recordStep(state, {
             command,
             kind: 'epoch',
-            opened: command.kind === 'begin' ? epochs.buildingEpoch : undefined,
+            opened: command.kind === 'flip' ? undefined : epochs.buildingEpoch,
             scope,
           }),
         ),
@@ -449,7 +449,7 @@ const makeOwnerDatabase = Effect.fn('ContentStaffIndexTest.ownerDatabase')(funct
     committedStaff,
     /** Rebuilds the unit through `transactions` (the database's own by default) with the deployment's writers. */
     rebuild: (transactions: ContentStaffRebuildTransactions = rebuildTransactions, scope = tenantScope) =>
-      rebuildContentStaffIndex(transactions, scope).pipe(Effect.provideService(CoreSearchStaffWriters, writers)),
+      firstBuildContentStaffIndex(transactions, scope).pipe(Effect.provideService(CoreSearchStaffWriters, writers)),
     rebuildTransactions,
     search,
   };
@@ -578,7 +578,7 @@ describe('Content OntOS Search staff index', () => {
     }),
   );
 
-  it.effect('rebuilds the unit from every Content of the Tenant into a new epoch and serves it', () =>
+  it.effect('resumes an interrupted Content first build and serves every record', () =>
     Effect.gen(function* rebuilt() {
       const database = yield* makeOwnerDatabase({ provisioned: true });
       // Created before the unit served any epoch: nothing reached the corpus.
@@ -589,12 +589,6 @@ describe('Content OntOS Search staff index', () => {
         { concurrency: 1 },
       );
       expect(yield* database.search({ text: 'alfa' })).toEqual([]);
-      const state = yield* database.rebuild();
-      // The flip serves the epoch the rebuild opened, and no epoch builds after it.
-      expect(state.buildingEpoch).toBeUndefined();
-      expect(state.servingEpoch).not.toBe('0');
-      expect(yield* database.search({ text: 'article' })).toEqual(created.map(({ contentId }) => contentId));
-      // A rebuild whose page fails never replaces the serving epoch.
       // The first backfill transaction (after the one that opens the epoch) fails.
       const calls: string[] = [];
       const failing: ContentStaffRebuildTransactions = (body) =>
@@ -606,6 +600,12 @@ describe('Content OntOS Search staff index', () => {
         });
       const refused = yield* Effect.flip(database.rebuild(failing));
       expect(isContentUnavailable(refused)).toBe(true);
+      expect(yield* database.search({ text: 'alfa' })).toEqual([]);
+      // A fresh pass reuses the epoch the failed attempt opened and flips it after replaying the backfill.
+      const state = yield* database.rebuild();
+      expect(state.buildingEpoch).toBeUndefined();
+      expect(state.servingEpoch).not.toBe('0');
+      expect(yield* database.search({ text: 'article' })).toEqual(created.map(({ contentId }) => contentId));
       expect(yield* database.search({ text: 'beta' })).toEqual([created[1]?.contentId]);
       // Content is a Tenant record: no rebuild runs with a legal entity.
       expect(

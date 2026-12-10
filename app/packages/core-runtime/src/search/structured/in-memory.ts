@@ -1721,7 +1721,10 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           command.kind === 'begin-first' &&
           (state.serving !== CORE_SEARCH_STAFF_NO_EPOCH || state.building !== undefined)
         ) {
-          return { issued: null, state: { servingEpoch: state.serving } };
+          return {
+            issued: null,
+            state: state.serving === CORE_SEARCH_STAFF_NO_EPOCH ? epochsOf(state) : { servingEpoch: state.serving },
+          };
         }
         if (command.kind !== 'flip') {
           // The next token of the one sequence: never one any unit, incarnation, build or corpus was given.

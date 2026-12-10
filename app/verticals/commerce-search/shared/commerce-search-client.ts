@@ -24,11 +24,6 @@ export const CommerceSearchInfrastructureClientLive = Layer.effect(
 
 // <generated-action-http-client-exports>
 export {
-  executeRebuildProductTitleProjection,
-  executeRebuildProductTitleProjectionWithAuthorization,
-} from '../src/api/rebuild-product-title-projection-action-client.ts';
-export type { RebuildProductTitleProjectionActionClientOptions } from '../src/api/rebuild-product-title-projection-action-client.ts';
-export {
   executeSaveSearchConfigurationDraft,
   executeSaveSearchConfigurationDraftWithAuthorization,
 } from '../src/api/save-search-configuration-draft-action-client.ts';

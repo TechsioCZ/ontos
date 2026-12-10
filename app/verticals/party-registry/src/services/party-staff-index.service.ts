@@ -16,7 +16,6 @@ import { parties, partyAliases } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import {
   backfillPartyStaffIndexEntry,
-  beginPartyStaffIndexRebuild,
   flipPartyStaffIndexRebuild,
   partyStaffIndexUnit,
   tombstonePartyStaffIndexEntry,
@@ -59,9 +58,9 @@ import type { PartyStaffIndexEntry } from '../search/party.staff-index.ts';
  * incarnation (dropping every epoch and entry of the old one) before this writer may write, and the
  * new incarnation serves nothing until a rebuild under this registration flips its first epoch.
  *
- * A rebuild (`rebuildPartyStaffIndex`) opens a new unit epoch tenant-wide, backfills every
+ * The first build opens or resumes a building epoch tenant-wide, backfills every
  * canonical unarchived Party page by page from the owner without locking it and serves the epoch
- * by compare-and-set; live refreshes reach both epochs meanwhile. A backfill page reads its Parties'
+ * by compare-and-set; live refreshes reach the building epoch meanwhile. A backfill page reads its Parties'
  * revisions, names and archive states in one statement, so in one consistent owner snapshot; it
  * never locks and never allocates a revision. A Party changed after that snapshot carries a newer
  * revision, and its live refresh has written the building epoch, which a stale backfill never
@@ -472,34 +471,9 @@ const backfillAndFlip = Effect.fn('PartyStaffIndex.backfillAndFlip')(function* b
 });
 
 /**
- * Rebuilds the Party unit into a new unit epoch under the trusted tenant-wide scope: commits the
- * opened epoch first, then backfills every canonical unarchived Party of the Tenant from the owner
- * in short keyset-paged transactions, and only after the last page serves the epoch by
- * compare-and-set on the epoch it replaces. Parties changed meanwhile reach the new epoch as live
- * refreshes, which a stale backfill never replaces. A source failure or a lost compare-and-set
- * leaves the serving epoch untouched.
- */
-export const rebuildPartyStaffIndex = Effect.fn('PartyStaffIndex.rebuild')(function* rebuildPartyStaffIndex<
-  DriverError,
-  DriverRequirements,
->(rebuild: PartyStaffIndexRebuild<DriverError, DriverRequirements>) {
-  const { scope, transaction } = rebuild;
-  if (scope.legalEntityId !== undefined) {
-    return yield* unavailable('A Party staff search rebuild runs under a tenant-wide scope');
-  }
-  const { buildingEpoch, servingEpoch } = yield* transaction(scope, (owner) =>
-    changeEpoch(owner, scope, beginPartyStaffIndexRebuild(scope)),
-  );
-  if (buildingEpoch === undefined) {
-    return yield* unavailable('The Party staff search rebuild did not open an epoch');
-  }
-  return yield* backfillAndFlip(rebuild, servingEpoch, buildingEpoch);
-});
-
-/**
  * The first build of the Party unit Core provisioned for the Tenant: exactly a rebuild, but it opens
- * its epoch only while the unit has never served and builds nothing (`begin-first`). A unit already
- * served or being built is left alone and answers its state unchanged.
+ * or resumes its building epoch while the unit has never served (`begin-first`). A unit already
+ * served is left alone.
  */
 export const firstBuildPartyStaffIndex = Effect.fn('PartyStaffIndex.firstBuild')(function* firstBuildPartyStaffIndex<
   DriverError,

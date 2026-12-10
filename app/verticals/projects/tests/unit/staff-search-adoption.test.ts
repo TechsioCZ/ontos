@@ -36,7 +36,6 @@ describe('Projects OntOS Search adoption', () => {
   });
 
   it('indexes what the Project list shows, versioned by the last change', () => {
-    const updatedAt = new Date('2026-12-09T10:00:00.000Z');
     const shown = { display: true, match: true };
     const project = {
       lifecycleState: 'active' as const,
@@ -44,7 +43,7 @@ describe('Projects OntOS Search adoption', () => {
       parentProjectId: null,
       prefix: 'SRB',
       projectId: '6f9619ff-8b86-4011-b42d-00c04fc964ff',
-      updatedAt,
+      revision: 7n,
     };
     expect(projectStaffIndexEntry({ ...project, shortText: 'Nový sortiment' })).toStrictEqual({
       fields: {
@@ -55,8 +54,10 @@ describe('Projects OntOS Search adoption', () => {
       listAccess: { recordKey: project.projectId },
       resourceId: project.projectId,
       title: 'Šroubováky 2027',
-      version: String(updatedAt.getTime()),
+      version: '7',
     });
-    expect(projectStaffIndexEntry({ ...project, shortText: null }).fields.shortText).toBeUndefined();
+    const next = projectStaffIndexEntry({ ...project, revision: 8n, shortText: null });
+    expect(next.fields.shortText).toBeUndefined();
+    expect(next.version).toBe('8');
   });
 });

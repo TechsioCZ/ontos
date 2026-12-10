@@ -7,7 +7,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
 import { contentStaffIndexUnit } from '../../src/search/content.staff-index.ts';
-import { rebuildContentStaffIndex } from '../../src/services/content-staff-index.service.ts';
+import { firstBuildContentStaffIndex } from '../../src/services/content-staff-index.service.ts';
 import type { ContentStaffRebuildTransactions } from '../../src/services/content-staff-index.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
@@ -91,7 +91,7 @@ describe('Content staff search entries on native PostgreSQL', () => {
       const actions = yield* makeContentActions();
       const database = yield* makeContentDatabase();
       const { tenantId } = actions;
-      const rebuild = rebuildContentStaffIndex(transactionsOf(database, tenantId), rebuildScope(tenantId)).pipe(
+      const rebuild = firstBuildContentStaffIndex(transactionsOf(database, tenantId), rebuildScope(tenantId)).pipe(
         Effect.provide(writersLive),
       );
 

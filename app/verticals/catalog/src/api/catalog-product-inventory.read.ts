@@ -82,10 +82,6 @@ export const catalogProductInventoryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
-    accessWorkload: {
-      reason: 'The registered Commerce Search title projection enumerates the current Catalog Product inventory',
-      workloads: ['commerce.search.product-title-projection'],
-    },
     entrypoint: catalogProductInventoryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

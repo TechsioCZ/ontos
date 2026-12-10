@@ -1396,6 +1396,7 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         const scopeId = yield* createStaffScope(binding, [{ building: null, serving: '0', unit: partyUnit }]);
         const owner = <A, E>(body: (writer: CoreSearchStaffWriterService) => Effect.Effect<A, E>) =>
           inOwnerTransaction({ binding, scopeId }, body);
+        const beginFirst = owner((writer) => writer.changeEpoch({ kind: 'begin-first', unit: partyUnit }, tenantWide));
         const begin = owner((writer) => writer.changeEpoch({ kind: 'begin', unit: partyUnit }, tenantWide)).pipe(
           Effect.map(({ buildingEpoch }) => buildingEpoch ?? expect.fail('begin opens a building epoch')),
         );
@@ -1407,9 +1408,14 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
           );
         // Epoch 1 serves; epoch 2 is abandoned by the next begin; epoch 3 serves after the second flip,
         // then party-2 is tombstoned (its old copy in epoch 1 is dead); epoch 4 stays open.
-        const first = yield* begin;
+        const initial = yield* beginFirst;
+        const first = initial.buildingEpoch ?? expect.fail('begin-first opens a building epoch');
+        yield* backfill(first, '1');
+        // A separate transaction retries the same epoch after the original worker stops before the flip.
+        expect(yield* beginFirst).toEqual(initial);
         yield* backfill(first, '1');
         yield* flip('0', first);
+        expect(yield* beginFirst).toEqual({ servingEpoch: first });
         const abandoned = yield* begin;
         yield* backfill(abandoned, '1');
         const third = yield* begin;

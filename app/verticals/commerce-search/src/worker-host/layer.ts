@@ -6,7 +6,6 @@ import {
   OutboxWorkerLegalEntityScopeFanoutLive,
 } from '@app/core-runtime/outbox/worker';
 import { discoveryProjectionStoreLive } from '../projection/discovery-store.ts';
-import { productTitleProjectionStoreLive } from '../projection/product-title-store.ts';
 
 export { CorePersistenceLive as outboxWorkerCorePersistenceLive } from '@app/core-runtime/outbox/worker';
 export { DatabaseConfigLive as outboxWorkerDatabaseConfigLive } from '@app/core-runtime/outbox/worker';
@@ -15,8 +14,7 @@ export { OutboxRepositoryLive as outboxWorkerRepositoryLive } from '@app/core-ru
 type WorkerLayers =
   | typeof OutboxWorkerInfrastructureLive
   | typeof OutboxWorkerLegalEntityScopeFanoutLive
-  | typeof discoveryProjectionStoreLive
-  | typeof productTitleProjectionStoreLive;
+  | typeof discoveryProjectionStoreLive;
 
 /** Annotated so the inferred type needs no unnamed reference into Core (TS2883). */
 export const outboxWorkerLayer: Layer.Layer<
@@ -27,5 +25,4 @@ export const outboxWorkerLayer: Layer.Layer<
   OutboxWorkerInfrastructureLive,
   OutboxWorkerLegalEntityScopeFanoutLive,
   discoveryProjectionStoreLive,
-  productTitleProjectionStoreLive,
 );

@@ -193,14 +193,6 @@ export const tombstoneContentStaffIndexEntry = Effect.fn('ContentStaffIndex.tomb
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
-export const beginContentStaffIndexRebuild = Effect.fn('ContentStaffIndex.beginRebuild')(
-  function* beginContentStaffIndexRebuild(scope: OperationalScope) {
-    const writer = yield* CoreSearchStaffWriter;
-    return yield* writer.changeEpoch({ kind: 'begin', unit: contentStaffIndexUnit }, scope);
-  },
-);
-
 /** Writes one record read from the owner after the rebuild began into that rebuild epoch. */
 export const backfillContentStaffIndexEntry = Effect.fn('ContentStaffIndex.backfill')(
   function* backfillContentStaffIndexEntry(

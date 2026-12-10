@@ -63,7 +63,6 @@ import {
 // <generated-governed-http-handler-imports>
 import { activateStorefrontSearchConfigurationActionApiLive } from './activate-storefront-search-configuration-action-server.ts';
 import { activateTenantSearchConfigurationActionApiLive } from './activate-tenant-search-configuration-action-server.ts';
-import { rebuildProductTitleProjectionActionApiLive } from './rebuild-product-title-projection-action-server.ts';
 import { requestSearchProjectionWorkActionApiLive } from './request-search-projection-work-action-server.ts';
 import { saveSearchConfigurationDraftActionApiLive } from './save-search-configuration-draft-action-server.ts';
 import { saveSearchLexiconDraftActionApiLive } from './save-search-lexicon-draft-action-server.ts';
@@ -225,7 +224,6 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     // <generated-governed-http-handler-layers>
     activateStorefrontSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     activateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    rebuildProductTitleProjectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     requestSearchProjectionWorkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

@@ -189,7 +189,6 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
       'commerce.storefront-client',
       'commerce.storefront-registry.storefront-client',
       'commerce.search.discovery-projection',
-      'commerce.search.product-title-projection',
       'core.identity-provider',
       'payment.provider-notification-ingress',
       'payment.provider-reconciliation',

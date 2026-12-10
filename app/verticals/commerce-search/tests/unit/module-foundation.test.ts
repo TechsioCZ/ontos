@@ -127,7 +127,6 @@ const draftRisks = new Map([
 const actionKeys = [
   'commerce.search.activate-storefront-search-configuration',
   'commerce.search.activate-tenant-search-configuration',
-  'commerce.search.rebuild-product-title-projection',
   'commerce.search.request-search-projection-work',
   'commerce.search.save-search-configuration-draft',
   'commerce.search.save-search-lexicon-draft',
@@ -181,10 +180,7 @@ describe('native Commerce Search consumer module', () => {
     expect(commerceSearchManifest.publicSurface.shellContributions?.pages).toEqual([]);
     expect(
       getVerticalRuntimeOutboxWorkers(commerceSearchRegistration).map(({ descriptor }) => descriptor.workerKey),
-    ).toEqual([
-      'commerce.search.rebuild-product-title-projection-worker',
-      'commerce.search.run-search-projection-work',
-    ]);
+    ).toEqual(['commerce.search.run-search-projection-work']);
   });
 
   it('saves configuration drafts Tenant-wide, idempotently, with the risk of each section', () => {
@@ -242,7 +238,6 @@ describe('native Commerce Search consumer module', () => {
       'foundation',
       'activateStorefrontSearchConfigurationAction',
       'activateTenantSearchConfigurationAction',
-      'rebuildProductTitleProjectionAction',
       'requestSearchProjectionWorkAction',
       'saveSearchConfigurationDraftAction',
       'saveSearchLexiconDraftAction',

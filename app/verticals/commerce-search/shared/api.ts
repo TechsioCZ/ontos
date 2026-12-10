@@ -4,7 +4,6 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 // <generated-governed-http-api-imports>
 import { ActivateStorefrontSearchConfigurationActionApi } from './apis/activate-storefront-search-configuration-action.ts';
 import { ActivateTenantSearchConfigurationActionApi } from './apis/activate-tenant-search-configuration-action.ts';
-import { RebuildProductTitleProjectionActionApi } from './apis/rebuild-product-title-projection-action.ts';
 import { RequestSearchProjectionWorkActionApi } from './apis/request-search-projection-work-action.ts';
 import { SaveSearchConfigurationDraftActionApi } from './apis/save-search-configuration-draft-action.ts';
 import { SaveSearchLexiconDraftActionApi } from './apis/save-search-lexicon-draft-action.ts';
@@ -37,7 +36,6 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(ActivateStorefrontSearchConfigurationActionApi)
   .addHttpApi(ActivateTenantSearchConfigurationActionApi)
-  .addHttpApi(RebuildProductTitleProjectionActionApi)
   .addHttpApi(RequestSearchProjectionWorkActionApi)
   .addHttpApi(SaveSearchConfigurationDraftActionApi)
   .addHttpApi(SaveSearchLexiconDraftActionApi)

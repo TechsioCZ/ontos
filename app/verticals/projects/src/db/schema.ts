@@ -1,6 +1,17 @@
 import { tenantRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
-import { check, foreignKey, index, pgSchema, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  check,
+  foreignKey,
+  index,
+  pgSchema,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
 
 export const PROJECTS_SCHEMA_NAME = 'projects';
 export const PROJECTS_TABLE_INVENTORY = ['gateway_assertion_redemptions', 'projects'] as const;
@@ -35,6 +46,7 @@ export const projects = projectsSchema.table.withRLS(
     parentProjectId: uuid('parent_project_id'),
     prefix: text('prefix').notNull(),
     projectId: uuid('project_id').defaultRandom().primaryKey(),
+    revision: bigint('revision', { mode: 'bigint' }).default(1n).notNull(),
     shortText: text('short_text'),
     tenantId: uuid('tenant_id').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

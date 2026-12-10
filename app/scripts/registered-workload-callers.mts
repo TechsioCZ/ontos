@@ -72,7 +72,6 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['commerce.pricing.source-read', [symmyIntegration]],
   ['commerce.pricing.source-write', [symmyIntegration]],
   ['commerce.search.discovery-projection', ['commerce-search']],
-  ['commerce.search.product-title-projection', ['commerce-search']],
   ['commerce.tax.symmy-seller-vat-fixture-import', [symmyIntegration]],
   ['communications.core.request-source', [customerContext]],
   ['integration.symmy.source-organization-facts.read', ['privacy']],
@@ -169,8 +168,6 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"assortment","declarationKey":"commerce.assortment.seal-guest-discovery-coverage.read","entrypointKey":"commerce.assortment.api.seal-guest-discovery-coverage","jobKey":"commerce.search.run-search-projection-work","legalEntityScope":"required","schemaVersion":"1","workerKey":"commerce.search.run-search-projection-work","workloadKey":"commerce.search.discovery-projection"}',
     '{"audience":"catalog","declarationKey":"commerce.catalog.catalog-search-source.read","entrypointKey":"commerce.catalog.api.catalog-search-source","jobKey":"commerce.search.run-search-projection-work","legalEntityScope":"required","schemaVersion":"1","workerKey":"commerce.search.run-search-projection-work","workloadKey":"commerce.search.discovery-projection"}',
     '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.guest-discovery-slice-basis.read","entrypointKey":"commerce.customer-context.api.guest-discovery-slice-basis","jobKey":"commerce.search.run-search-projection-work","legalEntityScope":"required","schemaVersion":"1","workerKey":"commerce.search.run-search-projection-work","workloadKey":"commerce.search.discovery-projection"}',
-    '{"audience":"catalog","declarationKey":"commerce.catalog.catalog-product-inventory.read","entrypointKey":"commerce.catalog.api.catalog-product-inventory","jobKey":"commerce.search.rebuild-product-title-projection-worker","legalEntityScope":"forbidden","schemaVersion":"1","workerKey":"commerce.search.rebuild-product-title-projection-worker","workloadKey":"commerce.search.product-title-projection"}',
-    '{"audience":"catalog","declarationKey":"commerce.catalog.product-detail.read","entrypointKey":"commerce.catalog.api.product-detail","jobKey":"commerce.search.rebuild-product-title-projection-worker","legalEntityScope":"forbidden","schemaVersion":"1","workerKey":"commerce.search.rebuild-product-title-projection-worker","workloadKey":"commerce.search.product-title-projection"}',
   ],
   communications: [
     '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.counterparty-invitation-assessment.read","entrypointKey":"commerce.customer-context.api.counterparty-invitation-assessment","jobKey":"communications.core.message-handoff","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"communications.core.request-source","workloadKey":"commerce.customer-context.communications-invitation-assessment"}',

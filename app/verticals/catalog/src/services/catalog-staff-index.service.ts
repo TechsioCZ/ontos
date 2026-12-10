@@ -55,8 +55,7 @@ const occurrences = (
  * The Product's version: its own revision and the revisions of its localized facts together, so it grows with every
  * change of any of them.
  */
-const productVersion = (product: ProductStaffRow): string =>
-  String(product.localized.reduce((version, { revision }) => version + revision, product.revision));
+const productVersion = (product: ProductStaffRow): string => String(product.revision + product.localizedRevision);
 
 /** The staff entry of one listed Product, absent while it has no name to be found or shown by. */
 export const productStaffIndexEntry = (product: ProductStaffRow): Option.Option<ProductStaffIndexEntry> => {
@@ -134,10 +133,10 @@ export const writeProductStaffEntry = <Failure>(
 export const writeCreatedProductStaffEntry = <Failure>(
   transaction: ScopedTransaction,
   scope: OperationalScope,
-  product: Omit<ProductStaffRow, 'localized'>,
+  product: Omit<ProductStaffRow, 'localized' | 'localizedRevision'>,
   unavailable: (cause: unknown) => Failure,
 ): Effect.Effect<void, Failure, CoreSearchStaffWriters> =>
-  withStaffWriterOf(transaction, writeProduct(scope, { ...product, localized: [] })).pipe(
+  withStaffWriterOf(transaction, writeProduct(scope, { ...product, localized: [], localizedRevision: 0 })).pipe(
     Effect.tapError(logRefusal),
     Effect.mapError(unavailable),
     Effect.asVoid,
