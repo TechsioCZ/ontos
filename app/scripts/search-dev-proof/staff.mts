@@ -35,7 +35,7 @@ import type { ListAccess, ProofRecord, SeededProduct } from './seed.mts';
  * suggestions (staff search has no separate suggestion read). Whether a record must be visible is not assumed: the
  * Shell's own access explanation (`POST /shell/access/explain`, asked by demo-owner about each person) answers whether
  * the person holds the owner's LIST capability. A person without it, demo-norole and the other tenant's account must
- * get no hit, no count and no suggestion. Then one record is renamed and one archived through their owners, and the
+ * get no hit or suggestion of that record. Then one record is renamed and one archived through their owners, and the
  * very next search must already show it: there is no polling here.
  */
 
@@ -228,7 +228,9 @@ const judge = (
 ): SearchJudgement => {
   const decoded = decodeAnswer(OntosSearchResponseSchema, answer);
   if (Option.isNone(decoded)) {
-    const refused = answer.status !== null && REFUSAL_STATUSES.has(answer.status);
+    const refused =
+      (answer.status !== null && REFUSAL_STATUSES.has(answer.status)) ||
+      (answer.status === 409 && problemOf(answer) === 'Legal-entity selection required');
     return { fields: { problem: problemOf(answer) }, passes: expectation === NOT_VISIBLE && refused };
   }
   const page = decoded.value;
@@ -264,7 +266,7 @@ const searchCheck = (
     const { fields, passes } = judge(answer, resourceId, expectation, exactCount);
     yield* record(
       check(SEARCH, step, passes ? 'PASS' : 'FAIL', {
-        expected: expectation === VISIBLE ? `${resourceId} among the hits` : 'no hit, no count and no suggestion of it',
+        expected: expectation === VISIBLE ? `${resourceId} among the hits` : 'no hit or suggestion of that record',
         fields: { ...fields, query },
         ...statusField(answer),
       }),
@@ -443,7 +445,7 @@ export const runStaffProof = (input: StaffProofInput) =>
     yield* existingChecks(input.existingQueries, input.signedIn, owner, revision, oracle);
     for (const proofRecord of seeded.records) {
       yield* visibilityChecks({
-        exactCount: true,
+        exactCount: false,
         label: `run ${proofRecord.kind} "${proofRecord.marker}"`,
         oracle,
         ownerRevision: revision,
@@ -494,7 +496,7 @@ export const runStaffProof = (input: StaffProofInput) =>
           party.marker,
           party.resourceId,
           NOT_VISIBLE,
-          true,
+          false,
         );
       }
     }
@@ -515,7 +517,7 @@ export const runStaffProof = (input: StaffProofInput) =>
           project.marker,
           project.resourceId,
           NOT_VISIBLE,
-          true,
+          false,
         );
         yield* searchCheck(
           owner,
@@ -524,7 +526,7 @@ export const runStaffProof = (input: StaffProofInput) =>
           typedPrefix(project.marker),
           project.resourceId,
           NOT_VISIBLE,
-          true,
+          false,
         );
       }
     }

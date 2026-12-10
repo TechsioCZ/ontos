@@ -1,4 +1,4 @@
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Layer, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -6,8 +6,11 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
 import type { OutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
 
-import { defineCoreSearchIngestionRegistrations } from '../../src/search/ingestion-registry.ts';
-import { makeCoreSearchIngestion } from '../../src/search/ingestion.ts';
+import {
+  coreSearchIngestionRegistryLayer,
+  defineCoreSearchIngestionRegistrations,
+} from '../../src/search/ingestion-registry.ts';
+import { CoreSearchIngestion, CoreSearchIngestionLive, makeCoreSearchIngestion } from '../../src/search/ingestion.ts';
 import {
   CoreSearchProjectionStore,
   createCoreSearchQueryRuntime,
@@ -87,6 +90,20 @@ it('freezes the registrations a producing module declares', () => {
   ]);
   expect(Object.isFrozen(registrations)).toBe(true);
   expect(registrations.every((registration) => Object.isFrozen(registration))).toBe(true);
+});
+
+it.layer(
+  CoreSearchIngestionLive.pipe(
+    Layer.provide(Layer.succeed(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore())),
+    Layer.provide(coreSearchIngestionRegistryLayer(registrations)),
+  ),
+)('live ingestion', (suite) => {
+  suite.effect('admits a verified claim registered by its owner host', () =>
+    Effect.gen(function* ingestRegisteredClaim() {
+      const ingestion = yield* CoreSearchIngestion;
+      yield* ingestion.ingest(observation('1', 'Owner title'), workerContext());
+    }),
+  );
 });
 
 it.effect('ingestion rejects caller-created contexts and trusted claims with mismatching ownership', () => {

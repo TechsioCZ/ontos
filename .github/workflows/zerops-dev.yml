@@ -39,10 +39,14 @@ on:
         required: false
         default: party.registry,commerce.catalog,projects.core,commerce.storefront-registry,commerce.market-catalog,commerce.assortment,commerce.customer-context,commerce.storefront-api
       redrive_search:
-        description: Redrive only dead OntOS Demo projection deliveries after verifying their workload bindings (demo-modules only)
+        description: Redrive only dead OntOS Demo search deliveries after verifying discovery workload bindings (demo-modules only)
         type: boolean
         required: false
         default: false
+      release_project_refresh:
+        description: Two reviewed dead OntOS Demo Projects refresh message IDs to release (comma separated; demo-modules only)
+        type: string
+        required: false
       recipient:
         description: demo-storefront-client only, the base64 of an RSA public key (PEM) the client credentials are sealed to
         type: string
@@ -593,12 +597,23 @@ jobs:
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: *vpn-up
+      - name: Reconcile the Assortment discovery identity grant on live DEV
+        if: inputs.mode == 'demo-modules' && contains(inputs.modules, 'commerce.search')
+        env:
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: |
+          set -euo pipefail
+          url="$(jq -er .databaseAdminUrl <<<"$STABLE_BOOTSTRAP_JSON")"
+          echo "::add-mask::$url"
+          psql "$url" --no-psqlrc --set ON_ERROR_STOP=1 --command \
+            'GRANT SELECT (platform_role) ON core.principals TO assortment_runtime'
       - name: Run the OntOS Demo setup
         env:
           MODE: ${{ inputs.mode }}
           MODULES: ${{ inputs.modules }}
           RECIPIENT: ${{ inputs.recipient }}
           REDRIVE_SEARCH: ${{ inputs.redrive_search }}
+          RELEASE_PROJECT_REFRESH: ${{ inputs.release_project_refresh }}
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: |
           set -euo pipefail
@@ -607,6 +622,7 @@ jobs:
           if [[ "$MODE" == demo-modules ]]; then
             args=(modules --config "$STABLE_CONFIG" --modules "$MODULES")
             if [[ "$REDRIVE_SEARCH" == true ]]; then args+=(--redrive-search); fi
+            if [[ -n "$RELEASE_PROJECT_REFRESH" ]]; then args+=(--release-project-refresh "$RELEASE_PROJECT_REFRESH"); fi
             node ops/zerops-dev/demo-storefront.mjs "${args[@]}" >"$RUNNER_TEMP/demo/result.json"
           else
             [[ -n "$RECIPIENT" ]] || { echo '::error::demo-storefront-client needs the recipient public key'; exit 1; }
