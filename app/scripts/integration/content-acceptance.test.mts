@@ -1032,11 +1032,12 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           textPage('Dodací lhůta', 'Zboží doručujeme do tří pracovních dnů.'),
         );
         const placed = { blockId: 'delivery', blockVariantRef: j.variantRef(block.variantId), type: 'blockReference' };
-        const legal = yield* j.publishedVariant('LEGAL_PAGE', {
-          blocks: [paragraph('intro', words('Tyto podmínky platí pro každou objednávku.')), placed],
+        const termsOf = (intro: string) => ({
+          blocks: [paragraph('intro', words(intro)), placed],
           legal: { purpose: 'Informace před objednávkou' },
           title: 'Obchodní podmínky',
         });
+        const legal = yield* j.publishedVariant('LEGAL_PAGE', termsOf('Tyto podmínky platí pro každou objednávku.'));
         const kinds = [
           { kind: 'LEGAL_PAGE', useKey: TERMS_USE, variant: legal },
           {
@@ -1061,18 +1062,27 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         }
 
         // Opening the legal page records nothing in Privacy.
-        const noticeRows = admin<{ readonly provisions: number; readonly versions: number }>`select
+        const noticeRows = admin<{
+          readonly acknowledgements: number;
+          readonly consents: number;
+          readonly provisions: number;
+          readonly versions: number;
+        }>`select
           (select count(*)::int from privacy.notice_versions where tenant_id = ${tenantId}) as versions,
-          (select count(*)::int from privacy.notice_provisions where tenant_id = ${tenantId}) as provisions`;
+          (select count(*)::int from privacy.notice_provisions where tenant_id = ${tenantId}) as provisions,
+          (select count(*)::int from privacy.notice_acknowledgements where tenant_id = ${tenantId}) as acknowledgements,
+          (select count(*)::int from privacy.consent_decisions where tenant_id = ${tenantId}) as consents`;
+        const nothingGiven = { acknowledgements: 0, consents: 0, provisions: 0 };
         const opened = yield* j.shownText(TERMS_USE);
-        expect(yield* noticeRows).toEqual([{ provisions: 0, versions: 0 }]);
+        expect(yield* noticeRows).toEqual([{ ...nothingGiven, versions: 0 }]);
         const slotOf = (answer: typeof opened) =>
           answer.blocks.flatMap((entry) => (entry.type === 'blockReference' ? [entry.content] : []))[0];
         expect(slotOf(opened)).toMatchObject({ revisionRef: { resourceId: block.revisionId }, status: 'PUBLISHED' });
 
         // Nothing published has no wording, and a read refusal states no reason code.
         const unpublished = yield* j.newVariant('SERVICE_PAGE');
-        const noWording = yield* j.read('editor', 'published-wording', {
+        const readWording = <Input,>(input: Input) => j.read('editor', 'published-wording', input);
+        const noWording = yield* readWording({
           contentId: unpublished.contentId,
           variantId: unpublished.variantId,
         });
@@ -1081,9 +1091,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
 
         const wordingRequest = { contentId: legal.contentId, variantId: legal.variantId };
         const askWording = <Input,>(input: Input) =>
-          j
-            .read('editor', 'published-wording', input)
-            .pipe(Effect.flatMap((response) => accepted(PublishedWordingResponseSchema, response)));
+          readWording(input).pipe(Effect.flatMap((response) => accepted(PublishedWordingResponseSchema, response)));
         const handedOver = yield* askWording(wordingRequest);
         expect(handedOver.wording).toContain('Zboží doručujeme do tří pracovních dnů.');
         expect(handedOver).toMatchObject({
@@ -1119,7 +1127,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
               operation: 'order.placement',
               processingScopeRef: { scopeId: 'd23-acceptance', scopeType: 'privacy.processing-scope' },
             },
-            contentIdentity: `commerce.content:${legal.variantId}:${legal.revisionId}:${earlier.changePosition}`,
+            contentIdentity: `commerce.content:${legal.contentId}:${legal.variantId}:${legal.revisionId}:${earlier.changePosition}`,
             evidenceArtifactRef: null,
             language: earlier.language,
             wording: earlier.wording,
@@ -1153,8 +1161,28 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           wording: handedOver.wording,
         });
         yield* j.world.record({ noticeVersion: versions[0]?.record, repeatedStatus: repeated.status });
-        // Content records nothing about the handoff; no Notice Provision follows from any of it.
-        expect(yield* noticeRows).toEqual([{ provisions: 0, versions: 1 }]);
+        // Content records nothing about the handoff; no Provision, acknowledgement or Consent follows from any of it.
+        expect(yield* noticeRows).toEqual([{ ...nothingGiven, versions: 1 }]);
+
+        // A materially different next text changes nothing Privacy holds.
+        const changed = yield* j.save(legal, termsOf('Údaje z objednávky nově používáme i k obchodním nabídkám.'), {
+          head: legal.revisionId,
+        });
+        yield* j.publish(legal, changed, 1);
+        expect(yield* storedNotices).toEqual(saved);
+        expect(yield* noticeRows).toEqual([{ ...nothingGiven, versions: 1 }]);
+
+        // What Privacy holds still names the exact text, revision and language it was given, and no newer one.
+        const [, contentId, variantId, revisionId, position] = versions[0]?.record.contentIdentity.split(':') ?? [];
+        const held = yield* askWording({ atPosition: Number(position), contentId, revisionId, variantId });
+        expect(held).toMatchObject({
+          language: versions[0]?.record.language,
+          revisionId: legal.revisionId,
+          wording: versions[0]?.record.wording,
+          wordingSha256: handedOver.wordingSha256,
+        });
+        const superseded = yield* readWording({ contentId, revisionId, variantId });
+        expect(superseded.status, superseded.text).toBe(409);
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
   );
