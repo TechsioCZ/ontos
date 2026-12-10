@@ -20,8 +20,9 @@ export const guestSessionLifetime = Config.Duration('ONTOS_GUEST_SESSION_LIFETIM
   ),
 );
 
+// A recorded session was issued, so `issuedAt` is not compared: another replica's clock may run slightly behind.
 export const isCurrentGuestSession = (record: GuestSessionRecord, nowMillis: number): boolean =>
-  !record.revoked && nowMillis >= record.issuedAt && nowMillis < record.expiresAt;
+  !record.revoked && nowMillis < record.expiresAt;
 
 /** What the owner's record holds, kept only while it is Current: `none` is no Current session of that identity. */
 export const currentGuestSession = <Failure>(read: Effect.Effect<Option.Option<GuestSessionRecord>, Failure>) =>

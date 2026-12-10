@@ -948,6 +948,9 @@ Decided by the implementing agent under owner delegation, not approved by a Prod
 - `POST guest-sessions` (`guest-sessions.issue`, `B2C`, `Idempotency-Key`) runs Customer Context's
   `commerce.customer-context.issue-guest-session` as the storefront workload and answers `201` with `guestSessionRef`,
   `issuedAt`, `expiresAt` and `channel`. It names no person and opens no Account.
+- All visitors of a storefront share its key namespace and the request has no body, so a reused key answers the
+  earlier session, even an expired or revoked one. Send a fresh random `Idempotency-Key` for each visitor and each new
+  session, and repeat it only to retry that one request.
 - The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability. The
   context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
   Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's

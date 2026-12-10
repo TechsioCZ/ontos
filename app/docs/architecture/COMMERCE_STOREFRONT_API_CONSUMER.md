@@ -29,7 +29,8 @@ The examples are fictional and are not evidence that a route works in a deployme
    `Ontos-Channel`. Customer routes also need `Ontos-Customer-Session`
    ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes ignore it.
 4. Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (1 to 200 characters, no control
-   characters); a `GET` takes none. Keep the key for the same intent. Only `POST`, `PUT` and `PATCH` carry a
+   characters); a `GET` takes none. Keep the key for the same intent, and use a fresh random key for each visitor and
+   each new [Guest session](./COMMERCE_STOREFRONT_API.md#guest-session). Only `POST`, `PUT` and `PATCH` carry a
    JSON body, with `Content-Length`, and a new invitation delivery carries none.
 5. A `PATCH`, `PUT` or `DELETE` of a versioned resource (a saved address, the default addresses), the set and
    clear of the payment term preference, the change of a Consent, and a new delivery or the revoke of an invitation
