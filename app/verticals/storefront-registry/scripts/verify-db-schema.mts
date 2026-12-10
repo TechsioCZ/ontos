@@ -219,6 +219,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
     row.journal_count !== 1 ||
     row.policy_count !== expectedPolicyCount ||
     row.raw_runtime_privilege_count !== 0 ||
+    // Every listed routine: the demo's own read beside main's list read.
     row.runtime_routine_count !== 8 ||
     !row.runtime_schema_usage ||
     row.runtime_schema_create ||

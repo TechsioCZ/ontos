@@ -26,6 +26,7 @@ const baseMigrationExports = Object.freeze({
   emailDeliveries,
   emailSchema,
   emailSettings,
+  // OntOS Search's staff corpus sequences: revisions, building epochs and dictionary ids.
   searchStructuredStaffEpochs,
   searchStructuredStaffIds,
   searchStructuredStaffRevisions,
