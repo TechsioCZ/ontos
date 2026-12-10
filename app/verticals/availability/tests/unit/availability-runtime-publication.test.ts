@@ -6,6 +6,7 @@ import { currentAvailabilityRead } from '../../src/api/current-availability.read
 
 const readProviders = [
   'commerce.customer-context.api.purchasing-context-resolution',
+  'commerce.catalog.api.selection-stock-meaning',
   'commerce.inventory.api.inventory-backend-configuration-current',
   'commerce.inventory.api.catalog-to-stock-binding-resolution',
   'commerce.inventory.api.current-relevant-stock-position-set',

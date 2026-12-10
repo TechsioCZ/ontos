@@ -12,7 +12,7 @@ import type { AvailabilityOwnerVerificationRequest } from '../../shared/domain/a
 import { AvailabilityOwnerQualificationSchema } from '../../shared/domain/availability-decision.ts';
 import type { AvailabilityEvaluationInput } from '../../shared/domain/availability-decision.ts';
 import { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
-import { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
+import type { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
 import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { AvailabilityOwnerEvidenceUnavailable } from '../../shared/domain/availability-owner-ports.ts';
@@ -31,6 +31,7 @@ type ConsumerOwner = typeof AvailabilityConsumerOwner.Service;
 
 /** What is specific to one governed execution. */
 export interface AvailabilityOwnerExecution {
+  readonly catalog: AvailabilityCatalogOwner;
   /** The Inventory Customer Configuration of the trusted Tenant, from deployment settings. */
   readonly customerConfigurationId: Option.Option<string>;
   readonly inventory: AvailabilityInventoryReads;
@@ -144,13 +145,13 @@ const policyEvidence = (
  * Every use reads Current facts again, so an earlier result never authorizes a later one.
  */
 export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerOwnerService')(function* build({
+  catalog,
   customerConfigurationId,
   inventory,
   purchasingContext: context,
   scope,
 }: AvailabilityOwnerExecution) {
   const assortment = yield* AvailabilityAssortmentOwner;
-  const catalog = yield* AvailabilityCatalogOwner;
 
   const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
     subject: AvailabilitySubject,
@@ -159,7 +160,7 @@ export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerO
     if (Option.isNone(customerConfigurationId)) {
       return yield* new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' });
     }
-    const exactSelectionMeaning = yield* catalog.resolveStockMeaning({ scope, subject });
+    const exactSelectionMeaning = yield* catalog.resolveStockMeaning({ subject });
     const question = {
       customerConfigurationId: customerConfigurationId.value,
       demandOccurrenceId: `availability:${scope.correlationId}`.slice(0, 300),

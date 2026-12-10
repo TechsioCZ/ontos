@@ -137,6 +137,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'revise-product-unit-recovery': () => import('./src/api/revise-product-unit-recovery-client.ts'),
       'revise-set-composition-recovery': () => import('./src/api/revise-set-composition-recovery-client.ts'),
       'selection-evidence': () => import('./src/api/selection-evidence-client.ts'),
+      'selection-stock-meaning': () => import('./src/api/selection-stock-meaning-client.ts'),
       'set-composition-current': () => import('./src/api/set-composition-current-client.ts'),
       'set-composition-history': () => import('./src/api/set-composition-history-client.ts'),
       'set-product-attribute-values-recovery': () =>

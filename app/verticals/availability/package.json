@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@app/availability-contracts": "workspace:*",
+    "@app/catalog": "workspace:*",
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/core-runtime": "workspace:*",

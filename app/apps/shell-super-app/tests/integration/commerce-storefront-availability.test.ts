@@ -19,6 +19,7 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { customerConfigurationId, seedStock } from '../support/commerce-storefront-availability.ts';
+import { unitOfVariant } from '../support/commerce-storefront-price.ts';
 import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
 import {
   ComposedFixtureFailure,
@@ -33,11 +34,12 @@ import type { World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 /*
- * Customer Context and Inventory to Availability, and into the storefront (#874, #1427 RD-03), through the real Shell,
- * edge, Customer Context, Catalog, Assortment, Inventory and Availability processes over one case database. Catalog's
- * selection meaning and Assortment PURCHASE eligibility, which no owner publishes to Availability, are controlled. The
- * purchasing context reference is sealed by a Customer Context fixture: this world runs no Pricing, so it cannot issue
- * one, and the storefront therefore claims nothing.
+ * Customer Context, Catalog and Inventory to Availability, and into the storefront (#874, #1805, #1427 RD-03), through
+ * the real Shell, edge, Customer Context, Catalog, Assortment, Inventory and Availability processes over one case
+ * database. Assortment PURCHASE eligibility, which no production decision source answers, is controlled in the first
+ * case; the second runs the deployed Availability composition with nothing substituted. The purchasing context
+ * reference is sealed by a Customer Context fixture: this world runs no Pricing, so it cannot issue one, and the
+ * storefront therefore claims nothing.
  */
 const controlledEntry = new URL('../support/availability-controlled-owners-entry.ts', import.meta.url).pathname;
 const composed = {
@@ -57,6 +59,8 @@ const StorefrontAvailabilitySchema = Schema.fromJsonString(StorefrontProductVari
 
 interface Subject {
   readonly productId: string;
+  /** The Product Unit Catalog states this Variant's quantity in. */
+  readonly unitId: string;
   readonly variantId: string;
 }
 
@@ -80,8 +84,9 @@ const availabilityApi = Effect.fn(function* availabilityApi(world: World) {
       readonly bearer?: string;
       readonly contextRef?: string;
       readonly previousResultRef?: string;
-      readonly unitId: string;
-    },
+      readonly unitId?: string;
+      readonly unitTenantId?: string;
+    } = {},
   ) {
     const issued = yield* issueDelegatedGatewayContext(
       {
@@ -108,7 +113,14 @@ const availabilityApi = Effect.fn(function* availabilityApi(world: World) {
     });
     const body = {
       contextResolutionRef: options.contextRef ?? sealed,
-      quantity: { amount: quantity, unitRef: catalogRef('commerce.catalog.product-unit', options.unitId, tenantA) },
+      quantity: {
+        amount: quantity,
+        unitRef: catalogRef(
+          'commerce.catalog.product-unit',
+          options.unitId ?? subject.unitId,
+          options.unitTenantId ?? tenantA,
+        ),
+      },
       representedInBundle: false,
       requestedUse: 'INFORMATIONAL',
       selection: {
@@ -143,73 +155,96 @@ const activeVariantsOf = Effect.fn(function* activeVariantsOf(accessCase: Access
   return rows.map((row) => row.variant_id);
 });
 
-const decidesFromInventoryFacts = withAccessAdminCase((accessCase) =>
+/**
+ * Two Catalog Products with their Product Units, an Assortment rule that allows them, and Inventory's stock: 3 usable
+ * units for one Variant, a proven empty set for a second and no binding for the third.
+ */
+const stockedWorld = Effect.fn(function* stockedWorld(accessCase: AccessAdminCase, apiModule?: string) {
+  const option = { customerConfigurationId, purchasingContextKey };
+  const world = yield* makeWorld(accessCase, composed, {
+    availability: apiModule === undefined ? option : { ...option, apiModule },
+    routeDeadlineMillis: 60_000,
+  });
+  const [first, second] = yield* seedCatalogProducts(accessCase, { count: 2, tenantId: world.tenantA });
+  if (first === undefined || second === undefined) {
+    return yield* new ComposedFixtureFailure({ reason: 'Catalog did not produce two Products' });
+  }
+  const bind = yield* assortmentPolicyOf(accessCase, {
+    legalEntityId: world.companyA,
+    marketId: world.marketId,
+    storefrontApplicationId: world.applicationId,
+    tenantId: world.tenantA,
+  });
+  yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
+  const [stockedVariant = '', emptyVariant = ''] = yield* activeVariantsOf(accessCase, first.productId);
+  const [unboundVariant = ''] = yield* activeVariantsOf(accessCase, second.productId);
+  const subjectOf = Effect.fn(function* subjectOf(productId: string, variantId: string) {
+    return { productId, unitId: yield* unitOfVariant(accessCase, variantId), variantId } satisfies Subject;
+  });
+  const stocked = yield* subjectOf(first.productId, stockedVariant);
+  const empty = yield* subjectOf(first.productId, emptyVariant);
+  const unbound = yield* subjectOf(second.productId, unboundVariant);
+  const stock = yield* seedStock(accessCase, {
+    legalEntityId: world.companyA,
+    marketId: world.marketId,
+    storefrontAppId: 'shop-cz',
+    tenantId: world.tenantA,
+    unitId: stocked.unitId,
+    variants: [
+      {
+        ...stocked,
+        // 3 usable units, and 10 more in a Position that is shared into no context (#1243).
+        positions: [
+          { onHand: '3', shared: true },
+          { onHand: '10', shared: false },
+        ],
+      },
+      { ...empty, positions: [] },
+    ],
+  });
+  const [usablePosition = '', unsharedPosition = ''] = stock.positionIds[0] ?? [];
+  const ask = yield* availabilityApi(world);
+  const variantLabels = new Map([
+    [stocked.variantId, 'stocked'],
+    [empty.variantId, 'empty-set'],
+  ]);
+  const decide = Effect.fn(function* decide(subject: Subject, quantity: string, options: { unitId?: string } = {}) {
+    const answer = yield* ask(subject, quantity, options);
+    const log = answer.status === 200 ? '' : yield* diagnostics(world);
+    expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
+    const { currentDecision } = Schema.decodeUnknownSync(AnswerSchema)(answer.text);
+    yield* Effect.logInfo({
+      authority: currentDecision.authority,
+      currentness: currentDecision.currentness,
+      event: 'availability-acceptance',
+      outcome: currentDecision.outcome,
+      quantity,
+      reasons: currentDecision.reasons.join(','),
+      variant: variantLabels.get(subject.variantId) ?? 'unbound',
+    });
+    return currentDecision;
+  });
+  return { ask, decide, empty, stock, stocked, unbound, unsharedPosition, usablePosition, world };
+});
+
+/** Every row of every owner that a Reservation, commitment, Order or Payment would add. */
+const commitmentsOf = Effect.fn(function* commitmentsOf(accessCase: AccessAdminCase) {
+  const rows = yield* accessCase.admin
+    .unsafe<{ readonly commitments: string }>(
+      `select (select count(*) from inventory.reservation_create_effects)
+            + (select count(*) from inventory.reservation_confirmations)
+            + (select count(*) from inventory.commitment_protections) as commitments`,
+    )
+    .pipe(Effect.orDie);
+  return rows[0]?.commitments;
+});
+
+const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* storefrontAvailability() {
-      const world = yield* makeWorld(accessCase, composed, {
-        availability: { apiModule: controlledEntry, customerConfigurationId, purchasingContextKey },
-        routeDeadlineMillis: 60_000,
-      });
-      const [first, second] = yield* seedCatalogProducts(accessCase, { count: 2, tenantId: world.tenantA });
-      if (first === undefined || second === undefined) {
-        return yield* new ComposedFixtureFailure({ reason: 'Catalog did not produce two Products' });
-      }
-      const bind = yield* assortmentPolicyOf(accessCase, {
-        legalEntityId: world.companyA,
-        marketId: world.marketId,
-        storefrontApplicationId: world.applicationId,
-        tenantId: world.tenantA,
-      });
-      yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
-      const variantsOf = (productId: string) => activeVariantsOf(accessCase, productId);
-      const [stockedVariant = '', emptyVariant = ''] = yield* variantsOf(first.productId);
-      const [unboundVariant = ''] = yield* variantsOf(second.productId);
-      const stocked = { productId: first.productId, variantId: stockedVariant };
-      const empty = { productId: first.productId, variantId: emptyVariant };
-      const unbound = { productId: second.productId, variantId: unboundVariant };
-      const unitId = yield* uuid;
-      const stock = yield* seedStock(accessCase, {
-        legalEntityId: world.companyA,
-        marketId: world.marketId,
-        storefrontAppId: 'shop-cz',
-        tenantId: world.tenantA,
-        unitId,
-        variants: [
-          {
-            ...stocked,
-            // 3 usable units, and 10 more in a Position that is shared into no context (#1243).
-            positions: [
-              { onHand: '3', shared: true },
-              { onHand: '10', shared: false },
-            ],
-          },
-          { ...empty, positions: [] },
-        ],
-      });
-      const [usablePosition = '', unsharedPosition = ''] = stock.positionIds[0] ?? [];
-      const ask = yield* availabilityApi(world);
-
-      const variantLabels = new Map([
-        [stocked.variantId, 'stocked'],
-        [empty.variantId, 'empty-set'],
-      ]);
-
-      const decide = Effect.fn(function* decide(subject: Subject, quantity: string) {
-        const answer = yield* ask(subject, quantity, { unitId });
-        const log = answer.status === 200 ? '' : yield* diagnostics(world);
-        expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
-        const { currentDecision } = Schema.decodeUnknownSync(AnswerSchema)(answer.text);
-        yield* Effect.logInfo({
-          authority: currentDecision.authority,
-          currentness: currentDecision.currentness,
-          event: 'availability-acceptance',
-          outcome: currentDecision.outcome,
-          quantity,
-          reasons: currentDecision.reasons.join(','),
-          variant: variantLabels.get(subject.variantId) ?? 'unbound',
-        });
-        return currentDecision;
-      });
+      const { ask, decide, empty, stock, stocked, unbound, unsharedPosition, usablePosition, world } =
+        yield* stockedWorld(accessCase, controlledEntry);
+      const { unitId } = stocked;
 
       // Row 1 and row 5: 3 provably usable units; the exact subject, no Reservation and no delivery promise.
       const two = yield* decide(stocked, '2');
@@ -287,10 +322,10 @@ const decidesFromInventoryFacts = withAccessAdminCase((accessCase) =>
       );
       expect((yield* decide(stocked, '10')).outcome).toBe('AVAILABLE');
       // An earlier result is not retained and cannot be presented.
-      const replayed = yield* ask(stocked, '2', { previousResultRef: 'earlier-result', unitId });
+      const replayed = yield* ask(stocked, '2', { previousResultRef: 'earlier-result' });
       expect(replayed.status).toBe(503);
       // A caller without the delegated credential of an admitted module gets nothing for the same well-formed question.
-      const direct = yield* ask(stocked, '2', { bearer: yield* world.accessToken(world.storefront), unitId });
+      const direct = yield* ask(stocked, '2', { bearer: yield* world.accessToken(world.storefront) });
       expect(direct.status).toBe(401);
       expect(direct.text).not.toContain(stocked.variantId);
       // A context sealed for another selling company establishes no subject under this one.
@@ -302,7 +337,21 @@ const decidesFromInventoryFacts = withAccessAdminCase((accessCase) =>
         storefrontAppId: 'shop-cz',
         tenantId: world.tenantA,
       });
-      expect((yield* ask(stocked, '2', { contextRef: foreignContext, unitId })).status).toBe(503);
+      expect((yield* ask(stocked, '2', { contextRef: foreignContext })).status).toBe(503);
+      // A quantity stated against another Tenant's Unit is not this Tenant's question.
+      expect((yield* ask(stocked, '2', { unitTenantId: yield* uuid })).status).toBe(503);
+
+      // A quantity Catalog's whole-piece Unit cannot state, and another Product's Unit, claim nothing in either way.
+      const unstated = { currentness: 'INDETERMINATE', outcome: 'INDETERMINATE', reasons: ['SOURCE_UNAVAILABLE'] };
+      expect(yield* decide(stocked, '1.5')).toMatchObject(unstated);
+      expect(yield* decide(stocked, '2', { unitId: unbound.unitId })).toMatchObject(unstated);
+      // A Variant Catalog no longer sells is not answered from what Inventory still records, not even negatively.
+      yield* world.sql(
+        `update catalog.product_variants
+         set lifecycle_state = 'RETIRED', combination_key = null, combination_axis_revision = null
+         where variant_id = '${empty.variantId}'`,
+      );
+      expect(yield* decide(empty, '1')).toMatchObject(unstated);
 
       // Through the storefront no context can be issued here, so a requested availability is never claimed (RD-03).
       const requests = productRequests(world, yield* world.accessToken(world.storefront));
@@ -361,8 +410,35 @@ const decidesFromInventoryFacts = withAccessAdminCase((accessCase) =>
         reasons: ['SOURCE_UNAVAILABLE'],
       });
       // A reference Customer Context does not verify establishes no subject: no decision at all.
-      expect((yield* ask(stocked, '2', { contextRef: 'ccc:storefront:unknown', unitId })).status).toBe(503);
+      expect((yield* ask(stocked, '2', { contextRef: 'ccc:storefront:unknown' })).status).toBe(503);
+      // Asking decides nothing for anyone: no Reservation, confirmation or commitment protection exists.
+      expect(yield* commitmentsOf(accessCase)).toBe('0');
       return yield* Effect.void;
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
+/*
+ * The deployed composition: the Read is reached on its default mount with real Catalog and Inventory behind it, and
+ * claims nothing while no production source decides Assortment PURCHASE.
+ */
+const claimsNothingAsDeployed = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* deployedAvailability() {
+      const { decide, stocked, unbound } = yield* stockedWorld(accessCase);
+      const covered = yield* decide(stocked, '2');
+      expect(covered).toMatchObject({
+        currentness: 'INDETERMINATE',
+        materialEvidence: [],
+        outcome: 'INDETERMINATE',
+        reservationProof: 'NOT_PROVIDED',
+      });
+      // Inventory's facts were reached: the same stock is short for 5, which no unreached owner could tell.
+      const short = yield* decide(stocked, '5');
+      expect(short.outcome).toBe('INDETERMINATE');
+      expect(short.reasons).toContain('INSUFFICIENT_REUSABLE_QUANTITY');
+      expect(covered.reasons).not.toContain('SOURCE_UNAVAILABLE');
+      expect((yield* decide(unbound, '1')).reasons).toStrictEqual(['SOURCE_UNAVAILABLE']);
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
 );
@@ -371,8 +447,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
   'availability on the Commerce Storefront API',
   (suite) => {
     suite.effect(
-      'decides from real Customer Context and Inventory reads, and claims nothing through an unpriced storefront',
-      () => decidesFromInventoryFacts,
+      'decides from real Customer Context, Catalog and Inventory reads, and claims nothing through an unpriced storefront',
+      () => decidesFromOwnerFacts,
+      1_200_000,
+    );
+    suite.effect(
+      'reaches Catalog and Inventory as deployed, and claims nothing without an Assortment decision source',
+      () => claimsNothingAsDeployed,
       1_200_000,
     );
   },

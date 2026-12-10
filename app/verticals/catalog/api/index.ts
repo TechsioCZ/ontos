@@ -231,6 +231,7 @@ import { reviseProductUnitRecoveryReadApiLive } from './revise-product-unit-reco
 import { reviseSetCompositionActionApiLive } from './revise-set-composition-action-server.ts';
 import { reviseSetCompositionRecoveryReadApiLive } from './revise-set-composition-recovery-read-server.ts';
 import { selectionEvidenceReadApiLive } from './selection-evidence-read-server.ts';
+import { selectionStockMeaningReadApiLive } from './selection-stock-meaning-read-server.ts';
 import { setCompositionCurrentReadApiLive } from './set-composition-current-read-server.ts';
 import { setCompositionHistoryReadApiLive } from './set-composition-history-read-server.ts';
 import { setProductAttributeValuesActionApiLive } from './set-product-attribute-values-action-server.ts';
@@ -586,6 +587,7 @@ export const makeCatalogApiRuntime = (
     reviseSetCompositionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseSetCompositionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     selectionEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    selectionStockMeaningReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductAttributeValuesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

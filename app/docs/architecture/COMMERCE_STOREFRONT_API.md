@@ -1205,14 +1205,19 @@ Those five Inventory Reads admit Availability's call for the storefront workload
 through Availability needs the same Inventory permissions as for calling the Read directly, and
 without them gets `INDETERMINATE`.
 
-**Not available in production.** Availability binds these two to an unavailable implementation
+Before those reads, Availability asks Catalog for the exact selection stock meaning of the asked
+Selection, Unit and Quantity (`commerce.catalog.selection-stock-meaning`). For a plain Variant that
+meaning is `catalog-variant:<variantId>`; a Package Option, configuration or Set composition has none
+published, and a quantity the Variant's Unit rule would round, another Unit or a Selection that is no
+longer sold is not stated. Each of those is `INDETERMINATE`.
+
+**Not available in production.** Availability binds this one to an unavailable implementation
 (`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read decides only
 `INDETERMINATE` and the edge answers the notice:
 
-| Missing operation                                                                                      | Owner      |
-| ------------------------------------------------------------------------------------------------------ | ---------- |
-| Publish the exact selection meaning of a Catalog Selection, which Inventory's binding Read is keyed by | Catalog    |
-| A production decision source for the `PURCHASE` eligibility evaluation, admitting Availability         | Assortment |
+| Missing operation                                                                              | Owner      |
+| ---------------------------------------------------------------------------------------------- | ---------- |
+| A production decision source for the `PURCHASE` eligibility evaluation, admitting Availability | Assortment |
 
 ## Content
 

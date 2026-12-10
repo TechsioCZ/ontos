@@ -4,11 +4,13 @@ import { Effect } from 'effect';
 import { seedStorefrontStock } from '../../../../verticals/inventory/tests/support/storefront-stock.fixture.ts';
 import type { StockedVariant } from '../../../../verticals/inventory/tests/support/storefront-stock.fixture.ts';
 import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
-import { meaningOf } from './commerce-storefront-availability-owners.ts';
 
 export const customerConfigurationId = 'd24-customer-configuration';
 
-/** Inventory's own stock fixture, bound to the selection meanings the controlled Catalog states. */
+/**
+ * Inventory's own stock fixture, bound to the exact selection meaning that Catalog publishes for a Variant and that
+ * Inventory provisioning therefore writes.
+ */
 export const seedStock = Effect.fn(function* seedStock(
   accessCase: AccessAdminCase,
   input: {
@@ -23,6 +25,9 @@ export const seedStock = Effect.fn(function* seedStock(
   return yield* seedStorefrontStock(accessCase.databases.admin.connectionString, {
     ...input,
     customerConfigurationId,
-    variants: input.variants.map((variant) => ({ ...variant, exactSelectionMeaningId: meaningOf(variant.variantId) })),
+    variants: input.variants.map((variant) => ({
+      ...variant,
+      exactSelectionMeaningId: `catalog-variant:${variant.variantId}`,
+    })),
   });
 });

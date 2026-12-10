@@ -1491,6 +1491,9 @@ importers:
       '@app/availability-contracts':
         specifier: workspace:*
         version: link:../../packages/availability-contracts
+      '@app/catalog':
+        specifier: workspace:*
+        version: link:../catalog
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts

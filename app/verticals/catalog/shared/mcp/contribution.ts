@@ -756,6 +756,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'revise-product-unit-recovery': 'hidden',
     'revise-set-composition-recovery': 'hidden',
     'selection-evidence': 'hidden',
+    'selection-stock-meaning': 'hidden',
     'set-composition-current': {
       title: {
         cs: 'Aktuální složení sady',

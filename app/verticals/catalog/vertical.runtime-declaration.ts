@@ -231,6 +231,8 @@ import { reviseSetCompositionAction } from './src/actions/revise-set-composition
 import { ReviseSetCompositionRecoveryApi } from './shared/apis/revise-set-composition-recovery.ts';
 import { SelectionEvidenceApi } from './shared/apis/selection-evidence.ts';
 import { selectionEvidenceRead } from './src/api/selection-evidence.read.ts';
+import { SelectionStockMeaningApi } from './shared/apis/selection-stock-meaning.ts';
+import { selectionStockMeaningRead } from './src/api/selection-stock-meaning.read.ts';
 import { SetCompositionCurrentApi } from './shared/apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './shared/apis/set-composition-history.ts';
 import { setProductAttributeValuesAction } from './src/actions/set-product-attribute-values.action.ts';
@@ -505,6 +507,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'revise-product-unit-recovery': ReviseProductUnitRecoveryApi,
       'revise-set-composition-recovery': ReviseSetCompositionRecoveryApi,
       'selection-evidence': SelectionEvidenceApi,
+      'selection-stock-meaning': SelectionStockMeaningApi,
       'set-composition-current': SetCompositionCurrentApi,
       'set-composition-history': SetCompositionHistoryApi,
       'set-product-attribute-values-recovery': SetProductAttributeValuesRecoveryApi,
@@ -664,6 +667,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: quantityPreparationRead,
       },
       { apiKey: 'selection-evidence', operationKey: 'selectionEvidence.execute', registration: selectionEvidenceRead },
+      {
+        apiKey: 'selection-stock-meaning',
+        operationKey: 'selectionStockMeaning.execute',
+        registration: selectionStockMeaningRead,
+      },
       {
         apiKey: 'set-product-localized-facts-action',
         operationKey: 'setProductLocalizedFactsAction.execute',
@@ -832,6 +840,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     quantityBasisCompatibilityRead,
     quantityPreparationRead,
     selectionEvidenceRead,
+    selectionStockMeaningRead,
     setProductLocalizedFactsRecoveryRead,
     setProductUnitTargetDivisibilityRecoveryRead,
     setVariantLocalizedFactsRecoveryRead,

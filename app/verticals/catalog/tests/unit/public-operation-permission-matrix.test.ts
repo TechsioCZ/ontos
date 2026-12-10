@@ -88,6 +88,7 @@ import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-curre
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
+import { selectionStockMeaningRead } from '../../src/api/selection-stock-meaning.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
 import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
@@ -222,6 +223,7 @@ const reads = [
   catalogSourceResolutionRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,
+  selectionStockMeaningRead,
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
   assortmentProductClassificationBatchV1Read,
