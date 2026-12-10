@@ -2,7 +2,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
 import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
-import { Context, Effect, Option } from 'effect';
+import { Context, DateTime, Effect, Option } from 'effect';
 
 import { MarketAdministrationPersistenceUnavailable } from '../persistence/market-administration-persistence.ts';
 import { findMarketListRow, listMarketPage } from '../persistence/market-list-rows.ts';
@@ -31,20 +31,25 @@ import type { MarketAdministrationService } from './market-administration.servic
 const SHOWN = { display: true, match: true } as const;
 
 /** The staff entry of one listed Market. */
-export const marketStaffIndexEntry = (market: MarketListRow): MarketStaffIndexEntry => ({
-  fields: {
-    channels: { grants: SHOWN, value: market.channels.join(' ') },
-    jurisdictions: { grants: SHOWN, value: market.jurisdictions.join(' ') },
-    marketCode: [{ grants: SHOWN, value: market.marketCode }],
-    purpose: { grants: SHOWN, value: market.purpose },
-    supportedLocales: { grants: SHOWN, value: market.supportedLocales.join(' ') },
-  },
-  legalEntityId: market.sellingLegalEntityId,
-  listAccess: { recordKey: market.marketId },
-  resourceId: market.marketId,
-  title: market.purpose,
-  version: market.version,
-});
+export const marketStaffIndexEntry = (market: MarketListRow): MarketStaffIndexEntry => {
+  const entry: MarketStaffIndexEntry = {
+    fields: {
+      channels: { grants: SHOWN, value: market.channels.join(' ') },
+      jurisdictions: { grants: SHOWN, value: market.jurisdictions.join(' ') },
+      marketCode: [{ grants: SHOWN, value: market.marketCode }],
+      purpose: { grants: SHOWN, value: market.purpose },
+      supportedLocales: { grants: SHOWN, value: market.supportedLocales.join(' ') },
+    },
+    legalEntityId: market.sellingLegalEntityId,
+    listAccess: { recordKey: market.marketId },
+    resourceId: market.marketId,
+    title: market.purpose,
+    version: market.version,
+  };
+  return market.retirementEffectiveAt === undefined
+    ? entry
+    : { ...entry, expiresAtEpochMillis: DateTime.toEpochMillis(market.retirementEffectiveAt) };
+};
 
 const unavailable = () =>
   new MarketAdministrationPersistenceUnavailable({

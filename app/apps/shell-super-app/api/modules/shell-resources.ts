@@ -7,6 +7,7 @@ import type {
 } from '@app/core-runtime';
 import { decideModuleStateAccess } from '@app/core-runtime';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
+import type { Redacted } from 'effect';
 import { Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 
 import {
@@ -25,7 +26,10 @@ export interface ShellProviderAssertionIssuer {
     readonly appId: string;
     readonly compositionRevision: string;
     readonly context: OperationalScope;
-  }) => Effect.Effect<string, ShellProviderUnavailableError>;
+  }) => Effect.Effect<
+    { readonly apiBaseUrl: string; readonly authorization: Redacted.Redacted },
+    ShellProviderUnavailableError
+  >;
 }
 
 /** What the governed admission of one resource opening reads, all bound to its one transaction. */
@@ -57,11 +61,13 @@ const ShellResourceDetailSchema = Schema.Struct({
 /** Every Shell resource question is asked of the trusted request scope, never of loose ids (O66). */
 export type ShellResourceContext = OperationalScope;
 
-interface ShellResourceProviderRequest<ApiKey extends string = string, Authorization extends string = string> {
-  readonly apiKey: ApiKey;
+interface ShellResourceProviderRequest {
+  readonly apiBaseUrl: string;
   readonly appId: string;
-  readonly authorization: Authorization;
+  readonly authorization: Redacted.Redacted;
+  readonly compositionRevision: string;
   readonly correlationId: string;
+  readonly operationKey: string;
   readonly ref: ResourceRef;
 }
 
@@ -296,12 +302,14 @@ export const makeShellResourceOpener = (...[dependencies, gateway]: ShellResourc
     }
     const decodedDetail = yield* capture(
       dependencies.issueAssertion({ appId: gate.appId, compositionRevision: gate.compositionRevision, context }).pipe(
-        Effect.flatMap((authorization) =>
+        Effect.flatMap(({ apiBaseUrl, authorization }) =>
           gateway.detail({
-            apiKey: gate.detailApi,
+            apiBaseUrl,
             appId: gate.appId,
             authorization,
+            compositionRevision: gate.compositionRevision,
             correlationId: context.correlationId,
+            operationKey: gate.detailApi,
             ref,
           }),
         ),
@@ -327,12 +335,14 @@ export const makeShellResourceOpener = (...[dependencies, gateway]: ShellResourc
     }
     const timelineResult = yield* capture(
       dependencies.issueAssertion({ appId: gate.appId, compositionRevision: gate.compositionRevision, context }).pipe(
-        Effect.flatMap((authorization) =>
+        Effect.flatMap(({ apiBaseUrl, authorization }) =>
           gateway.timeline({
-            apiKey: timelineApi,
+            apiBaseUrl,
             appId: gate.appId,
             authorization,
+            compositionRevision: gate.compositionRevision,
             correlationId: context.correlationId,
+            operationKey: timelineApi,
             ref,
           }),
         ),

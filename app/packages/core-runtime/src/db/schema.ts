@@ -2099,6 +2099,7 @@ export const searchStructuredEntries = enableCoreGovernedRls(
       typoTermIds: integer('typo_term_ids').array().notNull(),
       structuredFingerprint: text('structured_fingerprint').notNull(),
       sourceRevision: text('source_revision'),
+      expiresAt: timestamp('expires_at', { withTimezone: true }),
       unitId: integer('unit_id'),
       unitEpoch: structuredUnitEpoch(),
       legalEntityId: legalEntityId(),

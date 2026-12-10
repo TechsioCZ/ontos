@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { Effect, Predicate, Schema } from 'effect';
+import { DateTime, Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -488,6 +488,19 @@ it.live('enforces CAS, idempotency, temporal associations, terminal retirement, 
         oneOutcome(yield* transition('RETIRED', 'e3463000-0000-4000-8000-000000000012', retirementEffectiveAt, 4)),
         'transitioned',
         { changed: true, generation: 8, lifecycle: 'RETIRED', revision: 5 },
+      );
+      const listed = oneOutcome(
+        yield* scoped(runtime, (transaction) =>
+          transaction.execute(
+            sql`select * from commerce_market_catalog.list_markets(${tenantId}::uuid, null, ${marketId}::uuid, 1)`,
+            'objects',
+          ),
+        ),
+      );
+      expect(listed).toMatchObject({ lifecycle: 'ACTIVE', version: '5' });
+      const decodeInstant = Schema.decodeUnknownSync(Schema.DateTimeUtcFromString);
+      expect(DateTime.toEpochMillis(decodeInstant(listed['retirementEffectiveAt']))).toBe(
+        DateTime.toEpochMillis(decodeInstant(retirementEffectiveAt)),
       );
       expectOutcome(
         oneOutcome(yield* transition('ACTIVE', 'e3463000-0000-4000-8000-000000000013', '2032-02-01T00:00:00.000Z', 5)),

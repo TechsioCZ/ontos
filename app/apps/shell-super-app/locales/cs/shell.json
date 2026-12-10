@@ -619,6 +619,7 @@
       "label": "Hledat v tenantovi a vybraném právním subjektu",
       "legal_entity": "Právní subjekt",
       "name_hidden": "Název není viditelný",
+      "next_page": "Další stránka",
       "partial": "Někteří poskytovatelé vyhledávání jsou dočasně nedostupní. Zobrazujeme dostupné výsledky.",
       "party": "Subjekt",
       "reconciliation_required": "Vyžaduje sjednocení",

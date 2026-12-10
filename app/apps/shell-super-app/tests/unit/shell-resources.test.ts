@@ -1,6 +1,6 @@
 import type { TenantModuleState } from '@app/core-runtime';
 import type { CoreSearchStaffUnitRegistration } from '@app/core-runtime/search/foundation/contracts';
-import { DateTime, Duration, Effect, Schema } from 'effect';
+import { DateTime, Duration, Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -193,9 +193,9 @@ const dependencies = (input: {
     }),
     catalog: catalog(),
     issueAssertion: () => {
-      const authorization = `Bearer test-${assertion}`;
+      const authorization = Redacted.make(`Bearer test-${assertion}`);
       assertion += 1;
-      return Effect.succeed(authorization);
+      return Effect.succeed({ apiBaseUrl: '/shell-super-app-api/module-api/test/release/test-api', authorization });
     },
     moduleStates: {
       getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) =>
@@ -523,11 +523,11 @@ it.effect('acquires a fresh audience-scoped assertion for each provider attempt'
     };
     const result = yield* makeShellResourceDetail(capturedDependencies, {
       detail: ({ authorization }) => {
-        authorizations.push(authorization);
+        authorizations.push(Redacted.value(authorization));
         return Effect.succeed({ fields: [], title: 'Unit 1' });
       },
       timeline: ({ authorization }) => {
-        authorizations.push(authorization);
+        authorizations.push(Redacted.value(authorization));
         return Effect.succeed({ entries: [], projectionLagging: false });
       },
     }).resolve(context, ref);

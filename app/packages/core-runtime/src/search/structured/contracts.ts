@@ -47,7 +47,29 @@ const MATCHING = 'matching';
 const ALL = 'all';
 const MAX_FRACTION_DIGITS = 12;
 
-export const CoreSearchBoundedTextSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+const MAX_BOUNDED_TEXT_LENGTH = 300;
+export const CoreSearchBoundedTextSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_BOUNDED_TEXT_LENGTH),
+);
+
+/** Derive a display title without shortening the separately indexed source text. */
+export const coreSearchDisplayTitle = (text: string): string => {
+  if (text.length <= MAX_BOUNDED_TEXT_LENGTH) {
+    return text;
+  }
+  const end = MAX_BOUNDED_TEXT_LENGTH - 1;
+  const prefix = text.slice(0, end);
+  const wholeCharacters = prefix.isWellFormed() ? prefix : prefix.slice(0, -1);
+  if (/\s/u.test(text.charAt(end))) {
+    return `${wholeCharacters.trimEnd()}…`;
+  }
+  let boundary = wholeCharacters.length;
+  while (boundary > 0 && !/\s/u.test(wholeCharacters.charAt(boundary - 1))) {
+    boundary -= 1;
+  }
+  return `${(boundary === 0 ? wholeCharacters : wholeCharacters.slice(0, boundary)).trimEnd()}…`;
+};
 const stableKey = Schema.String.check(
   Schema.isMinLength(3),
   Schema.isMaxLength(200),

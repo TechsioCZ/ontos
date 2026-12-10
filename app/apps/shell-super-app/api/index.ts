@@ -189,6 +189,7 @@ import {
 } from './access-admin/session.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { ModuleApiTransportLive } from '../src/module-api/transport.ts';
+import { OwnerResourceGateway, OwnerResourceGatewayLive } from './modules/owner-resource-gateway.ts';
 import {
   admitSymmyCaller,
   SymmyHostMount,
@@ -1499,16 +1500,6 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
 );
 
 export type { ShellResourceGateways } from './modules/shell-resources.ts';
-
-/**
- * The owner transport of an admitted resource opening when the composition installs no typed owner
- * detail adapter: a truthful, retryable unavailable answer, never a guessed owner URL. A resource
- * whose owner installs no detail binding never reaches it (not found during the admission).
- */
-const unavailableResourceGateway: ShellResourceGateways['resource'] = {
-  detail: () => Effect.fail(new ShellProviderUnavailableError()),
-  timeline: () => Effect.fail(new ShellProviderUnavailableError()),
-};
 
 const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resources', (handlers) =>
   handlers
@@ -3601,7 +3592,7 @@ export const makeShellAuthenticationApiRuntime = (
   const shellGovernedReadsLayer = Layer.unwrap(
     Effect.gen(function* composeShellGovernedReads() {
       const gatewayIssuer = yield* GatewayIssuer;
-      const gateways = resourceGateways ?? { resource: unavailableResourceGateway };
+      const gateways = resourceGateways ?? { resource: yield* OwnerResourceGateway };
       const issueProviderAssertion = ({
         appId,
         compositionRevision,
@@ -3630,7 +3621,9 @@ export const makeShellAuthenticationApiRuntime = (
           .pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(new ShellProviderUnavailableError())));
       const providerAssertionIssuer = {
         issueAssertion: (input: Parameters<typeof issueProviderAssertion>[0]) =>
-          issueProviderAssertion(input).pipe(Effect.map(({ token }) => `Bearer ${token}`)),
+          issueProviderAssertion(input).pipe(
+            Effect.map(({ apiBaseUrl, token }) => ({ apiBaseUrl, authorization: Redacted.make(`Bearer ${token}`) })),
+          ),
       };
       const definitionsLayer = createShellGovernedReadDefinitionsLayer(
         gateways,
@@ -3653,7 +3646,7 @@ export const makeShellAuthenticationApiRuntime = (
       ).pipe(Layer.provide(definitionsLayer));
     }),
   ).pipe(
-    Layer.provide(issuerLayer),
+    Layer.provide(Layer.mergeAll(issuerLayer, OwnerResourceGatewayLive.pipe(Layer.provide(shellReadAuthorityLayer)))),
     Layer.provide(
       Layer.mergeAll(
         sharedOperationLayers,
