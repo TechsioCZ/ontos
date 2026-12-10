@@ -327,10 +327,6 @@ it.live(
       yield* Fiber.join(writer);
       const afterCommit = yield* guestRead(yield* uuid);
       expect(afterCommit).toMatchObject({ classificationBasis: 'assignments:2;hierarchy:2', status: 'OBSERVED' });
-      yield* admin.unsafe(
-        'update catalog.product_category_hierarchy_revisions set assignment_revision = 1 where tenant_id = $1',
-        [tenantId],
-      );
 
       // Rename only in this isolated fixture. The actual SELECT now fails with undefined_table,
       // aborting the owner transaction while leaving a separate evidence transaction healthy.
