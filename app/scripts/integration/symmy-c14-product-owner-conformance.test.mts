@@ -686,8 +686,20 @@ it.live(
             }
             return yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
           });
+        // The owners the Shell reads before it admits a product batch. A key the route already admitted reads none.
+        const ownerReads = Effect.all([catalogReceiver.transcript, marketReceiver.transcript]).pipe(
+          Effect.map((transcripts) => transcripts.join('').split('"type":"owner-read"').length - 1),
+        );
         const accepted = yield* submit();
+        const admissionReads = yield* observeUntil(
+          'The first admission was not seen reading an owner',
+          ownerReads,
+          (count) => count > 0,
+        );
         expect(yield* submit()).toEqual(accepted);
+        // A receiver reports a read before it answers it; the pause lets a late line of that report arrive.
+        yield* Effect.sleep(Duration.seconds(2));
+        expect(yield* ownerReads).toBe(admissionReads);
         yield* Effect.scoped(
           Effect.gen(function* pollThroughCompiledShell() {
             const assembledPoll = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${accepted.jobId}`, {
