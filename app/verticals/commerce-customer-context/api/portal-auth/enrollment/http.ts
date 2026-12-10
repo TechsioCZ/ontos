@@ -661,6 +661,12 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
+  // Both enrollment Actions are tenant-wide, and Core runs a tenant-wide Action in the Tenant whatever company its
+  // caller selected, so a caller that names a company (the edge relaying a storefront with its access token's Legal
+  // Entity) is refused here, before any budget is spent or Attempt is created (ADR-0039).
+  if (caller.legalEntityId !== undefined) {
+    return yield* Effect.fail(commercePortalAuthEnrollmentRejectedProblem());
+  }
   // Refused before any budget is spent or Attempt is created: an unknown, consumed, revoked or
   // expired invitation would otherwise still produce an Attempt and provider account nothing can
   // ever complete.
