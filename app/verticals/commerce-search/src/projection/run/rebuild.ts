@@ -273,7 +273,8 @@ const preparePage = Effect.fn('CommerceSearch.prepareDiscoveryRebuildPage')(func
     return { outcome: restart } as const;
   }
   if (response.step !== page || response.outcome !== 'STAGED' || !matchesOwnerPage(response, buildId, pageOrdinal)) {
-    return yield* unavailable('Assortment did not stage the discovery owner page');
+    const outcome = response.outcome === 'REJECTED' ? `REJECTED:${response.reason}` : response.outcome;
+    return yield* unavailable(`Assortment did not stage the discovery owner page (${response.step}/${outcome})`);
   }
   const documents = yield* prepareDocuments(run, rows, response);
   const receipt = {
