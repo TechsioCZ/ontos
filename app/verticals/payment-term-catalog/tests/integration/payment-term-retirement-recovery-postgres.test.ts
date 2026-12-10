@@ -657,5 +657,21 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         ]);
       }),
     );
+
+    suite.effect('an unavailable Customer Context stops only the operation that requires it', () =>
+      Effect.gen(function* requiredOwnerOutage() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        s.setDown(true);
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('PaymentTermRetirementReservationUnavailable');
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: [] });
+        // Creating a term does not require that owner: it commits during the same outage and never calls it.
+        const calls = s.sent().length;
+        const independent = yield* s.createTerm();
+        expect(yield* observe(independent)).toEqual({ catalog: 'ACTIVE', reservation: [] });
+        expect(s.sent()).toHaveLength(calls);
+      }),
+    );
   },
 );
