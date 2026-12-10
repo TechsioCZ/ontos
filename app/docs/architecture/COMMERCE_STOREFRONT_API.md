@@ -1214,8 +1214,8 @@ Rules and `SHARED` Bindings for the anonymous visitor of the verified `B2C` stor
 rule never permits a purchase. Only its `ELIGIBLE` lets Availability claim `AVAILABLE` or
 `UNAVAILABLE`. `INELIGIBLE`, no applicable or conflicting rules, a Selection that is not a plain
 Current Variant and anything that cannot be verified are `INDETERMINATE`. A signed-in buyer and a
-Cart, Checkout or Order use get no Assortment answer, so they are `INDETERMINATE` too. The staff of a
-company that has published no `PURCHASE` rule therefore sees no availability on its storefront.
+Cart, Checkout or Order use get no Assortment answer, so they are `INDETERMINATE` too. Until a company
+has published a `PURCHASE` rule, its storefront therefore shows no availability.
 
 ## Content
 
