@@ -1,7 +1,8 @@
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
 
+import { CoreSearchIngestionRegistry } from './ingestion-registry.ts';
 import {
   CoreSearchModuleIdSchema,
   CoreSearchProjectionInvalid,
@@ -107,6 +108,11 @@ export const CORE_SEARCH_INGESTION_REGISTRATIONS: readonly CoreSearchIngestionRe
   }),
 );
 
+/** Legacy Core-owned Party topics and the topics explicitly declared by the current owner host. */
+export const runtimeSearchIngestionRegistrations = Effect.serviceOption(CoreSearchIngestionRegistry).pipe(
+  Effect.map((declared) => [...CORE_SEARCH_INGESTION_REGISTRATIONS, ...Option.getOrElse(declared, () => [])]),
+);
+
 const invalid = (reason: string, cause?: unknown): CoreSearchProjectionInvalid => {
   if (cause === undefined) {
     return new CoreSearchProjectionInvalid({
@@ -210,6 +216,6 @@ export const CoreSearchIngestionLive = Layer.effect(
   CoreSearchIngestion,
   Effect.gen(function* makeCoreSearchIngestionLive() {
     const store = yield* CoreSearchProjectionStore;
-    return makeCoreSearchIngestion(store);
+    return makeCoreSearchIngestion(store, yield* runtimeSearchIngestionRegistrations);
   }),
 );

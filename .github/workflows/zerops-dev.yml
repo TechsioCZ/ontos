@@ -43,6 +43,10 @@ on:
         type: boolean
         required: false
         default: false
+      release_project_refresh:
+        description: Two reviewed dead OntOS Demo Projects refresh message IDs to release (comma separated; demo-modules only)
+        type: string
+        required: false
       recipient:
         description: demo-storefront-client only, the base64 of an RSA public key (PEM) the client credentials are sealed to
         type: string
@@ -609,6 +613,7 @@ jobs:
           MODULES: ${{ inputs.modules }}
           RECIPIENT: ${{ inputs.recipient }}
           REDRIVE_SEARCH: ${{ inputs.redrive_search }}
+          RELEASE_PROJECT_REFRESH: ${{ inputs.release_project_refresh }}
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: |
           set -euo pipefail
@@ -617,6 +622,7 @@ jobs:
           if [[ "$MODE" == demo-modules ]]; then
             args=(modules --config "$STABLE_CONFIG" --modules "$MODULES")
             if [[ "$REDRIVE_SEARCH" == true ]]; then args+=(--redrive-search); fi
+            if [[ -n "$RELEASE_PROJECT_REFRESH" ]]; then args+=(--release-project-refresh "$RELEASE_PROJECT_REFRESH"); fi
             node ops/zerops-dev/demo-storefront.mjs "${args[@]}" >"$RUNNER_TEMP/demo/result.json"
           else
             [[ -n "$RECIPIENT" ]] || { echo '::error::demo-storefront-client needs the recipient public key'; exit 1; }

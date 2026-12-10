@@ -49,6 +49,14 @@ const redriveSearchScript = (tenantId) => [
   `  node scripts/outbox-dead-delivery.mts redrive --tenant-id ${quoted(tenantId)} --message-id "$message" --worker-key "$worker" --operator 'DEV Commerce Search setup' --reason 'Reprocess search work from the OntOS Demo proof after scope and workload reconciliation'`,
   'done < "$private/search.txt"',
 ].join('\n');
+const releaseProjectRefreshScript = (tenantId, messageIds) => [
+  ...REMOTE_PREAMBLE,
+  'export ONTOS_DATABASE_POOL_SHARED=false',
+  ...messageIds.map((id) =>
+    `node scripts/outbox-dead-delivery.mts release --tenant-id ${quoted(tenantId)} --message-id ${quoted(id)} --worker-key projects.core.refresh-search --operator 'DEV Commerce Search setup (operator-approved)' --reason 'Release obsolete proof refresh after repeated dead deliveries; verify a fresh refresh with the corrected worker'`,
+  ),
+].join('\n');
+
 /** The storefront language the projection is built for and searched in. */
 export const DEMO_SEARCH_LANGUAGE = 'cs';
 const SHELL_AUTH = '/shell-super-app-api/auth';
@@ -505,6 +513,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       output: { type: 'string' },
       'recipient-file': { type: 'string' },
       'redrive-search': { type: 'boolean', default: false },
+      'release-project-refresh': { type: 'string' },
     },
     strict: true,
   });
@@ -515,6 +524,18 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     const moduleKeys = (values.modules ?? '').split(',').map((key) => key.trim()).filter((key) => key.length > 0);
     if (moduleKeys.length === 0) fail(USAGE);
     if (values['redrive-search'] && !moduleKeys.includes('commerce.search')) fail('--redrive-search requires commerce.search');
+    if (values['release-project-refresh']) {
+      if (!moduleKeys.includes('commerce.search') || values['redrive-search']) {
+        fail('--release-project-refresh requires commerce.search and cannot be combined with redrive');
+      }
+      const messageIds = values['release-project-refresh'].split(',');
+      if (messageIds.length !== 2 || new Set(messageIds).size !== 2 ||
+          messageIds.some((id) => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(id))) {
+        fail('--release-project-refresh needs two distinct lowercase Outbox message UUIDs');
+      }
+      runRemote(releaseProjectRefreshScript(demo.tenantId, messageIds));
+      return { released: messageIds, tenantId: demo.tenantId };
+    }
     return activateModules({ config, demo, log, moduleKeys, redrive: values['redrive-search'] });
   }
   if (phase === 'storefront-client') {
