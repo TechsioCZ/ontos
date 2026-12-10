@@ -68,7 +68,7 @@ export { installedModuleKeysOf } from './installation-runtime.ts';
 export type { InstallationRuntime } from './installation-runtime.ts';
 
 /** The one module a stage tenant has always installed; its declarations come from the composition. */
-const STAGE_MODULE_KEY = 'party.registry';
+export const STAGE_MODULE_KEY = 'party.registry';
 
 /** The identity rows one stage tenant needs before its access can be bootstrapped. */
 export interface StageTenantIdentity {
@@ -593,7 +593,7 @@ const requireActiveWorkloadBindings = (
         );
         if (unbound !== undefined) {
           return yield* failure(
-            `The declared workload ${unbound.workloadKey} has a revoked binding; a stage run never revives it, so remove it from the accounts file`,
+            `The declared workload ${unbound.workloadKey} of tenant ${scope.tenantId} has a revoked binding; a stage run never revives it, so remove it from the accounts file`,
           );
         }
         return yield* Effect.void;

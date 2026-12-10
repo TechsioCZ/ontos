@@ -5,6 +5,7 @@ import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { installedModuleKeysOf } from '../../packages/core-runtime/src/install/installation-runtime.ts';
+import { STAGE_MODULE_KEY } from '../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
 import { ApplicationReleaseIntentSchema } from '../application-release-intent.mts';
 import {
   AUTHORIZATION_CATALOG_ARTIFACT_PATH,
@@ -33,8 +34,6 @@ const composedModules = intent.modules.map(
   ({ appId }) => /@ontos-module-id (?<id>\S+)/u.exec(read(`verticals/${appId}/vertical.manifest.ts`))?.groups?.['id'],
 );
 
-/** The one module the stage bootstrap names beside Core's own (`stage-context-bootstrap.ts`). */
-const STAGE_MODULE = 'party.registry';
 const SHELL_MODULE = 'shell-super-app';
 /**
  * Built in the repository and left out of the release intent. They reach no stage release, which takes only
@@ -53,9 +52,9 @@ const DECLARED_OUTSIDE_THE_COMPOSITION = [
 it.effect('declares every module of the approved Composition and of a stage installation', () =>
   Effect.sync(() => {
     expect(composedModules.filter((moduleId) => moduleId === undefined || !declaredModules.has(moduleId))).toEqual([]);
-    const installed = installedModuleKeysOf([STAGE_MODULE], artifact.modules);
+    const installed = installedModuleKeysOf([STAGE_MODULE_KEY], artifact.modules);
     expect(installed.filter((moduleId) => !declaredModules.has(moduleId))).toEqual([]);
-    expect(composedModules).toContain(STAGE_MODULE);
+    expect(composedModules).toContain(STAGE_MODULE_KEY);
   }),
 );
 
