@@ -71,6 +71,7 @@ const materializedParty = (id: string, options: StoreOptions): Schema.JsonObject
   last_name: 'Customer',
   party_id: id,
   revision: 3,
+  staff_entry_revision: '1',
   tenant_id: tenantId,
   updated_at: timestamp,
 });
