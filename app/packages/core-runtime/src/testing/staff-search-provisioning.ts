@@ -3,7 +3,9 @@ import { Effect, Redacted } from 'effect';
 import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
 import { parseDatabaseConfig } from '../db/config.ts';
-import { installOperationalScopeFromContext } from '../db/scoped-transaction.ts';
+import { installOperationalScope } from '../db/scoped-transaction.ts';
+import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
+import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
 import type { ActiveApplicationCompositionSnapshot } from '../modules/active-application-composition.ts';
 import { buildApplicationCompositionCatalog } from '../modules/application-composition-catalog.ts';
 import { reconcileTenantStaffSearch } from '../modules/tenant-module-state-service.ts';
@@ -20,13 +22,14 @@ export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconci
   executor: CoreDatabaseExecutor,
   input: {
     readonly composition: TenantStaffSearchComposition;
+    readonly databaseIdentities: DatabaseIdentityEnrollment;
     readonly principalId: string;
     readonly tenantId: string;
   },
 ) {
   const scope = yield* staffFirstBuildScope('core', input.principalId, input.tenantId);
   return yield* executor.transaction((transaction) =>
-    installOperationalScopeFromContext(transaction, scope).pipe(
+    installOperationalScope(transaction, scope, input.databaseIdentities).pipe(
       Effect.flatMap((scoped) =>
         reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: input.tenantId }),
       ),
@@ -48,11 +51,13 @@ export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provisi
     },
     { concurrency: 1 },
   );
+  const databaseIdentities = yield* DatabaseIdentityEnrollmentContext;
   return yield* Effect.scoped(
     makeCoreDatabase(configuration, DATABASE_POOLS.operator).pipe(
       Effect.flatMap(({ executor }) =>
         reconcileFixtureStaffSearch(executor, {
           composition,
+          databaseIdentities,
           principalId: input.principalId,
           tenantId: input.tenantId,
         }),

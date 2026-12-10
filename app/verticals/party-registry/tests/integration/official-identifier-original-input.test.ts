@@ -1,6 +1,6 @@
+import { DATABASE_POOLS, DatabaseConfig, findPostgresFailure } from '@app/core-runtime';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
-import { DatabaseConfig, findPostgresFailure } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -21,6 +21,7 @@ import { assert, expect, it } from 'effect-rstest';
 
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
 } from '../../api/auth/gateway-assertion-redemption.ts';
@@ -99,7 +100,7 @@ it.layer(
         );
         const adminContext = yield* Layer.build(adminLayer);
         const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(adminContext));
-        const { executor: admin } = yield* makePartyDatabase(connections.admin);
+        const { executor: admin } = yield* makePartyDatabase(connections.admin, DATABASE_POOLS.operator);
         const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
         const deniedAccess = makePartyDeniedAccess();
         const fixtureLayer = fixture.layer.pipe(Layer.provide(deniedAccess.layer));
@@ -108,6 +109,9 @@ it.layer(
         const authorization = (actor = principal) => gateway.authorization(actor);
         const redemption = GatewayAssertionRedemptionLive.pipe(
           Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+          Layer.provide(
+            Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
+          ),
           Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
         );
         const api = HttpApi.make('PartyRegistryApi')

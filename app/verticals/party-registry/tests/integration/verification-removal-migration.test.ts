@@ -1,3 +1,4 @@
+import { DATABASE_POOLS } from '@app/core-runtime';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
 import { fileURLToPath } from 'node:url';
@@ -58,7 +59,7 @@ it.layer(nativeServices, { excludeTestServices: true })('verification removal up
           purpose: 'party-verification-removal',
         });
         yield* isolated.migrateCoreSchema();
-        const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+        const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
         // Gateway redemption uses the separately journaled Contacts schema.
         yield* migrate(admin, {
           migrationsFolder: yield* historicalContactsMigrationFolder(),

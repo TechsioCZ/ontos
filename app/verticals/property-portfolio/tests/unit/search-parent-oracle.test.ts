@@ -124,6 +124,7 @@ for (const resource of ['unit', 'asset'] as const) {
                         )
                       : Effect.succeed(index === 'empty' ? [] : [forged]);
                   },
+                  searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
                 }),
               );
         const expected = { ref, selectedLegalEntityId: searchCompanyId, title: 'Orchid' };

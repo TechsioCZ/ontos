@@ -1,6 +1,12 @@
+import {
+  DATABASE_POOLS,
+  loadDatabaseConfig,
+  ReadRuntime,
+  runAction,
+  TrustedPrincipalContextSchema,
+} from '@app/core-runtime';
 import { fileURLToPath } from 'node:url';
 
-import { loadDatabaseConfig, ReadRuntime, runAction, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
@@ -50,8 +56,8 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
         purpose: 'stabilization-1281-party-legacy',
       });
       yield* isolated.migrateCoreSchema();
-      const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
-      const { executor: database } = yield* makePartyDatabase(isolated.connections.runtime);
+      const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+      const { executor: database } = yield* makePartyDatabase(isolated.connections.runtime, DATABASE_POOLS.operator);
       const [identity] = yield* database.execute<{ readonly database: string }>(
         sql`select current_database() as database`,
         'objects',

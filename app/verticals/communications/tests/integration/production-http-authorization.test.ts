@@ -1,7 +1,5 @@
-import { randomUUID } from 'node:crypto';
-
-import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import {
+  DATABASE_POOLS,
   ActiveApplicationCompositionService,
   loadDatabaseConnectionPair,
   makeActiveApplicationCompositionService,
@@ -9,6 +7,9 @@ import {
   OutboxRuntime,
   OutboxRuntimeLive,
 } from '@app/core-runtime';
+import { randomUUID } from 'node:crypto';
+
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import type {
   OutboxCycleError,
   OutboxCycleResult,
@@ -1134,7 +1135,7 @@ describe('Communications templates, Privacy owner Reads and the owner evidence l
               'objects',
             ),
           );
-          const coreRuntime = yield* makeCoreDatabase(connections.runtime);
+          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.operator);
           const outboxServices = yield* Layer.build(
             OutboxRuntimeLive.pipe(
               Layer.provide(OutboxRepositoryLive),

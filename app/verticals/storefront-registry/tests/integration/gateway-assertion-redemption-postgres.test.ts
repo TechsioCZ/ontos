@@ -15,6 +15,7 @@ import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
@@ -62,6 +63,9 @@ const fixture = Effect.fn('storefront-registry.RedemptionNative.fixture')(functi
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(
+          Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
+        ),
         Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
       ),
     );
@@ -135,7 +139,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
   );
 
   suite.effect(
-    '#1257 storefront-registry atomically rejects concurrent and cross-instance replay while separating audience identities',
+    '#1257 storefront-registry rejects concurrent replay and foreign audiences while separating issuer identities',
     () =>
       fixture().pipe(
         Effect.flatMap((test) =>
@@ -160,11 +164,18 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
             if (Result.isFailure(replay)) {
               expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
             }
-            yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+            const foreignAudience = yield* restarted
+              .consume({ ...input, audience: 'other-owned-audience' })
+              .pipe(Effect.result);
+            expect(Result.isFailure(foreignAudience)).toBe(true);
+            if (Result.isFailure(foreignAudience)) {
+              expect(Schema.is(GatewayAssertionReplayError)(foreignAudience.failure)).toBe(true);
+            }
+            yield* restarted.consume({ ...input, issuer: 'https://other-issuer.fixture.invalid' });
             const rows = yield* test.runtime.unsafe(
               'select audience from storefront_registry.gateway_assertion_redemptions order by audience',
             );
-            expect(rows).toHaveLength(2);
+            expect(rows).toEqual([{ audience: input.audience }, { audience: input.audience }]);
           }),
         ),
         Effect.scoped,

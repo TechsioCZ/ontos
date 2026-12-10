@@ -98,7 +98,13 @@ const searchCurrentCandidates = Effect.fn(function* searchCurrentCandidates(cand
     })),
   );
   const environment = yield* Layer.build(
-    Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed(hits) })),
+    Layer.mergeAll(
+      harness.layer,
+      Layer.succeed(CoreSearchQueryRuntime, {
+        search: () => Effect.succeed(hits),
+        searchPage: () => Effect.die('Unexpected paginated search in People search'),
+      }),
+    ),
   );
   const result = yield* runPeopleSearch(request).pipe(Effect.provideContext(environment));
   expect(harness.snapshot().ownerQueries).toHaveLength(candidates.length === 0 ? 0 : 1);
@@ -134,6 +140,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
                 expect(observed).toEqual(scope);
                 return Effect.succeed([hit]);
               },
+              searchPage: () => Effect.die('Unexpected paginated search in People search'),
             }),
           ),
         );
@@ -283,7 +290,10 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         const environment = yield* Layer.build(
           Layer.mergeAll(
             harness.layer,
-            Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.die('Unauthorized projection query') }),
+            Layer.succeed(CoreSearchQueryRuntime, {
+              search: () => Effect.die('Unauthorized projection query'),
+              searchPage: () => Effect.die('Unexpected paginated search in People search'),
+            }),
           ),
         );
         const effect = runPeopleSearch(request).pipe(Effect.provideContext(environment));
@@ -309,7 +319,13 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         tenantPermissionDecisions: { read_people: 'denied' },
       });
       const environment = yield* Layer.build(
-        Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+        Layer.mergeAll(
+          harness.layer,
+          Layer.succeed(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed([hit]),
+            searchPage: () => Effect.die('Unexpected paginated search in People search'),
+          }),
+        ),
       );
       expect(yield* runPeopleSearch(request).pipe(Effect.provideContext(environment))).toEqual([
         { ref: hit.ref, selectedLegalEntityId: companyId, title: 'Žofie Nováková' },
@@ -332,7 +348,13 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         { ...hit, ref: { ...hit.ref, tenantId: '10000000-0000-4000-8000-000000000002' } },
       ]);
       const environment = yield* Layer.build(
-        Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed(bad) })),
+        Layer.mergeAll(
+          harness.layer,
+          Layer.succeed(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed(bad),
+            searchPage: () => Effect.die('Unexpected paginated search in People search'),
+          }),
+        ),
       );
       const result = yield* runPeopleSearch(request).pipe(Effect.provideContext(environment));
       expect(result).toEqual([]);
@@ -349,7 +371,13 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         scope,
       });
       const environment = yield* Layer.build(
-        Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+        Layer.mergeAll(
+          harness.layer,
+          Layer.succeed(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed([hit]),
+            searchPage: () => Effect.die('Unexpected paginated search in People search'),
+          }),
+        ),
       );
       const result = yield* runPeopleSearch(request).pipe(Effect.provideContext(environment));
       expect(result).toEqual([]);
@@ -372,6 +400,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
             harness.layer,
             Layer.succeed(CoreSearchQueryRuntime, {
               search: () => Effect.die('A legacy grant must not query the index'),
+              searchPage: () => Effect.die('Unexpected paginated search in People search'),
             }),
           ),
         );
@@ -403,6 +432,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
                   indexQueries += 1;
                   return [hit];
                 }),
+              searchPage: () => Effect.die('Unexpected paginated search in People search'),
             }),
           ),
         );

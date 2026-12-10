@@ -4,7 +4,7 @@ import { Config, DateTime, Deferred, Effect, Exit, Fiber, Option, Schema } from 
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { parseDatabaseConnectionPair } from '../../src/db/config.ts';
 import {
   applicationCompositionAuthority,
@@ -42,8 +42,8 @@ const fixture = (drain = true) =>
       DATABASE_ADMIN_URL: Config.String('DATABASE_ADMIN_URL'),
       DATABASE_URL: Config.String('DATABASE_URL'),
     }).pipe(Effect.flatMap(parseDatabaseConnectionPair));
-    const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
-    const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
+    const { executor: database } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.operator);
+    const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
     const crypto = yield* SecureRandom.SecureRandom;
     const tenantId = yield* crypto.uuidV4();
     const domainEventId = yield* crypto.uuidV4();

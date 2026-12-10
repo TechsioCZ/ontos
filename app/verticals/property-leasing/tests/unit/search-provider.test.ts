@@ -131,6 +131,7 @@ const run = (
                   queries.push(authorization);
                 }
               }).pipe(Effect.andThen(Effect.die('Interactive Lease search must not observe an historical index'))),
+            searchPage: () => Effect.die('Interactive Lease search must not observe an historical index'),
           }),
           Effect.exit,
         );

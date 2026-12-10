@@ -1,4 +1,5 @@
-import { ActionRuntime } from '@app/core-runtime';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { DATABASE_POOLS, ActionRuntime } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -88,7 +89,7 @@ const makeAtomicityFixture = Effect.fn('RetailEnrollmentAtomicity.fixture')(func
     ),
   );
   const core = yield* testCoreDatabase.pipe(Effect.provideContext(adminContext));
-  const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+  const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
 
   const subjectId = yield* nextId;
@@ -193,7 +194,7 @@ const makeAtomicityFixture = Effect.fn('RetailEnrollmentAtomicity.fixture')(func
   };
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.mergeAll(services, UnrecordedPartyStaffWritersLive), { excludeTestServices: true })((suite) => {
   suite.effect('native late phone failure rolls back CUSTOMER context, email, domain events and Core outbox', () =>
     Effect.gen(function* lateContactRollback() {
       const fixture = yield* makeAtomicityFixture();
