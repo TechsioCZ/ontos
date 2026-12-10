@@ -79,6 +79,7 @@ const executionReasonKey = (reason: string): string =>
     Match.when('mandate_runner_unproven', () => 'shell.accessAdmin.approvals.executeDisabled'),
     Match.when('approval_execution_disabled', () => 'shell.accessAdmin.approvals.executeUnavailable'),
     Match.when('not_approver', () => 'shell.accessAdmin.approvals.notEligible'),
+    Match.when('not_approved', () => 'shell.accessAdmin.approvals.executeNeedsApproval'),
     Match.when('mandate_expired', () => 'shell.accessAdmin.reason.deny.deadline_passed'),
     Match.when('agent_forbidden', () => 'shell.accessAdmin.approvals.humanOnly'),
     Match.orElse(() => 'shell.accessAdmin.common.unavailable'),

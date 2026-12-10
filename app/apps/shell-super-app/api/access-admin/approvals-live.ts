@@ -38,8 +38,9 @@ import { publishedDeclaration, releaseReader } from './explain.ts';
  *
  * Three limits are deliberate:
  *
- * - **Execution stays closed.** The inbox binds no owner transaction, so Core's `execute` is
- *   unavailable from here, and the BFF refuses execution before it would ask (P6).
+ * - **Nothing executes here.** The inbox binds no owner transaction, so Core's `execute` is
+ *   unavailable from this seam. An approved command runs at its owner, through the closed relay of
+ *   `approvals-execution-relay.ts` (P6).
  * - **The preview shows no payload field.** Core does not yet publish which fields of a frozen command
  *   are safe to show, so every field is counted as redacted and the screen shows the Action, the
  *   capability, the digest and the target. Nothing a person could misread as the full command is shown.
@@ -196,6 +197,17 @@ const liveCommands = Effect.gen(function* liveApprovalsCommands() {
   const load: AccessApprovalsCommandsService['load'] = (scope, proposalId) =>
     openProposal(scope, proposalId).pipe(Effect.map(Option.map(recordOf)));
 
+  const lookup: AccessApprovalsCommandsService['lookup'] = (scope, proposalId) =>
+    inbox.lookup(scope, ProposalIdSchema.make(proposalId)).pipe(
+      Effect.map(Option.map(recordOf)),
+      Effect.mapError(({ reason }) => portUnavailable(reason)),
+    );
+
+  const mandateOf: AccessApprovalsCommandsService['mandateOf'] = (scope, proposalId) =>
+    inbox
+      .mandateOf(scope, ProposalIdSchema.make(proposalId))
+      .pipe(Effect.mapError(({ reason }) => portUnavailable(reason)));
+
   /** The acting person's own kind, from Core identity: only a verified human decides (O46). */
   const actorKind = Effect.fn('AccessApprovalsLive.actorKind')(function* actorKindOf(scope: OperationalScope) {
     const principalId = PrincipalIdSchema.make(scope.principalId);
@@ -347,7 +359,17 @@ const liveCommands = Effect.gen(function* liveApprovalsCommands() {
     );
   });
 
-  const commands: AccessApprovalsCommandsService = { approve, governedAmount, load, open, preview, reject, withdraw };
+  const commands: AccessApprovalsCommandsService = {
+    approve,
+    governedAmount,
+    load,
+    lookup,
+    mandateOf,
+    open,
+    preview,
+    reject,
+    withdraw,
+  };
   return Object.freeze(commands);
 });
 

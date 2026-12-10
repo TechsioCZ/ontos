@@ -156,6 +156,12 @@ import { AccessPeopleDirectoryLive } from '@app/core-runtime/access/intent/peopl
 import { AccessPeopleStoreLive } from '@app/core-runtime/access/intent/people-store';
 import { AccessTeamStoreLive } from '@app/core-runtime/access/intent/teams';
 import { AccessPeopleCommandsLive } from '@app/core-runtime/access/lifecycle/people-service';
+import { ApprovalPortUnavailableSchema } from './access-admin/approvals-contract.ts';
+import {
+  ApprovalExecutionRelayLive,
+  forwardApprovalExecutionRelease,
+} from './access-admin/approvals-execution-relay.ts';
+import { ApprovedOwnerCalls } from './access-admin/approvals-owner-calls.ts';
 import { AccessApprovalsLive, accessApprovalActionsLayer } from './access-admin/approvals-live.ts';
 import {
   AccessApprovalsBffLive,
@@ -1991,6 +1997,13 @@ const identityGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'identity
     );
 });
 
+/** Whether the active composition admits this running Shell release. */
+const admitsThisShell = (composition: {
+  readonly shell: { readonly deployment: { readonly appId: string; readonly buildMarker: string } };
+}): boolean =>
+  composition.shell.deployment.appId === ultramodernDeliveryUnit.appId &&
+  composition.shell.deployment.buildMarker === ultramodernDeliveryUnit.buildMarker;
+
 const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function* requireGatewayReleaseEffect(
   compositionRevision?: string,
 ) {
@@ -2006,8 +2019,7 @@ const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function*
   );
   if (
     (compositionRevision !== undefined && compositionRevision !== catalog.composition.revision) ||
-    catalog.composition.shell.deployment.appId !== ultramodernDeliveryUnit.appId ||
-    catalog.composition.shell.deployment.buildMarker !== ultramodernDeliveryUnit.buildMarker
+    !admitsThisShell(catalog.composition)
   ) {
     return yield* withShellGatewayReleaseDiagnostic(
       compositionRevision !== undefined && compositionRevision !== catalog.composition.revision
@@ -3383,6 +3395,64 @@ const storefrontRegistryReleaseFetchLive = Layer.effect(
 /** The scoped Fetch edge for the generated Payment route Read, capture and recovery clients. */
 const paymentOwnerReleaseFetchLive = Layer.effect(FetchHttpClient.Fetch, ownerReleaseFetch(forwardPaymentOwnerRelease));
 
+/** The scoped Fetch edge of the relay that runs an approved command at its owner. */
+const approvalExecutionReleaseFetchLive = Layer.effect(
+  FetchHttpClient.Fetch,
+  ownerReleaseFetch(forwardApprovalExecutionRelease),
+);
+const approverUnavailable = (reason: string) => ApprovalPortUnavailableSchema.make({ reason });
+
+/**
+ * The approving person's own session, turned into the assertion their approved command runs under, and the
+ * release transport that carries it. It is asserted in the tenant context: the one Action the relay runs
+ * refuses a selected company.
+ */
+const approvedOwnerCallsLive = Layer.effect(
+  ApprovedOwnerCalls,
+  Effect.gen(function* configureApprovedOwnerCalls() {
+    const context = yield* Effect.context<
+      AccessDecisionGate | AuthenticationService | GatewayIssuer | ShellInstalledModuleCatalog
+    >();
+    const relayFetch = yield* FetchHttpClient.Fetch;
+    const assertionFor = Effect.fn('ApprovedOwnerCalls.issue')(function* issueApproverAssertion(input: {
+      readonly audience: string;
+      readonly headers: Headers;
+    }) {
+      const authentication = yield* AuthenticationService;
+      const session = yield* authentication.resolveTenantContext(input.headers);
+      if (session.state !== 'authenticated') {
+        return yield* Effect.fail(approverUnavailable('the approving person has no authenticated session'));
+      }
+      const catalog = yield* (yield* ShellInstalledModuleCatalog).load;
+      if (!admitsThisShell(catalog.composition)) {
+        return yield* Effect.fail(approverUnavailable('this Shell release is no longer admitted'));
+      }
+      const { legalEntityId: _selectedCompany, ...principal } = session.principal;
+      const issued = yield* issueGatewayContextAssertion({
+        audience: input.audience,
+        compositionRevision: catalog.composition.revision,
+        principal,
+      });
+      return {
+        apiBaseUrl: issued.apiBaseUrl,
+        assertion: Redacted.make(issued.token),
+        compositionRevision: issued.compositionRevision,
+      };
+    });
+    return {
+      issue: (input) =>
+        assertionFor(input).pipe(
+          Effect.tapError((failure) => Effect.logWarning('No assertion for an approved execution', failure)),
+          Effect.mapError((failure) =>
+            approverUnavailable(`the approving person cannot be asserted to the owner: ${failure._tag}`),
+          ),
+          Effect.provide(context),
+        ),
+      send: (call) => call.pipe(Effect.provideService(FetchHttpClient.Fetch, relayFetch)),
+    };
+  }),
+);
+
 type ShellAuthenticationLayer = Layer.Layer<AuthenticationService, Layer.Error<typeof authenticationServiceLive>>;
 type ShellModuleStateLayer = Layer.Layer<TenantModuleStateService, Layer.Error<typeof tenantModuleStateServiceLive>>;
 
@@ -3677,9 +3747,10 @@ export const makeShellAuthenticationApiRuntime = (
   const accessAdminPeopleCommandsLive = AccessPeopleCommandsLive.pipe(
     Layer.provide(Layer.mergeAll(accessAdminStoresLive, accessAdminProjectionWriterLive)),
   );
-  // Approve, reject and withdraw run over Core's live inbox; execution stays closed, because the inbox
-  // binds no owner transaction and the BFF refuses it first. This process registers no owner Action
-  // that governs an amount, so a command whose published declaration names one answers "unavailable".
+  // Approve, reject and withdraw run over Core's live inbox. Execution never does: the closed relay asks
+  // the owner to run the command Core froze, under the approver's own assertion. This process registers no
+  // owner Action that governs an amount, so a command whose published declaration names one answers
+  // "unavailable".
   const accessAdminApprovalsLive = AccessApprovalsLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -3691,6 +3762,21 @@ export const makeShellAuthenticationApiRuntime = (
         ),
         accessAdminCommandsLive,
         accessAdminStoresLive,
+      ),
+    ),
+  );
+  const approvalExecutionLive = ApprovalExecutionRelayLive.pipe(
+    Layer.provide(
+      approvedOwnerCallsLive.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            accessEnforcementLive,
+            authenticationLayer,
+            issuerLayer,
+            moduleCatalogLayer,
+            approvalExecutionReleaseFetchLive.pipe(Layer.provide(shellReadAuthorityLayer)),
+          ),
+        ),
       ),
     ),
   );
@@ -3719,6 +3805,7 @@ export const makeShellAuthenticationApiRuntime = (
         accessAdminCommandsLive,
         accessAdminPeopleCommandsLive,
         accessAdminApprovalsLive,
+        approvalExecutionLive,
         AccessChangesWritesProvenLive,
         AccessPeopleWritesClosedLive,
         accessAdminRequestSessionLive,

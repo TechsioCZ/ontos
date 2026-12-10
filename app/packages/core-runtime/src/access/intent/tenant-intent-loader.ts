@@ -1430,7 +1430,7 @@ export const makeTenantIntentLoader = (database: AccessIntentDatabase): TenantIn
  * and memberships its own transaction sees — including changes that transaction has not committed. It
  * opens nothing of its own, and its snapshot is the caller's (`AccessTransactions`).
  */
-export const makeJoinedTenantIntentLoader = (transaction: CoreTransaction): TenantIntentLoaderService =>
+export const joinedTenantIntentLoader = (transaction: CoreTransaction): TenantIntentLoaderService =>
   makeIntentLoaderOver(callerTransactions(transaction));
 
 export class TenantIntentLoader extends Context.Service<TenantIntentLoader, TenantIntentLoaderService>()(

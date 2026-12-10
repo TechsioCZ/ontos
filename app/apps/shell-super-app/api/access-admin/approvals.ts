@@ -29,6 +29,8 @@ import type {
   ApprovalScopeView,
   ApprovalWitness,
 } from './approvals-contract.ts';
+import { AccessApprovalsExecution } from './approvals-execution.ts';
+import type { AccessApprovalsExecutionService, ApprovalExecutionFailure } from './approvals-execution.ts';
 import { readableCompanies } from './role-read-scope.ts';
 import type { AccessAdminSessionService } from './session.ts';
 import {
@@ -55,9 +57,10 @@ import {
  *   3. **A command is never supplied by a browser.** Approval is over the command Core froze for the
  *      proposal; the preview is a server-rendered, field-filtered projection of that stored command,
  *      and execution dispatches the stored command (P5, P6, O80).
- *   4. **Only the approving human executes** (O63), and only once P6 proved exactly-once dispatch.
- *      The execution operation therefore exists and refuses with a typed 403 instead of being
- *      hidden: the read model says why, so the UI shows a disabled control with a reason.
+ *   4. **Only the approving human executes** (O63), and only an Action this deployment's closed list
+ *      names (P6). The execution port runs the owner's approved-command operation under the
+ *      approver's identity; Core's own record, read afterwards, decides whether it executed. Every
+ *      other case keeps a disabled control whose reason the read model states.
  *   5. **Tenant admission is not company authority** (O88). A proposal in a company's scope is that
  *      company's data — its command, its target and its people — so after the tenant-context answer
  *      the company is asked the same declaration in its own required scope, as the Role editor asks
@@ -159,13 +162,12 @@ export const accessApprovalsGateProblem = (outcome: 'DENIED' | 'NEEDS_APPROVAL' 
   outcome === 'UNAVAILABLE' ? accessAdminUnavailableProblem() : accessAdminForbiddenProblem(APPROVALS_FORBIDDEN);
 
 /**
- * The execution refusal of this wave: P6 must prove that an approved command runs exactly once before
- * a person may click "Schválit a provést mými právy". Not a transient failure — a product gate — so
- * it is a 403 with its own code and never a retryable 503.
+ * The refusal for an Action this deployment does not execute by approval (P6). Not a transient failure
+ * — a product gate — so it is a 403 with its own code and never a retryable 503.
  */
 export const accessApprovalsExecutionDisabledProblem = (): AccessAdminProblem =>
   accessAdminForbiddenProblem(
-    'approval_execution_disabled: an approved command cannot be executed until the mandate runner proves exactly-once dispatch',
+    'approval_execution_disabled: this deployment does not execute the Action of this approval',
   );
 
 /**
@@ -307,7 +309,10 @@ const scopedRecordOf = (record: ApprovalRecord, view: Option.Option<ApprovalScop
   Option.isSome(view) ? [{ record, scope: view.value }] : [];
 
 /** The stale check a decision starts with; the authoritative race stays Core's status compare-and-set. */
-const staleProblem = (record: ApprovalRecord, payload: DecideAccessApprovalPayload): AccessAdminProblem | undefined => {
+const staleProblem = (
+  record: ApprovalRecord,
+  payload: Pick<DecideAccessApprovalPayload, 'expectedStatus' | 'revision'>,
+): AccessAdminProblem | undefined => {
   if (record.status !== payload.expectedStatus) {
     return accessAdminConflictProblem('the proposal changed since this page was rendered; reload Ke schválení');
   }
@@ -315,6 +320,46 @@ const staleProblem = (record: ApprovalRecord, payload: DecideAccessApprovalPaylo
     return accessAdminConflictProblem('the proposal revision is no longer the one this screen read');
   }
   return undefined;
+};
+
+const hasExpired = (expiresAt: Date, now: Date): boolean =>
+  DateTime.isLessThanOrEqualTo(DateTime.makeUnsafe(expiresAt), DateTime.makeUnsafe(now));
+
+/** What the screen may offer this person for one proposal, with the reason when it may not. */
+const executionFact = (input: {
+  readonly now: Date;
+  readonly principalId: string;
+  readonly record: ApprovalRecord;
+  readonly supported: boolean;
+}) => {
+  const { approval, status } = input.record;
+  if (status !== 'approved' || approval === undefined) {
+    return { available: false, reason: status === 'executed' ? 'already_executed' : 'not_approved' };
+  }
+  if (approval.approverId !== input.principalId) {
+    return { available: false, reason: 'not_approver' };
+  }
+  if (hasExpired(approval.expiresAt, input.now)) {
+    return { available: false, reason: 'mandate_expired' };
+  }
+  return input.supported
+    ? { available: true, reason: 'ready' }
+    : { available: false, reason: 'mandate_runner_unproven' };
+};
+
+/** The owner refused and Core's record shows no execution: the caller learns the class and the code. */
+const executionProblem = (failure: ApprovalExecutionFailure): AccessAdminProblem => {
+  if (Predicate.isTagged(failure, 'ApprovalPortUnavailable')) {
+    return accessAdminUnavailableProblem();
+  }
+  const detail = `the owner did not execute this approval: ${failure.code}`;
+  if (failure.status === 403) {
+    return accessApprovalsFailureProblem({ code: 'access_approvals_execution_not_permitted', reason: detail });
+  }
+  if (failure.status === 409) {
+    return accessAdminConflictProblem(detail);
+  }
+  return failure.status === 401 ? accessAdminUnavailableProblem() : accessAdminUnprocessableProblem(detail);
 };
 
 export interface AccessApprovalsBffService {
@@ -341,12 +386,14 @@ export type AccessApprovalsServices =
   | AccessAdminSession
   | AccessDecisionGate
   | AccessApprovalsAuthoritySource
-  | AccessApprovalsCommands;
+  | AccessApprovalsCommands
+  | AccessApprovalsExecution;
 export type AccessApprovalsContext = Context.Context<AccessApprovalsServices>;
 
 export const makeAccessApprovalsBff = (context: AccessApprovalsContext): AccessApprovalsBffService => {
   const authority: AccessApprovalsAuthority = Context.get(context, AccessApprovalsAuthoritySource);
   const commands: AccessApprovalsCommandsService = Context.get(context, AccessApprovalsCommands);
+  const ownerExecution: AccessApprovalsExecutionService = Context.get(context, AccessApprovalsExecution);
   const gate: AccessDecisionService = Context.get(context, AccessDecisionGate);
   const session: AccessAdminSessionService = Context.get(context, AccessAdminSession);
 
@@ -372,6 +419,23 @@ export const makeAccessApprovalsBff = (context: AccessApprovalsContext): AccessA
     }
     return { now: question.now, scope };
   });
+
+  /**
+   * A proposal that changes one record would tell its reader that the record exists, and no published
+   * release names the read that proves they may know (D30). Only its requester, whose command it is,
+   * and a scope administrator, who must be able to end it, see it at all — and without the record.
+   */
+  const isDisclosable = (scope: OperationalScope, record: ApprovalRecord) =>
+    record.target === undefined || record.requester.principalId === scope.principalId
+      ? Effect.succeed(true)
+      : authority
+          .isAdministrator({
+            principalId: scope.principalId,
+            scope,
+            scopeId: record.scopeId,
+            tenantId: scope.tenantId,
+          })
+          .pipe(Effect.mapError(portFailure));
 
   /**
    * The proposals this person's company authority covers, each with the scope it lives in. A tenant
@@ -401,9 +465,10 @@ export const makeAccessApprovalsBff = (context: AccessApprovalsContext): AccessA
       now: admitted.now,
       scope: admitted.scope,
     });
-    return scoped.filter(({ scope }) =>
+    const covered = scoped.filter(({ scope }) =>
       scope.legalEntityId === undefined ? scope.kind === 'tenant' : companies.has(scope.legalEntityId),
     );
+    return yield* Effect.filter(covered, ({ record }) => isDisclosable(admitted.scope, record), { concurrency: 1 });
   });
 
   /** One proposal by id, refused like a missing one when it lies outside this person's authority. */
@@ -593,10 +658,23 @@ export const makeAccessApprovalsBff = (context: AccessApprovalsContext): AccessA
     const answer = {
       capabilityKey: record.capabilityKey,
       capabilityLabel: entry.value.label,
-      command: { ...preview, frozenAt: preview.frozenAt.toISOString() },
+      // The changed record is never named: no release publishes the read that would allow it (D30).
+      command: {
+        actionKey: preview.actionKey,
+        capabilityKey: preview.capabilityKey,
+        digestShort: preview.digestShort,
+        fields: preview.fields,
+        frozenAt: preview.frozenAt.toISOString(),
+        redactedFieldCount: preview.redactedFieldCount,
+      },
       commandDigest: record.commandDigest,
       createdAt: record.createdAt.toISOString(),
-      execution: { available: false, reason: 'mandate_runner_unproven' },
+      execution: executionFact({
+        now: yield* DateTime.nowAsDate,
+        principalId: input.principalId,
+        record,
+        supported: ownerExecution.supports(preview.actionKey),
+      }),
       expiresAt: record.expiresAt.toISOString(),
       permitted: eligibility,
       proposalId: record.id,
@@ -623,10 +701,17 @@ export const makeAccessApprovalsBff = (context: AccessApprovalsContext): AccessA
             },
             approverName,
           );
+    const receipt =
+      record.execution === undefined
+        ? undefined
+        : {
+            actionInvocationId: record.execution.actionInvocationId,
+            executedAt: record.execution.executedAt.toISOString(),
+          };
     const plain: unknown = withOptional(
-      withOptional(answer, 'endedAt', record.endedAt?.toISOString()),
-      'approver',
-      approvalRecord,
+      withOptional(withOptional(answer, 'endedAt', record.endedAt?.toISOString()), 'approver', approvalRecord),
+      'receipt',
+      receipt,
     );
     // The published schema is what turns this answer into the wire form, so the contract is checked.
     return yield* Schema.decodeUnknownEffect(AccessApprovalSchema)(plain).pipe(Effect.mapError(contractFailure));
@@ -796,22 +881,103 @@ export const makeAccessApprovalsBff = (context: AccessApprovalsContext): AccessA
   });
 
   /**
-   * "Schválit a provést mými právy". The BFF names the proposal and never a payload, digest or
-   * mandate: the runner resolves the stored command. Until P6 reports the exactly-once proof this
-   * refuses with its own 403, so no deployment can enable it by wiring a different flag elsewhere.
+   * The proposal an execution names: one that is still open, or the finished one this person executed,
+   * so a retry after a lost reply reads its receipt. Anything else reads like a missing proposal.
+   */
+  const executableRecord = Effect.fn('AccessApprovalsBff.executableRecord')(function* executableApprovalRecord(
+    admitted: { readonly now: Date; readonly scope: OperationalScope },
+    proposalId: string,
+  ) {
+    const found = yield* commands.lookup(admitted.scope, proposalId).pipe(Effect.mapError(portFailure));
+    const named = found.pipe(
+      Option.filter(
+        ({ approval, status }) =>
+          status === 'pending' ||
+          status === 'approved' ||
+          (status === 'executed' && approval?.approverId === admitted.scope.principalId),
+      ),
+    );
+    const [readable] = Option.isSome(named)
+      ? yield* readableRecords(admitted, accessApprovalsDeclarations.execute, [named.value])
+      : [];
+    return readable ?? (yield* Effect.fail(proposalNotFound()));
+  });
+
+  /** Why this person may not start the execution of an open proposal now, if they may not. */
+  const executionRefusal = Effect.fn('AccessApprovalsBff.executionRefusal')(function* executionRefusalOf(
+    admitted: { readonly now: Date; readonly scope: OperationalScope },
+    record: ApprovalRecord,
+    payload: ExecuteAccessApprovalPayload,
+  ) {
+    const stale = staleProblem(record, payload);
+    if (stale !== undefined) {
+      return stale;
+    }
+    const kind = yield* authority
+      .principalKind(admitted.scope.principalId, admitted.scope)
+      .pipe(Effect.mapError(portFailure));
+    if (Option.isSome(kind) && kind.value === 'agent') {
+      return accessApprovalsFailureProblem({
+        code: 'access_approvals_agent_forbidden',
+        reason: 'an agent never executes an approved command',
+      });
+    }
+    if (record.approval?.approverId !== admitted.scope.principalId) {
+      return accessApprovalsFailureProblem({
+        code: 'access_approvals_execution_not_permitted',
+        reason: 'only the person who approved this command executes it',
+      });
+    }
+    return hasExpired(record.approval.expiresAt, admitted.now)
+      ? accessApprovalsFailureProblem({
+          code: 'access_approvals_proposal_expired',
+          reason: 'the approval of this command expired',
+        })
+      : undefined;
+  });
+
+  /**
+   * "Schválit a provést mými právy". The caller names the proposal and never a payload, digest or
+   * mandate: the owner runtime loads the command Core froze and claims the mandate with its own
+   * business write. What happened is read from Core afterwards, so a reply lost after the commit still
+   * answers the one receipt, and a refused or unanswered call never reads as executed.
    */
   const execute = Effect.fn('AccessApprovalsBff.execute')(function* executeApproval(
     headers: Headers,
     payload: ExecuteAccessApprovalPayload,
   ) {
     const admitted = yield* admit(headers, accessApprovalsDeclarations.execute);
-    const { record } = yield* readableRecord(admitted, accessApprovalsDeclarations.execute, payload.proposalId);
-    if (record.status !== payload.expectedStatus) {
+    const { scope } = admitted;
+    const { record, scope: scopeView } = yield* executableRecord(admitted, payload.proposalId);
+    const view = (current: ApprovalRecord) =>
+      viewOf({ principalId: scope.principalId, record: current, scope, scopeView });
+    if (record.status === 'executed') {
+      return yield* view(record);
+    }
+    const refusal = yield* executionRefusal(admitted, record, payload);
+    if (refusal !== undefined) {
+      return yield* Effect.fail(refusal);
+    }
+    const { actionKey } = yield* previewOf(scope, record);
+    if (!ownerExecution.supports(actionKey)) {
+      return yield* Effect.fail(accessApprovalsExecutionDisabledProblem());
+    }
+    const mandate = yield* commands.mandateOf(scope, record.id).pipe(Effect.mapError(portFailure));
+    if (Option.isNone(mandate)) {
       return yield* Effect.fail(
         accessAdminConflictProblem('the proposal changed since this page was rendered; reload Ke schválení'),
       );
     }
-    return yield* Effect.fail(accessApprovalsExecutionDisabledProblem());
+    const outcome = yield* Effect.result(ownerExecution.execute({ actionKey, headers, mandateId: mandate.value }));
+    const current = yield* commands.lookup(scope, record.id).pipe(Effect.mapError(portFailure));
+    if (Option.isSome(current) && current.value.status === 'executed') {
+      return yield* view(current.value);
+    }
+    return yield* Effect.fail(
+      Result.isFailure(outcome)
+        ? executionProblem(outcome.failure)
+        : accessAdminInternalProblem('the owner answered an execution that Core does not record'),
+    );
   });
 
   return Object.freeze({ decide, execute, list });

@@ -9,14 +9,15 @@
  * Until a transaction-joining approvals store and frozen-command repository are wired, mandate
  * requests fail closed: an independent Approvals.execute transaction would consume authority before
  * an owner commit, and a post-commit CAS could execute the owner twice. The joining halves now exist
- * — `executeInTransaction`, `makeJoinedDrizzleApprovalStore`, the frozen-command store and
+ * — `executeInTransaction`, `joinedDrizzleApprovalStore`, the frozen-command store and
  * `ApprovalsPorts.inTransaction`, which binds the witness, membership, role-binding, record and
  * acting-person-kind reads to `input.transaction` — and this adapter stays off until an owner binds
  * it and the runner's own proposal lock is proved against them.
  */
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { Context, DateTime, Effect, Option, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Result, Schema, Layer } from 'effect';
 
+import { ActionMandateDispatchBinding } from './action-mandate-dispatch-binding.ts';
 import { freezeCommand, FrozenCommandSchema } from './command.ts';
 import type { FrozenCommand } from './command.ts';
 import { ActionKeySchema, verifyFrozenCommand } from './frozen-command.ts';
@@ -756,3 +757,40 @@ export const makeDrizzleActionMandateDispatch = Effect.fn('ActionMandateDispatch
     return Object.freeze({ claim, commit, loadParkedProposal, parkProposal, prepare });
   },
 );
+
+/** The same typed 503 an unbound dispatch answers with. */
+const unsupportedAction = Effect.fail(
+  new ActionPermissionCheckError({
+    code: 'action_permission_check_failed',
+    reason: 'Approval-based execution is not supported for this Action',
+  }),
+);
+
+/**
+ * Parking and preparing are the only ways in, and both name the Action, so refusing there keeps every
+ * other Action of the deployment closed. `claim`, `commit` and the stored receipt follow a prepared or
+ * parked invocation of an allowed Action and need no second list.
+ */
+const forActions = (dispatch: ActionMandateDispatch, actionKeys: ReadonlySet<string>): ActionMandateDispatch => {
+  const allowed: ActionMandateDispatch = {
+    claim: dispatch.claim,
+    commit: dispatch.commit,
+    loadParkedProposal: dispatch.loadParkedProposal,
+    parkProposal: (input) => (actionKeys.has(input.actionKey) ? dispatch.parkProposal(input) : unsupportedAction),
+    prepare: (input) => (actionKeys.has(input.actionKey) ? dispatch.prepare(input) : unsupportedAction),
+  };
+  return Object.freeze(allowed);
+};
+
+/**
+ * The dispatch binding for exactly `actionKeys`. The allowlist is the support claim: every other Action of
+ * the same deployment answers as if no dispatch were bound, so binding one Action never makes another
+ * approvable.
+ */
+export const actionMandateDispatchLayer = (
+  actionKeys: readonly string[],
+): Layer.Layer<ActionMandateDispatchBinding, never, MandateDispatchPorts> =>
+  Layer.effect(
+    ActionMandateDispatchBinding,
+    makeDrizzleActionMandateDispatch().pipe(Effect.map((dispatch) => forActions(dispatch, new Set(actionKeys)))),
+  );

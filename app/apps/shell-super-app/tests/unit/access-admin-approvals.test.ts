@@ -34,6 +34,11 @@ import {
 import { AccessApprovalsAuthoritySource } from '../../api/access-admin/approvals-authority.ts';
 import { ApprovalPortUnavailableSchema } from '../../api/access-admin/approvals-contract.ts';
 import { AccessApprovalsCommands } from '../../api/access-admin/approvals-commands.ts';
+import {
+  AccessApprovalsExecution,
+  ApprovalExecutionRefusedSchema,
+} from '../../api/access-admin/approvals-execution.ts';
+import type { AccessApprovalsExecutionService } from '../../api/access-admin/approvals-execution.ts';
 import { AccessAdminSession, accessAdminAuthenticationRequiredProblem } from '../../api/access-admin/session.ts';
 import type { AccessAdminSessionService } from '../../api/access-admin/session.ts';
 
@@ -56,6 +61,7 @@ const DIGEST = 'a'.repeat(64);
 const RECORD = 'invoice-118';
 const APPROVAL_ASSIGNMENT = '88888888-8888-4888-8888-888888888888';
 const APPROVAL_GRANT = '99999999-9999-4999-8999-999999999999';
+const MANDATE = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
 const brand = <Value>(schema: Schema.Codec<Value, string>, value: string): Value => Schema.decodeSync(schema)(value);
 
@@ -156,12 +162,28 @@ const scriptedCommands = (
     governedAmount: () => Effect.succeed(Option.fromUndefinedOr(options.amount)),
     load: (_scope: OperationalScope, proposalId: string) =>
       Effect.succeed(proposalId === PROPOSAL ? Option.some(options.loaded ?? record()) : Option.none()),
+    lookup: (_scope: OperationalScope, proposalId: string) =>
+      Effect.succeed(proposalId === PROPOSAL ? Option.some(options.loaded ?? record()) : Option.none()),
+    mandateOf: () => Effect.succeed(Option.some(MANDATE)),
     open: () => Effect.succeed(options.open ?? [record()]),
     preview: () => Effect.succeed(options.preview === null ? Option.none() : Option.some(options.preview ?? preview())),
     reject: () => Effect.succeed(rejected),
     withdraw: () => Effect.succeed(rejected),
   };
   return service;
+};
+
+/** A relay that supports only the preview's Action and records what it was asked to run. */
+const scriptedExecution = (outcome: ReturnType<AccessApprovalsExecutionService['execute']> = Effect.void) => {
+  const runs: { readonly actionKey: string; readonly mandateId: string }[] = [];
+  const service: AccessApprovalsExecutionService = {
+    execute: ({ actionKey, mandateId }) => {
+      runs.push({ actionKey, mandateId });
+      return outcome;
+    },
+    supports: (actionKey) => actionKey === preview().actionKey,
+  };
+  return { runs, service };
 };
 
 const sessionOf = (scope: OperationalScope = scopeFor(APPROVER)): AccessAdminSessionService => ({
@@ -172,6 +194,7 @@ const bffOf = (
   options: {
     readonly authority?: AccessApprovalsAuthority;
     readonly commands?: AccessApprovalsCommandsService;
+    readonly execution?: AccessApprovalsExecutionService;
     readonly gate?: ReturnType<typeof gate>;
     readonly session?: AccessAdminSessionService;
   } = {},
@@ -181,6 +204,7 @@ const bffOf = (
       Context.add(AccessApprovalsAuthoritySource, options.authority ?? authority()),
       Context.add(AccessDecisionGate, options.gate ?? gate()),
       Context.add(AccessAdminSession, options.session ?? sessionOf()),
+      Context.add(AccessApprovalsExecution, options.execution ?? scriptedExecution().service),
     ),
   );
 
@@ -508,7 +532,11 @@ it.effect('never offers approval of a proposal that changes one record, which no
   Effect.gen(function* recordProposalIsNotApprovable() {
     const targeted = record({ target: RECORD });
     const service = scriptedCommands({ loaded: targeted, open: [targeted] });
-    const bff = bffOf({ commands: service, gate: cappedGate() });
+    const bff = bffOf({
+      authority: authority({ isAdministrator: () => Effect.succeed(true) }),
+      commands: service,
+      gate: cappedGate(),
+    });
     // The inbox says why instead of offering a button Core always refuses (D30) ...
     const inbox = yield* bff.list(headers(), listPayload());
     expect(inbox.items[0]?.permitted.approval).toEqual({ allowed: false, reason: 'approval_record_read_unpublished' });
@@ -569,23 +597,159 @@ it.effect('lets the requester withdraw their own proposal with no extra authorit
   }),
 );
 
-it.effect('keeps execution disabled with its own 403 and dispatches nothing', () =>
-  Effect.gen(function* keepsExecutionDisabled() {
+const approvedRecord = (overrides: Partial<ApprovalRecord> = {}): ApprovalRecord =>
+  record({
+    approval: {
+      approvedAt: new Date('2026-11-03T10:00:00.000Z'),
+      approverId: brand(PrincipalIdSchema, APPROVER),
+      expiresAt: new Date('2099-01-01T00:00:00.000Z'),
+    },
+    status: 'approved',
+    ...overrides,
+  });
+
+const executedRecord = (): ApprovalRecord =>
+  approvedRecord({
+    execution: { actionInvocationId: AUTH_BINDING, executedAt: new Date('2026-11-03T11:00:00.000Z') },
+    status: 'executed',
+  });
+
+/** Commands whose stored proposal moves from approved to the given state once the owner was asked. */
+const commandsAfterRun = (runs: readonly unknown[], after: ApprovalRecord) => ({
+  ...scriptedCommands(),
+  lookup: () => Effect.sync(() => Option.some(runs.length === 0 ? approvedRecord() : after)),
+});
+
+it.effect('executes an approved command once at its owner and answers Core’s receipt', () =>
+  Effect.gen(function* executesApproved() {
+    const relay = scriptedExecution();
+    const bff = bffOf({ commands: commandsAfterRun(relay.runs, executedRecord()), execution: relay.service });
+    const executed = yield* bff.execute(headers(), executePayload());
+    expect(relay.runs).toEqual([{ actionKey: preview().actionKey, mandateId: MANDATE }]);
+    expect(executed.status).toBe('executed');
+    expect(executed.receipt?.actionInvocationId).toBe(AUTH_BINDING);
+    expect(executed.execution).toEqual({ available: false, reason: 'already_executed' });
+  }),
+);
+
+it.effect('answers the receipt when the owner reply was lost after its commit', () =>
+  Effect.gen(function* recoversLostReply() {
+    const relay = scriptedExecution(
+      Effect.fail(ApprovalPortUnavailableSchema.make({ reason: 'the connection closed' })),
+    );
+    const bff = bffOf({ commands: commandsAfterRun(relay.runs, executedRecord()), execution: relay.service });
+    const executed = yield* bff.execute(headers(), executePayload());
+    expect(executed.receipt?.actionInvocationId).toBe(AUTH_BINDING);
+    expect(relay.runs).toHaveLength(1);
+  }),
+);
+
+it.effect('answers a retry of a finished execution from Core and asks the owner nothing', () =>
+  Effect.gen(function* retriesFinished() {
+    const relay = scriptedExecution();
+    const bff = bffOf({
+      commands: scriptedCommands({ loaded: executedRecord() }),
+      execution: relay.service,
+    });
+    const executed = yield* bff.execute(headers(), executePayload());
+    expect(executed.receipt?.actionInvocationId).toBe(AUTH_BINDING);
+    expect(relay.runs).toHaveLength(0);
+  }),
+);
+
+it.effect('shows a finished execution to nobody but the person who executed it', () =>
+  Effect.gen(function* hidesFinished() {
+    const bff = bffOf({
+      commands: scriptedCommands({ loaded: executedRecord() }),
+      session: sessionOf(scopeFor(BYSTANDER)),
+    });
+    const problem = yield* problemOf(bff.execute(headers(), executePayload()));
+    expect(problem.detail).toContain('access_approvals_proposal_not_found');
+  }),
+);
+
+it.effect('never reads a refused or unanswered execution as executed', () =>
+  Effect.gen(function* keepsRefusals() {
+    const outcomes = [
+      [ApprovalExecutionRefusedSchema.make({ code: 'action_permission_denied', status: 403 }), 403],
+      [ApprovalExecutionRefusedSchema.make({ code: 'action_invocation_state_invalid', status: 409 }), 409],
+      [ApprovalExecutionRefusedSchema.make({ code: 'action_policy_denied', status: 422 }), 422],
+      [ApprovalPortUnavailableSchema.make({ reason: 'no reply' }), 503],
+    ] as const;
+    for (const [failure, status] of outcomes) {
+      const relay = scriptedExecution(Effect.fail(failure));
+      const bff = bffOf({ commands: commandsAfterRun(relay.runs, approvedRecord()), execution: relay.service });
+      const problem = yield* problemOf(bff.execute(headers(), executePayload()));
+      expect(problem.status).toBe(status);
+    }
+    const silent = scriptedExecution();
+    const bff = bffOf({ commands: commandsAfterRun(silent.runs, approvedRecord()), execution: silent.service });
+    expect((yield* problemOf(bff.execute(headers(), executePayload()))).status).toBe(500);
+  }),
+);
+
+it.effect('asks the owner nothing for a wrong person, an expired approval or an unlisted Action', () =>
+  Effect.gen(function* refusesBeforeTheOwner() {
+    const expired = approvedRecord({
+      approval: {
+        // The test clock stands at the epoch.
+        approvedAt: new Date('1969-12-30T00:00:00.000Z'),
+        approverId: brand(PrincipalIdSchema, APPROVER),
+        expiresAt: new Date('1969-12-31T00:00:00.000Z'),
+      },
+    });
+    const cases = [
+      { detail: 'access_approvals_execution_not_permitted', loaded: approvedRecord(), person: BYSTANDER },
+      { detail: 'access_approvals_proposal_expired', loaded: expired, person: APPROVER },
+    ] as const;
+    for (const { detail, loaded, person } of cases) {
+      const relay = scriptedExecution();
+      const bff = bffOf({
+        commands: scriptedCommands({ loaded }),
+        execution: relay.service,
+        session: sessionOf(scopeFor(person)),
+      });
+      expect((yield* problemOf(bff.execute(headers(), executePayload()))).detail).toContain(detail);
+      expect(relay.runs).toHaveLength(0);
+    }
+    const unlisted = scriptedExecution();
     const bff = bffOf({
       commands: scriptedCommands({
-        loaded: record({
-          approval: {
-            approvedAt: new Date('2026-11-03T10:00:00.000Z'),
-            approverId: brand(PrincipalIdSchema, APPROVER),
-            expiresAt: new Date('2026-11-04T10:00:00.000Z'),
-          },
-          status: 'approved',
-        }),
+        loaded: approvedRecord(),
+        preview: { ...preview(), actionKey: 'finance.invoice.other' },
       }),
+      execution: unlisted.service,
     });
     const problem = yield* problemOf(bff.execute(headers(), executePayload()));
     expect(problem.status).toBe(403);
     expect(problem.detail).toContain('approval_execution_disabled');
+    expect(unlisted.runs).toHaveLength(0);
+  }),
+);
+
+it.effect('shows a proposal that changes one record only to its requester and an administrator, never the record', () =>
+  Effect.gen(function* withholdsRecordProposal() {
+    const targeted = record({ target: RECORD });
+    const service = scriptedCommands({ loaded: targeted, open: [targeted] });
+    const bystander = bffOf({ commands: service, session: sessionOf(scopeFor(BYSTANDER)) });
+    expect((yield* bystander.list(headers(), listPayload())).items).toHaveLength(0);
+    const refused = yield* problemOf(bystander.decide(headers(), decidePayload({ decision: 'reject' })));
+    expect(refused.detail).toContain('access_approvals_proposal_not_found');
+
+    for (const [person, administrator] of [
+      [REQUESTER, false],
+      [BYSTANDER, true],
+    ] as const) {
+      const bff = bffOf({
+        authority: authority({ isAdministrator: () => Effect.succeed(administrator) }),
+        commands: service,
+        session: sessionOf(scopeFor(person)),
+      });
+      const inbox = yield* bff.list(headers(), listPayload());
+      expect(inbox.items).toHaveLength(1);
+      expect(inbox.items[0]?.command.target).toBeUndefined();
+      expect(JSON.stringify(inbox)).not.toContain(RECORD);
+    }
   }),
 );
 
@@ -728,6 +892,8 @@ const countedCommands = () => {
     },
     governedAmount: () => Effect.succeed(Option.none()),
     load: (_scope, proposalId) => Effect.succeed(Option.fromUndefinedOr(byId.get(proposalId))),
+    lookup: (_scope, proposalId) => Effect.succeed(Option.fromUndefinedOr(byId.get(proposalId))),
+    mandateOf: () => Effect.succeed(Option.some(MANDATE)),
     open: () => Effect.succeed(companyRecords),
     preview: (_scope, input) => {
       calls.preview.push(input.proposalId);

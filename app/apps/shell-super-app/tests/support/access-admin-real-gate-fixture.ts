@@ -149,11 +149,13 @@ export interface AccessAdminCase {
   readonly admin: PgClient.PgClient;
   /**
    * Gives one persona a new role holding exactly these capabilities, in a company or, when none is named, in the tenant
-   * context, and reconciles it into the engine as the owner's command would.
+   * context, and reconciles it into the engine as the owner's command would. The cells are `run` ones unless
+   * other modes are named.
    */
   readonly assignRole: (input: {
     readonly capabilityKeys: readonly string[];
     readonly legalEntityId?: string;
+    readonly modes?: readonly ('approve' | 'propose' | 'run')[];
     readonly persona: Persona;
   }) => Effect.Effect<void>;
   /** The published catalog this case bootstrapped: exactly the declarations the gate can decide. */
@@ -574,7 +576,7 @@ const insertRole = (
     readonly capabilityKeys: readonly string[];
     readonly catalogSnapshotId: string;
     readonly createdBy: string;
-    readonly mode: 'propose' | 'run';
+    readonly modes: readonly ('approve' | 'propose' | 'run')[];
     readonly name: string;
     readonly roleId: string;
     readonly roleRevisionId: string;
@@ -583,11 +585,9 @@ const insertRole = (
   },
 ) =>
   Effect.gen(function* insertRoleRows() {
-    const cells = input.capabilityKeys.map((capabilityKey) => ({
-      capabilityKey,
-      mode: input.mode,
-      selector: { _tag: 'all' as const },
-    }));
+    const cells = input.capabilityKeys.flatMap((capabilityKey) =>
+      input.modes.map((mode) => ({ capabilityKey, mode, selector: { _tag: 'all' as const } })),
+    );
     yield* admin
       .unsafe(
         `insert into core.access_roles (role_id, tenant_id, created_by, name)
@@ -962,7 +962,7 @@ export const withAccessAdminCase = <Value, Failure>(
           capabilityKeys: adminKeys,
           catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
           createdBy: ownerPrincipal,
-          mode: 'run',
+          modes: ['run'],
           name: 'P14 company administrator',
           roleId: adminRoleId,
           roleRevisionId: adminRoleRevisionId,
@@ -979,7 +979,7 @@ export const withAccessAdminCase = <Value, Failure>(
           capabilityKeys: adminKeys.filter((key) => declarations.get(key)?.modes.includes('propose') === true),
           catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
           createdBy: ownerPrincipal,
-          mode: 'propose',
+          modes: ['propose'],
           name: 'P14 agent proposer',
           roleId: agentRoleId,
           roleRevisionId: agentRoleRevisionId,
@@ -1080,7 +1080,7 @@ export const withAccessAdminCase = <Value, Failure>(
             capabilityKeys: input.capabilityKeys,
             catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
             createdBy: ownerPrincipal,
-            mode: 'run',
+            modes: input.modes ?? ['run'],
             name: `P14 role ${role.roleId}`,
             scopeId,
             tenantId,

@@ -125,6 +125,8 @@ const inboxOver = (frozen: FrozenCommandRecord): AccessApprovalsInboxService => 
   }),
   frozenCommand: () => Effect.succeed(Option.some(frozen)),
   isAdministrator: () => Effect.succeed(false),
+  lookup: () => Effect.succeed(Option.none()),
+  mandateOf: () => Effect.succeed(Option.none()),
   open: () => Effect.succeed([]),
   scopes: () => Effect.succeed([]),
 });

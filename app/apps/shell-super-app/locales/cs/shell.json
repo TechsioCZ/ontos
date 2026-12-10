@@ -396,6 +396,7 @@
           "withdraw": "Stáhnout návrh",
           "execute": "Schválit a provést mými právy"
         },
+        "executeNeedsApproval": "Příkaz lze provést až po schválení.",
         "executeHelp": "Příkaz provede vaše identita a vaše oprávnění. Žadatel ani agent ho provést nemůže.",
         "executeUnavailable": "Provedení zatím není dostupné. Bez doloženého jednorázového provedení se nespouští.",
         "executionFailed": "Příkaz se nepodařilo provést. Zkontrolujte stav návrhu a zkuste to znovu.",

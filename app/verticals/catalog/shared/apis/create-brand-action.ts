@@ -2,12 +2,14 @@
 // @ontos-action-http-owner commerce.catalog
 // @ontos-action-http-slug create-brand
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
+import { ActionMandateExecutionPayloadSchema } from '@app/core-runtime/http/action-mandate';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
 import { CreateBrandPayloadSchema, CreateBrandResultSchema } from '../actions/create-brand.ts';
 
 export { CreateBrandPayloadSchema } from '../actions/create-brand.ts';
+export { ActionMandateExecutionPayloadSchema } from '@app/core-runtime/http/action-mandate';
 export { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 export const CreateBrandActionInvalidProblemSchema = makeProblemDetailsSchema('CreateBrandActionInvalidProblem', 400);
@@ -123,6 +125,13 @@ export const CreateBrandActionApi = HttpApi.make('CreateBrandActionApi').add(
         error: actionErrors,
         payload: Schema.toEncoded(CreateBrandPayloadSchema),
         success: [ActionProposalAcceptedSchema, CreateBrandResultSchema],
+      }),
+    )
+    .add(
+      HttpApiEndpoint.post('executeApproved', '/catalog/actions/create-brand/execute-approved', {
+        error: actionErrors,
+        payload: ActionMandateExecutionPayloadSchema,
+        success: CreateBrandResultSchema,
       }),
     )
     .middleware(CreateBrandActionSchemaErrorMiddleware),

@@ -46,6 +46,7 @@ import { ConnectionError, UnknownError, isSqlError } from 'effect/sql/SqlError';
 
 import type { AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessAmount, AccessDecision, AccessRecordTarget } from '../access/decision/contract.ts';
+import { ActionMandateDispatchBinding } from '../access/approvals/action-mandate-dispatch-binding.ts';
 import { lockActionAccessFence } from '../access/approvals/action-mandate-dispatch.ts';
 import { resolveGovernedAmount } from '../access/approvals/governed-amount.ts';
 import type {
@@ -3615,6 +3616,7 @@ export const makeActionRuntimeLive = (
       const applicationComposition = yield* ActiveApplicationCompositionService;
       const ownerAuthorizationOverlay = yield* Effect.serviceOption(OwnerAuthorizationOverlay);
       const authorizationPreflight = yield* Effect.serviceOption(ActionAuthorizationPreflight);
+      const mandateDispatch = yield* Effect.serviceOption(ActionMandateDispatchBinding);
       const [database, repository, permission, moduleEntrypointGateway, moduleStateGate, scopeResolver, contextAccess] =
         yield* Effect.all(
           [
@@ -3646,6 +3648,9 @@ export const makeActionRuntimeLive = (
       }
       if (Option.isSome(authorizationPreflight)) {
         runtimeOptions = { ...runtimeOptions, authorizationPreflight: authorizationPreflight.value };
+      }
+      if (Option.isSome(mandateDispatch)) {
+        runtimeOptions = { ...runtimeOptions, mandateDispatch: mandateDispatch.value };
       }
       return makeActionRuntime(database, repository, permission, scopeResolver, runtimeOptions);
     }),

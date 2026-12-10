@@ -1503,6 +1503,47 @@ it.live('binds actual governed Action HTTP runners across formatting and an auth
   }),
 );
 
+it.live('accepts the approved-command handler only in the shape the upgrade generates', () =>
+  Effect.gen(function* approvedActionHandlerBinding() {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const layer = 'createBrandActionApiLive';
+    const source = yield* Effect.promise(() =>
+      readFile(path.join(root, 'verticals/catalog/api/create-brand-action-server.ts'), 'utf-8'),
+    );
+    expect(hasGeneratedActionHttpRunnerBinding(source, layer)).toBe(true);
+    for (const [name, invalid] of [
+      [
+        'request payload beside the mandate',
+        source.replace('    mandateId: payload.mandateId,\n', '    mandateId: payload.mandateId,\n    payload,\n'),
+      ],
+      ['mandate from the request', source.replace('payload.mandateId,', "request.headers['x-mandate'],")],
+      [
+        'foreign registration',
+        source.replace(
+          /(?<head>runGovernedMandateActionHttp\(\{[\s\S]*?registration: )createBrandAction,/u,
+          '$<head>otherAction,',
+        ),
+      ],
+      [
+        'foreign authentication',
+        source.replace("from './auth/action-principal.ts'", "from './auth/other-principal.ts'"),
+      ],
+      ['unregistered mandate runner', source.replace(/\n {4}\.handle\('executeApproved'[^\n]*/u, '')],
+      [
+        'third operation',
+        source.replace(
+          ".handle('executeApproved'",
+          ".handle('other', ({ request }) => other(request))\n    .handle('executeApproved'",
+        ),
+      ],
+      ['second mandate execution', `${source}\nconsume(runGovernedMandateActionHttp);`],
+    ] as const) {
+      expect(invalid, name).not.toBe(source);
+      expect(hasGeneratedActionHttpRunnerBinding(invalid, layer), name).toBe(false);
+    }
+  }),
+);
+
 it.live('accepts the reviewed Privacy notice-presentation GET companion only as its exact pinned text', () =>
   Effect.gen(function* actualPrivacyNoticePresentationCompanion() {
     const root = path.resolve(import.meta.dirname, '../..');

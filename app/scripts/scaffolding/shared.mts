@@ -166,6 +166,8 @@ export type ActionScaffoldConfig = CoreActionScaffoldConfig | VerticalActionScaf
 
 export interface ActionHttpScaffoldConfig {
   readonly action: string;
+  /** Opt-in: add the approved-command operation to existing artifacts instead of rendering them (P6). */
+  readonly approvedExecution?: boolean | undefined;
   readonly domainProblems?: readonly string[];
   /**
    * Opt-in proposal-only mode: upgrade the parked-proposal transport of existing artifacts instead of

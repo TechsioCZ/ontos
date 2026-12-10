@@ -90,6 +90,7 @@ const GOVERNED_READ_HTTP_MODULE = '@app/core-runtime/http/governed-read';
 const CORE_RUNTIME_MODULE = '@app/core-runtime';
 const PG_CLIENT_MODULE = '@effect/sql-pg';
 const REACTIVITY_MODULE = 'effect/reactivity';
+const OWNER_ACTION_PRINCIPAL_MODULE = './auth/action-principal.ts';
 const REQUEST_SCHEMA_PROBLEM_SCHEMA = 'RequestSchemaProblemSchema';
 const MANIFEST_API_SLOT_START = '// <generated-module-manifest-apis>';
 const MANIFEST_API_SLOT_END = '// </generated-module-manifest-apis>';
@@ -4385,7 +4386,7 @@ const hasServerContract = (
         GOVERNED_READ_HTTP_MODULE,
         GOVERNED_HTTP_RUNTIME_MODULE,
         EFFECT_EDGE_MODULE,
-        './auth/action-principal.ts',
+        OWNER_ACTION_PRINCIPAL_MODULE,
         '../shared/api.ts',
         readImport,
         contractImport,
@@ -4395,7 +4396,7 @@ const hasServerContract = (
     hasContractImports(source, {
       [`${escapedCamel}Read`]: readImport,
       [apiBinding]: '../shared/api.ts',
-      authenticateOperationPrincipal: './auth/action-principal.ts',
+      authenticateOperationPrincipal: OWNER_ACTION_PRINCIPAL_MODULE,
       HttpApiBuilder: EFFECT_EDGE_MODULE,
       makeGovernedReadHttpHandler: GOVERNED_READ_HTTP_MODULE,
     }) &&
@@ -5938,9 +5939,30 @@ const nativeActionGroupRoot = (source: Expression | undefined): Expression | und
   return undefined;
 };
 
-const hasNativeActionExecuteHandler = (root: Expression | undefined): boolean => {
-  if (!oxcMemberCall(root, 'HttpApiBuilder', 'group') || root?.type !== 'CallExpression') {
+/** `.handle('<endpoint>', (…) => <binding>(…))` on the given receiver. */
+const isNativeActionRegistration = (node: Expression, endpointName: string, binding: string): boolean => {
+  if (node.type !== 'CallExpression' || node.optional || node.arguments.length !== 2) {
     return false;
+  }
+  const [method, endpoint] = node.arguments;
+  return (
+    method?.type === 'Literal' &&
+    method.value === endpointName &&
+    endpoint?.type === 'ArrowFunctionExpression' &&
+    endpoint.body.type === 'CallExpression' &&
+    !endpoint.body.optional &&
+    endpoint.body.callee.type === 'Identifier' &&
+    endpoint.body.callee.name === binding
+  );
+};
+
+/**
+ * The operations one generated Action group registers: `execute`, optionally followed by the one
+ * approved-command operation. Anything else is not the generated shape.
+ */
+const nativeActionHandlers = (root: Expression | undefined): 'execute' | 'execute-and-approved' | undefined => {
+  if (!oxcMemberCall(root, 'HttpApiBuilder', 'group') || root?.type !== 'CallExpression') {
+    return undefined;
   }
   const handler = root.arguments.at(2);
   if (
@@ -5948,19 +5970,116 @@ const hasNativeActionExecuteHandler = (root: Expression | undefined): boolean =>
     handler.params.length !== 1 ||
     handler.params[0]?.type !== 'Identifier' ||
     handler.body.type !== 'CallExpression' ||
-    !oxcMemberCall(handler.body, handler.params[0].name, 'handle')
+    handler.body.callee.type !== 'MemberExpression' ||
+    handler.body.callee.computed ||
+    handler.body.callee.property.type !== 'Identifier' ||
+    handler.body.callee.property.name !== 'handle'
   ) {
-    return false;
+    return undefined;
   }
-  const [method, endpoint] = handler.body.arguments;
+  const handlers = handler.params[0].name;
+  if (oxcMemberCall(handler.body, handlers, 'handle')) {
+    return isNativeActionRegistration(handler.body, 'execute', 'execute') ? 'execute' : undefined;
+  }
+  const first = handler.body.callee.object;
+  return oxcMemberCall(first, handlers, 'handle') &&
+    isNativeActionRegistration(first, 'execute', 'execute') &&
+    isNativeActionRegistration(handler.body, 'executeApproved', 'executeApproved')
+    ? 'execute-and-approved'
+    : undefined;
+};
+
+const objectValues = (node: Argument | Expression | undefined): ReadonlyMap<string, Expression> | undefined => {
+  if (node?.type !== 'ObjectExpression') {
+    return undefined;
+  }
+  const values = new Map<string, Expression>();
+  for (const property of node.properties) {
+    if (property.type !== 'Property' || property.computed || property.key.type !== 'Identifier') {
+      return undefined;
+    }
+    values.set(property.key.name, property.value);
+  }
+  return values.size === node.properties.length ? values : undefined;
+};
+
+const isOwnerAuthentication = (principal: Expression | undefined): boolean => {
+  const values = objectValues(principal);
+  const authenticate = values?.get('authenticate');
   return (
-    method?.type === 'Literal' &&
-    method.value === 'execute' &&
-    endpoint?.type === 'ArrowFunctionExpression' &&
-    endpoint.body.type === 'CallExpression' &&
-    !endpoint.body.optional &&
-    endpoint.body.callee.type === 'Identifier' &&
-    endpoint.body.callee.name === 'execute'
+    values?.size === 1 &&
+    authenticate?.type === 'ArrowFunctionExpression' &&
+    authenticate.body.type === 'CallExpression' &&
+    authenticate.body.callee.type === 'Identifier' &&
+    authenticate.body.callee.name === 'authenticateOperationPrincipal'
+  );
+};
+
+/** The options object of the one yielded `runGovernedMandateActionHttp` call, when that is what is returned. */
+const mandateRunnerOptions = (body: readonly Statement[] | undefined): ReadonlyMap<string, Expression> | undefined => {
+  const yielded = body?.at(-1);
+  if (yielded?.type !== 'ReturnStatement' || yielded.argument?.type !== 'YieldExpression') {
+    return undefined;
+  }
+  const call = yielded.argument.delegate ? yielded.argument.argument : undefined;
+  return call?.type === 'CallExpression' &&
+    call.callee.type === 'Identifier' &&
+    call.callee.name === 'runGovernedMandateActionHttp'
+    ? objectValues(call.arguments.at(0))
+    : undefined;
+};
+
+const isDecodedMandate = (mandate: Expression | undefined): boolean =>
+  mandate?.type === 'MemberExpression' &&
+  !mandate.computed &&
+  mandate.object.type === 'Identifier' &&
+  mandate.object.name === 'payload' &&
+  mandate.property.type === 'Identifier' &&
+  mandate.property.name === 'mandateId';
+
+/**
+ * The approved-command handler runs Core's frozen command under the owner's own authentication and
+ * registration. Its runner object names the mandate handle from the decoded body and never a payload.
+ */
+const hasNativeApprovedHandler = (
+  source: string,
+  body: readonly Statement[] | undefined,
+  actionValue: string,
+): boolean => {
+  const values = mandateRunnerOptions(body);
+  const registration = values?.get('registration');
+  return (
+    values !== undefined &&
+    !values.has('payload') &&
+    isDecodedMandate(values.get('mandateId')) &&
+    registration?.type === 'Identifier' &&
+    registration.name === actionValue &&
+    isOwnerAuthentication(values.get('principal')) &&
+    hasExactValueImport(source, 'runGovernedMandateActionHttp', '@app/core-runtime/http/action-runner', true) &&
+    hasExactValueImport(source, 'authenticateOperationPrincipal', OWNER_ACTION_PRINCIPAL_MODULE, true)
+  );
+};
+
+/** The mandate runner is reachable only through the registered approved-command handler. */
+const allowedApprovedOperation = (input: {
+  readonly handlers: ReturnType<typeof nativeActionHandlers>;
+  readonly layer: string;
+  readonly occurrences: (name: string) => number;
+  readonly program: Parameters<typeof ownOxcConstInitializer>[0];
+  readonly source: string;
+}): boolean => {
+  const { handlers, layer, occurrences, program, source } = input;
+  if (handlers !== 'execute-and-approved') {
+    return handlers === 'execute' && occurrences('runGovernedMandateActionHttp') === 0;
+  }
+  const approvedNames = ['executeApproved', 'runGovernedMandateActionHttp', 'authenticateOperationPrincipal'];
+  return (
+    approvedNames.every((name) => occurrences(name) === 2) &&
+    hasNativeApprovedHandler(
+      source,
+      nativeActionExecuteBody(source, ownOxcConstInitializer(program, 'executeApproved')),
+      layer.replace(/ApiLive$/u, ''),
+    )
   );
 };
 
@@ -5975,11 +6094,9 @@ export const hasGeneratedActionHttpRunnerBinding = (source: string, layer: strin
     return false;
   }
   const tokens = tokenizeGovernedClient(source);
-  if (
-    ['runActionHttp', 'bindActionHttpRunner', 'execute'].some(
-      (name) => tokens.filter((token) => token.kind === SyntaxKind.Identifier && token.value === name).length !== 2,
-    )
-  ) {
+  const occurrences = (name: string): number =>
+    tokens.filter((token) => token.kind === SyntaxKind.Identifier && token.value === name).length;
+  if (['runActionHttp', 'bindActionHttpRunner', 'execute'].some((name) => occurrences(name) !== 2)) {
     return false;
   }
   const body = nativeActionExecuteBody(source, ownOxcConstInitializer(parsed.program.body, 'execute'));
@@ -5988,18 +6105,19 @@ export const hasGeneratedActionHttpRunnerBinding = (source: string, layer: strin
   }
   const outer = ownOxcConstInitializer(parsed.program.body, 'runActionHttp');
   const inner = ownOxcConstInitializer(body, 'runActionHttp');
+  const handlers = nativeActionHandlers(
+    nativeActionGroupRoot(
+      ownOxcConstInitializer(
+        parsed.program.body.filter((statement) => statement.type === 'ExportNamedDeclaration'),
+        layer,
+      ),
+    ),
+  );
   return (
     (outer === undefined || inner === undefined) &&
     nativeActionRunnerCall(outer ?? inner) &&
     directYieldedActionRun(body) &&
-    hasNativeActionExecuteHandler(
-      nativeActionGroupRoot(
-        ownOxcConstInitializer(
-          parsed.program.body.filter((statement) => statement.type === 'ExportNamedDeclaration'),
-          layer,
-        ),
-      ),
-    )
+    allowedApprovedOperation({ handlers, layer, occurrences, program: parsed.program.body, source })
   );
 };
 

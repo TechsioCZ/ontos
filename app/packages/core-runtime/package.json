@@ -49,6 +49,7 @@
     "./auth/gateway-assertion-redemption": "./src/auth/gateway-assertion-redemption.ts",
     "./auth/staff-authentication-namespace": "./src/auth/staff-authentication-namespace.ts",
     "./auth/system-principal-context-provenance": "./src/auth/system-principal-context-provenance.ts",
+    "./http/action-mandate": "./src/actions/mandate-execution.ts",
     "./http/action-proposal": "./src/actions/proposal-accepted.ts",
     "./http/action-runner": "./src/http/http-instrumentation-seam.ts",
     "./http/governed-read": "./src/http/governed-read.ts",

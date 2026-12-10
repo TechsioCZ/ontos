@@ -3,6 +3,7 @@ import type { Redacted } from 'effect';
 import type { Headers } from 'effect/http';
 
 import type { ActionTransportMetadata } from '../actions/context.ts';
+import type { ActionMandateExecutionPayload } from '../actions/mandate-execution.ts';
 import type { ActionRegistration } from '../actions/definition.ts';
 import { ActionAlreadyCommitted } from '../actions/errors.ts';
 import type { ActionCoreError } from '../actions/errors.ts';
@@ -228,10 +229,14 @@ const recoverUnexpectedDefect = <Value, Failure, InternalFailure, Requirements>(
   );
 
 /**
- * Executes one decoded Action HTTP request while leaving all endpoint semantics in the owner.
- * The caller owns authentication and the exhaustive public Action/domain failure mapping.
+ * What one request asks the runtime to run: the endpoint's decoded payload, or the handle of an approved
+ * command. Core then runs only the frozen payload, so a mandate request carries none (P6).
  */
-export const runGovernedActionHttp = <
+type ActionHttpInvocation<Payload> =
+  | { readonly mandateId?: undefined; readonly payload: Payload }
+  | { readonly mandateId: ActionMandateExecutionPayload['mandateId']; readonly payload?: undefined };
+
+const runActionHttp = <
   PayloadSchema extends Schema.ConstraintDecoder<unknown> & Schema.ConstraintEncoder<unknown>,
   ResultSchema extends Schema.ConstraintDecoder<unknown>,
   DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
@@ -247,22 +252,25 @@ export const runGovernedActionHttp = <
   RecoveryResult = never,
   SuccessContract extends ActionSuccessContract = 'result',
 >(
-  input: GovernedActionHttpRunnerInput<
-    PayloadSchema,
-    ResultSchema,
-    DomainErrorSchema,
-    DomainEvents,
-    Owner,
-    Services,
-    HandlerRequirements,
-    MappedProblem,
-    InvalidProblem,
-    InternalProblem,
-    PrincipalProblem,
-    PrincipalRequirements,
-    RecoveryResult,
-    SuccessContract
-  >,
+  input: Omit<
+    GovernedActionHttpRunnerBaseInput<
+      PayloadSchema,
+      ResultSchema,
+      DomainErrorSchema,
+      DomainEvents,
+      Owner,
+      Services,
+      HandlerRequirements,
+      InvalidProblem,
+      InternalProblem,
+      PrincipalProblem,
+      PrincipalRequirements,
+      SuccessContract
+    >,
+    'payload'
+  > &
+    ActionHttpCommittedRecovery<RecoveryResult, DomainErrorSchema['Type'], MappedProblem>,
+  invocation: ActionHttpInvocation<PayloadSchema['Type']>,
 ): Effect.Effect<
   ResultSchema['Type'] | RecoveryResult | ActionProposalSuccess<SuccessContract>,
   InternalProblem | InvalidProblem | MappedProblem | PrincipalProblem,
@@ -287,9 +295,10 @@ export const runGovernedActionHttp = <
     const principal = yield* input.principal
       .authenticate(input.requestHeaders.authorization)
       .pipe(recordPrincipalRefusal({ key: actionKey, kind: 'Action', owningModuleKey }));
-    const encodedPayload = yield* Schema.encodeEffect(input.registration.descriptor.payloadSchema)(input.payload).pipe(
-      Effect.orDie,
-    );
+    const encodedPayload =
+      invocation.mandateId === undefined
+        ? yield* Schema.encodeEffect(input.registration.descriptor.payloadSchema)(invocation.payload).pipe(Effect.orDie)
+        : undefined;
     const runtime = yield* ActionRuntime;
     let receivingAudience: Pick<OperationalScopeRequest, 'audience'> = {};
     if (input.audience !== undefined) {
@@ -318,6 +327,9 @@ export const runGovernedActionHttp = <
     // metadata; a result-only endpoint answers it with a refusal inside the runtime (O85).
     if (input.endpointHeaders.intent !== undefined) {
       transport = { ...transport, intent: input.endpointHeaders.intent };
+    }
+    if (invocation.mandateId !== undefined) {
+      transport = { ...transport, mandateId: invocation.mandateId };
     }
     const action = runtime.runAction({
       ...receivingAudience,
@@ -356,6 +368,115 @@ export const runGovernedActionHttp = <
   const { traceId } = input.endpointHeaders;
   return traceId === undefined ? identified : identified.pipe(Effect.annotateLogs('traceId', traceId));
 };
+
+/**
+ * Executes one decoded Action HTTP request while leaving all endpoint semantics in the owner.
+ * The caller owns authentication and the exhaustive public Action/domain failure mapping.
+ */
+export const runGovernedActionHttp = <
+  PayloadSchema extends Schema.ConstraintDecoder<unknown> & Schema.ConstraintEncoder<unknown>,
+  ResultSchema extends Schema.ConstraintDecoder<unknown>,
+  DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
+  DomainEvents extends DomainEventContractMap,
+  Owner extends string,
+  Services,
+  HandlerRequirements,
+  MappedProblem,
+  InvalidProblem,
+  InternalProblem,
+  PrincipalProblem,
+  PrincipalRequirements,
+  RecoveryResult = never,
+  SuccessContract extends ActionSuccessContract = 'result',
+>(
+  input: GovernedActionHttpRunnerInput<
+    PayloadSchema,
+    ResultSchema,
+    DomainErrorSchema,
+    DomainEvents,
+    Owner,
+    Services,
+    HandlerRequirements,
+    MappedProblem,
+    InvalidProblem,
+    InternalProblem,
+    PrincipalProblem,
+    PrincipalRequirements,
+    RecoveryResult,
+    SuccessContract
+  >,
+) => runActionHttp(input, { payload: input.payload });
+
+/** One approved-command execution: the owner's endpoint semantics and the mandate handle, no payload. */
+export type GovernedMandateActionHttpInput<
+  PayloadSchema extends Schema.ConstraintDecoder<unknown> & Schema.ConstraintEncoder<unknown>,
+  ResultSchema extends Schema.ConstraintDecoder<unknown>,
+  DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
+  DomainEvents extends DomainEventContractMap,
+  Owner extends string,
+  Services,
+  HandlerRequirements,
+  MappedProblem,
+  InvalidProblem,
+  InternalProblem,
+  PrincipalProblem,
+  PrincipalRequirements,
+  RecoveryResult = never,
+> = Omit<
+  GovernedActionHttpRunnerBaseInput<
+    PayloadSchema,
+    ResultSchema,
+    DomainErrorSchema,
+    DomainEvents,
+    Owner,
+    Services,
+    HandlerRequirements,
+    InvalidProblem,
+    InternalProblem,
+    PrincipalProblem,
+    PrincipalRequirements
+  >,
+  'payload' | 'successContract'
+> &
+  ActionHttpCommittedRecovery<RecoveryResult, DomainErrorSchema['Type'], MappedProblem> & {
+    readonly mandateId: ActionMandateExecutionPayload['mandateId'];
+  };
+
+/**
+ * Executes an approved command by its mandate (O63, P6). The runtime loads, re-hashes and claims the
+ * frozen command of the mandate; a same-key retry of a committed execution answers its saved reply.
+ */
+export const runGovernedMandateActionHttp = <
+  PayloadSchema extends Schema.ConstraintDecoder<unknown> & Schema.ConstraintEncoder<unknown>,
+  ResultSchema extends Schema.ConstraintDecoder<unknown>,
+  DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
+  DomainEvents extends DomainEventContractMap,
+  Owner extends string,
+  Services,
+  HandlerRequirements,
+  MappedProblem,
+  InvalidProblem,
+  InternalProblem,
+  PrincipalProblem,
+  PrincipalRequirements,
+  RecoveryResult = never,
+>(
+  input: GovernedMandateActionHttpInput<
+    PayloadSchema,
+    ResultSchema,
+    DomainErrorSchema,
+    DomainEvents,
+    Owner,
+    Services,
+    HandlerRequirements,
+    MappedProblem,
+    InvalidProblem,
+    InternalProblem,
+    PrincipalProblem,
+    PrincipalRequirements,
+    RecoveryResult
+  >,
+) => runActionHttp(input, { mandateId: input.mandateId });
 
 /** Binds one deployment's generated principal adapter without owning endpoint semantics. */
 export const bindGovernedActionHttp =

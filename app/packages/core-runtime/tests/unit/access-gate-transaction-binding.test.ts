@@ -12,7 +12,7 @@ import { decisionAuthorityOf } from '../../src/access/enforcement/intent-reader.
 import type { AccessIntentSource } from '../../src/access/decision/authority.ts';
 import { makeDrizzleLegalEntityCandidates } from '../../src/access/enforcement/legal-entities.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
-import { makeJoinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
+import { joinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bindings.ts';
 import { AccessScopeIdSchema } from '../../src/access/ids.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -169,7 +169,7 @@ it.effect('a joined intent read opens no transaction of its own, while the reque
     const ownerReads = yield* executor.transaction((transaction) =>
       Effect.gen(function* readInsideOwner() {
         const before = statements.length;
-        yield* decisionAuthorityOf(makeJoinedTenantIntentLoader(transaction), scope).readScope(query);
+        yield* decisionAuthorityOf(joinedTenantIntentLoader(transaction), scope).readScope(query);
         return statements.slice(before);
       }),
     );

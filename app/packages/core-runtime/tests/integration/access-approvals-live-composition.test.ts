@@ -14,7 +14,7 @@ import {
 import {
   ApprovalStore,
   ApprovalStoreLive,
-  makeJoinedDrizzleApprovalStore,
+  joinedDrizzleApprovalStore,
 } from '../../src/access/approvals/drizzle-store.ts';
 import type { WitnessFacts } from '../../src/access/approvals/execution.ts';
 import { ActionInvocationRefSchema, witnessAuthorityOf } from '../../src/access/approvals/execution.ts';
@@ -45,7 +45,7 @@ import {
   TenantIdSchema,
 } from '../../src/access/ids.ts';
 import { callerTransactions, requestTransactions } from '../../src/access/intent/persistence.ts';
-import { makeJoinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
+import { joinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { AccessMode, AuthorityWitness, Holder } from '../../src/access/model.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import type { DatabaseConfigValue } from '../../src/db/config.ts';
@@ -490,10 +490,10 @@ const liveApprovals = Effect.fn('LiveApprovalsFixture.make')(function* liveAppro
    */
   const joinedServices = (transaction: CoreTransaction): LiveApprovalServices => ({
     crypto,
-    intent: makeJoinedTenantIntentLoader(transaction),
+    intent: joinedTenantIntentLoader(transaction),
     join: joinedServices,
     loadRelease: () => changes.loadPublishedCatalog(transaction),
-    records: makeJoinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto),
+    records: joinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto),
     transactions: callerTransactions(transaction),
   });
   const services: LiveApprovalServices = {

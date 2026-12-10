@@ -390,6 +390,7 @@
           "withdraw": "Withdraw the proposal",
           "execute": "Approve and execute with my access"
         },
+        "executeNeedsApproval": "The command can be executed only after it is approved.",
         "executeHelp": "The command runs with your identity and your permission. Neither the requester nor an agent can execute it.",
         "executeUnavailable": "Execution is not available yet. It stays disabled until single-use execution is proven.",
         "executionFailed": "The command was not executed. Check the proposal state and try again.",

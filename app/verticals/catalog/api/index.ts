@@ -15,14 +15,20 @@ import type { ActionRuntime, GatewayAssertionRedemptionService, ReadRuntime } fr
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import {
+  AccessChangesStoreLive,
   AccessDecisionLive,
   AccessEnforcementPortsLive,
+  AccessPrincipalKindSourceLive,
   ActionPermissionLive,
   ActionRepositoryLive,
+  ApprovalStoreLive,
+  FrozenCommandsLive,
+  MandateDispatchPortsLive,
   ModuleEntrypointGatewayLive,
   ModuleStateGateLive,
   OperationalScopeResolverLive,
   TenantIntentLoaderLive,
+  actionMandateDispatchLayer,
 } from '@app/core-runtime/actions/runtime-wiring';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
@@ -35,6 +41,7 @@ import { catalogImportAcceptanceServiceFactoryLive } from '../src/persistence/ca
 import { catalogLocalOverrideServiceFactoryLive } from '../src/persistence/catalog-local-override-service.ts';
 import { catalogSourceActionPersistenceFactoryLive } from '../src/persistence/catalog-source-action-persistence.ts';
 import { catalogExternalCorrelationResolverLive } from '../src/persistence/external-correlation-resolver.ts';
+import { createBrandAction } from '../src/actions/create-brand.action.ts';
 import { cartOpenSelectionPopulationLive } from './cart-open-selection-population.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -352,8 +359,17 @@ const catalogReadRuntime = makeReadRuntimeLive(ultramodernDeliveryUnit, catalogB
 const catalogCartPopulationLive = cartOpenSelectionPopulationLive.pipe(
   Layer.provide(Layer.mergeAll(activeApplicationCompositionLive, nodeCryptoLayer)),
 );
+// The one Action of this deployment a person's approval may execute. Every other one stays unsupported.
+const catalogMandateDispatchLive = actionMandateDispatchLayer([createBrandAction.descriptor.actionKey]).pipe(
+  Layer.provide(MandateDispatchPortsLive),
+  Layer.provide(
+    Layer.mergeAll(ApprovalStoreLive, AccessChangesStoreLive, AccessPrincipalKindSourceLive, TenantIntentLoaderLive),
+  ),
+  Layer.provide(FrozenCommandsLive),
+);
 const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, catalogBackendRegistration).pipe(
   Layer.provide(Layer.mergeAll(catalogSourceActionPersistenceLive, accessEnforcementLive)),
+  Layer.provide(catalogMandateDispatchLive),
   Layer.provide(
     Layer.mergeAll(
       CorePersistenceLive,

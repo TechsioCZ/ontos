@@ -18,6 +18,7 @@ export const AccessDelegationIdSchema = uuid.pipe(Schema.brand('AccessDelegation
 export const AccessChangeItemIdSchema = uuid.pipe(Schema.brand('AccessChangeItemId'));
 export const AccessChangeDecisionIdSchema = uuid.pipe(Schema.brand('AccessChangeDecisionId'));
 export const AccessProposalIdSchema = uuid.pipe(Schema.brand('AccessProposalId'));
+const actionInvocationRef = uuid.pipe(Schema.brand('ActionInvocationId'));
 export const AccessHumanIdSchema = uuid.pipe(Schema.brand('AccessHumanPrincipalId'));
 /** Any principal that ran a write: a person or a workload. */
 const AccessActorIdSchema = uuid.pipe(Schema.brand('AccessActorPrincipalId'));
@@ -742,6 +743,8 @@ export const AccessApprovalSchema = Schema.Struct({
     withdrawal: AccessApprovalEligibilitySchema,
   }),
   proposalId: AccessProposalIdSchema,
+  /** The one execution of this approval, as Core recorded it; a retry reads the same receipt. */
+  receipt: Schema.optionalKey(Schema.Struct({ actionInvocationId: actionInvocationRef, executedAt: date })),
   requester: AccessApprovalRequesterSchema,
   revision: text,
   risk: accessRisk,
