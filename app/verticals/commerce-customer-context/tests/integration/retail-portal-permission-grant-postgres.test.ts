@@ -37,6 +37,7 @@ import { GrantRetailPortalPermissionPayloadSchema } from '../../shared/actions/g
 import { PortalAccessSubjectsRequestSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
 import { RetailConsentBindingRequestSchema } from '../../shared/apis/retail-consent-binding.ts';
+import { RetailOrderHistoryRequestSchema } from '../../shared/apis/retail-order-history.ts';
 import { RetailPortalPermissionStatesRequestSchema } from '../../shared/apis/retail-portal-permission-states.ts';
 import type { RetailPortalPermissionStatesResponse } from '../../shared/apis/retail-portal-permission-states.ts';
 import { RetailPortalProfileBindingReadRequestSchema } from '../../shared/apis/retail-portal-profile-binding-read.ts';
@@ -59,6 +60,7 @@ import { revokeRetailPortalPermissionAction } from '../../src/actions/revoke-ret
 import { portalAccessSubjectsRead } from '../../src/api/portal-access-subjects.read.ts';
 import { retailAccessDecisionRead } from '../../src/api/retail-access-decision.read.ts';
 import { retailConsentBindingRead } from '../../src/api/retail-consent-binding.read.ts';
+import { retailOrderHistoryRead } from '../../src/api/retail-order-history.read.ts';
 import { retailPortalPermissionStatesRead } from '../../src/api/retail-portal-permission-states.read.ts';
 import { retailPortalProfileBindingReadRead } from '../../src/api/retail-portal-profile-binding-read.read.ts';
 import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
@@ -392,6 +394,16 @@ it.live(
               transport: { correlationId: randomUUID() },
             })
             .pipe(Effect.provideContext(context));
+        /** The history Read itself; no Order owner is composed, so an admitted request only finds it unavailable. */
+        const historyRead = (bound: Bound) =>
+          reads
+            .runRead({
+              input: Schema.decodeUnknownSync(RetailOrderHistoryRequestSchema)({ profileRef: bound.profileRef }),
+              principal: customer,
+              registration: retailOrderHistoryRead,
+              transport: { correlationId: randomUUID() },
+            })
+            .pipe(Effect.provideContext(context));
         /** Which profiles one person may act for, as its channel asks before it knows any profile. */
         const subjectsOf = (principal: typeof customer | typeof administrator) =>
           reads
@@ -487,6 +499,8 @@ it.live(
         ).toBe(true);
         expect(sorted(yield* allowedCodes(first))).toStrictEqual(baseline);
         expect(yield* legacyAuthorizationState(first)).toBe('ACTIVE');
+        // A catalog code outside the enrolled set is not held by an existing enrollment (#1794).
+        expect(yield* allows(first, 'retail.notifications.manage')).toBe(false);
 
         // Revoke A only: the next request is refused, B and the other profile are untouched.
         const revokeKey = randomUUID();
@@ -499,6 +513,9 @@ it.live(
         });
         expect(yield* allows(first, HISTORY)).toBe(false);
         expect(yield* allows(first, PROFILE)).toBe(true);
+        // The Active binding alone opens no history (#1794).
+        expect(yield* Effect.flip(historyRead(first))).toMatchObject({ code: 'read_permission_denied' });
+        expect(yield* Effect.flip(historyRead(second))).toMatchObject({ code: 'read_handler_unavailable' });
         expect(sorted(yield* allowedCodes(second))).toStrictEqual(baseline);
         const read = yield* bindingRead(first);
         const withoutHistory = baseline.filter((code) => code !== HISTORY);
