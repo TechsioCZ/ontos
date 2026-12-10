@@ -801,16 +801,20 @@ export const recoverTenantAccessWrite = Effect.fn('AccessProjectionWriter.recove
         ),
         Match.exhaustive,
       );
-      yield* supersedeJournal(journal.value, 'superseded_by_recovery').pipe(Effect.mapError(fenceRefusalError));
-      yield* projectUnderHeldFence({
-        change,
-        compiler,
-        digest,
-        holdsFenceOnFailure: true,
-        intent,
-        taken: { ...owner, fence: claimed },
-        wrote: yield* Ref.make(false),
-      }).pipe(
+      // From the claim on, every failure names the operation that now holds the fence.
+      yield* supersedeJournal(journal.value, 'superseded_by_recovery').pipe(
+        Effect.mapError(fenceRefusalError),
+        Effect.andThen(
+          projectUnderHeldFence({
+            change,
+            compiler,
+            digest,
+            holdsFenceOnFailure: true,
+            intent,
+            taken: { ...owner, fence: claimed },
+            wrote: yield* Ref.make(false),
+          }),
+        ),
         Effect.mapError((error) =>
           projectionWriteRefusal(
             error.code,
