@@ -2,7 +2,7 @@
 /* oxlint-disable effect-native/no-nullable-schema-field -- The scoped-routine boundary receives PostgreSQL's raw nullable wire value under Schema.toType and converts it explicitly; expires: 2027-03-31. */
 import type { OperationalScope, ReadServiceFactory, ScopedRoutineInvocationError } from '@app/core-runtime';
 import { defineScopedRoutine } from '@app/core-runtime';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 
 import {
   marketEligibilityPredicateRef,
@@ -46,7 +46,7 @@ const StoredFactSchema = Schema.Struct({
   sellingLegalEntityId: SellingLegalEntityIdSchema,
   supportedLocales: MarketSupportedLocalesSchema,
   validFrom: nonEmpty,
-  validUntil: Schema.OptionFromNullOr(nonEmpty),
+  validUntil: Schema.NullOr(nonEmpty),
 });
 const SnapshotPayloadSchema = Schema.Struct({
   facts: Schema.Array(StoredFactSchema),
@@ -157,9 +157,8 @@ const decodeFact = (
         marketCode: fact.marketCode,
         marketRef: ownerReference(tenantId, fact.marketId, 'commerce.market-catalog.market'),
         supportedLocales: fact.supportedLocales,
-        validity: Option.isNone(fact.validUntil)
-          ? { from: fact.validFrom }
-          : { from: fact.validFrom, until: fact.validUntil.value },
+        validity:
+          fact.validUntil === null ? { from: fact.validFrom } : { from: fact.validFrom, until: fact.validUntil },
       }),
     ),
     Effect.map(([tuple, market]) => ({ lifecycle: fact.lifecycle, market, tuple })),
