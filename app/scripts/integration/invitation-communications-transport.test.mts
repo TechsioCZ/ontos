@@ -434,8 +434,12 @@ const OUTAGES = [
 const NO_SENDER_TENANT = '00000000-0000-4000-8000-0000000000ff';
 
 /** A deployment whose only sender is another Tenant's: it makes no request for this one. */
-const withoutSender = {
-  deploy: () => ({ layer: resendAdapter(accepting()).deployed(variablesOf(senderOf(NO_SENDER_TENANT))) }),
+const withoutSender = () => {
+  const adapter = resendAdapter(accepting());
+  return {
+    deploy: () => ({ layer: adapter.deployed(variablesOf(senderOf(NO_SENDER_TENANT))) }),
+    requests: adapter.requests,
+  };
 };
 
 const INVALIDATIONS = [
@@ -976,9 +980,11 @@ describe('The real invitation owner and Communications, composed to the provider
               const owned = yield* owner.ownerCounts;
               const messages = yield* owner.messages;
 
-              const unavailable = adapterOver(providerAnswering(503, { name: 'service_unavailable' }));
-              const { deploy } = outage === 'NO_SENDER' ? withoutSender : unavailable;
-              yield* intake.step(deploy(), intentId);
+              const unavailable =
+                outage === 'NO_SENDER'
+                  ? withoutSender()
+                  : adapterOver(providerAnswering(503, { name: 'service_unavailable' }));
+              yield* intake.step(unavailable.deploy(), intentId);
               expect(unavailable.requests).toHaveLength(requests);
               const [attempt, ...others] = yield* attemptsOf(intentId);
               expect([attempt?.state, others.length]).toEqual(['UNAVAILABLE', 0]);
