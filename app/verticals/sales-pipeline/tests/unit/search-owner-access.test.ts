@@ -18,6 +18,9 @@ import { parsePipelineSearchPredicate } from '../../src/services/search-record-a
 import { salesPipelineRegistration } from '../../vertical.registration.ts';
 import { company, scope } from './search-fixtures.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 const principal = {
   ...scope,
   authBindingId: '40000000-0000-4000-8000-000000000001',
@@ -171,6 +174,7 @@ const runScenario = (options: Scenario = {}) =>
                 expect(harness.snapshot().statements.join('\n')).toMatch(/commit/iu);
                 return hits;
               }),
+            searchPage: unexpectedProjectionPage,
           }),
           Effect.exit,
         );

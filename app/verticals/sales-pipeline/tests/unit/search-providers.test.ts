@@ -5,6 +5,9 @@ import { OpportunitiesProviderResponseSchema } from '../../shared/apis/opportuni
 import { loadSearch } from '../../src/services/search-read.ts';
 import { company, otherCompany, otherTenant, ref, scope } from './search-fixtures.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 const hit = { archived: false, facets: [], metadata: [], ref, selectedLegalEntityId: company, title: 'Lidský název' };
 it.effect('wire contract requires owner resource, tenant and selected company', () =>
   Effect.gen(function* test() {
@@ -56,25 +59,26 @@ it.effect('passes trusted context into Core and returns only the raw wire fields
           expect(operationScope).toEqual(scope);
           return Effect.succeed([parsed]);
         },
+        searchPage: unexpectedProjectionPage,
       }),
     );
     expect(result).toEqual([{ ref, selectedLegalEntityId: company, title: hit.title }]);
     expect(result[0]).not.toHaveProperty('relevance');
   }),
 );
-it.effect('publishes a verified Core relevance without inventing one', () =>
+it.effect('does not publish an injected candidate score as owner-authored relevance', () =>
   Effect.gen(function* test() {
-    const parsed = yield* Schema.decodeEffect(CoreSearchProjectionHitSchema)({
-      ...hit,
-      relevance: { score: 1000, version: '1' },
-    });
+    const decoded = yield* Schema.decodeEffect(CoreSearchProjectionHitSchema)(hit);
+    const parsed = Object.defineProperty({ ...decoded }, 'relevance', { value: { score: 1000, version: '1' } });
     const result = yield* loadSearch(scope, 'lidsky').pipe(
-      Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([parsed]) }),
+      Effect.provideService(CoreSearchQueryRuntime, {
+        search: () => Effect.succeed([parsed]),
+        searchPage: unexpectedProjectionPage,
+      }),
     );
     expect(result).toEqual([
       {
         ref,
-        relevance: { score: 1000, version: '1' },
         selectedLegalEntityId: company,
         title: hit.title,
       },
@@ -95,14 +99,22 @@ it.effect('fails closed for forged tenant/company/module/type, archived and expa
     for (const candidate of candidates) {
       const parsed = yield* Schema.decodeEffect(CoreSearchProjectionHitSchema)(candidate);
       const result = yield* loadSearch(scope, 'x')
-        .pipe(Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([parsed]) }))
+        .pipe(
+          Effect.provideService(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed([parsed]),
+            searchPage: unexpectedProjectionPage,
+          }),
+        )
         .pipe(Effect.exit);
       expect(Exit.isFailure(result)).toBe(true);
     }
     const { legalEntityId: _company, ...noCompany } = scope;
     const missing = yield* loadSearch(noCompany, 'x')
       .pipe(
-        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.die('No Core query without company') }),
+        Effect.provideService(CoreSearchQueryRuntime, {
+          search: () => Effect.die('No Core query without company'),
+          searchPage: unexpectedProjectionPage,
+        }),
       )
       .pipe(Effect.exit);
     expect(Exit.isFailure(missing)).toBe(true);

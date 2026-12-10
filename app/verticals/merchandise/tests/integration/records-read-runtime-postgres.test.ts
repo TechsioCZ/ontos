@@ -43,6 +43,9 @@ import { catalogState } from './support/merchandise-database.ts';
 import { TEST_COMPANY_TAX_RATES, TEST_FETCHED_TAX, TEST_PRICING, TEST_TAX_BOOK } from '../support/tax-fixtures.ts';
 import { CompanyTaxRatesSchema, TaxRateSource } from '../../src/services/tax-rates.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 type Fixture = Effect.Success<ReturnType<typeof makeNativeReadTestContext>>;
 
 const companyOf = (principal: TrustedPrincipalContext): Effect.Effect<StoreScope> =>
@@ -105,7 +108,10 @@ const withStaleIndex = <A, E, R>(
   read.pipe(
     Effect.provide(fixture.layer),
     Effect.provideService(AccessDecisionGate, gate.accessDecision),
-    Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([staleHitOf(company, resource)]) }),
+    Effect.provideService(CoreSearchQueryRuntime, {
+      search: () => Effect.succeed([staleHitOf(company, resource)]),
+      searchPage: unexpectedProjectionPage,
+    }),
   );
 
 it.live(

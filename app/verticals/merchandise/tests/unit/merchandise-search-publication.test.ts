@@ -49,6 +49,9 @@ import { ProductRefSchema } from '../../shared/resources/product.ts';
 import { ProductsProviderResponseSchema } from '../../shared/apis/products-search.ts';
 import { OrderRefSchema } from '../../shared/resources/order.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
 const principal = Schema.decodeSync(TrustedPrincipalContextSchema)({
@@ -333,7 +336,10 @@ it.effect('current owner rematch ranks canonical exact/prefix product and varian
       const results = yield* loadMerchandiseSearch(scope, 'product', '  sku18KOP009  ', ProductRefSchema, (ids) =>
         loadCurrentMerchandiseSearch(source.db, scope, 'product', ids, { groups: [] }),
       ).pipe(
-        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(hits) }),
+        Effect.provideService(CoreSearchQueryRuntime, {
+          search: () => Effect.succeed(hits),
+          searchPage: unexpectedProjectionPage,
+        }),
         Effect.flatMap(Schema.decodeUnknownEffect(ProductsProviderResponseSchema)),
       );
       expect(results.map((row) => row.ref.resourceId)).toEqual(
@@ -402,7 +408,12 @@ it.effect(
           expect(
             yield* loadMerchandiseSearch(scope, 'product', state.query, ProductRefSchema, (ids) =>
               loadCurrentMerchandiseSearch(source.db, scope, 'product', ids, { groups: [] }),
-            ).pipe(Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+            ).pipe(
+              Effect.provideService(CoreSearchQueryRuntime, {
+                search: () => Effect.succeed([hit]),
+                searchPage: unexpectedProjectionPage,
+              }),
+            ),
           ).toEqual([]);
         }
         const source = yield* sourceSnapshot({ status: 'VERIFIED' }, '1', false, {
@@ -412,7 +423,12 @@ it.effect(
         expect(
           yield* loadMerchandiseSearch(scope, 'product', 'material zinek', ProductRefSchema, (ids) =>
             loadCurrentMerchandiseSearch(source.db, scope, 'product', ids, { groups: [] }),
-          ).pipe(Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+          ).pipe(
+            Effect.provideService(CoreSearchQueryRuntime, {
+              search: () => Effect.succeed([hit]),
+              searchPage: unexpectedProjectionPage,
+            }),
+          ),
         ).toMatchObject([{ relevance: { score: 100, version: '1' }, title: 'Adaptér' }]);
         const legacy = yield* sourceSnapshot({ status: 'VERIFIED' }, '1', false, {
           products: [product],
@@ -421,7 +437,12 @@ it.effect(
         expect(
           yield* loadMerchandiseSearch(scope, 'product', 'legacy', ProductRefSchema, (ids) =>
             loadCurrentMerchandiseSearch(legacy.db, scope, 'product', ids, { groups: [] }),
-          ).pipe(Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+          ).pipe(
+            Effect.provideService(CoreSearchQueryRuntime, {
+              search: () => Effect.succeed([hit]),
+              searchPage: unexpectedProjectionPage,
+            }),
+          ),
         ).toMatchObject([{ relevance: { score: 1000, version: '1' } }]);
         const orderHit = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
           ...hit,
@@ -433,7 +454,12 @@ it.effect(
         expect(
           yield* loadMerchandiseSearch(scope, 'order', 'OBJ-1', OrderRefSchema, (ids) =>
             loadCurrentMerchandiseSearch(removed.db, scope, 'order', ids, { groups: [] }),
-          ).pipe(Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([orderHit]) })),
+          ).pipe(
+            Effect.provideService(CoreSearchQueryRuntime, {
+              search: () => Effect.succeed([orderHit]),
+              searchPage: unexpectedProjectionPage,
+            }),
+          ),
         ).toEqual([]);
       }),
     ),
@@ -463,7 +489,12 @@ it.effect('current rematch fails closed on an unfinished import and answers empt
         const exit = yield* Effect.exit(
           loadMerchandiseSearch(scope, 'product', 'kava', ProductRefSchema, (ids) =>
             loadCurrentMerchandiseSearch(source.db, scope, 'product', ids, { groups: [] }),
-          ).pipe(Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+          ).pipe(
+            Effect.provideService(CoreSearchQueryRuntime, {
+              search: () => Effect.succeed([hit]),
+              searchPage: unexpectedProjectionPage,
+            }),
+          ),
         );
         if (state.missing) {
           // No head row: the company has published nothing, so a stale Core hit matches no current row.
@@ -669,6 +700,7 @@ const runProviderBoundary = Effect.fn('MerchandiseSearchPublicationTest.provider
           calls.push('index');
           return hits;
         }),
+      searchPage: unexpectedProjectionPage,
     }),
     Effect.exit,
     Effect.ensuring(Effect.sync(() => authorization.mockRestore())),

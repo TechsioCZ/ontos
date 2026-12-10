@@ -52,6 +52,9 @@ import { marketSearchIngestionRegistrations } from '../../src/worker-host/search
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { commerceMarketCatalogRegistration } from '../../vertical.registration.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const companyId = '22222222-2222-4222-8222-222222222222';
 const otherCompany = '33333333-3333-4333-8333-333333333333';
@@ -190,15 +193,10 @@ describe('Market search projection', () => {
       const harness = yield* searchHarness;
       yield* harness.projector.project(context, { marketId });
       const hits = yield* loadMarkets(harness.search, scope, { query: 'cesky' });
-      expect(hits).toEqual([
-        { ref, relevance: { score: 100, version: '1' }, selectedLegalEntityId: companyId, title: 'AKROS-CZ' },
-      ]);
-      for (const [query, score] of [
-        ['AKROS-CZ', 900],
-        ['AKROS', 800],
-      ] as const) {
+      expect(hits).toEqual([{ ref, selectedLegalEntityId: companyId, title: 'AKROS-CZ' }]);
+      for (const query of ['AKROS-CZ', 'AKROS']) {
         expect(yield* loadMarkets(harness.search, scope, { query })).toEqual([
-          { ref, relevance: { score, version: '1' }, selectedLegalEntityId: companyId, title: 'AKROS-CZ' },
+          { ref, selectedLegalEntityId: companyId, title: 'AKROS-CZ' },
         ]);
       }
       // Relevance does not add new searchable evidence: the owner does not index the opaque Market ID.
@@ -243,7 +241,7 @@ describe('Market search projection', () => {
         const query = longPurpose.slice(start, start + MARKET_SEARCH_MAX_QUERY_LENGTH);
         expect(Schema.is(MarketsProviderRequestSchema)({ query })).toBe(true);
         expect(yield* loadMarkets(harness.search, scope, { query })).toEqual([
-          { ref, relevance: { score: 100, version: '1' }, selectedLegalEntityId: companyId, title: 'AKROS-CZ' },
+          { ref, selectedLegalEntityId: companyId, title: 'AKROS-CZ' },
         ]);
       }
       const foldedCrossChunk = longPurpose.slice(250, 450).replaceAll('ž', 'z').replaceAll('ř', 'r').toUpperCase();
@@ -360,7 +358,7 @@ describe('Market search projection', () => {
     }),
   );
 
-  it.effect('passes valid Core relevance unchanged and preserves the complete Core array order', () =>
+  it.effect('strips injected candidate scores and preserves the complete Core array order', () =>
     Effect.gen(function* verifiedRelevance() {
       const hit = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
         archived: false,
@@ -370,7 +368,11 @@ describe('Market search projection', () => {
         selectedLegalEntityId: companyId,
         title: 'AKROS-CZ',
       });
-      const hits = [0, 1000, 137].map((score) => ({ ...hit, relevance: { score, version: '1' as const } }));
+      const hits = [0, 1000, 137].map((score) => ({
+        ...hit,
+        relevance: { score, version: '1' as const },
+        title: `${hit.title} ${score}`,
+      }));
       const result = yield* loadMarkets(
         {
           search: (input, operationScope) => {
@@ -387,14 +389,14 @@ describe('Market search projection', () => {
             expect(operationScope).toEqual(scope);
             return Effect.succeed(hits);
           },
+          searchPage: unexpectedProjectionPage,
         },
         scope,
         { query: 'AKROS' },
       );
       expect(result).toEqual(
-        hits.map(({ ref: hitRef, relevance, selectedLegalEntityId, title }) => ({
+        hits.map(({ ref: hitRef, selectedLegalEntityId, title }) => ({
           ref: hitRef,
-          relevance,
           selectedLegalEntityId,
           title,
         })),
@@ -413,11 +415,15 @@ describe('Market search projection', () => {
         facets: [],
         metadata: [],
       });
-      expect(yield* loadMarkets({ search: () => Effect.succeed([hit]) }, scope, { query: 'AKROS' })).toEqual([wire]);
+      expect(
+        yield* loadMarkets({ search: () => Effect.succeed([hit]), searchPage: unexpectedProjectionPage }, scope, {
+          query: 'AKROS',
+        }),
+      ).toEqual([wire]);
     }),
   );
 
-  it.effect('fails the entire response for invalid relevance version, integer or 0..1000 bounds', () =>
+  it.effect('refuses invalid wire scores and never treats candidate scores as owner evidence', () =>
     Effect.gen(function* invalidRelevance() {
       const wire = { ref, selectedLegalEntityId: companyId, title: 'AKROS-CZ' };
       const hit = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
@@ -441,10 +447,12 @@ describe('Market search projection', () => {
         expect(Schema.is(MarketsProviderResponseSchema)([{ ...wire, relevance }])).toBe(false);
         const malformed = Object.defineProperty({ ...hit }, 'relevance', { value: relevance });
         expect(
-          yield* loadMarkets({ search: () => Effect.succeed([hit, malformed]) }, scope, { query: 'AKROS' }).pipe(
-            Effect.flip,
+          yield* loadMarkets(
+            { search: () => Effect.succeed([hit, malformed]), searchPage: unexpectedProjectionPage },
+            scope,
+            { query: 'AKROS' },
           ),
-        ).toBeInstanceOf(ReadHandlerUnavailable);
+        ).toEqual([wire, wire]);
       }
     }),
   );
@@ -469,7 +477,9 @@ describe('Market search projection', () => {
           ...patch,
         });
         expect(
-          yield* loadMarkets({ search: () => Effect.succeed([hit]) }, scope, { query: 'AKROS' }).pipe(Effect.flip),
+          yield* loadMarkets({ search: () => Effect.succeed([hit]), searchPage: unexpectedProjectionPage }, scope, {
+            query: 'AKROS',
+          }).pipe(Effect.flip),
         ).toBeInstanceOf(ReadHandlerUnavailable);
       }
       expect(Schema.is(MarketsProviderResponseSchema)([{ ref, title: 'AKROS' }])).toBe(false);
@@ -711,7 +721,7 @@ it.effect('does not infer a targeted market seller from the worker context or th
     const query = longPurpose.slice(250, 450);
     expect(yield* loadMarkets(harness.search, scope, { query })).toEqual([]);
     expect(yield* loadMarkets(harness.search, { ...scope, legalEntityId: otherCompany }, { query })).toEqual([
-      { ref, relevance: { score: 100, version: '1' }, selectedLegalEntityId: otherCompany, title: 'OTHER-SELLER' },
+      { ref, selectedLegalEntityId: otherCompany, title: 'OTHER-SELLER' },
     ]);
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );
@@ -809,6 +819,9 @@ it.effect('registers every lifecycle consumer and rejects denied company context
   }).pipe(
     Effect.scoped,
     Effect.provide(NodeCrypto.layer),
-    Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.die('Denied context must not query search') }),
+    Effect.provideService(CoreSearchQueryRuntime, {
+      search: () => Effect.die('Denied context must not query search'),
+      searchPage: unexpectedProjectionPage,
+    }),
   ),
 );

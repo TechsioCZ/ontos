@@ -35,6 +35,9 @@ import type { ContactsProviderResponse } from '../../shared/apis/contacts-search
 import { buildSearchDocuments } from '../../src/services/search-projection.service.ts';
 import { companyId, context, otherCompanyId, scope, snapshot, state } from './search-fixtures.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 it.effect('requires tenant/company on raw hits and drops forged, archived, wrong-type and unassigned rows', () =>
   Effect.gen(function* checkSearchScope() {
     const docs = yield* buildSearchDocuments(snapshot);
@@ -68,6 +71,7 @@ it.effect('requires tenant/company on raw hits and drops forged, archived, wrong
             ...hits.filter((hit) => hit.ref.resourceType === 'demo.crm.contact'),
           ];
         }),
+      searchPage: unexpectedProjectionPage,
     };
     const clients = yield* loadCrmSearch(scope, {
       query: 'hanak',
@@ -106,7 +110,7 @@ interface ReaderScenario {
   readonly currentState?: typeof state;
   readonly entrypointAllowed?: boolean;
   readonly expectedCount: number | null;
-  readonly expectedIndexScore?: number;
+  readonly expectedIndexTitle?: string;
   readonly expectedScore?: number;
   readonly expectedTitle?: string;
   readonly indexCount?: number;
@@ -310,8 +314,8 @@ const runGovernedProvider = Effect.fn('Crm.testGovernedSearch')(function* runGov
     principal,
   );
   expect(indexed.length).toBe(scenario.indexCount ?? (selectedCompanyId === companyId ? 1 : 0));
-  if (scenario.expectedIndexScore !== undefined) {
-    expect(indexed.map((hit) => hit.relevance?.score)).toEqual([scenario.expectedIndexScore]);
+  if (scenario.expectedIndexTitle !== undefined) {
+    expect(indexed.map((hit) => hit.title)).toEqual([scenario.expectedIndexTitle]);
   }
   expect(JSON.stringify(indexed)).not.toMatch(/@|777111|606333|private/u);
   let ownerLoads = 0;
@@ -382,6 +386,7 @@ const runGovernedProvider = Effect.fn('Crm.testGovernedSearch')(function* runGov
         expect(harness.snapshot().statements.some((statement) => /^commit$/iu.test(statement))).toBe(true);
         return search.search(searchInput, trustedScope);
       },
+      searchPage: unexpectedProjectionPage,
     }),
   );
   const outcome = yield* Effect.exit(invoke);
@@ -767,6 +772,7 @@ it.effect('current rematch requires every normalized token within approved curre
     });
     const gateway: CoreSearchQueryRuntime['Service'] = {
       search: () => Effect.succeed(documents.map((document) => ({ ...document, title: 'Stale index title' }))),
+      searchPage: unexpectedProjectionPage,
     };
     for (const [query, expected] of [
       ['NÁKUPU hanak jiri', 1],
@@ -806,6 +812,7 @@ it.effect('current rematch requires every normalized token within approved curre
         }).pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.die('Normalized-empty input must fail before index access'),
+            searchPage: unexpectedProjectionPage,
           }),
           Effect.exit,
         ),
@@ -849,7 +856,7 @@ for (const resourceType of ['demo.crm.client', 'demo.crm.contact'] as const) {
       broad: false,
       currentState,
       expectedCount: 1,
-      expectedIndexScore: 900,
+      expectedIndexTitle: client ? '12345678' : 'Nákupčí',
       expectedScore: 100,
       expectedTitle: client ? 'Nový klient' : 'Nový kontakt',
       indexState,
@@ -880,6 +887,7 @@ it.effect('legacy CRM helper callers omit relevance unless explicitly requested;
             documents.map((document) => ({ ...document, relevance: { score: 1000, version: '1' as const } })),
           );
         },
+        searchPage: unexpectedProjectionPage,
       };
       for (const includeRelevance of [undefined, false]) {
         const request = { query, resourceType, visible: state };

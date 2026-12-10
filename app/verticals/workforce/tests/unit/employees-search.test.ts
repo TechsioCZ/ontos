@@ -22,6 +22,9 @@ import { WorkforceStateSchema } from '../../shared/apis/records.ts';
 import { finishWorkforceRecords, WorkforceSearchEmployeeSchema } from '../../src/services/persistence.service.ts';
 import { employeesRead } from '../../src/search/employees.provider.ts';
 
+const unexpectedProjectionPage = () =>
+  Effect.die('This candidate-search fixture must not run a registered projection page');
+
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const companyId = '20000000-0000-4000-8000-000000000001';
 const otherCompanyId = '20000000-0000-4000-8000-000000000002';
@@ -314,6 +317,7 @@ const runScenario = Effect.fn('Workforce.testSearch')(function* runScenario(scen
             : [hit],
         );
       },
+      searchPage: unexpectedProjectionPage,
     }),
   );
   const outcome = yield* Effect.exit(invoke);
