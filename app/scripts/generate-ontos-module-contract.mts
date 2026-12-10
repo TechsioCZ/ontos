@@ -322,8 +322,9 @@ const loadOwnerValues = (workspaceRoot: string, verticalDirectory: string, verti
       const handle = yield* spawner
         .spawn(
           ChildProcess.make(
-            esbuildPath,
+            process.platform === 'win32' ? process.execPath : esbuildPath,
             [
+              ...(process.platform === 'win32' ? [esbuildPath] : []),
               entryPath,
               '--bundle',
               '--format=esm',
