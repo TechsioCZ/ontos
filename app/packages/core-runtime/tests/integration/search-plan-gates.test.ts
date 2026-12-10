@@ -210,12 +210,15 @@ const makePlanStorage = Effect.gen(function* planStorage() {
   yield* Effect.forEach(
     [
       ...SHARED_RUNTIME_CORE_GRANTS,
-      // The Party Registry request login writes its staff unit under its own gateway grant.
+      // The Party Registry request login writes its staff unit under its own gateway grant, and reads the
+      // established scope back through the trusted scope functions, as `TRUST_ROUTINES` grants every
+      // gateway-grant role.
       'grant usage on schema core to party_registry_runtime',
       `insert into trust.gateway_audience_roles (audience, role_name)
          values ('party-registry', 'party_registry_runtime') on conflict do nothing`,
       'grant usage on schema trust to party_registry_runtime',
       'grant execute on function trust.establish_gateway_scope(text) to party_registry_runtime',
+      'grant execute on function trust.current_tenant_id(), trust.current_legal_entity_id() to party_registry_runtime',
       `insert into core.tenants (tenant_id, slug, name, status, default_locale)
          values ('${SEARCH_GATE_TENANT_ID}', 'plan-gates', 'Plan gates', 'active', 'cs')`,
       `insert into core.legal_entities
