@@ -623,6 +623,7 @@
       "selection_required": "Sign in and select a tenant before searching.",
       "seoDescription": "Search authorized resources in the selected OntOS context.",
       "submit": "Search",
+      "suggestions": "Suggestions",
       "title": "Search results",
       "unavailable": "Search is temporarily unavailable. Try again."
     },

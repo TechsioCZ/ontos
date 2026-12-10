@@ -3,11 +3,15 @@ import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation
 import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/live';
 import { Context, Effect, Layer } from 'effect';
 
-import type { OntosSearchRequest, OntosSearchResponse } from '../../shared/browser-api.ts';
+import type {
+  OntosSearchRequest,
+  OntosSearchResponse,
+  OntosSearchSuggestionsResponse,
+} from '../../shared/browser-api.ts';
 import type { OntosSearchRequestRejected } from './contracts.ts';
 import { OntosSearchCorpus } from './corpus.ts';
 import type { OntosSearchCorpusService } from './corpus.ts';
-import { pageOntosSearch, prepareOntosSearch } from './discovery.ts';
+import { pageOntosSearch, prepareOntosSearch, suggestOntosSearch } from './discovery.ts';
 import type {
   OntosSearchAdmission,
   OntosSearchAdmissionDependencies,
@@ -37,6 +41,10 @@ export interface OntosSearchPages {
   readonly page: (
     admission: OntosSearchPageAdmission,
   ) => Effect.Effect<OntosSearchResponse, OntosSearchRequestRejected | ShellProviderUnavailableError>;
+  /** The typeahead answer of an admitted request over the same population, without total or continuation. */
+  readonly suggest: (
+    admission: OntosSearchPageAdmission,
+  ) => Effect.Effect<OntosSearchSuggestionsResponse, OntosSearchRequestRejected | ShellProviderUnavailableError>;
 }
 
 type AdmissionArguments = readonly [dependencies: OntosSearchAdmissionDependencies];
@@ -49,6 +57,7 @@ type PagesArguments = readonly [corpus: OntosSearchCorpusService];
 
 export const makeOntosSearchPages = (...[corpus]: PagesArguments): OntosSearchPages => ({
   page: (admission) => pageOntosSearch(corpus, admission),
+  suggest: (admission) => suggestOntosSearch(corpus, admission),
 });
 
 /** The corpus of each tenant over the Core database; a tenant outside the Core domains has none. */

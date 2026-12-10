@@ -631,6 +631,41 @@ export const OntosSearchResponseSchema = Schema.Struct({
 });
 export type OntosSearchResponse = typeof OntosSearchResponseSchema.Type;
 
+/** The most suggestions one typeahead answer carries. */
+export const ONTOS_SEARCH_MAX_SUGGESTIONS = 8;
+
+/**
+ * The POST `/shell/search-suggestions` payload: the typeahead text of the Shell search bar. It is
+ * the same governed read as discovery (`core.shell.search`), with the same access decision over the
+ * same unified staff corpus; `purpose` selects the short answer without a total or continuation.
+ */
+export const OntosSearchSuggestionsReadInputSchema = Schema.Struct({
+  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+  purpose: Schema.Literal('suggestions'),
+  query: Schema.String.check(Schema.isMaxLength(MAX_SEARCH_QUERY_LENGTH)),
+});
+export type OntosSearchSuggestionsReadInput = typeof OntosSearchSuggestionsReadInputSchema.Type;
+
+/** The typeahead answer: the best caller-visible hits, each a reference with its title when shown. */
+export const OntosSearchSuggestionsResponseSchema = Schema.Struct({
+  suggestions: Schema.Array(OntosSearchResultSchema).check(Schema.isMaxLength(ONTOS_SEARCH_MAX_SUGGESTIONS)),
+});
+export type OntosSearchSuggestionsResponse = typeof OntosSearchSuggestionsResponseSchema.Type;
+
+/** The governed read's input: a typeahead request or a discovery request. */
+export const OntosSearchGovernedInputSchema = Schema.Union([
+  OntosSearchSuggestionsReadInputSchema,
+  OntosSearchReadInputSchema,
+]);
+export type OntosSearchGovernedInput = typeof OntosSearchGovernedInputSchema.Type;
+
+/** The governed read's answer: a discovery page or a typeahead answer. */
+export const OntosSearchGovernedResultSchema = Schema.Union([
+  OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
+]);
+export type OntosSearchGovernedResult = typeof OntosSearchGovernedResultSchema.Type;
+
 export const ShellResourceDetailFieldSchema = Schema.Struct({
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
   value: Schema.String.check(Schema.isMaxLength(2000)),
@@ -1009,6 +1044,22 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
           ],
           payload: OntosSearchReadInputSchema,
           success: OntosSearchResponseSchema,
+        }),
+      )
+      .add(
+        HttpApiEndpoint.post('suggestions', '/shell/search-suggestions', {
+          error: [
+            ShellReloadRequiredProblemSchema,
+            ShellAuthenticationRequiredProblemSchema,
+            ShellTargetForbiddenProblemSchema,
+            ShellPolicyConflictProblemSchema,
+            ShellPolicyUnprocessableProblemSchema,
+            ShellSelectionRequiredProblemSchema,
+            ShellCapabilityUnavailableProblemSchema,
+            ShellInternalProblemSchema,
+          ],
+          payload: OntosSearchSuggestionsReadInputSchema,
+          success: OntosSearchSuggestionsResponseSchema,
         }),
       )
       .add(

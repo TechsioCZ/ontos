@@ -2,9 +2,10 @@ import { Match, Result, Schema } from 'effect';
 
 import {
   OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
   ShellResourceResponseSchema,
 } from '../../../apps/shell-super-app/shared/browser-api.ts';
-import type { OntosSearchResponse } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import type { OntosSearchResponse, OntosSearchResult } from '../../../apps/shell-super-app/shared/browser-api.ts';
 import {
   StorefrontProductSearchResponseSchema,
   StorefrontSearchResponseSchema,
@@ -140,24 +141,27 @@ const checkSuggestions = (expected: SuggestionsExpectation, answer: StorefrontSe
 const refKey = ({ moduleId, resourceId, resourceType }: StaffRef) =>
   `${moduleId}\u0000${resourceType}\u0000${resourceId}`;
 
-/**
- * A staff page: a record outside the caller's units is a disclosure and fails the attempt before anything else; the
- * `partial` flag must be the one the seeding recorded for this caller.
- */
-const checkStaff = (expected: StaffExpectation, answer: OntosSearchResponse): Mismatch => {
-  const answeredRefs = new Set(answer.results.map(({ ref }) => refKey(ref)));
+/** A staff answer that names a record outside the caller's units is a disclosure and fails before anything else. */
+const refMismatches = (expected: StaffExpectation, results: readonly OntosSearchResult[]) => {
+  const answeredRefs = new Set(results.map(({ ref }) => refKey(ref)));
   const leaked = (expected.forbiddenRefs ?? []).filter((ref) => answeredRefs.has(refKey(ref)));
   const missing = (expected.requiredRefs ?? []).filter((ref) => !answeredRefs.has(refKey(ref)));
-  return firstMismatch([
+  return [
     () => (leaked.length === 0 ? null : `${String(leaked.length)} records outside the caller's units were answered`),
     () => (missing.length === 0 ? null : `${String(missing.length)} required records missing`),
+  ];
+};
+
+/** A staff page: its refs, then the `partial` flag the seeding recorded for this caller, then its total. */
+const checkStaff = (expected: StaffExpectation, answer: OntosSearchResponse): Mismatch =>
+  firstMismatch([
+    ...refMismatches(expected, answer.results),
     () =>
       expected.partial === undefined || expected.partial === answer.partial
         ? null
         : `partial is ${String(answer.partial)}`,
     () => totalMismatch(expected.total, answer.total),
   ]);
-};
 
 const servingSlices = (status: ProjectionStatus) =>
   status.slices.filter((slice) => slice.state === 'ACTIVE' && slice.servingLaneId !== undefined).length;
@@ -196,7 +200,9 @@ export const judgeAnswer = (question: CapacityQuestion, body: string): AttemptOu
       operator: ({ operation }) => operatorOracle(operation, body),
       'staff.full': ({ expect }) => judge(OntosSearchResponseSchema, body, (answer) => checkStaff(expect, answer)),
       'staff.suggestions': ({ expect }) =>
-        judge(OntosSearchResponseSchema, body, (answer) => checkStaff(expect, answer)),
+        judge(OntosSearchSuggestionsResponseSchema, body, (answer) =>
+          firstMismatch(refMismatches(expect, answer.suggestions)),
+        ),
       'storefront.full': ({ expect }) =>
         judge(StorefrontSearchResponseSchema, body, (answer) => checkFull(expect, answer)),
       'storefront.listing': ({ expect }) =>

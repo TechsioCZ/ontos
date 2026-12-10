@@ -8,18 +8,13 @@ import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import type { OntosSearchResult } from '../../../../shared/browser-api.ts';
 import { ShellContentLayout } from '../../shell-content-layout.tsx';
 import { useShellControls } from '../../use-shell-controls.ts';
-import type { SearchPageModel } from './search-page-model.ts';
+import { groupSearchResults } from './search-page-model.ts';
+import type { SearchPageModel, SearchResultGroup } from './search-page-model.ts';
 
-const SearchResultItem = ({
-  currentTenantId,
-  result,
-}: {
-  readonly currentTenantId: string;
-  readonly result: OntosSearchResult;
-}) => {
+const SearchResultItem = ({ result }: { readonly result: OntosSearchResult }) => {
   const { t } = useModernI18n();
   return (
-    <li className="grid gap-150">
+    <li className="flex flex-wrap items-center gap-150">
       <LinkButton
         as={LocalizedLink}
         params={{
@@ -32,15 +27,26 @@ const SearchResultItem = ({
       >
         {result.title ?? t('shell.search.name_hidden')}
       </LinkButton>
-      <div className="flex flex-wrap gap-150">
-        <Badge appearance="outline" severity="neutral" size="sm">
-          {result.ref.resourceType}
-        </Badge>
-      </div>
-      <p className="text-sm">
-        {`${result.ref.tenantId ?? currentTenantId}:${result.ref.moduleId}:${result.ref.resourceType}:${result.ref.resourceId}`}
-      </p>
+      <Badge appearance="outline" severity="neutral" size="sm">
+        {result.ref.resourceType}
+      </Badge>
     </li>
+  );
+};
+
+const SearchModuleGroup = ({ group }: { readonly group: SearchResultGroup }) => {
+  const headingId = `search-module-${group.moduleId}`;
+  return (
+    <section aria-labelledby={headingId} className="grid gap-150">
+      <h3 className="text-xl" id={headingId}>
+        {group.label}
+      </h3>
+      <ul className="grid gap-150">
+        {group.results.map((result) => (
+          <SearchResultItem key={`${result.ref.resourceType}:${result.ref.resourceId}`} result={result} />
+        ))}
+      </ul>
+    </section>
   );
 };
 
@@ -66,7 +72,6 @@ const SearchPage = () => {
       </main>
     );
   }
-  const currentTenantId = model.shell.identity.tenantId;
   const content =
     model.state !== 'ready' ? (
       <StatusText aria-live="polite" showIcon status="error">
@@ -85,15 +90,9 @@ const SearchPage = () => {
         {model.response.results.length === 0 ? (
           <StatusText status="default">{t('shell.search.empty')}</StatusText>
         ) : (
-          <ul className="grid gap-150">
-            {model.response.results.map((result) => (
-              <SearchResultItem
-                currentTenantId={currentTenantId}
-                key={`${result.ref.moduleId}:${result.ref.resourceType}:${result.ref.resourceId}`}
-                result={result}
-              />
-            ))}
-          </ul>
+          groupSearchResults(model.response.results, model.shell.navigation.items).map((group) => (
+            <SearchModuleGroup group={group} key={group.moduleId} />
+          ))
         )}
       </section>
     );

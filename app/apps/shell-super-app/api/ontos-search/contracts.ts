@@ -4,6 +4,7 @@ import { Schema } from 'effect';
 import type {
   OntosSearchResponse,
   OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponse,
   OntosSearchUnitReportSchema,
 } from '../../shared/browser-api.ts';
 
@@ -11,7 +12,7 @@ import type {
  * The module-side contracts of OntOS Search: the refusals it gives and the evidence fieldset its
  * governed read records. Its request, read input and answer are the one browser-safe wire contract
  * of `shared/browser-api.ts` (`OntosSearchReadInputSchema`, `OntosSearchResponseSchema`), carried
- * unchanged by POST `/shell/search`. A discovery answer never carries an owner document: a hit is a
+ * unchanged by POST `/shell/search` (and its typeahead form by POST `/shell/search-suggestions`). A discovery answer never carries an owner document: a hit is a
  * typed reference and, when the caller's field grants show it, its owner-authorized title. Opening
  * a hit, a complete owner read and a relationship traversal are separate governed owner operations.
  */
@@ -42,5 +43,13 @@ export const ONTOS_SEARCH_EVIDENCE_POLICY = Object.freeze({
 /** The evidence fieldset of one discovery: the number of released hits, settled in the read's one evidence write. */
 export const ontosSearchReadResult = (response: OntosSearchResponse): ReadHandlerResult<OntosSearchResponse> => ({
   evidence: { resultCount: response.results.length },
+  result: response,
+});
+
+/** The evidence fieldset of one typeahead answer: the number of released suggestions. */
+export const ontosSearchSuggestionsReadResult = (
+  response: OntosSearchSuggestionsResponse,
+): ReadHandlerResult<OntosSearchSuggestionsResponse> => ({
+  evidence: { resultCount: response.suggestions.length },
   result: response,
 });

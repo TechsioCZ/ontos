@@ -50,16 +50,16 @@ give the same answers (`tests/integration/search-structured-differential.test.ts
 
 ## The two consumers
 
-|               | OntOS Search                                                                                        | Commerce Search                                                                                     |
-| ------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Who asks      | Staff signed in to the Shell                                                                        | A storefront backend, on behalf of a Guest                                                          |
-| Entry point   | `POST /shell/search`, Shell read `core.shell.search` (role `search`)                                | `POST /storefront/v1/{product-searches,searches,search-suggestions}` on the Commerce Storefront API |
-| Module        | `apps/shell-super-app/api/ontos-search/` (its own consumer module, run in-process by the Shell API) | `verticals/commerce-search`                                                                         |
-| Corpus        | One unified staff corpus per tenant                                                                 | One sealed public slice per storefront, market, language and seller                                 |
-| Who writes    | Each owner MicroVertical writes its own entries in its own business transaction                     | The Commerce Search runner builds and catches up the slices from owner reads                        |
-| Freshness     | Same commit as the owner's change                                                                   | Owner commit, then a runner wake and seal; measured to the last affected serving lane               |
-| Visibility    | The caller's Core Access list decision, applied before matching                                     | Owner-sealed Guest visibility, verified again at release                                            |
-| What a hit is | A resource reference; opening it is a separate governed owner read                                  | A projected public answer: Products, Categories, Content                                            |
+|               | OntOS Search                                                                                         | Commerce Search                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Who asks      | Staff signed in to the Shell                                                                         | A storefront backend, on behalf of a Guest                                                          |
+| Entry point   | `POST /shell/search` and `/shell/search-suggestions`, Shell read `core.shell.search` (role `search`) | `POST /storefront/v1/{product-searches,searches,search-suggestions}` on the Commerce Storefront API |
+| Module        | `apps/shell-super-app/api/ontos-search/` (its own consumer module, run in-process by the Shell API)  | `verticals/commerce-search`                                                                         |
+| Corpus        | One unified staff corpus per tenant                                                                  | One sealed public slice per storefront, market, language and seller                                 |
+| Who writes    | Each owner MicroVertical writes its own entries in its own business transaction                      | The Commerce Search runner builds and catches up the slices from owner reads                        |
+| Freshness     | Same commit as the owner's change                                                                    | Owner commit, then a runner wake and seal; measured to the last affected serving lane               |
+| Visibility    | The caller's Core Access list decision, applied before matching                                      | Owner-sealed Guest visibility, verified again at release                                            |
+| What a hit is | A resource reference; opening it is a separate governed owner read                                   | A projected public answer: Products, Categories, Content                                            |
 
 The staff corpus and the public corpora never share a scope, dictionary, typo statistic, configuration or
 permission. Code: `search/foundation/staff-corpus.ts` pins the staff deployment, i.e. module `ontos-search`,
@@ -163,6 +163,16 @@ The answer is `{ results, total, next?, reports, partial }`:
 - When `next` is absent, the result is complete.
 - `reports` and `partial` name only units the caller has visibility of.
 - A stale continuation is a `422` with reason `cursor`: restart from the first page.
+
+### Typeahead suggestions
+
+The Shell search bar asks `POST /shell/search-suggestions` with body
+`{ compositionRevision, purpose: 'suggestions', query }` while the user types. It is the same governed read
+`core.shell.search` with the same admission: the same module states, the same one batched access decision and the
+same authorized population, applied before prefix and typo matching, ordering and limiting. Its one Core page asks
+at most 8 hits without a total, so it does no exact count. The answer is `{ suggestions }`: resource references
+with an optional title, without `total`, `next` or `reports`. It has no continuation, so every refusal is a `422`.
+The budget is 300 ms p99 uncached (capacity class `staff.suggestions`).
 
 Opening a hit is a separate, freshly authorized governed owner read, and so are complete owner reads and relation
 traversal. Each must finish in under one second. Discovery itself makes no owner call.

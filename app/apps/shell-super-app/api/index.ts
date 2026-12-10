@@ -242,6 +242,7 @@ import {
   SelfApiKeyListResponseSchema,
   ShellCompositionSchema,
   OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
   ShellResourceResponseSchema,
   SignInResponseSchema,
   SupportImpersonationResponseSchema,
@@ -1536,6 +1537,34 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
         return yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
       }).pipe(
         recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () =>
+          failShellProblem(shellInternalProblem()),
+        ),
+      ),
+    )
+    .handle('suggestions', ({ payload, request }) =>
+      Effect.gen(function* suggestionsHandler() {
+        const session = yield* requireShellSession(request.headers);
+        const catalog = yield* captureShellRelease(payload.compositionRevision);
+        const governedReads = yield* ShellGovernedReads;
+        const response = yield* governedReads
+          .suggestions({
+            correlationId: correlationFromRequest(request),
+            principal: session.principal,
+            ...payload,
+          })
+          .pipe(
+            Effect.provideService(CapturedShellCompositionCatalog, catalog),
+            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+            // A typeahead request has no continuation: every refusal is a policy refusal, never retried as is.
+            Effect.catch((error) =>
+              failShellProblem(
+                isOntosSearchRequestRejected(error) ? shellPolicyUnprocessableProblem() : shellListReadProblem(error),
+              ),
+            ),
+          );
+        return yield* decodeResponse(OntosSearchSuggestionsResponseSchema, response, shellInternalProblem);
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell search suggestions defect', () =>
           failShellProblem(shellInternalProblem()),
         ),
       ),

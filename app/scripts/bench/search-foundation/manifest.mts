@@ -154,16 +154,21 @@ const staffQuestionFields = {
   ...questionFields,
   account: accountKey,
   expect: StaffExpectationSchema,
-  request: OntosSearchRequestSchema,
 } as const;
-const StaffFullQuestionSchema = Schema.Struct({ ...staffQuestionFields, class: Schema.Literal('staff.full') });
+const StaffFullQuestionSchema = Schema.Struct({
+  ...staffQuestionFields,
+  class: Schema.Literal('staff.full'),
+  request: OntosSearchRequestSchema,
+});
 /**
- * Staff suggestions are the as-you-type discovery pages of the same Shell entry (`POST /shell/search` with the prefix
- * typed so far): OntOS Search has one discovery read, and the 300 ms budget applies to those short-prefix questions.
+ * Staff suggestions are the typeahead answers of the Shell search bar (`POST /shell/search-suggestions` with the prefix
+ * typed so far), the same governed search read without total or continuation; the 300 ms budget applies to them. Their
+ * oracle checks the refs only: a typeahead answer has no `partial` flag or total.
  */
 const StaffSuggestionsQuestionSchema = Schema.Struct({
   ...staffQuestionFields,
   class: Schema.Literal('staff.suggestions'),
+  request: Schema.Struct({ query: OntosSearchRequestSchema.fields.query }),
 });
 
 /**

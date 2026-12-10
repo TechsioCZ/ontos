@@ -14,9 +14,10 @@ import type { Atom } from 'effect/reactivity';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import type { ShellUnavailableDeployment } from '../../shared/browser-api.ts';
+import type { OntosSearchResult, ShellUnavailableDeployment } from '../../shared/browser-api.ts';
 import { browserAtomRuntime } from '../runtime/browser-effect-runtime.ts';
 import { useHydrated } from './use-hydrated.ts';
+import { useSearchSuggestions } from './use-search-suggestions.ts';
 
 interface DashboardAccount {
   readonly displayName: string;
@@ -91,6 +92,7 @@ interface DashboardLegalEntitySelectorProps {
 }
 
 interface DashboardSearchProps {
+  readonly compositionRevision: string | undefined;
   readonly onSearch: (query: string) => void;
   readonly onValueChange: (value: string) => void;
   readonly value: string;
@@ -291,28 +293,65 @@ const DashboardLegalEntitySelector = ({
   );
 };
 
-const DashboardSearch = ({ onSearch, onValueChange, value }: DashboardSearchProps) => {
+const DashboardSearchSuggestion = ({ suggestion }: { readonly suggestion: OntosSearchResult }) => {
   const { t } = useModernI18n();
 
   return (
-    <SearchForm
-      onSubmit={(event) => {
-        event.preventDefault();
-        const query = value.trim();
-        if (query.length > 0) {
-          onSearch(query);
-        }
-      }}
-      onValueChange={onValueChange}
-      value={value}
-    >
-      <SearchForm.Label>{t('shell.search.label')}</SearchForm.Label>
-      <SearchForm.Control>
-        <SearchForm.Input />
-        <SearchForm.ClearButton />
-        <SearchForm.Button showSearchIcon>{t('shell.search.submit')}</SearchForm.Button>
-      </SearchForm.Control>
-    </SearchForm>
+    <li className="flex flex-wrap items-center gap-100">
+      <Link
+        as={LocalizedLink}
+        params={{
+          moduleId: suggestion.ref.moduleId,
+          resourceId: suggestion.ref.resourceId,
+          resourceType: suggestion.ref.resourceType,
+        }}
+        to="/resources/$moduleId/$resourceType/$resourceId"
+      >
+        {suggestion.title ?? t('shell.search.name_hidden')}
+      </Link>
+      <Badge appearance="outline" severity="neutral" size="sm">
+        {suggestion.ref.resourceType}
+      </Badge>
+    </li>
+  );
+};
+
+/** The search bar: submitting opens the search page; typing shows the caller's typeahead suggestions. */
+const DashboardSearch = ({ compositionRevision, onSearch, onValueChange, value }: DashboardSearchProps) => {
+  const { language, t } = useModernI18n();
+  const suggestions = useSearchSuggestions(compositionRevision, value, language);
+
+  return (
+    <div className="grid gap-100">
+      <SearchForm
+        onSubmit={(event) => {
+          event.preventDefault();
+          const query = value.trim();
+          if (query.length > 0) {
+            onSearch(query);
+          }
+        }}
+        onValueChange={onValueChange}
+        value={value}
+      >
+        <SearchForm.Label>{t('shell.search.label')}</SearchForm.Label>
+        <SearchForm.Control>
+          <SearchForm.Input />
+          <SearchForm.ClearButton />
+          <SearchForm.Button showSearchIcon>{t('shell.search.submit')}</SearchForm.Button>
+        </SearchForm.Control>
+      </SearchForm>
+      {suggestions.length === 0 ? null : (
+        <ul aria-label={t('shell.search.suggestions')} className="grid gap-100">
+          {suggestions.map((suggestion) => (
+            <DashboardSearchSuggestion
+              key={`${suggestion.ref.moduleId}:${suggestion.ref.resourceType}:${suggestion.ref.resourceId}`}
+              suggestion={suggestion}
+            />
+          ))}
+        </ul>
+      )}
+    </div>
   );
 };
 
@@ -533,7 +572,12 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
             legalEntitySwitchPending={props.legalEntitySwitchPending}
             onLegalEntityChange={props.onLegalEntityChange}
           />
-          <DashboardSearch onSearch={props.onSearch} onValueChange={setSearchValue} value={searchValue} />
+          <DashboardSearch
+            compositionRevision={props.compositionRevision}
+            onSearch={props.onSearch}
+            onValueChange={setSearchValue}
+            value={searchValue}
+          />
           <DashboardNavigation
             currentModuleId={props.currentModuleId}
             homeCurrent={props.homeCurrent}

@@ -11,6 +11,7 @@ import {
   LegalEntityIdSchema,
   ModuleIdSchema,
   PrincipalIdSchema,
+  ResourceIdSchema,
   SignOutResponseSchema,
   SwitchLegalEntityResponseSchema,
   SwitchTenantResponseSchema,
@@ -60,6 +61,7 @@ const copy = {
   'shell.moduleTarget.reload_required': 'Reload this page to continue',
   'shell.search.label': 'Search this legal entity',
   'shell.search.submit': 'Search',
+  'shell.search.suggestions': 'Suggestions',
 };
 
 const principalId = Schema.decodeUnknownSync(PrincipalIdSchema)('00000000-0000-4000-8000-000000000001');
@@ -271,6 +273,35 @@ it.live('search submission navigates to the localized Shell search route', () =>
     expect(navigations).toHaveBeenCalledWith(expect.objectContaining({ to: '/en/search?q=Unit%201' }));
   }),
 );
+
+it.live('typing in the search bar suggests caller-visible records that open their resource route', () => {
+  const unitId = Schema.decodeUnknownSync(ResourceIdSchema)('unit-1');
+  const bff = makeShellBff({
+    suggestions: () =>
+      Effect.succeed({
+        suggestions: [
+          {
+            kind: 'resource' as const,
+            ref: { moduleId: inventoryModuleId, resourceId: unitId, resourceType: 'stock-item' },
+            title: 'Unit 1',
+          },
+        ],
+      }),
+  });
+  return Effect.gen(function* typeaheadSuggestions() {
+    const user = userEvent.setup();
+    yield* renderHome(authenticatedModel());
+    yield* Effect.promise(() => user.type(screen.getByLabelText('Search this legal entity'), 'Uni'));
+    const suggestion = yield* Effect.promise(() => screen.findByRole('link', { name: 'Unit 1' }));
+    expect(suggestion.getAttribute('href')).toBe('/en/resources/inventory.stock/stock-item/unit-1');
+    expect(screen.getByRole('list', { name: 'Suggestions' })).toBeTruthy();
+    expect(screen.getByText('stock-item')).toBeTruthy();
+    expect(sent(bff, 'suggestions').at(-1)).toEqual({
+      acceptLanguage: 'en',
+      body: { compositionRevision, purpose: 'suggestions', query: 'Uni' },
+    });
+  }).pipe(Effect.provide(bff.browser));
+});
 
 it.live('logout clears the authenticated composition together', () => {
   const bff = switchingBff();

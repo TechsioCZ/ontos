@@ -37,8 +37,16 @@ import type {
 } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Option, Schema } from 'effect';
 
-import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
-import type { OntosSearchRequest, OntosSearchResponse } from '../../shared/browser-api.ts';
+import {
+  ONTOS_SEARCH_MAX_SUGGESTIONS,
+  OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
+} from '../../shared/browser-api.ts';
+import type {
+  OntosSearchRequest,
+  OntosSearchResponse,
+  OntosSearchSuggestionsResponse,
+} from '../../shared/browser-api.ts';
 import type {
   InstalledModuleCatalogUnavailableError,
   ShellInstalledCatalog,
@@ -724,16 +732,17 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
   };
 });
 
-/**
- * The one Core page of an admitted discovery, run after the admission's transaction ended, in the
- * corpus's own snapshot: the released hits, the exact total, the continuation and every report.
- */
-type PageArguments = readonly [corpusService: OntosSearchCorpusService, admission: OntosSearchPageAdmission];
+/** Core's page of an admitted request, its refusals mapped to the module's, and checked for foreign units. */
+type CorePageArguments = readonly [
+  corpusService: OntosSearchCorpusService,
+  admission: OntosSearchPageAdmission,
+  request: CoreSearchStructuredPageRequestInput,
+];
 
-export const pageOntosSearch = Effect.fn('OntosSearch.page')(function* page(
-  ...[corpusService, admission]: PageArguments
-): Effect.fn.Return<OntosSearchResponse, OntosSearchRequestRejected | ShellProviderUnavailableError> {
-  const { authorization, reports, request, scope } = admission;
+const queryCorePage = Effect.fn('OntosSearch.queryCorePage')(function* queryCorePage(
+  ...[corpusService, admission, request]: CorePageArguments
+): Effect.fn.Return<CoreSearchStaffPage, OntosSearchRequestRejected | ShellProviderUnavailableError> {
+  const { authorization, scope } = admission;
   const corpus = yield* corpusService.forTenant(scope.tenantId);
   const invalid = () =>
     request.after === undefined ? Effect.fail(unavailable('projection-invalid')) : reject('cursor');
@@ -751,6 +760,20 @@ export const pageOntosSearch = Effect.fn('OntosSearch.page')(function* page(
   if (corePage.unavailableUnits.some((unit) => !authorizedKeys.has(coreSearchStaffUnitKey(unit)))) {
     return yield* unavailable('foreign-unit');
   }
+  return corePage;
+});
+
+/**
+ * The one Core page of an admitted discovery, run after the admission's transaction ended, in the
+ * corpus's own snapshot: the released hits, the exact total, the continuation and every report.
+ */
+type PageArguments = readonly [corpusService: OntosSearchCorpusService, admission: OntosSearchPageAdmission];
+
+export const pageOntosSearch = Effect.fn('OntosSearch.page')(function* page(
+  ...[corpusService, admission]: PageArguments
+): Effect.fn.Return<OntosSearchResponse, OntosSearchRequestRejected | ShellProviderUnavailableError> {
+  const { authorization, reports, request, scope } = admission;
+  const corePage = yield* queryCorePage(corpusService, admission, request);
   if (corePage.total === undefined) {
     return yield* unavailable('total');
   }
@@ -763,4 +786,33 @@ export const pageOntosSearch = Effect.fn('OntosSearch.page')(function* page(
           yield* encodeContinuation(corePage.next).pipe(Effect.mapError((failure) => unavailable(failure._tag))),
         );
   return yield* respond([...reports, ...notReadyReports(corePage)], { next, results, total });
+});
+
+const decodeSuggestions = Schema.decodeUnknownEffect(OntosSearchSuggestionsResponseSchema, {
+  onExcessProperty: 'error',
+});
+
+/** A typeahead answer of the given released hits. */
+export const ontosSearchSuggestions = (
+  results: OntosSearchResponseInput['results'],
+): Effect.Effect<OntosSearchSuggestionsResponse, ShellProviderUnavailableError> =>
+  decodeSuggestions({ suggestions: results }).pipe(Effect.mapError((failure) => unavailable(failure._tag)));
+
+/**
+ * The typeahead answer of an admitted request: the first suggestions of the same Core page over the
+ * same authorized population (the caller's units, row predicates, companies and hidden text decide
+ * it before matching, typo statistics and ordering), without the exact total, the continuation or
+ * the coverage reports a discovery page carries. A typeahead request has no continuation.
+ */
+export const suggestOntosSearch = Effect.fn('OntosSearch.suggest')(function* suggest(
+  ...[corpusService, admission]: PageArguments
+): Effect.fn.Return<OntosSearchSuggestionsResponse, OntosSearchRequestRejected | ShellProviderUnavailableError> {
+  const { authorization, request, scope } = admission;
+  const { after: _after, ...first } = request;
+  const corePage = yield* queryCorePage(corpusService, admission, {
+    ...first,
+    include: { matchedMembers: 0, total: false },
+    pageSize: ONTOS_SEARCH_MAX_SUGGESTIONS,
+  });
+  return yield* ontosSearchSuggestions(yield* releasedHits(corePage, authorization.units, scope.tenantId));
 });
