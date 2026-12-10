@@ -41,10 +41,12 @@ export const handleCurrentMarketCatalog = Effect.fn('CurrentMarketCatalogRead.ha
 export const currentMarketCatalogRead = defineRead(
   {
     accessActor: {
-      callers: ['pricing', 'assortment'],
-      reason: 'Pricing and Assortment read Current Markets on behalf of the verified requester.',
+      // Demo divergence: the Storefront API edge relays the demo storefronts' market directory (demo-owner-requests).
+      callers: ['pricing', 'assortment', 'commerce-storefront-api'],
+      reason:
+        'Pricing and Assortment read Current Markets on behalf of the verified requester; the Storefront API edge relays a registered demo storefront.',
       subject: 'identity',
-      subjectWorkloads: ['commerce.market-catalog.source-read'],
+      subjectWorkloads: ['commerce.market-catalog.source-read', 'commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.market-catalog.read',

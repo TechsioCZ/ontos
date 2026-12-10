@@ -3,7 +3,7 @@ import { Cause, Effect, Predicate } from 'effect';
 import { HttpServerError } from 'effect/http';
 
 import { ChannelRequestIdentity, annotateWithRequestIdentity } from './request-identity-seam.ts';
-import type { ChannelRouteKey } from './channel-routes.ts';
+import type { EdgeRouteKey } from './channel-routes.ts';
 
 const isBodyTooLarge = <Failure>(failure: Failure): boolean =>
   HttpServerError.isHttpServerError(failure) &&
@@ -11,7 +11,7 @@ const isBodyTooLarge = <Failure>(failure: Failure): boolean =>
   failure.reason.reason === 'BodyTooLarge';
 
 const answerDefect = Effect.fn('HttpErrorSeam.answerDefect')(function* answerChannelDefect(
-  routeKey: ChannelRouteKey | 'unmatched',
+  routeKey: EdgeRouteKey | 'unmatched',
   cause: Cause.Cause<unknown>,
 ) {
   const { correlationId } = yield* ChannelRequestIdentity;
@@ -33,6 +33,6 @@ const answerDefect = Effect.fn('HttpErrorSeam.answerDefect')(function* answerCha
  * failures and interruption pass through.
  */
 export const sanitizeChannelDefect =
-  (routeKey: ChannelRouteKey | 'unmatched') =>
+  (routeKey: EdgeRouteKey | 'unmatched') =>
   <Value, Failure, Requirements>(handler: Effect.Effect<Value, Failure, Requirements>) =>
     handler.pipe(Effect.catchCauseIf(Cause.hasDies, (cause) => answerDefect(routeKey, cause)));

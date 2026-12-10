@@ -72,15 +72,17 @@ import {
 import { storefrontCorsHeaders } from './channel-cors.ts';
 import {
   channelRouteBody,
-  channelRouteKeys,
   channelRouteLimits,
   channelRoutes,
+  edgeRoute,
+  edgeRouteKeys,
   isChangeForm,
 } from './channel-routes.ts';
 import type {
   ChangeRouteKey,
   ChannelRouteForm,
   ChannelRouteKey,
+  EdgeRouteKey,
   QuestionRouteKey,
   ReadRouteKey,
 } from './channel-routes.ts';
@@ -657,7 +659,7 @@ const refuseLimitedClient = (refuse: Refuse, reached: string, retryAfterSeconds:
 /** The endpoint the boundary wraps: its handler needs the admitted request; its own errors stay opaque. */
 type Operation = Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled, StorefrontChannelRequest>;
 
-const decodeRouteKey = Schema.decodeUnknownOption(Schema.Literals(channelRouteKeys));
+const decodeRouteKey = Schema.decodeUnknownOption(Schema.Literals(edgeRouteKeys));
 
 type CustomerContext = Pick<StorefrontChannelRequestContext, 'change' | 'customer'>;
 
@@ -670,13 +672,13 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
     readonly expectedRevision: number | undefined;
     readonly idempotencyKey: string | undefined;
     readonly presented: string | undefined;
-    readonly routeKey: ChannelRouteKey;
+    readonly routeKey: EdgeRouteKey;
     readonly sent: Ref.Ref<boolean>;
   },
 ) {
   const { expectedRevision, idempotencyKey, presented, refuse, routeKey, sent } = input;
   const { correlationId } = yield* ChannelRequestIdentity;
-  const change = channelRoutes[routeKey].form === 'customerAction';
+  const change = edgeRoute(routeKey).form === 'customerAction';
   if (presented === undefined) {
     return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
   }
@@ -695,8 +697,8 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
 });
 
 /** After a change was forwarded, an elapsed deadline proves neither a commit nor a rollback. */
-const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: ChannelRouteKey, sent: Ref.Ref<boolean>) {
-  if (!isChangeForm(channelRoutes[routeKey].form)) {
+const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: EdgeRouteKey, sent: Ref.Ref<boolean>) {
+  if (!isChangeForm(edgeRoute(routeKey).form)) {
     return mapOwnerDeadline('read');
   }
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
@@ -715,7 +717,7 @@ const publicChangeOf = (idempotencyKey: string | undefined, sent: Ref.Ref<boolea
 /** The route of one request and the identity it was given before any of its spans started. */
 interface AdmittedRoute {
   readonly identity: typeof ChannelRequestIdentity.Service;
-  readonly routeKey: ChannelRouteKey | undefined;
+  readonly routeKey: EdgeRouteKey | undefined;
 }
 
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
@@ -755,7 +757,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     const limits = yield* channelRouteLimits(routeKey).pipe(
       Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
     );
-    const route = channelRoutes[routeKey];
+    const route = edgeRoute(routeKey);
     const sent = yield* Ref.make(false);
 
     const [inFlightLimit, requestRate, namedLimits] = yield* Config.all([
@@ -878,7 +880,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   );
 });
 
-const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
+const isQuestionRoute = (routeKey: EdgeRouteKey | undefined) =>
   routeKey !== undefined && channelRouteBody(routeKey) === 'question';
 
 /**
@@ -886,10 +888,7 @@ const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
  * context is caller text that would otherwise travel on in every span, record and outbound trace header. Any other
  * route continues a valid inbound trace.
  */
-const routeTraceStart = (
-  routeKey: ChannelRouteKey | undefined,
-  headers: HttpServerRequest.HttpServerRequest['headers'],
-) =>
+const routeTraceStart = (routeKey: EdgeRouteKey | undefined, headers: HttpServerRequest.HttpServerRequest['headers']) =>
   isQuestionRoute(routeKey) ? { root: true } : { parent: Option.getOrUndefined(HttpTraceContext.fromHeaders(headers)) };
 
 /**

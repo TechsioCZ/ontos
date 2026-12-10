@@ -24,6 +24,7 @@ import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-cont
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 // </generated-governed-http-api-imports>
 import { StorefrontDocumentationApi } from '@app/commerce-storefront-api-contracts/openapi';
+import { DemoOwnerRequestsApi } from './demo-owner-requests.ts';
 
 import { identity } from 'effect';
 
@@ -80,6 +81,8 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   // </generated-governed-http-api-additions>
   // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
   .addHttpApi(StorefrontDocumentationApi)
+  // Demo divergence: the demo storefronts' owner relay, outside the Storefront API (`demo-owner-requests.ts`).
+  .addHttpApi(DemoOwnerRequestsApi)
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);
 
