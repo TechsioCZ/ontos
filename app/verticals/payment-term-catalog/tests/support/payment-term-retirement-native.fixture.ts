@@ -246,7 +246,9 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   const fixture = yield* Effect.acquireRelease(
     makeLiveOperationFixture({
       access: 'allowed',
+      // A second company of the same Tenant, for the reservation another company's aborted attempt left behind.
       actionKeys: [createPaymentTermAction.descriptor.actionKey, retirePaymentTermAction.descriptor.actionKey],
+      additionalLegalEntity: 'same-tenant',
       adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       allowedAudiences: ['payment-term-catalog'],
       applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
@@ -259,17 +261,23 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     }),
     (resource) => resource.close().pipe(Effect.orDie),
   );
-  const context = yield* Layer.build(
-    Layer.mergeAll(
-      fixture.layer,
-      FetchHttpClient.layer,
-      NodeCrypto.layer,
-      PaymentTermRetirementSettlementsLive,
-      Layer.succeed(CustomerContextGatewayCredentialService, {
-        issue: () => Effect.succeed(Redacted.make('native-customer-context-credential')),
-      }),
-    ),
+  const runtimeLayer = Layer.mergeAll(
+    fixture.layer,
+    FetchHttpClient.layer,
+    NodeCrypto.layer,
+    PaymentTermRetirementSettlementsLive,
+    Layer.succeed(CustomerContextGatewayCredentialService, {
+      // The credential names the company it was issued for, as the real one would.
+      issue: ({ scope }) => Effect.succeed(Redacted.make(`native-credential.${scope.legalEntityId}`)),
+    }),
   );
+  const scenarioScope = yield* Effect.scope;
+  const buildRuntime = Effect.suspend(() =>
+    Layer.buildWithMemoMap(runtimeLayer, Layer.makeMemoMapUnsafe(), scenarioScope),
+  );
+  let context = yield* buildRuntime;
+  const secondaryLegalEntityId = (yield* Effect.fromNullishOr(fixture.secondaryLegalEntity).pipe(Effect.orDie))
+    .legalEntityId;
 
   // --- Customer Context receiver ------------------------------------------------------------------------------
   const server = yield* HttpServer.HttpServer;
@@ -286,29 +294,38 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   const requests: Operation[] = [];
   const injected: Fault[] = [];
   const saved = new Map<string, ReservationRow>();
+  const routineInput = (input: { readonly actionInvocationId: string; readonly body: ReservationTarget }) => ({
+    actionInvocationId: input.actionInvocationId,
+    actorPrincipalId: fixture.manager.principalId,
+    creationKey: input.body.creationKey ?? null,
+    effectiveAt: input.body.effectiveAt,
+    operation: input.body.operation,
+    paymentTermResourceIds: [
+      ...new Set([input.body.paymentTermRef, ...input.body.equivalentPaymentTermRefs].map((ref) => ref.resourceId)),
+    ].toSorted((left, right) => left.localeCompare(right)),
+    reason: input.body.reason,
+    reservationRef: input.body.reservationRef ?? null,
+  });
   const applyReservation = (input: { readonly actionInvocationId: string; readonly body: ReservationTarget }) =>
     fixture
-      .prepareOwner(
-        (transaction) =>
-          transaction.invoke(reserveRoutine, [
-            {
-              actionInvocationId: input.actionInvocationId,
-              actorPrincipalId: fixture.manager.principalId,
-              creationKey: input.body.creationKey ?? null,
-              effectiveAt: input.body.effectiveAt,
-              operation: input.body.operation,
-              paymentTermResourceIds: [
-                ...new Set(
-                  [input.body.paymentTermRef, ...input.body.equivalentPaymentTermRefs].map((ref) => ref.resourceId),
-                ),
-              ].toSorted((left, right) => left.localeCompare(right)),
-              reason: input.body.reason,
-              reservationRef: input.body.reservationRef ?? null,
-            },
-          ]),
-        'required',
-      )
+      .prepareOwner((transaction) => transaction.invoke(reserveRoutine, [routineInput(input)]), 'required')
       .pipe(Effect.provideContext(context));
+  /** The same owner routine under the second company's scope; the fixture's own producer is bound to the first. */
+  const applySecondaryReservation = (input: {
+    readonly actionInvocationId: string;
+    readonly body: ReservationTarget;
+  }) =>
+    adminSql.withTransaction(
+      adminSql`select set_config('ontos.tenant_id', ${fixture.tenantId}, true),
+        set_config('ontos.legal_entity_id', ${secondaryLegalEntityId}, true)`.pipe(
+        Effect.andThen(
+          adminSql<ReservationRow>`select outcome, payload
+            from commerce_customer_context.reserve_payment_term_retirement(
+              ${fixture.tenantId}::uuid, ${secondaryLegalEntityId}::uuid,
+              ${JSON.stringify(routineInput(input))}::jsonb)`,
+        ),
+      ),
+    );
   const reserve = Effect.fn('PaymentTermRetirement.receiveReservation')(function* reserve(
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -330,9 +347,11 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     }
     // A committed Customer Context invocation answers a same-key retry with its saved reply.
     const replay = saved.get(key);
+    const apply = (request.headers['authorization'] ?? '').endsWith(secondaryLegalEntityId)
+      ? applySecondaryReservation
+      : applyReservation;
     const applied =
-      replay ??
-      (yield* applyReservation({ actionInvocationId: uuidFromKey(key), body }).pipe(Effect.map(([row]) => row)));
+      replay ?? (yield* apply({ actionInvocationId: uuidFromKey(key), body }).pipe(Effect.map(([row]) => row)));
     if (applied === undefined) {
       return refusalProblem(422);
     }
@@ -513,6 +532,13 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         Effect.provideContext(context),
         Effect.map((current) => current.pipe(Option.map((definition) => definition.lifecycle.state))),
       );
+  /** Which company holds each reservation of a term, and in what state. */
+  const reservationOwners = (resourceId: string) =>
+    adminSql<{ readonly legalEntityId: string; readonly lifecycle: string }>`
+      select legal_entity_id::text as "legalEntityId", lifecycle
+      from commerce_customer_context.payment_term_retirement_reservations
+      where tenant_id = ${fixture.tenantId}::uuid and payment_term_resource_ids @> array[${resourceId}]::text[]
+      order by created_at`;
   /** Whether another session could lock the term's row now; the Catalog keeps it while a retirement works. */
   const termLockable = (resourceId: string) =>
     adminSql`select 1 from payment_term_catalog.payment_terms
@@ -539,6 +565,13 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       values (${fixture.tenantId}::uuid, ${fixture.legalEntityId}::uuid, ${input.profileId}::uuid, ${input.resourceId},
        'rev-1', ${input.from}::timestamptz, ${input.to}::timestamptz, 1, ${randomUUID()}::uuid,
        ${fixture.manager.principalId}::uuid)`.pipe(Effect.result);
+  /** New runtimes, pools and an empty ledger over the same database, as a restarted process would have. */
+  const restart = () =>
+    Effect.gen(function* restartRuntime() {
+      const ledger = Context.get(context, PaymentTermRetirementSettlements);
+      context = yield* buildRuntime;
+      expect(Context.get(context, PaymentTermRetirementSettlements)).not.toBe(ledger);
+    });
   /** The process forgets every reservation it recorded, as a restart or a retry on another replica would. */
   const loseLedger = Effect.fn('PaymentTermRetirement.loseLedger')(function* loseLedger() {
     const ledger = Context.get(context, PaymentTermRetirementSettlements);
@@ -610,6 +643,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     lifecycleOf,
     lookup,
     loseLedger,
+    reservationOwners,
     reservations,
     reserveAs,
     reset: () => {
@@ -622,8 +656,10 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       requests.length = 0;
       injected.length = 0;
     },
+    restart,
     retire,
     retiredEvents,
+    secondaryLegalEntityId,
     sent: () => [...requests],
     setDown: (value: boolean) => {
       down = value;

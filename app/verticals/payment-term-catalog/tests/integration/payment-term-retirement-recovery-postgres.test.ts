@@ -614,5 +614,48 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         expect(lifecycles(yield* s.reservations(resourceId))).toEqual(['RELEASED', 'RELEASED']);
       }),
     );
+
+    suite.effect('a restarted runtime settles a committed retirement from the owner reservation', () =>
+      Effect.gen(function* restartedRuntime() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const key = randomUUID();
+        s.arm({ mode: 'DROP_REQUEST', operation: 'COMMIT' });
+        expect(tagOf(yield* s.retire(term, key))).toBe('PaymentTermRetirementReservationUnavailable');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RESERVED'] });
+        yield* s.restart();
+        s.reset();
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+        expect(s.sent()).toEqual(['LOOKUP', 'COMMIT']);
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+      }),
+    );
+
+    suite.effect("another company's attempt releases an aborted reservation under the company that made it", () =>
+      Effect.gen(function* abortedByAnotherCompany() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const { resourceId } = term.paymentTermRef;
+        const first = yield* s.freshScope();
+        const second = { ...(yield* s.freshScope()), legalEntityId: s.secondaryLegalEntityId };
+        const invocation = randomUUID();
+        s.setReleaseDown(true);
+        yield* s.reserveAs(first, term, invocation);
+        yield* s.hookAs(first, term, invocation, 'DefinitelyUncommitted').pipe(Effect.ignore);
+        expect(yield* s.reservationOwners(resourceId)).toEqual([
+          { legalEntityId: s.fixture.legalEntityId, lifecycle: 'RESERVED' },
+        ]);
+        s.reset();
+        // An attempt of the second company that names the same term identity, as an alias would.
+        yield* s.reserveAs(second, term, randomUUID());
+        expect(s.sent()).toEqual(['RELEASE', 'RESERVE']);
+        expect(yield* s.reservationOwners(resourceId)).toEqual([
+          { legalEntityId: s.fixture.legalEntityId, lifecycle: 'RELEASED' },
+          { legalEntityId: s.secondaryLegalEntityId, lifecycle: 'RESERVED' },
+        ]);
+      }),
+    );
   },
 );
