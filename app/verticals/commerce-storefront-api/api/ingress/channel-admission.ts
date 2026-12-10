@@ -1,5 +1,10 @@
 import { StorefrontChannelSchema, StorefrontIdempotencyKeySchema } from '@app/commerce-storefront-api-contracts';
-import { StorefrontEntityTagSchema } from '@app/commerce-storefront-api-contracts/request-headers';
+import {
+  StorefrontEntityTagSchema,
+  StorefrontGuestSessionRefSchema,
+  storefrontAcceptsGuestSession,
+  storefrontHeaderNames,
+} from '@app/commerce-storefront-api-contracts/request-headers';
 import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
@@ -33,6 +38,17 @@ const admitIfMatch = (supplied: string | undefined) =>
         Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
       );
 
+/**
+ * The Guest session a route that asks for a Guest's purchasing context may be given; other routes never read the header.
+ * A value that is no session reference is an invalid request, never an anonymous one.
+ */
+const admitGuestSession = (supplied: string | undefined) =>
+  supplied === undefined
+    ? Effect.undefined
+    : Schema.decodeUnknownEffect(StorefrontGuestSessionRefSchema)(supplied).pipe(
+        Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
+      );
+
 /** The Channel is mandatory and must be one the route declares; a change also needs its key. */
 export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(function* admitHeaders(
   routeKey: ChannelRouteKey,
@@ -46,7 +62,11 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   if (!channels.includes(channel)) {
     return yield* reject('STOREFRONT_CHANNEL_FORBIDDEN');
   }
-  if (route.form !== 'customerAction') {
+  if (route.form === 'publicRead' && storefrontAcceptsGuestSession(route.ownerCalls)) {
+    const guestSessionRef = yield* admitGuestSession(headers[storefrontHeaderNames.guestSession]);
+    return guestSessionRef === undefined ? { channel } : { channel, guestSessionRef };
+  }
+  if (route.form !== 'customerAction' && route.form !== 'publicAction') {
     return { channel };
   }
   const supplied = headers['idempotency-key'];
@@ -56,7 +76,8 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   const idempotencyKey = yield* Schema.decodeUnknownEffect(StorefrontIdempotencyKeySchema)(supplied).pipe(
     Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
   );
-  const expectedRevision = yield* admitIfMatch(headers['if-match']);
+  // A public change creates what it changes, so it names no revision.
+  const expectedRevision = route.form === 'publicAction' ? undefined : yield* admitIfMatch(headers['if-match']);
   return expectedRevision === undefined ? { channel, idempotencyKey } : { channel, expectedRevision, idempotencyKey };
 });
 

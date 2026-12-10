@@ -19,8 +19,9 @@ export const askStorefrontPurchasingContext = Effect.fn('ProductsIngress.purchas
   marketId: string,
 ) {
   const delegation = yield* channel.delegate('commerce-customer-context');
+  const { guestSessionRef } = channel;
   return yield* executeStorefrontPurchasingContextViewWithAuthorization(
-    { channel: 'B2C', marketId },
+    guestSessionRef === undefined ? { channel: 'B2C', marketId } : { channel: 'B2C', guestSessionRef, marketId },
     delegation.authorization,
     channel.correlationId,
     { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },

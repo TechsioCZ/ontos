@@ -67,6 +67,8 @@ export class StorefrontChannelRequest extends Context.Service<
       audience: string,
       legalEntityScope?: StorefrontDelegationScope,
     ) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
+    /** The Guest session a visitor presented to a route that reads it; the owner verifies it. */
+    readonly guestSessionRef?: string;
     /** The declared public answer of a refusal. */
     readonly refuse: (cause: StorefrontProblemCause) => Effect.Effect<never, StorefrontProblem>;
     readonly sellingLegalEntityId: string;
@@ -82,5 +84,9 @@ export type StorefrontCustomerChannelContext = StorefrontChannelRequestContext &
   readonly customer: StorefrontCustomerAccess;
 };
 export type StorefrontChangeChannelContext = StorefrontCustomerChannelContext & {
+  readonly change: StorefrontCustomerChange;
+};
+/** A change of an anonymous visitor: the storefront workload's own, with no customer. */
+export type StorefrontPublicChangeChannelContext = StorefrontChannelRequestContext & {
   readonly change: StorefrontCustomerChange;
 };

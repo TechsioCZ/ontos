@@ -14,7 +14,7 @@ import type {
 } from '@app/commerce-storefront-api-contracts/products';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect } from 'effect';
+import { Clock, Duration, Effect, Result } from 'effect';
 import type { Array as EffectArray } from 'effect';
 import { Aead } from 'effect/crypto';
 
@@ -177,6 +177,24 @@ interface VariantPurchase {
 }
 
 /**
+ * The context of a presented Guest session, asked before the price or availability it belongs to. A session the owner
+ * does not hold as Current refuses the request: it is never answered as an anonymous one. Anything else the owner did
+ * not answer is kept as it is, so an unavailable owner leaves the answer unverified as without a session.
+ */
+const guestPurchasingContext = Effect.fnUntraced(function* guestPurchasingContext(
+  channel: StorefrontChannelRequestContext,
+  asked: ReturnType<typeof askStorefrontPurchasingContext>,
+  finishBy: number,
+) {
+  const remaining = Math.max(0, finishBy - (yield* Clock.currentTimeMillis));
+  const answered = yield* asked.pipe(Effect.timeout(Duration.millis(remaining)), Effect.result);
+  if (Result.isSuccess(answered) && answered.success.outcome === 'GUEST_SESSION_NOT_CURRENT') {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  return answered;
+});
+
+/**
  * The exact purchase of a Variant the visible Product lists, and the purchasing context it is asked in, issued for the
  * Market Assortment decided. An unrecorded Variant is not confirmed or denied: it is an invalid request.
  */
@@ -193,10 +211,14 @@ const visiblePurchase = Effect.fnUntraced(function* visiblePurchase(
   const finishBy = yield* finishByOf(routeKey, channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
+  const asked = askStorefrontPurchasingContext(channel, visible.marketId);
   return {
     finishBy,
     purchase: { productId, quantity: query.quantity, unitId: query.unitId, variantId },
-    purchasingContext: askStorefrontPurchasingContext(channel, visible.marketId),
+    purchasingContext:
+      channel.guestSessionRef === undefined
+        ? asked
+        : Effect.fromResult(yield* guestPurchasingContext(channel, asked, finishBy)),
   };
 });
 

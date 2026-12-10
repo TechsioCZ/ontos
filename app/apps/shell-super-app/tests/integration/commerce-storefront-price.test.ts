@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -20,7 +22,9 @@ import { seedDisplayPrices, unitOfVariant } from '../support/commerce-storefront
 import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
 import {
   ComposedFixtureFailure,
+  customerContext,
   diagnostics,
+  during,
   edge,
   expectProblem,
   makeWorld,
@@ -30,6 +34,7 @@ import {
   seedStorefront,
   signIn,
   storefrontCorrelationId,
+  unavailableOwner,
 } from '../support/commerce-storefront-world.ts';
 import { logOf, logsOf, recordsOf } from '../support/commerce-storefront-evidence.ts';
 import type { Answer, World } from '../support/commerce-storefront-world.ts';
@@ -473,6 +478,104 @@ const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
   ),
 );
 
+const GuestSessionSchema = Schema.fromJsonString(
+  Schema.Struct({
+    expiresAt: Schema.DateTimeUtcFromString,
+    guestSessionRef: Schema.String,
+    issuedAt: Schema.DateTimeUtcFromString,
+  }),
+);
+/** The identity inside the reference, as the owner's record is keyed. */
+const guestSessionIdOf = (reference: string) => reference.slice(reference.lastIndexOf(':') + 1);
+
+/**
+ * #1803: a Guest session Customer Context issued and records reaches Pricing's verification as the owner's own Guest
+ * evidence. A session the owner does not hold current is refused; an owner that answers nothing is not that refusal.
+ */
+const pricesForAGuestSession = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* guestSessionPrices() {
+      const setup = yield* priceWorld(accessCase, true);
+      const { priced, requests, world } = setup;
+      const bearer = yield* world.accessToken(world.storefront);
+      const issue = Effect.fn(function* issueGuestSession(idempotencyKey: string) {
+        return yield* world.storefrontCall({ bearer, idempotencyKey, method: 'POST', path: 'guest-sessions' });
+      });
+      const issued = Effect.fn(function* issuedGuestSession() {
+        const answer = yield* issue(randomUUID());
+        const log = answer.status === 201 ? '' : yield* diagnostics(world);
+        expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 201 });
+        const session = Schema.decodeUnknownSync(GuestSessionSchema)(answer.text);
+        expect(session.guestSessionRef).toMatch(/^ccc:guest-session:/u);
+        expect(answer.headers.get('location')).toContain(session.guestSessionRef);
+        expect(DateTime.toEpochMillis(session.expiresAt)).toBeGreaterThan(DateTime.toEpochMillis(session.issuedAt));
+        return session.guestSessionRef;
+      });
+      const priceFor = (guestSession: string) =>
+        requests.price(priced.productId, priced.variantId, query(priced), guestSession);
+
+      const key = randomUUID();
+      const first = yield* issue(key);
+      expect(first.status).toBe(201);
+      // The same key again answers the recorded session and issues no second one.
+      const repeated = yield* issue(key);
+      expect({ status: repeated.status, text: repeated.text }).toStrictEqual({ status: 201, text: first.text });
+
+      const guestSession = yield* issued();
+      const verifications = yield* observeVerifications(world);
+      const body = Schema.decodeUnknownSync(PriceSchema)(yield* answered(world, yield* priceFor(guestSession)));
+      expect(body.price).toMatchObject(withAmount(priced));
+      const verified = verifications();
+      expect(verified.length).toBeGreaterThan(0);
+      for (const { evidence, outcome } of verified) {
+        expect(outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+        expect(evidence?.subjectAuthority['guestSessionAuthorityRef']).toBe(guestSession);
+        expect(evidence?.subjectAuthority['guestEvidenceAuthorityRef']).toMatch(/^ccc:guest-evidence:/u);
+      }
+      yield* answered(
+        world,
+        yield* requests.availability(priced.productId, priced.variantId, query(priced), guestSession),
+      );
+
+      const revoked = yield* issued();
+      const expired = yield* issued();
+      yield* accessCase.admin
+        .unsafe(
+          `update commerce_customer_context.guest_sessions set revoked_at = now(), current_revision = 2
+           where guest_session_id = '${guestSessionIdOf(revoked)}'`,
+        )
+        .pipe(Effect.orDie);
+      yield* accessCase.admin
+        .unsafe(
+          `update commerce_customer_context.guest_sessions
+           set issued_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'
+           where guest_session_id = '${guestSessionIdOf(expired)}'`,
+        )
+        .pipe(Effect.orDie);
+      for (const refused of [revoked, expired, `ccc:guest-session:${randomUUID()}`, 'not-a-guest-session']) {
+        yield* expectProblem(world, yield* priceFor(refused), 400, 'REQUEST_INVALID');
+      }
+      yield* expectProblem(
+        world,
+        yield* requests.availability(priced.productId, priced.variantId, query(priced), revoked),
+        400,
+        'REQUEST_INVALID',
+      );
+
+      // Customer Context unavailable: the price is unverified, as without the header, and no session is called invalid.
+      const text = yield* during(
+        world,
+        unavailableOwner(customerContext),
+        Effect.gen(function* priceWithoutCustomerContext() {
+          return yield* answered(world, yield* priceFor(guestSession));
+        }),
+      );
+      expect(Schema.decodeUnknownSync(PriceSchema)(text).price).toStrictEqual(withoutAmount(priced, unverified));
+      return yield* Effect.void;
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
 const pricingWire = (outcome: 'PRICING_CONFIGURATION_ERROR' | 'PRICING_CONFLICT' | 'PRICING_STALE') =>
   Response.json({
     candidate: { occurrenceIds: ['storefront-display'] },
@@ -542,6 +645,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
     suite.effect(
       'keeps one application from pricing through another application’s Market',
       () => keepsApplicationsApart,
+      1_200_000,
+    );
+    suite.effect(
+      'prices for a Guest session Customer Context verifies and refuses one it does not hold current',
+      () => pricesForAGuestSession,
       1_200_000,
     );
     suite.effect(

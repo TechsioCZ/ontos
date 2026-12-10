@@ -47,15 +47,16 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 
 ### Headers and answers
 
-| Request header           | When                                                                                 |
-| ------------------------ | ------------------------------------------------------------------------------------ |
-| `Authorization`          | always, `Bearer <access token>`                                                      |
-| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                              |
-| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                  |
-| `Idempotency-Key`        | every change method; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it              |
-| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it        |
-| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent |
-| `traceparent`            | optional, W3C Trace Context version 00                                               |
+| Request header           | When                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------- |
+| `Authorization`          | always, `Bearer <access token>`                                                        |
+| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                                |
+| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                    |
+| `Ontos-Guest-Session`    | optional, Variant price and availability: a `guestSessionRef` of `POST guest-sessions` |
+| `Idempotency-Key`        | every change method; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it                |
+| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it          |
+| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent   |
+| `traceparent`            | optional, W3C Trace Context version 00                                                 |
 
 | Answer                           | Meaning                                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -196,6 +197,7 @@ or format (#1415).
 | Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                          |
 | Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                        |
 | Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                         |
+| Guest session                                          | `POST guest-sessions`, `B2C`; optional on the Variant price and availability ([Guest session](./COMMERCE_STOREFRONT_API.md#guest-session))           |
 | Guest Quotation                                        | Not published                                                                                                                                        |
 | Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`         |
 | Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                  |
@@ -251,6 +253,7 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `counterparty-profile.address.list`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses`                     | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
 | `counterparty-profile.address.read`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`          | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
 | `counterparty-profile.read`                        | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId`                               | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `guest-sessions.issue`                             | POST `/commerce-storefront-api-api/storefront/v1/guest-sessions`                                                                  | B2C      | Available        | none                      | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
 | `invitation-acceptance.accept`                     | PUT `/commerce-storefront-api-api/storefront/v1/invitations/:invitationId/acceptance`                                             | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitation-acceptance.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                           |
 | `me.read`                                          | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                               | B2C, B2B | Blocked on owner | #325, #328                | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08) |
 | `products.availability`                            | GET `/commerce-storefront-api-api/storefront/v1/products/:productId/variants/:variantId/availability`                             | B2C      | Available        | none (availability: #874) | `commerce-storefront-availability.test.ts` (RD-05); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
@@ -323,6 +326,7 @@ is a selector the owner checks, never proof.
 | Routes                                                   | Acting person      | Subject and Market selectors                                                  | Deciding owners                                |
 | -------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------- |
 | `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId`                                   | Customer Context, Market Catalog               |
+| `guest-sessions.issue`                                   | None (Guest)       | none                                                                          | Customer Context                               |
 | `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`                                    | Assortment (with Market Catalog), Catalog      |
 | `products.availability`                                  | None (Guest)       | `productId`, `variantId`; `locale`, `quantity`, `unitId`; optional `marketId` | Availability (with Inventory)                  |
 | `products.price`                                         | None (Guest)       | the same                                                                      | Customer Context, Catalog, Pricing             |
@@ -332,8 +336,9 @@ is a selector the owner checks, never proof.
 | `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`                                    | Customer Context                               |
 | `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`                                                 | Customer Context, then Payment Term Catalog    |
 
-A Market is chosen only on the context and Product routes. No route takes a Cart, Order or Guest
-session reference.
+A Market is chosen only on the context and Product routes. No route takes a Cart or Order reference.
+`products.price` and `products.availability` optionally take a Guest session in `Ontos-Guest-Session`; one that
+Customer Context does not hold current is `400` `REQUEST_INVALID`.
 
 ## Errors and recovery
 
@@ -464,5 +469,6 @@ token still spends it. Either answers 429 `REQUEST_LIMIT_EXCEEDED`: wait the
 ## Not covered by this API
 
 Guest Checkout without registration or Commerce Portal login remains a Launch requirement for later
-steps (#341). The edge creates, accepts and forwards no Guest session or evidence today. Browser
+steps (#341). A [Guest session](./COMMERCE_STOREFRONT_API.md#guest-session) serves the price and availability only; it
+is no Guest Checkout. Browser
 sessions, cookies and customer screens belong to the storefront (D25).

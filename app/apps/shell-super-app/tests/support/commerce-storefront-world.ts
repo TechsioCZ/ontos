@@ -1220,6 +1220,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
             workloads: verificationWorkloads,
           }),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
+          ONTOS_GUEST_SESSION_LIFETIME: '24 hours',
           ONTOS_PURCHASING_CONTEXT_KEY: purchasingContextKeyOf(worldOptions),
           ...invitationSealOf(worldOptions),
         }
@@ -1317,6 +1318,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     readonly correlationId?: string;
     /** A cookie of the visitor's own technical session at the storefront; the edge knows no such session. */
     readonly guestCookie?: string;
+    /** The Guest session Customer Context issued, presented on the price and availability of a purchase. */
+    readonly guestSession?: string | undefined;
     readonly idempotencyKey?: string;
     /** The revision a change of a versioned resource applies to: the `ETag` of the storefront's last read of it. */
     readonly ifMatch?: string | undefined;
@@ -1334,6 +1337,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
     if (call.cookie !== undefined) {
       headers.set('ontos-customer-session', call.cookie);
+    }
+    if (call.guestSession !== undefined) {
+      headers.set('ontos-guest-session', call.guestSession);
     }
     if (call.idempotencyKey !== undefined) {
       headers.set('idempotency-key', call.idempotencyKey);
@@ -1458,16 +1464,16 @@ export const expectProblem = Effect.fn(function* expectProblem(
 const variant = (productId: string, variantId: string) => `products/${productId}/variants/${variantId}`;
 
 export const productRequests = (world: World, bearer: string) => {
-  const get = (path: string) => world.storefrontCall({ bearer, path });
+  const get = (path: string, guestSession?: string) => world.storefrontCall({ bearer, guestSession, path });
   return {
     /** The informational availability of one Variant, for the quantity and Unit the query states. */
-    availability: (productId: string, variantId: string, query: string) =>
-      get(`${variant(productId, variantId)}/availability?${query}`),
+    availability: (productId: string, variantId: string, query: string, guestSession?: string) =>
+      get(`${variant(productId, variantId)}/availability?${query}`, guestSession),
     detail: (productId: string, query = 'locale=en') => get(`products/${productId}?${query}`),
     list: (query = 'locale=en') => get(`products?${query}`),
     /** The display price of one Variant, for the quantity and Unit the query states. */
-    price: (productId: string, variantId: string, query: string) =>
-      get(`${variant(productId, variantId)}/price?${query}`),
+    price: (productId: string, variantId: string, query: string, guestSession?: string) =>
+      get(`${variant(productId, variantId)}/price?${query}`, guestSession),
   };
 };
 

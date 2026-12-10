@@ -3180,6 +3180,64 @@
         }
       }
     },
+    "guest-sessions.issue": {
+      "method": "POST",
+      "path": "/storefront/v1/guest-sessions",
+      "request": {
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201.channel": {
+          "enum": [
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.guestSessionRef": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.issuedAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "invitation-acceptance.accept": {
       "method": "PUT",
       "path": "/storefront/v1/invitations/{invitationId}/acceptance",
@@ -3410,6 +3468,11 @@
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {
@@ -4000,6 +4063,11 @@
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {

@@ -9,7 +9,7 @@ import type { HttpApi, HttpApiGroup } from 'effect/http-api';
  * What every route of the edge is handled with: the adapter form, the mandatory Channels and the owner capabilities one
  * request may call. The HttpApi definition states all three once (ADR-0037, decision 1); the table below is read from it.
  */
-const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicRead']);
+const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicAction', 'publicRead']);
 export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
 
 interface ChannelRouteDeclaration {
@@ -38,7 +38,7 @@ type Operation = OperationsOf<StorefrontGroups>;
 /** `<group>.<endpoint>` of every operation the Storefront API defines, which the compiler reads from its definition. */
 export type ChannelRouteKey = Operation['id'];
 
-/** The operations that change something: every one that is not a `GET`. They are handled as `customerAction`. */
+/** The operations that change something: every one that is not a `GET`. */
 export type ChangeRouteKey = Extract<Operation, { readonly method: 'DELETE' | 'PATCH' | 'POST' | 'PUT' }>['id'];
 
 /** The operations that read: handled as `publicRead` or `customerRead`, as the definition's actors say. */
@@ -87,12 +87,12 @@ const ownerAttemptsOf = {
 const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf)));
 
 /**
- * The form of a route follows from who calls it and its method: a guest reads publicly; a customer reads or, with any
- * other method than `GET`, changes.
+ * The form of a route follows from who calls it and its method: a guest reads or changes publicly; a customer reads or,
+ * with any other method than `GET`, changes.
  */
 const formOf = ({ annotations, method }: StorefrontEndpoint): ChannelRouteForm => {
   if (annotations.audience.actors.includes('guest')) {
-    return 'publicRead';
+    return method === 'GET' ? 'publicRead' : 'publicAction';
   }
   return method === 'GET' ? 'customerRead' : 'customerAction';
 };
@@ -150,6 +150,7 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'counterparty-profile.address.list': declared('counterparty-profile.address.list'),
       'counterparty-profile.address.read': declared('counterparty-profile.address.read'),
       'counterparty-profile.read': declared('counterparty-profile.read'),
+      'guest-sessions.issue': declared('guest-sessions.issue'),
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
       'me.read': declared('me.read'),
       'products.availability': declared('products.availability'),

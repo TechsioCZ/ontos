@@ -9,6 +9,7 @@ export const storefrontHeaderNames = {
   channel: 'ontos-channel',
   correlationId: 'x-correlation-id',
   customerSession: 'ontos-customer-session',
+  guestSession: 'ontos-guest-session',
   idempotencyKey: 'idempotency-key',
   ifMatch: 'if-match',
   traceparent: 'traceparent',
@@ -54,6 +55,18 @@ export const StorefrontIdempotencyKeySchema = idempotencyKeyText.pipe(
   Schema.decodeTo(idempotencyKeyText),
 );
 
+/** Customer Context's reference of one Guest session, as the issue route answers it. It grants no access by itself. */
+export const StorefrontGuestSessionRefSchema = Schema.String.check(
+  Schema.isPattern(/^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
+);
+
+/** The owner read an anonymous purchase asks for its context. */
+export const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.storefront-purchasing-context';
+
+/** Whether a route reads the optional Guest session header: exactly the ones that ask for a Guest's purchasing context. */
+export const storefrontAcceptsGuestSession = (ownerOperations: readonly string[]) =>
+  ownerOperations.includes(STOREFRONT_PURCHASING_CONTEXT);
+
 const readHeaderFields = {
   'ontos-channel': StorefrontChannelSchema,
   traceparent: Schema.optionalKey(StorefrontTraceparentSchema),
@@ -68,6 +81,12 @@ export const StorefrontCustomerSessionSchema = Schema.String;
 
 export const StorefrontReadRequestHeadersSchema = Schema.Struct(readHeaderFields);
 export type StorefrontReadRequestHeaders = typeof StorefrontReadRequestHeadersSchema.Type;
+
+/** A public read of a Guest's purchase; without the session it is answered as an anonymous display. */
+export const StorefrontGuestPurchaseRequestHeadersSchema = Schema.Struct({
+  ...readHeaderFields,
+  'ontos-guest-session': Schema.optionalKey(StorefrontGuestSessionRefSchema),
+});
 
 export const StorefrontActionRequestHeadersSchema = Schema.Struct({
   ...readHeaderFields,

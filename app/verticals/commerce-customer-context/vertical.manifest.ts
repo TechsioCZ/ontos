@@ -139,6 +139,7 @@ import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-term
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { InvoiceRecipientResolutionApi } from './shared/apis/invoice-recipient-resolution.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
+import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { MarketBootstrapPolicyCurrentApi } from './shared/apis/market-bootstrap-policy-current.ts';
@@ -234,6 +235,7 @@ import { revalidateOrderPurchaseApprovalAction } from './src/actions/revalidate-
 import { revalidatePurchaseApprovalAction } from './src/actions/revalidate-purchase-approval.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from './src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from './src/actions/revoke-counterparty-commerce-access.action.ts';
+import { revokeGuestSessionAction } from './src/actions/revoke-guest-session.action.ts';
 import { revokeRetailPortalPermissionAction } from './src/actions/revoke-retail-portal-permission.action.ts';
 import { revokeRetailPortalProfileBindingAction } from './src/actions/revoke-retail-portal-profile-binding.action.ts';
 import { SavedAddressDefaultsApi } from './shared/apis/saved-address-defaults.ts';
@@ -396,6 +398,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       executePrivacyMeasureAction,
       grantCounterpartyCommerceAccessAction,
       grantRetailPortalPermissionAction,
+      issueGuestSessionAction,
       migrateCounterpartyPriceGroupAction,
       migrateCustomerPriceGroupAction,
       migrateCustomerProfileIcoAction,
@@ -426,6 +429,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       revalidatePurchaseApprovalAction,
       revokeCounterpartyAccessInvitationAction,
       revokeCounterpartyCommerceAccessAction,
+      revokeGuestSessionAction,
       revokeRetailPortalPermissionAction,
       revokeRetailPortalProfileBindingAction,
       setDefaultBillingAddressAction,

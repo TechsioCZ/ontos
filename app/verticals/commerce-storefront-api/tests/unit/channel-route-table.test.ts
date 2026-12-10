@@ -36,7 +36,7 @@ const keysOfForm = (form: string) =>
 describe('the route table the edge reads from the definition', () => {
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(48);
+    expect(endpoints).toHaveLength(49);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -61,9 +61,11 @@ describe('the route table the edge reads from the definition', () => {
       'products.list',
       'products.price',
     ]);
+    // The one change without a customer: a new Guest session of the storefront.
+    expect(keysOfForm('publicAction')).toStrictEqual(['guest-sessions.issue']);
     for (const { method, operationId } of endpoints) {
       const { form } = routeOf(operationId);
-      expect(method === 'GET', operationId).toBe(form !== 'customerAction');
+      expect(method === 'GET', operationId).toBe(form !== 'customerAction' && form !== 'publicAction');
     }
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(15);

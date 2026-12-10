@@ -86,6 +86,7 @@ import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-count
 import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
+import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
 import { marketRetirementReservationRecoveryRead } from './src/api/market-retirement-reservation-recovery.read.ts';
@@ -147,6 +148,7 @@ import { revalidateOrderPurchaseApprovalAction } from './src/actions/revalidate-
 import { revalidatePurchaseApprovalAction } from './src/actions/revalidate-purchase-approval.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from './src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from './src/actions/revoke-counterparty-commerce-access.action.ts';
+import { revokeGuestSessionAction } from './src/actions/revoke-guest-session.action.ts';
 import { revokeRetailPortalPermissionAction } from './src/actions/revoke-retail-portal-permission.action.ts';
 import { revokeRetailPortalProfileBindingAction } from './src/actions/revoke-retail-portal-profile-binding.action.ts';
 import { savedAddressDefaultsRead } from './src/api/saved-address-defaults.read.ts';
@@ -218,6 +220,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     executePrivacyMeasureAction,
     grantCounterpartyCommerceAccessAction,
     grantRetailPortalPermissionAction,
+    issueGuestSessionAction,
     migrateCounterpartyPriceGroupAction,
     migrateCustomerPriceGroupAction,
     migrateCustomerProfileIcoAction,
@@ -248,6 +251,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     revalidatePurchaseApprovalAction,
     revokeCounterpartyAccessInvitationAction,
     revokeCounterpartyCommerceAccessAction,
+    revokeGuestSessionAction,
     revokeRetailPortalPermissionAction,
     revokeRetailPortalProfileBindingAction,
     setDefaultBillingAddressAction,

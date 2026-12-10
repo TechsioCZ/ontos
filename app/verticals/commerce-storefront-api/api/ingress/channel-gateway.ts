@@ -13,6 +13,7 @@ import type {
   StorefrontCustomerChannelContext,
   StorefrontDelegationScope,
   StorefrontOwnerDelegation,
+  StorefrontPublicChangeChannelContext,
 } from '@app/commerce-storefront-api-contracts/channel-request';
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
 import { ModuleStateGate } from '@app/core-runtime';
@@ -234,6 +235,27 @@ export const customerAction = <const Key extends ChangeRouteKey, Request, Succes
       ),
       Effect.tap(noteAnswer),
       Effect.withSpan('ChannelIngress.customerAction', { attributes: { routeKey: declaration.routeKey } }),
+    );
+};
+
+/** One change of an anonymous visitor, forwarded once as the storefront workload: there is no customer. */
+export const publicAction = <const Key extends ChangeRouteKey, Request, Success, Requirements>(
+  declaration: RouteDeclaration<Key>,
+  change: (
+    request: Request,
+    channel: StorefrontPublicChangeChannelContext,
+  ) => Effect.Effect<Success, StorefrontProblem, Requirements>,
+) => {
+  declaredRoute('publicAction', declaration);
+  return (request: Request) =>
+    StorefrontChannelRequest.pipe(
+      Effect.flatMap((channel) =>
+        channel.change === undefined
+          ? channel.refuse({ code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' })
+          : change(request, { ...channel, change: channel.change }),
+      ),
+      Effect.tap(noteAnswer),
+      Effect.withSpan('ChannelIngress.publicAction', { attributes: { routeKey: declaration.routeKey } }),
     );
 };
 
@@ -627,7 +649,8 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
 
 /** After a change was forwarded, an elapsed deadline proves neither a commit nor a rollback. */
 const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: ChannelRouteKey, sent: Ref.Ref<boolean>) {
-  if (channelRoutes[routeKey].form !== 'customerAction') {
+  const { form } = channelRoutes[routeKey];
+  if (form !== 'customerAction' && form !== 'publicAction') {
     return mapOwnerDeadline('read');
   }
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
@@ -706,26 +729,37 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         tenantId: token.tenantId,
       };
       yield* requireCurrentApplication(application);
-      // A public read has no customer: a presented session is neither verified nor refused.
-      const customer: CustomerContext =
-        route.form === 'publicRead'
-          ? {}
-          : yield* admitCustomer({
-              ...delegation,
-              expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
-              idempotencyKey: 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined,
-              presented: request.headers['ontos-customer-session'],
-              routeKey,
-              sent,
-            });
+      const guest = route.form === 'publicRead' || route.form === 'publicAction';
+      // A public route has no customer: a presented customer session is neither verified nor refused.
+      let customer: CustomerContext = {};
+      if (route.form === 'publicAction' && 'idempotencyKey' in admittedHeaders) {
+        const forwarding = Ref.set(sent, true);
+        customer = { change: { forwarding, idempotencyKey: admittedHeaders.idempotencyKey } };
+      } else if (!guest) {
+        customer = yield* admitCustomer({
+          ...delegation,
+          expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
+          idempotencyKey: 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined,
+          presented: request.headers['ontos-customer-session'],
+          routeKey,
+          sent,
+        });
+      }
       yield* Ref.update(facts, (current) =>
-        route.form === 'publicRead'
-          ? { ...current, actorKind: 'guest' as const }
-          : { ...current, actorKind: customerActorKind[channel] },
+        guest ? { ...current, actorKind: 'guest' as const } : { ...current, actorKind: customerActorKind[channel] },
       );
       return yield* operation.pipe(
         Effect.provideContext(
-          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })),
+          Context.make(
+            StorefrontChannelRequest,
+            StorefrontChannelRequest.of({
+              ...application,
+              ...customer,
+              ...('guestSessionRef' in admittedHeaders
+                ? { guestSessionRef: admittedHeaders.guestSessionRef }
+                : undefined),
+            }),
+          ),
         ),
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),

@@ -38,6 +38,8 @@ export const customerReadCodes = [
   'PROFILE_RECONCILIATION_REQUIRED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+export { STOREFRONT_PURCHASING_CONTEXT } from './request-headers.ts';
+
 /** The refusals of the anonymous Product endpoints. */
 export const anonymousProductCodes = [
   'ASSORTMENT_VERIFICATION_UNAVAILABLE',
@@ -101,7 +103,6 @@ export const PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-vi
 export const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
 export const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
-export const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.storefront-purchasing-context';
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
@@ -189,6 +190,47 @@ export const publicRead = (entry: {
   permission: STOREFRONT_WORKLOAD_PERMISSION,
   purpose: entry.purpose,
   waitingComponents: entry.waitingComponents ?? [],
+});
+
+/** The refusals of a change the storefront forwards for an anonymous visitor. */
+const publicChangeCodes = [
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_APPROVAL_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_RATE_LIMITED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_SERVICE_UNAVAILABLE',
+  'AUTHORIZATION_UNAVAILABLE',
+  'INTERNAL_ERROR',
+  'REQUEST_INVALID',
+  'REQUEST_LIMIT_EXCEEDED',
+  'REQUEST_TOO_LARGE',
+  'STOREFRONT_AUTHENTICATION_FAILED',
+  'STOREFRONT_CHANNEL_FORBIDDEN',
+  'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+  'STOREFRONT_NOT_CURRENT',
+  'STOREFRONT_NOT_PERMITTED',
+] as const satisfies readonly StorefrontProblemCode[];
+
+/** One owner Action of the storefront's own credential for an anonymous visitor, without a customer session. */
+export const publicChange = (entry: {
+  readonly action: string;
+  readonly audience: StorefrontAudienceFacts;
+  readonly positive: readonly StorefrontAcceptanceTest[];
+  readonly purpose: string;
+}): StorefrontEndpointFacts => ({
+  acceptance: { negative: refusals(false), positive: entry.positive },
+  audience: entry.audience,
+  errorCodes: publicChangeCodes,
+  ownerIssues: [],
+  ownerOperations: [CURRENT_APPLICATION, entry.action],
+  permission: STOREFRONT_WORKLOAD_PERMISSION,
+  purpose: entry.purpose,
+  waitingComponents: [],
 });
 
 /** One owner read of the signed-in customer. */

@@ -5,8 +5,10 @@ import type { StorefrontEndpointAnnotations } from './annotations.ts';
 import {
   StorefrontActionRequestHeadersSchema,
   StorefrontCustomerSessionSchema,
+  StorefrontGuestPurchaseRequestHeadersSchema,
   StorefrontReadRequestHeadersSchema,
   StorefrontVersionedChangeRequestHeadersSchema,
+  storefrontAcceptsGuestSession,
   storefrontChangeMethods,
   storefrontHeaderNames,
 } from './request-headers.ts';
@@ -20,16 +22,33 @@ import {
  * documented copy of the API only, never to the mounted one.
  */
 
-/** The form of an endpoint's request: what it reads of the headers. A public read has no customer. */
-const RequestFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicRead', 'versionedChange']);
+/** The form of an endpoint's request: what it reads of the headers. A public route has no customer. */
+const RequestFormSchema = Schema.Literals([
+  'customerAction',
+  'customerRead',
+  'guestPurchaseRead',
+  'publicAction',
+  'publicRead',
+  'versionedChange',
+]);
 type RequestForm = typeof RequestFormSchema.Type;
 
 const isChange = (method: string) => storefrontChangeMethods.some((changeMethod) => changeMethod === method);
 
 /** A change of a versioned resource answers `428` without `If-Match`, so its stated errors say so. */
-const requestFormOf = (method: string, { audience, errorCodes }: StorefrontEndpointAnnotations): RequestForm => {
+const requestFormOf = (
+  method: string,
+  { audience, errorCodes, ownerOperations }: StorefrontEndpointAnnotations,
+): RequestForm => {
+  const anonymous = audience.actors.every((actor) => actor === 'guest');
   if (!isChange(method)) {
-    return audience.actors.every((actor) => actor === 'guest') ? 'publicRead' : 'customerRead';
+    if (!anonymous) {
+      return 'customerRead';
+    }
+    return storefrontAcceptsGuestSession(ownerOperations) ? 'guestPurchaseRead' : 'publicRead';
+  }
+  if (anonymous) {
+    return 'publicAction';
   }
   return errorCodes.includes('ACTION_REVISION_REQUIRED') ? 'versionedChange' : 'customerAction';
 };
@@ -39,6 +58,8 @@ const customerSessionField = { [storefrontHeaderNames.customerSession]: Storefro
 const headerSchemas = {
   customerAction: Schema.Struct({ ...StorefrontActionRequestHeadersSchema.fields, ...customerSessionField }),
   customerRead: Schema.Struct({ ...StorefrontReadRequestHeadersSchema.fields, ...customerSessionField }),
+  guestPurchaseRead: StorefrontGuestPurchaseRequestHeadersSchema,
+  publicAction: StorefrontActionRequestHeadersSchema,
   publicRead: StorefrontReadRequestHeadersSchema,
   versionedChange: Schema.Struct({
     ...StorefrontVersionedChangeRequestHeadersSchema.fields,
@@ -55,6 +76,8 @@ const headerDescriptions = new Map(
       'A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes.',
     [storefrontHeaderNames.customerSession]:
       'The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads: an absent session is a `401`, and so is one the owner does not accept. A secret, never logged.',
+    [storefrontHeaderNames.guestSession]:
+      'The Guest session of this anonymous visitor, the `guestSessionRef` the Guest session route answered. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`.',
     [storefrontHeaderNames.idempotencyKey]:
       'Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key.',
     [storefrontHeaderNames.ifMatch]:
@@ -88,6 +111,8 @@ const requestHeaderParameters = (form: RequestForm): readonly Parameter[] =>
 const parametersByForm = {
   customerAction: requestHeaderParameters('customerAction'),
   customerRead: requestHeaderParameters('customerRead'),
+  guestPurchaseRead: requestHeaderParameters('guestPurchaseRead'),
+  publicAction: requestHeaderParameters('publicAction'),
   publicRead: requestHeaderParameters('publicRead'),
   versionedChange: requestHeaderParameters('versionedChange'),
 } satisfies Record<RequestForm, readonly Parameter[]>;

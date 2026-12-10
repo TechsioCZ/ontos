@@ -930,15 +930,33 @@ refuse a Commerce Portal session themselves.
 ## Guest
 
 A request without `Ontos-Customer-Session` is a Guest. Public routes need no Account, login or
-Guest session. The edge creates and accepts no Guest session, cookie or evidence, and creates no
-Guest Principal. For the display price and the availability it forwards the reference of the display-only context
-Customer Context issues to the storefront ([Price](#price)). That context has a Guest-shaped subject whose references
+Guest session. The edge sets no cookie and creates no Guest Principal; it keeps no Guest session or evidence of its own.
+For the display price and the availability it forwards the reference of the context
+Customer Context issues to the storefront ([Price](#price)). Without a Guest session that context is display-only and has a Guest-shaped subject whose references
 are self-issued placeholders (`ccc:display-only:no-guest-session:…`, `ccc:display-only:no-owner-evidence:…`, in
 `verticals/commerce-customer-context/src/services/storefront-purchasing-context.service.ts:64-69`): they name no Guest
-session and no owner evidence, and the context is not an owner-verified Guest. So "forwards no Guest evidence" holds
-for real evidence only: Pricing and Availability resolve a context whose subject has the shape of a Guest
+session and no owner evidence, and the context is not an owner-verified Guest: Pricing and Availability resolve a
+context whose subject only has the shape of a Guest
 ([ADR-0036](../../../docs/adr/0036-display-price-before-a-cart.md) sanctions it). Owner-protected anonymous operations
-stay unpublished until an owner-backed Guest reader exists (#895, #1419).
+stay unpublished.
+
+#### Guest session
+
+Decided by the implementing agent under owner delegation, not approved by a Product Owner
+([ADR-0037 addition](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)).
+
+- `POST guest-sessions` (`guest-sessions.issue`, `B2C`, `Idempotency-Key`) runs Customer Context's
+  `commerce.customer-context.issue-guest-session` as the storefront workload and answers `201` with `guestSessionRef`,
+  `issuedAt`, `expiresAt` and `channel`. It names no person and opens no Account.
+- The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability. The
+  context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
+  Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
+  revision. The price is still a display price.
+- A malformed, unknown, expired or revoked reference, or one of another Tenant, company or Storefront, is
+  `400 REQUEST_INVALID`. Customer Context not answering is not that refusal.
+- Customer Context holds the record (Tenant, company, Storefront, session identity, issue, expiry and revocation time,
+  revision; no personal data). `ONTOS_GUEST_SESSION_LIFETIME` sets the lifetime, and
+  `commerce.customer-context.revoke-guest-session` revokes one; it has no Storefront route.
 
 Public product routes answer the public visibility context, stated as `visibilityContext: "PUBLIC"`.
 Like every public route they ignore a presented customer session (it neither changes the answer nor
@@ -1304,7 +1322,8 @@ customer is therefore never priced for a Product the storefront shows nobody
 1. Customer Context `storefront-purchasing-context`, as the storefront workload, for the Market
    Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the display-only
    context of the request: valid for five minutes, bound to the Tenant, company, Storefront and Market,
-   and no Guest session and no owner-verified Guest (its references are `ccc:display-only:…`).
+   and, without `Ontos-Guest-Session`, no Guest session and no owner-verified Guest (its references are
+   `ccc:display-only:…`); with one, the context is of that [Guest session](#guest-session).
 2. Signed-in only: Customer Context `customer-purchasing-context`, as the customer, from that
    reference and the named Retail profile. It applies the profile's Current Market restrictions
    (`market-subject-restrictions-current`, its own facts): a Market they do not positively admit has no

@@ -122,11 +122,11 @@ const known = new Set(routes.map(({ id }) => id));
 const idsExist = (ids: readonly string[]) => ids.filter((id) => !known.has(id));
 
 describe('the Storefront API definition the conventions are read from', () => {
-  it('states every endpoint fully, with 48 operations whose answers all decode', () => {
+  it('states every endpoint fully, with 49 operations whose answers all decode', () => {
     expect(gaps).toStrictEqual([]);
-    expect(routes).toHaveLength(48);
+    expect(routes).toHaveLength(49);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 25, 2, 5, 7]);
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 25, 2, 6, 7]);
     expect(routes.every(({ successes }) => successes.size > 0)).toBe(true);
   });
 });
@@ -189,6 +189,7 @@ describe('POST creates with 201 and Location', () => {
       'counterparty-address-book.add',
       'counterparty-invitation.create',
       'counterparty-invitation.deliver',
+      'guest-sessions.issue',
       'retail-address-book.add',
     ]);
     for (const route of posts) {
@@ -229,7 +230,7 @@ describe('PUT and PATCH answer 200', () => {
 describe('every change requires an Idempotency-Key, which is a 428', () => {
   it('declares ACTION_IDEMPOTENCY_KEY_REQUIRED, a 428, on every change route', () => {
     expect(statusesOfCode('ACTION_IDEMPOTENCY_KEY_REQUIRED')).toStrictEqual([428]);
-    expect(changes).toHaveLength(23);
+    expect(changes).toHaveLength(24);
     expect(idsOf(changes.filter((route) => !hasCode(route, 'ACTION_IDEMPOTENCY_KEY_REQUIRED')))).toStrictEqual([]);
   });
 
@@ -310,6 +311,7 @@ describe('a versioned change declares 428 and 412', () => {
       'counterparty-access-change.revoke',
       'counterparty-address-book.add',
       'counterparty-invitation.create',
+      'guest-sessions.issue',
       'invitation-acceptance.accept',
       'retail-address-book.add',
     ]);
@@ -363,6 +365,7 @@ describe('Idempotent-Replayed and ETag declarations', () => {
       'counterparty-invitation.create',
       'counterparty-invitation.deliver',
       'counterparty-invitation.revoke',
+      'guest-sessions.issue',
       'retail-payment-term-preference.clear',
     ]);
   });
@@ -523,7 +526,9 @@ describe('the document states the request headers and the Bearer security (T2-4,
 
   it('lists the changes that read an If-Match without declaring one, so a seventh fails here', () => {
     expect(idsExist(readsIfMatchWithoutNeedingIt)).toStrictEqual([]);
-    expect(idsOf(changes.filter(({ headers }) => !headers.has(storefrontHeaderNames.ifMatch)))).toStrictEqual(
+    // A public change has no resource to condition on and its admission reads no If-Match.
+    const readingIfMatch = changes.filter((route) => edgeFormOf(route) !== 'publicAction');
+    expect(idsOf(readingIfMatch.filter(({ headers }) => !headers.has(storefrontHeaderNames.ifMatch)))).toStrictEqual(
       readsIfMatchWithoutNeedingIt,
     );
   });
@@ -534,10 +539,14 @@ describe('the document states the request headers and the Bearer security (T2-4,
     );
     const publicReads = routes.filter((route) => edgeFormOf(route) === 'publicRead');
     expect(publicReads).toHaveLength(10);
+    const publicChanges = routes.filter((route) => edgeFormOf(route) === 'publicAction');
+    expect(idsOf(publicChanges)).toStrictEqual(['guest-sessions.issue']);
     expect(idsOf(declaring(storefrontHeaderNames.customerSession))).toStrictEqual(
-      idsOf(routes.filter((route) => !publicReads.includes(route))),
+      idsOf(routes.filter((route) => !publicReads.includes(route) && !publicChanges.includes(route))),
     );
-    expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([]);
+    expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual(
+      idsOf(publicChanges),
+    );
   });
 
   it('states each header inline, with no schema component the document would have to carry', () => {
@@ -546,7 +555,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
         parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
       ),
     );
-    expect(headerSchemas).toHaveLength(222);
+    expect(headerSchemas).toHaveLength(228);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

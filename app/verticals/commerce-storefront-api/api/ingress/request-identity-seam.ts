@@ -4,7 +4,14 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, Headers, HttpTraceContext, UrlParams } from 'effect/http';
 
 /** Header values that are credentials. They are redacted in every span and log of the platform. */
-const credentialHeaderNames = ['authorization', 'cookie', 'ontos-customer-session', 'set-cookie', 'x-api-key'];
+const credentialHeaderNames = [
+  'authorization',
+  'cookie',
+  'ontos-customer-session',
+  'ontos-guest-session',
+  'set-cookie',
+  'x-api-key',
+];
 
 /** Redacts the credential headers and every query value from the platform's request diagnostics. */
 export const channelHeaderRedaction = Context.make(Headers.CurrentRedactedNames, credentialHeaderNames).pipe(

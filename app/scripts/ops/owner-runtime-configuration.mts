@@ -252,7 +252,12 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialVariable: moduleCredentialVariable(CUSTOMER_CONTEXT_UNIT),
     // Which workload may ask the Portal Auth realm about a customer session, per Tenant. Without it the
     // verification route grants nobody.
-    operatorValues: [reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS')],
+    // ONTOS_GUEST_SESSION_LIFETIME is how long an issued Guest session stays Current, for example `24 hours`; there is no
+    // default and without it no Guest session is issued.
+    operatorValues: [
+      reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS'),
+      reference('ONTOS_GUEST_SESSION_LIFETIME'),
+    ],
     unitId: CUSTOMER_CONTEXT_UNIT,
   },
   {

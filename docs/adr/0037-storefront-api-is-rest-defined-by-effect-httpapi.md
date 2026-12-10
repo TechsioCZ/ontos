@@ -11,6 +11,10 @@ status: accepted
 >
 > **Amended on 9 December 2026.** An [As built](#as-built) section records what the branch ships. Amendment accepted
 > by the product owner, 2026-12-09.
+>
+> **Addition of 10 December 2026.** One additive [Guest session](#addition-of-10-december-2026-guest-session) route and
+> request header (#1803), made under the product owner's delegation of the open decisions to the implementing session.
+> Its shape and the facts it verifies are decided by the implementing agent and are not approved by a Product Owner.
 
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
@@ -200,6 +204,28 @@ decides.
   `ACTION_REVISION_CONFLICT` (`ingress/owner-outcome-mapping.ts:378-390`; the test
   `app/verticals/commerce-storefront-api/tests/unit/change-semantics.test.ts:336-347`). The catalogue declares both
   statuses for the code (`contracts/error-catalogue.ts:117-123`).
+
+## Addition of 10 December 2026: Guest session
+
+Decided by the implementing agent under owner delegation, not approved by a Product Owner. The delegation allows exactly
+one additive change of the frozen interface; no existing route, field, status or error code changes, and a request
+without the new header is answered as before. The [As built](#as-built) counts describe the state before this addition:
+the definition now holds 49 operations, 6 of them `POST`, and 24 changes.
+
+- **Route.** `POST /storefront/v1/guest-sessions` (route key `guest-sessions.issue`, Channel `B2C`, no customer session,
+  `Idempotency-Key` required, no body fields) runs Customer Context's Action
+  `commerce.customer-context.issue-guest-session` as the storefront workload and answers `201` with `guestSessionRef`,
+  `issuedAt`, `expiresAt` and `channel`. A repeat with the same key answers the recorded session. Like the others named
+  under [As built](#as-built), its `Location` names no readable resource.
+- **Header.** `ontos-guest-session` is optional and read only on the anonymous Variant price and availability. A value
+  that is not a session reference, or a session Customer Context does not hold current for this Tenant, company and
+  Storefront (unknown, expired or revoked), is `400 REQUEST_INVALID`. Customer Context not answering is not that
+  refusal: the price is `INDETERMINATE`, as without the header.
+- **What is verified.** Tenant, selling Legal Entity (the scope of the record), Storefront, session identity, issue
+  time, expiry time and revision. The record holds no personal data and identifies no person. The session lives as long
+  as the deployment's `ONTOS_GUEST_SESSION_LIFETIME` says; there is no default in a deployment.
+- **Revocation** is Customer Context's Action `commerce.customer-context.revoke-guest-session`, for an operator. It has
+  no Storefront route.
 
 ## Considered options
 

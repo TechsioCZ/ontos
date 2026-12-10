@@ -1,6 +1,6 @@
-import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
+import { ReadHandlerUnavailable, ScopedRoutineInvocationError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { ConfigProvider, DateTime, Duration, Effect, Layer, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -186,6 +186,7 @@ const counterpartyProfileRead = (counterpartyId: string) =>
 
 const rights = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE'): PurchasingContextRightsServices => ({
   counterparty: { readSubjects: () => noCounterparties },
+  guestSessions: { read: () => Effect.succeedNone },
   profiles: { readProfile: () => retailProfileRead() },
   retail: { readSubjects: () => retailSubjects(state) },
 });
@@ -309,6 +310,70 @@ describe('storefront purchasing context (ADR-0036)', () => {
       ]) {
         expect((yield* verify(rights(), scope(), foreign)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
       }
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('verifies a Guest session context from the owner record, and refuses one that is not Current', () =>
+    Effect.gen(function* verifiesGuestSession() {
+      const guestSessionId = '99999999-9999-4999-8999-999999999999';
+      const { contextRef, request } = yield* issue('GUEST', { guestSessionId });
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const current = { expiresAt: now + 3_600_000, issuedAt: now - 1000, revision: 1, revoked: false };
+      const recorded = (record: Option.Option<typeof current>): PurchasingContextRightsServices => ({
+        ...rights(),
+        guestSessions: {
+          read: (input) => {
+            expect(input).toEqual({ guestSessionId, storefrontAppId });
+            return Effect.succeed(record);
+          },
+        },
+      });
+      const verified = yield* verify(recorded(Option.some(current)), scope(), request);
+      expect(verified).toMatchObject({
+        evidence: {
+          subjectAuthority: {
+            guestEvidenceAuthorityRef: `ccc:guest-evidence:${guestSessionId}`,
+            guestSessionAuthorityRef: `ccc:guest-session:${guestSessionId}`,
+            kind: 'GUEST',
+            subjectAuthorityRevisionRef: '1',
+          },
+        },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+      expect(JSON.stringify(request.subject)).not.toContain('display-only');
+      for (const record of [
+        Option.none(),
+        Option.some({ ...current, revision: 2, revoked: true }),
+        Option.some({ ...current, expiresAt: now }),
+      ]) {
+        expect(yield* verify(recorded(record), scope(), request)).toMatchObject({
+          outcome: 'PURCHASE_CONTEXT_MISMATCH',
+          reason: 'GUEST_NOT_AUTHORIZED',
+        });
+        expect(yield* storefrontPurchasingContextAuthority(recorded(record), scope()).resolve({ contextRef })).toEqual(
+          Option.none(),
+        );
+      }
+      const unreadable: PurchasingContextRightsServices = {
+        ...rights(),
+        guestSessions: {
+          read: () =>
+            Effect.fail(
+              new ScopedRoutineInvocationError({
+                code: 'scoped_routine_invocation_failed',
+                constraint: Option.none(),
+                ownerModuleKey: 'commerce.customer-context',
+                postgresCode: Option.none(),
+                reason: 'The Guest session record cannot be read',
+                routineKey: 'guest-session.read',
+              }),
+            ),
+        },
+      };
+      expect(yield* verify(unreadable, scope(), request)).toMatchObject({
+        outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+        retryable: true,
+      });
     }).pipe(Effect.provide(configured)),
   );
 

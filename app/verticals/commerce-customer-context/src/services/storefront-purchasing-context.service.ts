@@ -1,9 +1,9 @@
 /**
  * The display Commerce Purchasing Context a storefront request uses before a Cart exists (ADR-0036): what it states,
  * and how this owner verifies one again from its own facts. It is display-only, issued by Customer Context for five
- * minutes and bound to the Tenant, selling legal entity, Storefront and Market. An anonymous one names no Guest
- * session, no owner evidence and no owner decision: its references say so, and an owner-backed Guest reader
- * (#895, #1419) has to replace it before anything beyond a display price relies on a Guest. A signed-in customer's
+ * minutes and bound to the Tenant, selling legal entity, Storefront and Market. An anonymous one without a Guest
+ * session names no owner evidence and no owner decision: its references say so. One issued for a Guest session
+ * (#895, #1419) names that session, and is verified only while this owner's record of it is Current. A signed-in customer's
  * rights and profile record are read at every verification, so revoking a binding or a grant ends the context;
  * nothing here calls another owner.
  */
@@ -14,6 +14,7 @@ import type { IssuedPurchasingContextView } from '@app/commerce-customer-context
 import { DateTime, Effect, Match, Option, Predicate, Result, Schema } from 'effect';
 
 import { CustomerProfileReadRequestSchema } from '../../shared/apis/customer-profile-read.ts';
+import { guestEvidenceRefOf, guestSessionRefOf } from '../../shared/domain/guest-session.ts';
 import {
   PricingPurchaseContextVerificationEvidenceSchema,
   PricingPurchaseContextVerificationRequestSchema,
@@ -26,6 +27,8 @@ import type { CustomerProfileReadServices } from '../api/customer-profile-read.r
 import type { PortalAccessSubjectsServices } from '../api/portal-access-subjects.read.ts';
 import type { PortalCounterpartySubjectsServices } from '../api/portal-counterparty-subjects.read.ts';
 import { counterpartySubjectServicesForTransaction } from '../persistence/counterparty-subject-persistence.ts';
+import { guestSessionPersistenceForTransaction } from '../persistence/guest-session-persistence.ts';
+import type { GuestSessionPersistence, GuestSessionRecord } from '../persistence/guest-session-persistence.ts';
 import { profilePersistenceServicesForTransaction } from '../persistence/profile-persistence.ts';
 import type { ProfileScopedRoutineInvoker } from '../persistence/profile-persistence.ts';
 import {
@@ -35,6 +38,7 @@ import {
   purchasingContextKey,
 } from './purchasing-context-reference.service.ts';
 import type { PurchasingContextFacts } from './purchasing-context-reference.service.ts';
+import { currentGuestSession } from './guest-session.service.ts';
 import {
   classifyPricingPurchaseContextOwnerObservation,
   PricingPurchaseContextOwnerUnavailable,
@@ -64,6 +68,13 @@ export const purchasingContextSubject = (
   tenantId: string,
 ): IssuedPurchasingContextView['subject'] => {
   if (facts.audience === 'GUEST') {
+    if (facts.guestSessionId !== undefined) {
+      return {
+        guestEvidenceRef: guestEvidenceRefOf(facts.guestSessionId),
+        guestSessionRef: guestSessionRefOf(facts.guestSessionId),
+        kind: 'GUEST' as const,
+      };
+    }
     return {
       guestEvidenceRef: displayOnlyRef('no-owner-evidence', facts.nonce),
       guestSessionRef: displayOnlyRef('no-guest-session', facts.nonce),
@@ -137,6 +148,8 @@ export const issuedPurchasingContext = (
 
 export interface PurchasingContextRightsServices {
   readonly counterparty: PortalCounterpartySubjectsServices;
+  /** The owner's record of the Guest sessions it issued. */
+  readonly guestSessions: Pick<GuestSessionPersistence, 'read'>;
   /** The owner's durable profile record: it names the profile's Party and states its revision. */
   readonly profiles: CustomerProfileReadServices;
   readonly retail: PortalAccessSubjectsServices;
@@ -159,6 +172,7 @@ export const purchasingContextRightsForTransaction = (
   });
   return {
     counterparty: counterpartySubjectServicesForTransaction(transaction, scope),
+    guestSessions: guestSessionPersistenceForTransaction(transaction),
     profiles: persistence.customerProfileRead,
     retail: persistence.portalAccessSubjects,
   };
@@ -305,25 +319,40 @@ const profileSubjectAuthority = (
   );
 };
 
-/** A signed-in subject is stated from its profile record; an anonymous one names only display-only placeholders. */
+/**
+ * A signed-in subject is stated from its profile record and a Guest with a session from that session's record; an
+ * anonymous one without a session names only display-only placeholders.
+ */
 const subjectAuthorityOf = (
   services: PurchasingContextRightsServices,
   facts: PurchasingContextFacts,
   { subject }: PricingPurchaseContextVerificationRequest,
   binding: { readonly sellingLegalEntityId: string; readonly tenantId: string },
+  guestSession: Option.Option<GuestSessionRecord>,
 ): Effect.Effect<
   Option.Option<(typeof PricingPurchaseContextVerificationEvidenceSchema)['Encoded']['subjectAuthority']>,
   ReadHandlerUnavailable
-> =>
-  subject.kind === 'PROFILE'
-    ? profileSubjectAuthority(services, facts.principalId, subject, binding)
-    : Effect.succeedSome({
+> => {
+  if (subject.kind === 'PROFILE') {
+    return profileSubjectAuthority(services, facts.principalId, subject, binding);
+  }
+  return Effect.succeedSome({
+    ...Option.match(guestSession, {
+      onNone: () => ({
         guestEvidenceAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:evidence', facts.nonce),
         guestSessionAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:session', facts.nonce),
-        kind: 'GUEST' as const,
-        subject,
         subjectAuthorityRevisionRef: PURCHASING_CONTEXT_REVISION,
-      });
+      }),
+      onSome: ({ revision }) => ({
+        guestEvidenceAuthorityRef: subject.guestEvidenceRef,
+        guestSessionAuthorityRef: subject.guestSessionRef,
+        subjectAuthorityRevisionRef: String(revision),
+      }),
+    }),
+    kind: 'GUEST' as const,
+    subject,
+  });
+};
 
 /**
  * The owner authority of the storefront contexts, over one owner transaction. Pricing verifies a request through
@@ -390,6 +419,16 @@ export const storefrontPurchasingContextAuthority = (
     if (now >= facts.expiresAt || facts.principalId !== scope.principalId) {
       return Option.none();
     }
+    // A context of a Guest session holds only as long as that session is Current at the owner.
+    const guestSession =
+      facts.guestSessionId === undefined
+        ? Option.none()
+        : yield* currentGuestSession(
+            services.guestSessions.read({ guestSessionId: facts.guestSessionId, storefrontAppId: trustedStorefrontId }),
+          ).pipe(Effect.mapError(unavailable));
+    if (facts.guestSessionId !== undefined && Option.isNone(guestSession)) {
+      return Option.none();
+    }
     if (facts.audience !== 'GUEST') {
       const rights = yield* purchasingContextRights(services, facts).pipe(Effect.mapError(unavailable));
       if (rights.status !== 'CURRENT' || rights.profileId !== facts.profileId) {
@@ -410,7 +449,7 @@ export const storefrontPurchasingContextAuthority = (
       return Option.none();
     }
     const request = stated.value;
-    const subjectAuthority = yield* subjectAuthorityOf(services, facts, request, binding).pipe(
+    const subjectAuthority = yield* subjectAuthorityOf(services, facts, request, binding, guestSession).pipe(
       Effect.mapError(unavailable),
     );
     if (Option.isNone(subjectAuthority)) {
