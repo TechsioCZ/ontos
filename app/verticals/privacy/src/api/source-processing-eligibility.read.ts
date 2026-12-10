@@ -30,12 +30,6 @@ import type { SourceProcessingContext } from '../../shared/domain/source-process
 import { AntiResurrectionProtectionSchema, assessAntiResurrection } from '../../shared/domain/anti-resurrection.ts';
 import type { AntiResurrectionProtection } from '../../shared/domain/anti-resurrection.ts';
 import {
-  PrivacyApplicabilityAuthoritySchema,
-  latestPrivacyApplicabilityDecisionsForExactAuthorities,
-  privacyApplicabilityDecisionsAreEquivalent,
-  resolvePrivacyApplicability,
-} from '../../shared/domain/privacy-applicability.ts';
-import {
   createPrivacyEligibilityEvidence,
   evaluatePrivacyEligibility,
 } from '../../shared/domain/privacy-processing-eligibility.ts';
@@ -46,7 +40,6 @@ import {
   isPrivacyInstantAtOrBefore,
 } from '../../shared/domain/privacy-subject.ts';
 import {
-  sourceProcessingApplicabilityScope,
   sourceProcessingGrantFor,
   sourceProcessingIntendedScope,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
@@ -54,7 +47,6 @@ import type {
   SourceProcessingAuthorization,
   SourceProcessingGrant,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
-import { currentScopeControllers } from '../../shared/domain/privacy-responsibility-assignment.ts';
 import { PrivacyPartyRefSchema } from '../../shared/domain/party-reference.ts';
 import type { PrivacySourceRecordIdentity, PrivacySubjectRecord } from '../../shared/domain/privacy-subject.ts';
 import { antiResurrectionProtections, privacySubjects } from '../database/schema.ts';
@@ -67,6 +59,12 @@ import type { PrivacyOperationRepositoryService } from '../persistence/privacy-o
 import { processingPurposeRepositoryForScope } from '../persistence/processing-purpose-postgres-repository.ts';
 import type { ProcessingPurposeRepositoryService } from '../persistence/processing-purpose-repository.ts';
 import { hasCurrentCustomerIntakeOrganizationProof } from '../services/customer-intake-organization-proof.ts';
+import {
+  hasCurrentGrantController,
+  isCurrentApplicability,
+  isCurrentPurposeVersion,
+  standingApplicabilityAuthority,
+} from '../services/standing-source-scope.ts';
 
 import { sourceProcessingAuthorizationRepositoryForScope } from '../persistence/source-processing-authorization-postgres-repository.ts';
 import type { SourceProcessingAuthorizationRepositoryService } from '../persistence/source-processing-authorization-repository.ts';
@@ -79,11 +77,8 @@ const configuredContexts = Config.schema(
 ).pipe(Config.withDefault([]));
 
 const requestEquivalent = Schema.toEquivalence(SourceProcessingEligibilityRequestSchema);
-const authorityEquivalent = Schema.toEquivalence(PrivacyApplicabilityAuthoritySchema);
 const sourcePersonRequirement = 'privacy.core.requirement.source-processing-source-person';
 
-/** The applicability receipt is re-resolved on every check; it only has to outlive this one evaluation. */
-const applicabilityReceiptLifetime = { minutes: 1 } as const;
 type TargetAdmission = SourceProcessingGrant['targetAdmission'];
 
 const symmyIntegrationAppId = 'symmy-integration';
@@ -191,33 +186,6 @@ const consumerApps: ReadonlyMap<string, string> = new Map([
   [commerceConsumer, 'commerce-customer-context'],
   [SymmyCustomerSourceIntakeConsumerModule, symmyIntegrationAppId],
 ]);
-const currentGrantController = Effect.fn('Privacy.currentGrantController')(function* currentController(
-  authorization: SourceProcessingAuthorization,
-  scope: OperationalScope,
-  services: SourceProcessingEligibilityServices,
-  evaluatedAt: string,
-) {
-  const controllers = currentScopeControllers(
-    yield* services.repository
-      .listResponsibilities(scope.tenantId, authorization.legalEntityId)
-      .pipe(Effect.mapError(unavailable)),
-    authorization.scopeTemplate.processingScopeRef,
-    evaluatedAt,
-  );
-  const [controller] = controllers;
-  const expected = authorization.applicability.authority.controllerRef;
-  return (
-    controllers.length === 1 &&
-    controller !== undefined &&
-    authorization.responsibilityAssignmentRefs.some(
-      (ref) => ref.resourceId === controller.assignmentRef.resourceId && ref.tenantId === scope.tenantId,
-    ) &&
-    controller.holder.holder.tenantId === scope.tenantId &&
-    controller.holder.holder.resourceId === expected.resourceId &&
-    controller.holder.holder.moduleId === expected.moduleId &&
-    controller.holder.holder.resourceType === expected.resourceType
-  );
-});
 const resolveStandingUse = Effect.fn('Privacy.resolveStandingUse')(function* standing(
   request: SourceProcessingEligibilityRequest,
   scope: OperationalScope,
@@ -250,7 +218,11 @@ const resolveStandingUse = Effect.fn('Privacy.resolveStandingUse')(function* sta
   }
   const { authorization, grant } = match;
 
-  if (!(yield* currentGrantController(authorization, scope, services, evaluatedAt))) {
+  if (
+    !(yield* hasCurrentGrantController(authorization, scope.tenantId, services.repository, evaluatedAt).pipe(
+      Effect.mapError(unavailable),
+    ))
+  ) {
     return missing('APPLICABILITY_NOT_CURRENT');
   }
   const targetAdmission = request.target?.kind === 'PARTY' ? grant.targetAdmission : undefined;
@@ -267,18 +239,7 @@ const resolveStandingUse = Effect.fn('Privacy.resolveStandingUse')(function* sta
     resourceType: 'privacy.core.privacy-subject',
     tenantId: scope.tenantId,
   });
-  const authority = {
-    asOf: evaluatedAt,
-    authority: authorization.applicability.authority,
-    decisionEvaluatedAt: authorization.applicability.evaluatedAt,
-    decisionOutcome: 'APPLICABLE' as const,
-    decisionRef: authorization.applicability.decisionRef,
-    evidenceRefs: authorization.applicability.evidenceRefs,
-    receiptRef: authorization.applicability.receiptRef,
-    scope: sourceProcessingApplicabilityScope(template),
-    status: 'CURRENT' as const,
-    validUntil: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(evaluatedAt), applicabilityReceiptLifetime)),
-  };
+  const authority = standingApplicabilityAuthority(authorization, evaluatedAt);
   return {
     admittedAs,
     authority,
@@ -389,45 +350,10 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
       ],
       { concurrency: 4 },
     ).pipe(Effect.mapError(unavailable));
-    if (Option.isNone(purpose)) {
+    if (!isCurrentPurposeVersion(purpose, intendedScope.purposeVersionId, evaluatedAt)) {
       return denied('PROCESSING_NOT_ALLOWED', 'PURPOSE_NOT_CURRENT');
     }
-    const versions = purpose.value.versions.filter(
-      (version) =>
-        isPrivacyInstantAtOrBefore(version.effectiveFrom, evaluatedAt) &&
-        (version.effectiveTo === null || isPrivacyInstantAfter(version.effectiveTo, evaluatedAt)),
-    );
-    const [version] = versions;
-    if (
-      versions.length !== 1 ||
-      purpose.value.lifecycle !== 'ACTIVE' ||
-      version?.versionId !== intendedScope.purposeVersionId
-    ) {
-      return denied('PROCESSING_NOT_ALLOWED', 'PURPOSE_NOT_CURRENT');
-    }
-    const latest = latestPrivacyApplicabilityDecisionsForExactAuthorities(history, authority.scope, evaluatedAt).filter(
-      (decision) => decision.authority !== undefined && authorityEquivalent(decision.authority, authority.authority),
-    );
-    const [decision] = latest;
-    if (
-      latest.length !== 1 ||
-      decision === undefined ||
-      decision.evaluatedAt !== authority.decisionEvaluatedAt ||
-      decision.outcome !== 'APPLICABLE'
-    ) {
-      return denied('AUTHORITY_NOT_CURRENT', 'APPLICABILITY_NOT_CURRENT');
-    }
-    const reevaluated = resolvePrivacyApplicability({
-      authority: authority.authority,
-      authorityEvidenceRefs: authority.evidenceRefs,
-      authorityReceiptRef: authority.receiptRef,
-      evaluatedAt,
-      policies,
-      proposedActivity: decision.proposedActivity,
-      responsibilityAssignmentRefs: decision.responsibilityAssignmentRefs,
-      scope: authority.scope,
-    });
-    if (!privacyApplicabilityDecisionsAreEquivalent({ ...reevaluated, evaluatedAt: decision.evaluatedAt }, decision)) {
+    if (!isCurrentApplicability(authority, history, policies, evaluatedAt)) {
       return denied('AUTHORITY_NOT_CURRENT', 'APPLICABILITY_NOT_CURRENT');
     }
     const protectedSubjects = new Set([

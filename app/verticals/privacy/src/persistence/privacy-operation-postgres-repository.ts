@@ -75,7 +75,10 @@ import {
   DsrSubstantiveDecisionSchema,
   DsrVerificationSchema,
 } from '../../shared/domain/privacy-dsr.ts';
-import { PrivacyLegalBasisAssignmentSchema } from '../../shared/domain/privacy-legal-basis.ts';
+import {
+  currentLegalBasisAssignment,
+  PrivacyLegalBasisAssignmentSchema,
+} from '../../shared/domain/privacy-legal-basis.ts';
 import {
   isSameOwnerExecutionReceipt,
   OwnerExecutionOutcomeSchema,
@@ -106,6 +109,7 @@ import type { PrivacyNoticeProvision } from '../../shared/domain/privacy-notice-
 import {
   PrivacyEligibilityEvidenceSchema,
   currentProcessingIntervention,
+  standingConsentRefusal,
   PrivacyProcessingInterventionSchema,
   validatePrivacyApplicabilityEligibilityAuthorityResult,
 } from '../../shared/domain/privacy-processing-eligibility.ts';
@@ -3538,21 +3542,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
                 authorityResult.receiptRef,
               );
 
-        const matchingBasis = basisHistory.filter(
-          (assignment) =>
-            assignment.scope.operation === intendedScope.operation &&
-            assignment.effectiveFrom <= asOf &&
-            (assignment.effectiveTo === null || asOf < assignment.effectiveTo) &&
-            assignment.scope.controllerRef === intendedScope.controllerRef &&
-            assignment.scope.processingScopeRef.scopeId === intendedScope.processingScopeRef.scopeId &&
-            assignment.scope.processingScopeRef.scopeType === intendedScope.processingScopeRef.scopeType &&
-            assignment.scope.purposeRef.resourceId === intendedScope.purposeRef &&
-            assignment.scope.purposeVersionId === intendedScope.purposeVersionId,
-        );
-        const basisAssignment =
-          matchingBasis.length === 1
-            ? matchingBasis.find((assignment) => assignment.decision === 'APPROVED')
-            : undefined;
+        const basisAssignment = currentLegalBasisAssignment(basisHistory, intendedScope, asOf);
         const legalBasis =
           basisAssignment === undefined
             ? null
@@ -3568,12 +3558,24 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
                 scope: intendedScope,
               };
 
-        const consent = consentResolution.outcome === 'CURRENT' ? consentResolution.decision : null;
+        // A renewed grant has a new processing scope, so a standing refusal is read from the route's earlier ones too.
+        const refusal =
+          standing === undefined
+            ? undefined
+            : standingConsentRefusal(
+                (yield* listConsentHistories(tenantId, legalEntityId, standing.subjectIds)).flatMap(
+                  ({ decisions }) => decisions,
+                ),
+                intendedScope,
+                standing,
+                asOf,
+              );
+        const consent = refusal ?? (consentResolution.outcome === 'CURRENT' ? consentResolution.decision : null);
         let consentCurrentness: PrivacyInputCurrentness | null = null;
-        if (consentResolution.outcome === 'CURRENT') {
+        if (consent !== null) {
           consentCurrentness = authoritativeCurrentness(
-            consentResolution.decision.recordedAt,
-            consentResolution.decision.decisionId,
+            consent.recordedAt,
+            consent.decisionId,
             'privacy.core.consent-decisions',
           );
         } else if (consentResolution.outcome === 'CONFLICT') {

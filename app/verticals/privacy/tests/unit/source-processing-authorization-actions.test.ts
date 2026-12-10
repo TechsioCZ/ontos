@@ -103,6 +103,7 @@ const ledgers = (authorization: SourceProcessingAuthorization) => {
         subjects.set(current.subjectRef.resourceId, current);
         return current;
       }),
+    isScopeCurrent: () => Effect.succeed(true),
     nextSubjectId: Effect.sync(() => {
       issued += 1;
       return `30000000-0000-4000-8000-${String(issued).padStart(12, '0')}`;
@@ -273,6 +274,20 @@ describe('source processing subject admission', () => {
       expect(admissions).toEqual(before);
       expect(candidates).toEqual(candidatesBefore);
       expect(subjects.size).toBe(2);
+    }),
+  );
+  it.effect('writes nothing for a subject or a child preparation under a stale scope', () =>
+    Effect.gen(function* stale() {
+      const { admissions, candidates, services, subjects } = ledgers(fixture.authorization);
+      const refused = yield* handleAdmitSourceProcessingSubject(
+        { childSources: [customer('contact:one')], preparation, source: customer('client:one') },
+        admitContext(
+          { ...services, isScopeCurrent: () => Effect.succeed(false) },
+          '30000000-0000-4000-8000-0000000000a1',
+        ),
+      ).pipe(Effect.flip);
+      expect(refused).toBeInstanceOf(PrivacyActionRejected);
+      expect(subjects.size + admissions.size + candidates.size).toBe(0);
     }),
   );
   it.effect('refuses an ended authorization, an unlisted principal and a foreign route', () =>

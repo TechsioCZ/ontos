@@ -237,3 +237,31 @@ export const resolveCurrentPrivacyLegalBasis = (
   const assignment = current.at(0);
   return assignment === undefined ? { outcome: 'ABSENT' } : { assignment, outcome: 'CURRENT' };
 };
+
+interface LegalBasisUseScope {
+  readonly controllerRef: string;
+  readonly operation: string;
+  readonly processingScopeRef: { readonly scopeId: string; readonly scopeType: string };
+  readonly purposeRef: string;
+  readonly purposeVersionId: string;
+}
+
+/** The one approved assignment in force for exactly this use; none or several leave the use without a legal basis. */
+export const currentLegalBasisAssignment = (
+  history: readonly PrivacyLegalBasisAssignment[],
+  use: LegalBasisUseScope,
+  asOf: string,
+): PrivacyLegalBasisAssignment | undefined => {
+  const matching = history.filter(
+    (assignment) =>
+      assignment.scope.operation === use.operation &&
+      assignment.effectiveFrom <= asOf &&
+      (assignment.effectiveTo === null || asOf < assignment.effectiveTo) &&
+      assignment.scope.controllerRef === use.controllerRef &&
+      assignment.scope.processingScopeRef.scopeId === use.processingScopeRef.scopeId &&
+      assignment.scope.processingScopeRef.scopeType === use.processingScopeRef.scopeType &&
+      assignment.scope.purposeRef.resourceId === use.purposeRef &&
+      assignment.scope.purposeVersionId === use.purposeVersionId,
+  );
+  return matching.length === 1 ? matching.find((assignment) => assignment.decision === 'APPROVED') : undefined;
+};

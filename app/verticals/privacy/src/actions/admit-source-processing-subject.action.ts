@@ -22,6 +22,7 @@ import {
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
 import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
 import type { PrivacyOperationRepositoryService } from '../persistence/privacy-operation-repository.ts';
+import { processingPurposeRepositoryForScope } from '../persistence/processing-purpose-postgres-repository.ts';
 import { sourceProcessingAuthorizationRepositoryForScope } from '../persistence/source-processing-authorization-postgres-repository.ts';
 import type { SourceProcessingAuthorizationRepositoryService } from '../persistence/source-processing-authorization-repository.ts';
 import {
@@ -36,6 +37,8 @@ import {
 import { sourceChildBindingCommitment } from '../services/source-child-binding-commitment.ts';
 import { readProfileSubject } from '../services/source-profile-subject.ts';
 import type { ProfileTarget } from '../services/source-profile-subject.ts';
+import { isStandingScopeCurrent } from '../services/standing-source-scope.ts';
+import type { SourceProcessingAuthorization } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import type { PrivacySourceRecordIdentity } from '../../shared/domain/privacy-subject.ts';
 
 type Services = Pick<PrivacyOperationRepositoryService, 'createSubject'> & {
@@ -43,6 +46,10 @@ type Services = Pick<PrivacyOperationRepositoryService, 'createSubject'> & {
     SourceProcessingAuthorizationRepositoryService,
     'activeForRoute' | 'admission' | 'sourceSubjectId' | 'admit'
   >;
+  readonly isScopeCurrent: (
+    authorization: SourceProcessingAuthorization,
+    evaluatedAt: string,
+  ) => Effect.Effect<boolean, PrivacyOperationPersistenceError>;
   readonly nextSubjectId: Effect.Effect<string, PrivacyOperationPersistenceError>;
   readonly profileSource: (
     target: ProfileTarget,
@@ -94,8 +101,9 @@ const requireMembershipCustomer = Effect.fn('AdmitSourceProcessingSubjectAction.
 
 /**
  * Creates or finds the SOURCE_ASSERTED subject of one source record under the active authorization of its route and
- * prepares the child records that describe the same subject without binding them. A replay only refreshes when the
- * route last used them. It establishes no Party identity, legal basis or consent.
+ * prepares the child records that describe the same subject without binding them. It writes nothing when the scope the
+ * authorization pins is no longer current. A replay only refreshes when the route last used them. It establishes no
+ * Party identity, legal basis or consent.
  */
 export const handleAdmitSourceProcessingSubject = Effect.fn('AdmitSourceProcessingSubjectAction.handle')(
   function* handleAdmitSourceProcessingSubject(
@@ -130,6 +138,10 @@ export const handleAdmitSourceProcessingSubject = Effect.fn('AdmitSourceProcessi
     ) {
       return yield* rejected('The source route has no active authorization for this principal and these record kinds');
     }
+    const admittedAt = DateTime.formatIso(yield* DateTime.now);
+    if (!(yield* context.services.isScopeCurrent(authorization, admittedAt))) {
+      return yield* rejected('The processing scope of the source authorization is no longer current');
+    }
     const authorizationId = authorization.authorizationRef.resourceId;
     const profileSource =
       payload.membershipProfile === undefined
@@ -144,7 +156,6 @@ export const handleAdmitSourceProcessingSubject = Effect.fn('AdmitSourceProcessi
     }
     yield* requireMembershipCustomer(payload.membershipCustomer, known, context);
     const subjectId = Option.isSome(known) ? known.value : yield* context.services.nextSubjectId;
-    const admittedAt = DateTime.formatIso(yield* DateTime.now);
     const subjectRef = {
       moduleId: privacyModuleId,
       resourceId: subjectId,
@@ -250,16 +261,19 @@ export const admitSourceProcessingSubjectAction = defineAction(
   handleAdmitSourceProcessingSubject,
   Effect.fn('AdmitSourceProcessingSubjectAction.services')(function* makeServices(transaction, scope) {
     const crypto = yield* SecureRandom.SecureRandom;
-    const { authorizations, operations } = yield* Effect.all(
+    const { authorizations, operations, purposes } = yield* Effect.all(
       {
         authorizations: sourceProcessingAuthorizationRepositoryForScope(transaction, scope),
         operations: privacyOperationRepositoryForScope(transaction, scope),
+        purposes: processingPurposeRepositoryForScope(transaction, scope),
       },
-      { concurrency: 2 },
+      { concurrency: 3 },
     );
     return {
       authorizations,
       createSubject: operations.createSubject,
+      isScopeCurrent: (authorization: SourceProcessingAuthorization, evaluatedAt: string) =>
+        isStandingScopeCurrent(authorization, scope, { purposes, repository: operations }, evaluatedAt),
       nextSubjectId: crypto.uuidV4(),
       profileSource: (target: ProfileTarget) =>
         readProfileSubject(scope, target, 'privacy.core.requirement.admit-profile-subject', crypto).pipe(

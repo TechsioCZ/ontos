@@ -498,6 +498,35 @@ it.live(
           code: 'read_handler_unavailable',
         });
 
+        // Stale legal basis: a rejected assignment of the party route's use leaves it without one, so its admission
+        // writes nothing, exactly as the eligibility Read refuses it.
+        yield* ownerLedger((transaction) =>
+          Effect.gen(function* rejectPartyRouteBasis() {
+            const repository = yield* privacyOperationRepositoryForScope(transaction, integration);
+            const assignments = yield* repository.listLegalBasisAssignments(tenantId, legalEntityId);
+            const approved = Option.getOrThrow(
+              Option.fromUndefinedOr(
+                assignments.find(
+                  ({ scope }) =>
+                    scope.processingScopeRef.scopeId ===
+                    partyRoute.authorization.scopeTemplate.processingScopeRef.scopeId,
+                ),
+              ),
+            );
+            yield* repository.assignLegalBasis(tenantId, legalEntityId, yield* nextId(), {
+              ...approved,
+              assignmentRef: { ...approved.assignmentRef, resourceId: yield* nextId() },
+              decision: 'REJECTED',
+            });
+          }),
+        );
+        const notAllowed = { outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' };
+        expect(yield* partyUse(null)).toMatchObject(notAllowed);
+        const rejectedBasis = yield* ledger();
+        const partyAdmission = { childSources: [], source: { ...partyRecord, recordId: 'client:two' } };
+        expect(yield* Effect.flip(admit(yield* nextId(), partyAdmission))).toMatchObject(rejected);
+        expect(yield* ledger()).toEqual(rejectedBasis);
+
         // Stale scope: the pinned purpose version is superseded while the grant stays active.
         const latest = yield* prepare(yield* nextId());
         yield* ownerLedger((transaction) =>
@@ -511,19 +540,14 @@ it.live(
             });
           }),
         );
-        const notAllowed = { outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' };
         expect(yield* contactUse(latest)).toMatchObject(notAllowed);
-        // Characterization, not an approval: the current outcome of admission, preparation and eligibility under that
-        // stale scope. An owner decision is open.
+        // A new subject and a new child preparation are refused like the Read, and neither writes a row.
         const stale = yield* ledger();
-        yield* admit(yield* nextId(), root('client:three'));
-        const staleSubject = yield* ledger();
-        expect(staleSubject.subjects).toHaveLength(stale.subjects.length + 1);
-        expect(staleSubject.admissions).toHaveLength(stale.admissions.length + 1);
-        const stalePreparation = yield* prepare(yield* nextId());
-        const staleCandidate = yield* ledger();
-        expect(staleCandidate.admissions).toHaveLength(staleSubject.admissions.length + 1);
-        expect(yield* contactUse(stalePreparation)).toMatchObject(notAllowed);
+        expect(yield* Effect.flip(admit(yield* nextId(), root('client:three')))).toMatchObject(rejected);
+        expect(yield* Effect.flip(prepare(yield* nextId()))).toMatchObject(rejected);
+        // An admission committed before the change still recovers as the original operation.
+        expect(yield* alreadyCommitted(admit(oneKey, root('client:one')))).toBe(true);
+        expect(yield* ledger()).toEqual(stale);
       }),
     ).pipe(Effect.provide(services)),
   { timeout: 180_000 },
