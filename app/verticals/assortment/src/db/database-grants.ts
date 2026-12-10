@@ -111,9 +111,9 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
       table: 'core.legal_entities',
     },
     {
-      columns: { select: ['kind', 'principal_id', 'tenant_id', 'status'] },
+      columns: { select: ['kind', 'platform_role', 'principal_id', 'tenant_id', 'status'] },
       privileges: ['select'],
-      reason: 'Core auth/principal-resolver checks the acting principal status',
+      reason: 'Core checks principal status and whether a registered workload uses its canonical internal service',
       table: 'core.principals',
     },
     {
