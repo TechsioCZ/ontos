@@ -1763,6 +1763,55 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
       60_000,
     );
 
+    suite.effect('staff entries expire at the owner boundary without another write', () =>
+      Effect.gen(function* staffEntryExpiry() {
+        const { admin } = yield* WriteStorage;
+        const generation = 'staff-entry-expiry';
+        const scopeId = yield* createStaffScope(
+          binding,
+          [{ building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit }],
+          generation,
+        );
+        yield* inOwnerTransaction({ binding, scopeId }, (writer) =>
+          Effect.forEach(
+            [
+              ['past', 946_684_800_000],
+              ['future', 4_070_908_800_000],
+            ] as const,
+            ([resourceId, expiresAtEpochMillis]) =>
+              writer.write(
+                {
+                  columns: {
+                    expiresAtEpochMillis,
+                    listAccess: { recordKey: resourceId, teamIds: [] },
+                    unit: partyUnit,
+                  },
+                  kind: 'upsert',
+                  resourceId,
+                  structured: small('Active market'),
+                  title: 'Active market',
+                  version: '1',
+                },
+                tenantWide,
+              ),
+            { concurrency: 1, discard: true },
+          ),
+        );
+        const corpus = makePostgresCoreSearchStaffCorpus(
+          { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
+          { binding, corpus: staffCorpus, generationKey: generation },
+        );
+        const page = yield* corpus.queryPage(
+          staffRequest(),
+          {
+            units: [admission(partyUnit, { legalEntityScope: 'forbidden', tenantWide: true })],
+          },
+          tenantWide,
+        );
+        expect(answerOf(page)).toEqual({ hits: [`${partyUnit.resourceType}/future:Active market`], total: 1 });
+      }),
+    );
+
     suite.effect('staff value summaries written by the writer filter, count and order as the oracle', () =>
       Effect.gen(function* summaryDifferential() {
         const { admin } = yield* WriteStorage;

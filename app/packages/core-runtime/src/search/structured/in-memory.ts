@@ -1,4 +1,4 @@
-import { Effect, Option, Ref, Result, Schema, Semaphore, Struct } from 'effect';
+import { Clock, Effect, Option, Ref, Result, Schema, Semaphore, Struct } from 'effect';
 
 import type { OperationalScope } from '../../operations/context.ts';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
@@ -1811,8 +1811,12 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
             ? (visibility.servingEpochs.get(unitKey) ?? CORE_SEARCH_STAFF_NO_EPOCH)
             : CORE_SEARCH_STAFF_NO_EPOCH;
         const allocatedKeyIds = keyIds;
+        const now = yield* Clock.currentTimeMillis;
         const documents = [...entries.values()]
-          .flatMap(({ document }) => (document === undefined ? [] : [document]))
+          .flatMap(({ document }) => {
+            const expiresAt = document?.staff?.expiresAtEpochMillis;
+            return document === undefined || (expiresAt !== undefined && expiresAt <= now) ? [] : [document];
+          })
           .toSorted(
             (left, right) =>
               compareCoreSearchText(left.resourceId, right.resourceId) ||

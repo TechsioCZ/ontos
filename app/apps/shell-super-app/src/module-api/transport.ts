@@ -10,7 +10,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { admitModuleApiRequest } from './admission.ts';
 import { relayModuleResponse } from './response-relay.ts';
 
-const dispatchApprovedModuleApiRequest = Effect.fn('ModuleApi.dispatchApprovedRequest')(
+export const dispatchApprovedModuleApiRequest = Effect.fn('ModuleApi.dispatchApprovedRequest')(
   function* dispatchApprovedRequest(request: Request, authority: ActiveApplicationCompositionServiceContract) {
     const snapshot = yield* loadActiveApplicationComposition(authority);
     const target = yield* admitModuleApiRequest(request, snapshot.composition);

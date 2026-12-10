@@ -6,6 +6,7 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
+  ShellResourceDetailContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -17,6 +18,7 @@ import { listProjectsRead } from './src/api/list-projects.read.ts';
 import { moveProjectAction } from './src/actions/move-project.action.ts';
 import { ProjectOwnerCandidatesApi } from './shared/apis/project-owner-candidates.ts';
 import { ReadProjectApi } from './shared/apis/read-project.ts';
+import { readProjectEntrypoint, readProjectRead } from './src/api/read-project.read.ts';
 import { unarchiveProjectAction } from './src/actions/unarchive-project.action.ts';
 import { updateProjectAction } from './src/actions/update-project.action.ts';
 // </generated-module-manifest-imports>
@@ -61,6 +63,7 @@ export const projectsRuntimeManifest: VerticalRuntimeRegistrationInput['manifest
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       { apiKey: 'list-projects', operationKey: 'listProjects.execute', registration: listProjectsRead },
+      { apiKey: 'read-project', operationKey: 'readProject.execute', registration: readProjectRead },
       // </generated-module-manifest-operation-contracts>
     ],
     shellContributions: {
@@ -109,7 +112,17 @@ export const projectsRuntimeManifest: VerticalRuntimeRegistrationInput['manifest
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        Result.getOrThrow(
+          Schema.decodeUnknownResult(ShellResourceDetailContributionSchema)({
+            accessDeclaration: readProjectRead.descriptor.accessDeclaration,
+            apiKey: 'projects.core.read-project',
+            contributionKey: 'projects.core.detail.project',
+            entrypoint: readProjectEntrypoint,
+            resourceType: 'projects.project',
+          }),
+        ),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>
@@ -129,6 +142,7 @@ export const projectsRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   reads: [
     // <generated-module-registration-reads>
     listProjectsRead,
+    readProjectRead,
     // </generated-module-registration-reads>
   ],
 };
