@@ -796,6 +796,13 @@ it.live('answers a Price result lookup of another Selling Legal Entity commit li
         outcome: 'PRICE_ACTION_RESULT_ABSENT',
       });
     }
+    // Control: a commit of the selected Legal Entity is found, so its lookup is not answered as absent.
+    fixture.faultNextTransaction('lost-ack');
+    const own = yield* manage(establish, yield* nextId).pipe(Effect.flip);
+    const ownReference = yield* Schema.decodeUnknownEffect(InvocationReferenceSchema)(own);
+    expect(yield* lookupPriceResult(ownReference.invocationId)).toMatchObject({
+      outcome: 'PRICE_ACTION_RESULT_UNAVAILABLE',
+    });
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );
