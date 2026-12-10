@@ -42,7 +42,8 @@ const DISCOVERY_BUILD_WORKLOADS = [
 // Redrive only this Demo tenant's search worker after fixing the authority that caused its failures.
 const redriveSearchScript = (tenantId) => [
   ...REMOTE_PREAMBLE,
-  `node scripts/outbox-dead-delivery.mts list --tenant-id ${quoted(tenantId)} > "$private/dead.txt"`,
+  'export ONTOS_DATABASE_POOL_SHARED=false',
+  `node scripts/outbox-dead-delivery.mts list --tenant-id ${quoted(tenantId)} > "$private/dead.txt" || { echo 'Could not list dead Demo Outbox deliveries' >&2; exit 1; }`,
   `awk -v worker=${quoted(DISCOVERY_PROJECTION_WORKER)} '$1 == "--tenant-id" && $3 == "--message-id" && $5 == "--worker-key" && $6 == worker { print $4 }' "$private/dead.txt" > "$private/search.txt"`,
   'while IFS= read -r message; do',
   `  node scripts/outbox-dead-delivery.mts redrive --tenant-id ${quoted(tenantId)} --message-id "$message" --worker-key ${quoted(DISCOVERY_PROJECTION_WORKER)} --operator 'DEV Commerce Search setup' --reason 'Restore projection work after verifying requester and system workload bindings'`,
