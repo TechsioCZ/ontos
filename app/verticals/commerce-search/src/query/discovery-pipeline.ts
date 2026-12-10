@@ -30,6 +30,7 @@ import {
   facetValueKey,
 } from '@app/commerce-search-contracts/domain/facets';
 import type { FacetGroup, FacetKey } from '@app/commerce-search-contracts/domain/facets';
+import type { StorefrontListingFacets } from '@app/commerce-search-contracts/domain/storefront-search';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../configuration/policy/profile.ts';
 import { facetKeyOf, facetTermOf, facetUnitOf } from '../facets/model.ts';
@@ -40,7 +41,7 @@ import { readEffectiveConfiguration } from './configuration.ts';
 import type { ConfigurationSelector, EffectiveSearchConfiguration, QueryConfigurationReads } from './configuration.ts';
 import { withDiscoveryContext } from './context.ts';
 import type { DiscoveryContext, DiscoveryContextServices, DiscoveryRunContext } from './context.ts';
-import { buildCoreQuery } from './core-query.ts';
+import { buildCoreQuery, unavailableCounts } from './core-query.ts';
 import type { BuildCoreQueryInput } from './core-query.ts';
 import { CursorKeyring } from './cursor-keyring.ts';
 import { DiscoveryReadStores } from './lane-store.ts';
@@ -498,13 +499,13 @@ const matchesBoundExecution = ({
   (configurationSelector.kind === activeSelector.kind || configurationSelector.revisionId === configuration.revisionId);
 
 interface ReleasableDiscoveryPage {
-  readonly facets: readonly FacetGroup[];
+  readonly facets: StorefrontListingFacets;
   next?: string;
   total?: number;
 }
 
 const releasablePage = (
-  facets: readonly FacetGroup[],
+  facets: StorefrontListingFacets,
   next: string | undefined,
   total: number | undefined,
 ): ReleasableDiscoveryPage => {
@@ -842,7 +843,13 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   );
   return {
     kind: 'page',
-    page: releasablePage(evidence.facets, next, authorizedTotal(page, include)),
+    page: releasablePage(
+      terms.listingTerms?.counts === unavailableCounts
+        ? { state: unavailableCounts }
+        : { groups: evidence.facets, state: 'ready' },
+      next,
+      authorizedTotal(page, include),
+    ),
     verifiedPage,
   } as const;
 });

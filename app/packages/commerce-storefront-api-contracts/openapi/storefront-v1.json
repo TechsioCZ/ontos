@@ -24788,303 +24788,349 @@
                           "maximum": 9007199254740991
                         },
                         "facets": {
-                          "type": "array",
-                          "items": {
-                            "anyOf": [
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "key": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "items": {
+                                  "type": "array",
+                                  "items": {
                                     "anyOf": [
                                       {
                                         "type": "object",
                                         "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "category"
-                                            ]
-                                          }
-                                        },
-                                        "required": [
-                                          "kind"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "brand"
-                                            ]
-                                          }
-                                        },
-                                        "required": [
-                                          "kind"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "attributeId": {
-                                            "type": "string",
-                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                            "format": "uuid",
-                                            "allOf": [
+                                          "key": {
+                                            "anyOf": [
                                               {
-                                                "pattern": "^[^A-Z]*$"
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "category"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "brand"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "attributeId": {
+                                                    "type": "string",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                    "format": "uuid",
+                                                    "allOf": [
+                                                      {
+                                                        "pattern": "^[^A-Z]*$"
+                                                      }
+                                                    ]
+                                                  },
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "attribute"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "attributeId",
+                                                  "kind"
+                                                ],
+                                                "additionalProperties": false
                                               }
                                             ]
                                           },
                                           "kind": {
                                             "type": "string",
                                             "enum": [
-                                              "attribute"
+                                              "values"
                                             ]
-                                          }
-                                        },
-                                        "required": [
-                                          "attributeId",
-                                          "kind"
-                                        ],
-                                        "additionalProperties": false
-                                      }
-                                    ]
-                                  },
-                                  "kind": {
-                                    "type": "string",
-                                    "enum": [
-                                      "values"
-                                    ]
-                                  },
-                                  "values": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "object",
-                                      "properties": {
-                                        "count": {
-                                          "type": "integer",
-                                          "minimum": 0,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "value": {
-                                          "anyOf": [
-                                            {
+                                          },
+                                          "values": {
+                                            "type": "array",
+                                            "items": {
                                               "type": "object",
                                               "properties": {
-                                                "categoryId": {
-                                                  "type": "string",
-                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                                  "format": "uuid",
-                                                  "allOf": [
+                                                "count": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "value": {
+                                                  "anyOf": [
                                                     {
-                                                      "pattern": "^[^A-Z]*$"
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "categoryId": {
+                                                          "type": "string",
+                                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                          "format": "uuid",
+                                                          "allOf": [
+                                                            {
+                                                              "pattern": "^[^A-Z]*$"
+                                                            }
+                                                          ]
+                                                        },
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "category"
+                                                          ]
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "categoryId",
+                                                        "kind"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "brandId": {
+                                                          "type": "string",
+                                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                          "format": "uuid",
+                                                          "allOf": [
+                                                            {
+                                                              "pattern": "^[^A-Z]*$"
+                                                            }
+                                                          ]
+                                                        },
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "brand"
+                                                          ]
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "brandId",
+                                                        "kind"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "controlled"
+                                                          ]
+                                                        },
+                                                        "valueId": {
+                                                          "type": "string",
+                                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                          "format": "uuid",
+                                                          "allOf": [
+                                                            {
+                                                              "pattern": "^[^A-Z]*$"
+                                                            }
+                                                          ]
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "valueId"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "text"
+                                                          ]
+                                                        },
+                                                        "text": {
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 500,
+                                                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "text"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "amount": {
+                                                          "type": "string",
+                                                          "maxLength": 128,
+                                                          "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                                        },
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "measurement"
+                                                          ]
+                                                        },
+                                                        "unitId": {
+                                                          "type": "string",
+                                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                          "format": "uuid",
+                                                          "allOf": [
+                                                            {
+                                                              "pattern": "^[^A-Z]*$"
+                                                            }
+                                                          ]
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "amount",
+                                                        "kind",
+                                                        "unitId"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "kind": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "special"
+                                                          ]
+                                                        },
+                                                        "state": {
+                                                          "type": "string",
+                                                          "enum": [
+                                                            "UNKNOWN",
+                                                            "NONE",
+                                                            "NOT_APPLICABLE"
+                                                          ]
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "state"
+                                                      ],
+                                                      "additionalProperties": false
                                                     }
                                                   ]
-                                                },
-                                                "kind": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "category"
-                                                  ]
                                                 }
                                               },
                                               "required": [
-                                                "categoryId",
-                                                "kind"
-                                              ],
-                                              "additionalProperties": false
-                                            },
-                                            {
-                                              "type": "object",
-                                              "properties": {
-                                                "brandId": {
-                                                  "type": "string",
-                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                                  "format": "uuid",
-                                                  "allOf": [
-                                                    {
-                                                      "pattern": "^[^A-Z]*$"
-                                                    }
-                                                  ]
-                                                },
-                                                "kind": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "brand"
-                                                  ]
-                                                }
-                                              },
-                                              "required": [
-                                                "brandId",
-                                                "kind"
-                                              ],
-                                              "additionalProperties": false
-                                            },
-                                            {
-                                              "type": "object",
-                                              "properties": {
-                                                "kind": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "controlled"
-                                                  ]
-                                                },
-                                                "valueId": {
-                                                  "type": "string",
-                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                                  "format": "uuid",
-                                                  "allOf": [
-                                                    {
-                                                      "pattern": "^[^A-Z]*$"
-                                                    }
-                                                  ]
-                                                }
-                                              },
-                                              "required": [
-                                                "kind",
-                                                "valueId"
-                                              ],
-                                              "additionalProperties": false
-                                            },
-                                            {
-                                              "type": "object",
-                                              "properties": {
-                                                "kind": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "text"
-                                                  ]
-                                                },
-                                                "text": {
-                                                  "type": "string",
-                                                  "minLength": 1,
-                                                  "maxLength": 500,
-                                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
-                                                }
-                                              },
-                                              "required": [
-                                                "kind",
-                                                "text"
-                                              ],
-                                              "additionalProperties": false
-                                            },
-                                            {
-                                              "type": "object",
-                                              "properties": {
-                                                "amount": {
-                                                  "type": "string",
-                                                  "maxLength": 128,
-                                                  "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-                                                },
-                                                "kind": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "measurement"
-                                                  ]
-                                                },
-                                                "unitId": {
-                                                  "type": "string",
-                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                                  "format": "uuid",
-                                                  "allOf": [
-                                                    {
-                                                      "pattern": "^[^A-Z]*$"
-                                                    }
-                                                  ]
-                                                }
-                                              },
-                                              "required": [
-                                                "amount",
-                                                "kind",
-                                                "unitId"
-                                              ],
-                                              "additionalProperties": false
-                                            },
-                                            {
-                                              "type": "object",
-                                              "properties": {
-                                                "kind": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "special"
-                                                  ]
-                                                },
-                                                "state": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "UNKNOWN",
-                                                    "NONE",
-                                                    "NOT_APPLICABLE"
-                                                  ]
-                                                }
-                                              },
-                                              "required": [
-                                                "kind",
-                                                "state"
+                                                "count",
+                                                "value"
                                               ],
                                               "additionalProperties": false
                                             }
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "count",
-                                        "value"
-                                      ],
-                                      "additionalProperties": false
-                                    }
-                                  }
-                                },
-                                "required": [
-                                  "key",
-                                  "kind",
-                                  "values"
-                                ],
-                                "additionalProperties": false
-                              },
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "key": {
-                                    "anyOf": [
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "category"
-                                            ]
                                           }
                                         },
                                         "required": [
-                                          "kind"
+                                          "key",
+                                          "kind",
+                                          "values"
                                         ],
                                         "additionalProperties": false
                                       },
                                       {
                                         "type": "object",
                                         "properties": {
+                                          "key": {
+                                            "anyOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "category"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "brand"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "kind"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "attributeId": {
+                                                    "type": "string",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                    "format": "uuid",
+                                                    "allOf": [
+                                                      {
+                                                        "pattern": "^[^A-Z]*$"
+                                                      }
+                                                    ]
+                                                  },
+                                                  "kind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "attribute"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "attributeId",
+                                                  "kind"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            ]
+                                          },
                                           "kind": {
                                             "type": "string",
                                             "enum": [
-                                              "brand"
+                                              "range"
                                             ]
-                                          }
-                                        },
-                                        "required": [
-                                          "kind"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "attributeId": {
+                                          },
+                                          "max": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "min": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "unitId": {
                                             "type": "string",
                                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                                             "format": "uuid",
@@ -25093,60 +25139,49 @@
                                                 "pattern": "^[^A-Z]*$"
                                               }
                                             ]
-                                          },
-                                          "kind": {
-                                            "type": "string",
-                                            "enum": [
-                                              "attribute"
-                                            ]
                                           }
                                         },
                                         "required": [
-                                          "attributeId",
-                                          "kind"
+                                          "key",
+                                          "kind",
+                                          "max",
+                                          "min",
+                                          "unitId"
                                         ],
                                         "additionalProperties": false
                                       }
                                     ]
-                                  },
-                                  "kind": {
-                                    "type": "string",
-                                    "enum": [
-                                      "range"
-                                    ]
-                                  },
-                                  "max": {
-                                    "type": "string",
-                                    "maxLength": 128,
-                                    "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-                                  },
-                                  "min": {
-                                    "type": "string",
-                                    "maxLength": 128,
-                                    "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-                                  },
-                                  "unitId": {
-                                    "type": "string",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                                    "format": "uuid",
-                                    "allOf": [
-                                      {
-                                        "pattern": "^[^A-Z]*$"
-                                      }
-                                    ]
                                   }
                                 },
-                                "required": [
-                                  "key",
-                                  "kind",
-                                  "max",
-                                  "min",
-                                  "unitId"
-                                ],
-                                "additionalProperties": false
-                              }
-                            ]
-                          }
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ready"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "items",
+                                "state"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "unavailable"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "state"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
                         },
                         "sort": {
                           "type": "string",

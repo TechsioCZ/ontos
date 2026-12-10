@@ -1031,7 +1031,9 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         return result;
       }
       const { page: raw } = readVerifiedDiscoveryPage(result.verifiedPage);
-      const { facets, next, total: exact } = result.page;
+      const { facets: answered, next, total: exact } = result.page;
+      // A listing whose counts have an installed source answers its groups as ready.
+      const facets = answered.state === 'ready' ? answered.groups : answered;
       const projected = { counts: raw.counts, facets, hits: raw.hits, kind: result.kind };
       const withTotal = exact === undefined ? projected : { ...projected, total: exact };
       return next === undefined ? withTotal : { ...withTotal, next };
@@ -1206,7 +1208,7 @@ describe('shared discovery pipeline', () => {
       Reflect.set(first.page.basis, 'activeRevision', '999');
       Reflect.set(first.slots, 'length', 0);
       Reflect.set(first.evidence.facets, 'length', 0);
-      Reflect.set(result.page.facets, 'length', 0);
+      Reflect.set(result.page.facets.state === 'ready' ? result.page.facets.groups : [], 'length', 0);
       Reflect.set(deadline, 'epochMilliseconds', startedAt + 500);
       Reflect.set(first, 'page', { hits: [] });
       Reflect.set(first, 'identity', undefined);

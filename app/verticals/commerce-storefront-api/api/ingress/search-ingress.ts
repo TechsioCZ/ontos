@@ -23,6 +23,7 @@ import type {
   StorefrontSearchContent,
   StorefrontSearchFacet,
   StorefrontSearchFacetValue,
+  StorefrontSearchFacets,
   StorefrontSearchMatch,
   StorefrontSearchProduct,
   StorefrontSearchRequest,
@@ -43,6 +44,7 @@ import { STOREFRONT_SEARCH_PARSE_OPTIONS } from '@app/commerce-search-contracts/
 import type {
   StorefrontFullSearchRequest,
   StorefrontFullSearchResponse,
+  StorefrontListingFacets,
   StorefrontListingRequest,
   StorefrontListingResponse,
   StorefrontSortKey,
@@ -319,6 +321,14 @@ const projectFacet = (group: FacetGroup): StorefrontSearchFacet =>
     }),
   );
 
+const projectFacets = (facets: StorefrontListingFacets): StorefrontSearchFacets =>
+  Match.value(facets).pipe(
+    Match.discriminatorsExhaustive('state')({
+      ready: ({ groups, state }) => ({ items: groups.map(projectFacet), state }),
+      unavailable: ({ state }) => ({ state }),
+    }),
+  );
+
 const emptyQuery = { state: 'empty_query' } as const;
 const disabled = { state: 'disabled' } as const;
 
@@ -334,7 +344,7 @@ export const projectProductSearchAnswer = (
       results: ({ appliedSort, facets, products, state }) =>
         Effect.succeed({
           ...projectProductPage(products),
-          ...stated('facets', facets?.map(projectFacet)),
+          ...stated('facets', facets === undefined ? undefined : projectFacets(facets)),
           sort: publicSorts[appliedSort],
           state,
         }),

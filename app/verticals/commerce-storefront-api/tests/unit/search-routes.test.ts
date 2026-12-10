@@ -965,24 +965,30 @@ describe('Commerce Search routes: the answer', () => {
       const edge = yield* makeEdge();
       edge.owners.answers.search = searchAnswer({
         appliedSort: 'TITLE_ASC',
-        facets: [
-          {
-            key: { kind: 'brand' },
-            kind: 'values',
-            values: [{ count: 3, value: { brandRef: catalogRef('brand', brandId), kind: 'brand' } }],
-          },
-          {
-            key: { definitionRef, kind: 'attribute' },
-            kind: 'values',
-            values: [
-              { count: 2, value: { kind: 'controlled', valueRef: catalogRef('controlled-attribute-value', valueId) } },
-              { count: 1, value: { amount: '1.50', kind: 'measurement', unitRef } },
-              { count: 4, value: { kind: 'text', text: 'red' } },
-              { count: 5, value: { kind: 'special', state: 'NOT_APPLICABLE' } },
-            ],
-          },
-          { key: { definitionRef, kind: 'attribute' }, kind: 'range', max: '12.5', min: '0.75', unitRef },
-        ],
+        facets: {
+          groups: [
+            {
+              key: { kind: 'brand' },
+              kind: 'values',
+              values: [{ count: 3, value: { brandRef: catalogRef('brand', brandId), kind: 'brand' } }],
+            },
+            {
+              key: { definitionRef, kind: 'attribute' },
+              kind: 'values',
+              values: [
+                {
+                  count: 2,
+                  value: { kind: 'controlled', valueRef: catalogRef('controlled-attribute-value', valueId) },
+                },
+                { count: 1, value: { amount: '1.50', kind: 'measurement', unitRef } },
+                { count: 4, value: { kind: 'text', text: 'red' } },
+                { count: 5, value: { kind: 'special', state: 'NOT_APPLICABLE' } },
+              ],
+            },
+            { key: { definitionRef, kind: 'attribute' }, kind: 'range', max: '12.5', min: '0.75', unitRef },
+          ],
+          state: 'ready',
+        },
         products: {
           hits: [
             {
@@ -1023,20 +1029,23 @@ describe('Commerce Search routes: the answer', () => {
       const answered = yield* edge.send('search.list', { body: questionOf('search.list', 'drill') });
       expect(answered.status).toBe(200);
       expect(JSON.parse(answered.text)).toEqual({
-        facets: [
-          { key: { kind: 'brand' }, kind: 'values', values: [{ count: 3, value: { brandId, kind: 'brand' } }] },
-          {
-            key: { attributeId, kind: 'attribute' },
-            kind: 'values',
-            values: [
-              { count: 2, value: { kind: 'controlled', valueId } },
-              { count: 1, value: { amount: '1.50', kind: 'measurement', unitId } },
-              { count: 4, value: { kind: 'text', text: 'red' } },
-              { count: 5, value: { kind: 'special', state: 'NOT_APPLICABLE' } },
-            ],
-          },
-          { key: { attributeId, kind: 'attribute' }, kind: 'range', max: '12.5', min: '0.75', unitId },
-        ],
+        facets: {
+          items: [
+            { key: { kind: 'brand' }, kind: 'values', values: [{ count: 3, value: { brandId, kind: 'brand' } }] },
+            {
+              key: { attributeId, kind: 'attribute' },
+              kind: 'values',
+              values: [
+                { count: 2, value: { kind: 'controlled', valueId } },
+                { count: 1, value: { amount: '1.50', kind: 'measurement', unitId } },
+                { count: 4, value: { kind: 'text', text: 'red' } },
+                { count: 5, value: { kind: 'special', state: 'NOT_APPLICABLE' } },
+              ],
+            },
+            { key: { attributeId, kind: 'attribute' }, kind: 'range', max: '12.5', min: '0.75', unitId },
+          ],
+          state: 'ready',
+        },
         items: [
           {
             matches: [
@@ -1062,6 +1071,34 @@ describe('Commerce Search routes: the answer', () => {
       for (const owned of ownerOnly) {
         expect(answered.text).not.toContain(owned);
       }
+    }),
+  );
+
+  it.effect('asks Search for no facets when the question leaves them out, and answers facets Search cannot count', () =>
+    Effect.gen(function* facetStates() {
+      const edge = yield* makeEdge();
+      const products = { hits: [], total: { kind: 'exact', value: 0 } };
+      edge.owners.answers.search = searchAnswer({ appliedSort: 'RELEVANCE', products, state: 'results' });
+      const leftOut = yield* edge.send('search.list', { body: { locale, query: 'drill' } });
+      expect(leftOut.status).toBe(200);
+      expect(JSON.parse(leftOut.text)).toEqual({ items: [], sort: 'RELEVANCE', state: 'results', total: 0 });
+      const asked = edge.owners.calls.filter(({ kind }) => kind === 'search').map(({ body }) => JSON.parse(body));
+      expect(asked).toEqual([{ languageTag: locale, query: 'drill' }]);
+      edge.owners.answers.search = searchAnswer({
+        appliedSort: 'RELEVANCE',
+        facets: { state: 'unavailable' },
+        products,
+        state: 'results',
+      });
+      const uncounted = yield* edge.send('search.list', { body: { facets: true, locale, query: 'drill' } });
+      expect(uncounted.status).toBe(200);
+      expect(JSON.parse(uncounted.text)).toEqual({
+        facets: { state: 'unavailable' },
+        items: [],
+        sort: 'RELEVANCE',
+        state: 'results',
+        total: 0,
+      });
     }),
   );
 

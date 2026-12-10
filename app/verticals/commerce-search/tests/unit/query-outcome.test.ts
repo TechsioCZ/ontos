@@ -326,13 +326,16 @@ describe('public outcome mapping', () => {
     }),
   );
 
-  const facets = [
-    {
-      key: { kind: 'category' },
-      kind: 'values',
-      values: [{ count: 2, value: { categoryRef: category, kind: 'category' } }],
-    },
-  ];
+  const facets = {
+    groups: [
+      {
+        key: { kind: 'category' },
+        kind: 'values',
+        values: [{ count: 2, value: { categoryRef: category, kind: 'category' } }],
+      },
+    ],
+    state: 'ready',
+  };
 
   it.effect('rejects a response incompatible with the requested operation or facet selection', () =>
     Effect.gen(function* scenario() {
@@ -373,6 +376,16 @@ describe('public outcome mapping', () => {
       expect(withoutFacets).toEqual({ ...page, state: 'results' });
       expect(Object.hasOwn(withoutFacets, 'facets')).toBe(false);
       yield* expectUnavailable(omit, { ...outcome, internal: true });
+    }),
+  );
+
+  it.effect('listing answers its Products with facets that cannot be counted as unavailable', () =>
+    Effect.gen(function* scenario() {
+      const include = yield* decodeListing({ ...request, facets: 'include' });
+      const page = { appliedSort: 'TITLE_ASC', products: fullZero.products };
+      const unavailable = { state: 'unavailable' };
+      const response = yield* mapDiscoveryOutcome(include, { ...page, facets: unavailable, kind: 'listing' });
+      expect(response).toEqual({ ...page, facets: unavailable, state: 'results' });
     }),
   );
 

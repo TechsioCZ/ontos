@@ -1077,7 +1077,7 @@ it.effect('patches across parts, commits once, withholds the publication window 
     expect(secondIntent.affected.map(({ live }) => live)).toEqual([false, false, true]);
     expect(serving.preImages.get('2')).toMatchObject({ documentCount: 1, live: new Set([product(40).resourceId]) });
     const page = yield* storefront.query;
-    expect(page).toMatchObject({ kind: 'page', page: { facets: [], total: 0 } });
+    expect(page).toMatchObject({ kind: 'page', page: { facets: { groups: [], state: 'ready' }, total: 0 } });
     // The identical completed publication is recognized without publishing again.
     const published = { ...serving.lane.row };
     const sealed = serving.seals.length;

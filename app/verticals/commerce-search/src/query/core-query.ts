@@ -69,13 +69,15 @@ const metricRange = 'metric-range';
 type MetricRange<A> = Omit<Extract<A, { readonly kind: typeof metricRange }>, 'members'>;
 type EncodedCount = typeof CoreSearchStructuredCountRequestSchema.Encoded;
 type CountRequest = Exclude<EncodedCount, { readonly kind: typeof metricRange }> | MetricRange<EncodedCount>;
+export const unavailableCounts = 'unavailable';
 
 /** Listing predicates and count candidates resolved against the admitted lane and owner evidence.
  * In particular, range unit revisions, hierarchy encoding and allowed count candidates cannot
  * be inferred from caller-supplied refs or request text.
  */
 export interface DiscoveryListingTerms {
-  readonly counts: readonly CountRequest[];
+  /** `unavailable` when no installed source can count the enabled facets: the listing answers without them. */
+  readonly counts: readonly CountRequest[] | typeof unavailableCounts;
   readonly filters: readonly DiscoveryFilter[];
   readonly metricFilters: readonly MetricRange<typeof CoreSearchStructuredFilterSchema.Encoded>[];
 }
@@ -292,7 +294,7 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
   const filters = yield* resolveListingFilters(listing, terms, policy);
   const { members } = memberPolicy(policy.options);
   const counts = yield* Effect.forEach(
-    listing.facets === 'include' ? terms.counts : [],
+    listing.facets === 'include' && terms.counts !== unavailableCounts ? terms.counts : [],
     (count): Effect.Effect<readonly EncodedCount[], ReturnType<typeof unavailableCoreQuery>> => {
       if (count.kind !== metricRange) {
         const key = countFacetKey(count.facet, policy.scope.tenantId);

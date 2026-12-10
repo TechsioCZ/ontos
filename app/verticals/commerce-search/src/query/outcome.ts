@@ -2,11 +2,11 @@ import { ReadPermissionDenied } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
 import type { Cause } from 'effect';
 
-import { FacetGroupsSchema } from '@app/commerce-search-contracts/domain/facets';
 import {
   StorefrontCategorySuggestionsSchema,
   StorefrontContentSuggestionsSchema,
   StorefrontFullSearchResponseSchema,
+  StorefrontListingFacetsSchema,
   StorefrontListingResponseSchema,
   StorefrontProductSuggestionsSchema,
   StorefrontSearchCategoriesReadySchema,
@@ -76,7 +76,7 @@ const FullSearchOutcomeSchema = Schema.Struct({
 });
 const ListingOutcomeSchema = Schema.Struct({
   appliedSort: StorefrontSortKeySchema,
-  facets: Schema.optionalKey(FacetGroupsSchema),
+  facets: Schema.optionalKey(StorefrontListingFacetsSchema),
   kind: Schema.Literal('listing'),
   products: StorefrontSearchProductPageSchema,
 });
