@@ -10,6 +10,8 @@ import { expect, it, vi } from "vitest";
 
 import type { CatalogCategory } from "@/ontos/catalog-types";
 import { serveHttp } from "../support/http";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import type { OwnerCall } from "../support/owner-relay";
 
 const categories: CatalogCategory[] = [
   {
@@ -82,8 +84,8 @@ const gatewayRead = Schema.Struct({
     }),
   ),
 });
-const readGateway = async (request: Request) =>
-  Schema.decodeUnknownSync(gatewayRead)(await request.json());
+const readGateway = (owner: OwnerCall) =>
+  Schema.decodeUnknownSync(gatewayRead)({ audience: owner.owner, query: owner.query });
 
 const categoryInformation = (document: Document) => {
   const heading = document.querySelector('section[aria-labelledby="category-title"]');
@@ -132,46 +134,41 @@ const renderCategory = async (compact: boolean) => {
     ({ description: _description, imageAlt: _alt, imageSrc: _src, ...node }) => node,
   );
   const content = categories.filter((node) => node.id === "srouby" || node.parentId === "srouby");
-  const headers = {
-    "x-ontos-gateway-context": JSON.stringify({
-      apiBaseUrl: "/shell-super-app-api/merchandise",
-      compositionRevision: "a".repeat(64),
-      expiresAt: Date.now() + 60_000,
-      token: "category-content-test",
+  const headers = {};
+  const network = await serveHttp(
+    ownerDouble(async (owner) => {
+      const body = readGateway(owner);
+      if (body.audience === "commerce-market-catalog") {
+        return Response.json({ associations: [], markets: [] }, { headers });
+      }
+      const query = body.query?.view?.storefrontCatalog;
+      if (query === undefined) {
+        throw new Error("Missing storefront catalog query");
+      }
+      const categoryContent = (() => {
+        if (query.mode === "categories") {
+          return { categories: compact ? navigation : categories };
+        }
+        if (query.includeCategoryContent === true) {
+          return { categories: compact ? content : categories };
+        }
+        return {};
+      })();
+      return Response.json(
+        {
+          homepageFeaturedProductIds: [],
+          page: 1,
+          pageSize: 24,
+          products: [],
+          total: 0,
+          ...categoryContent,
+        },
+        { headers },
+      );
     }),
-  };
-  const network = await serveHttp(async (incoming) => {
-    const body = await readGateway(incoming);
-    if (body.audience === "commerce-market-catalog") {
-      return Response.json({ associations: [], markets: [] }, { headers });
-    }
-    const query = body.query?.view?.storefrontCatalog;
-    if (query === undefined) {
-      throw new Error("Missing storefront catalog query");
-    }
-    const categoryContent = (() => {
-      if (query.mode === "categories") {
-        return { categories: compact ? navigation : categories };
-      }
-      if (query.includeCategoryContent === true) {
-        return { categories: compact ? content : categories };
-      }
-      return {};
-    })();
-    return Response.json(
-      {
-        homepageFeaturedProductIds: [],
-        page: 1,
-        pageSize: 24,
-        products: [],
-        total: 0,
-        ...categoryContent,
-      },
-      { headers },
-    );
-  });
+  );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "category-content-test-key");
+  stubStorefrontClient();
   const request = nextRequest(`${network.origin}/cs/kategorie/srouby`, {
     headers: { "x-akros-market-locale": "cs" },
   });
@@ -183,12 +180,8 @@ const renderCategory = async (compact: boolean) => {
   };
   const navigationQueries = async () => {
     await network.idle();
-    const queries = await Promise.all(
-      network.requests.map(async (read) => {
-        const body = await readGateway(read.clone());
-        return body.query?.view?.storefrontCatalog;
-      }),
-    );
+    const queriesSource = await relayedCalls(network.requests);
+    const queries = queriesSource.map((owner) => readGateway(owner).query?.view?.storefrontCatalog);
     // The catalogue revision check (includeCategories: false) reads no navigation.
     return queries.filter(
       (query) => query?.mode === "categories" && query.includeCategories !== false,
@@ -244,11 +237,9 @@ const renderCategory = async (compact: boolean) => {
       }
       const document = new browser.DOMParser().parseFromString(html, "text/html");
       await network.idle();
-      const queries = await Promise.all(
-        network.requests.map(async (read) => {
-          const body = await readGateway(read);
-          return body.query?.view?.storefrontCatalog;
-        }),
+      const queriesSource = await relayedCalls(network.requests);
+      const queries = queriesSource.map(
+        (owner) => readGateway(owner).query?.view?.storefrontCatalog,
       );
       // The async CategoryBranch is another independent operation during the subsequent SSR render; it reads the
       // shared tree too.
