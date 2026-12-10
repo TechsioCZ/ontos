@@ -50,7 +50,7 @@ const redriveSearchScript = (tenantId) => [
   'done < "$private/search.txt"',
 ].join('\n');
 /** The storefront language the projection is built for and searched in. */
-export const DEMO_SEARCH_LANGUAGE = 'cs-CZ';
+export const DEMO_SEARCH_LANGUAGE = 'cs';
 const SHELL_AUTH = '/shell-super-app-api/auth';
 const REASON = 'DEV search proof storefront (ontos-demo)';
 

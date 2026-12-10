@@ -49,7 +49,7 @@ export interface ListAccess {
 export const LIST_ACCESS = new Map<string, ListAccess>([
   ['commerce.catalog.product', { capabilityKey: 'commerce.catalog.product.list', scope: 'tenant' }],
   ['commerce.catalog.product-category', { capabilityKey: 'commerce.catalog.product-category.list', scope: 'tenant' }],
-  ['party.registry.party', { capabilityKey: 'party.registry.party.search', scope: 'company' }],
+  ['party.registry.party', { capabilityKey: 'party.registry.party.search', scope: 'tenant' }],
   ['projects.project', { capabilityKey: 'projects.core.project.list', scope: 'company' }],
 ]);
 
@@ -88,7 +88,7 @@ export interface SeedResult {
 const PHASE = 'seed';
 const STAFF_PHASE = 'staff-search';
 /** Catalog's storefront language; the Product's localized facts carry its searchable name there. */
-export const STOREFRONT_LOCALE = 'cs-CZ';
+export const STOREFRONT_LOCALE = 'cs';
 const PARTY_NAME = 'Železářství Kůň s.r.o.';
 const PARTY_REGISTRY = 'party-registry';
 const CATALOG = 'catalog';
@@ -255,7 +255,7 @@ const seedCategory = (context: SeedContext, marker: string) =>
 
 /** The Product's localized facts in the storefront language; the name carries `marker`. */
 export const productFacts = (marker: string, ordinal: number) => ({
-  description: longText(STOREFRONT_LOCALE, ordinal, 600),
+  description: longText('cs-CZ', ordinal, 600),
   name: `${PRODUCT_NAME} ${marker}`,
 });
 
@@ -268,7 +268,7 @@ const seedProduct = (context: SeedContext, marker: string) =>
         audience: CATALOG,
         candidate: {
           classification: { kind: 'INDEPENDENT_PRODUCT' },
-          description: longText(STOREFRONT_LOCALE, ORDINAL.product, 600),
+          description: longText('cs-CZ', ORDINAL.product, 600),
           name: `${PRODUCT_NAME} ${marker}`,
           reason: reason(context),
         },
