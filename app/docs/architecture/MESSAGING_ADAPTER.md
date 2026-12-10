@@ -259,7 +259,9 @@ purpose version, activity or legal basis.
   piece of evidence across revisions. Evidence is typed (`ACKNOWLEDGEMENT`, `APPROVAL` or
   `EXECUTION_EFFECT`, with issuer, target and observation time). `ACHIEVED` or `PARTIAL` needs an
   `EXECUTION_EFFECT` issued by the role holder or the obligation's responsible owner, about the exact
-  target, with its observation time, on the first record and on every revision (AD-6). An
+  target, with its observation time, on the first record and on every revision (AD-6). `ACHIEVED`
+  also needs the whole obligation evidenced: an effect for every affected scope, or one about the role
+  holder as a whole that was not already held while the obligation was not achieved (#1790). An
   acknowledgement or a human claim alone never completes an obligation; such a refusal is final (422).
   The kind and the issuer are stated by the caller: they are a declared claim, not proof that the effect
   happened. The responsible owner is fixed per obligation: a migrated row without one needs a new

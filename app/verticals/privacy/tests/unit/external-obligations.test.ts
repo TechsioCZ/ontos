@@ -183,6 +183,61 @@ describe('Privacy external recipient and processor obligations', () => {
     }),
   );
 
+  it.effect('an effect on one of several affected scopes closes only that scope, never the obligation (#1790)', () =>
+    Effect.gen(function* partialScopes() {
+      const twoScopes = { ...base, affectedScopeRefs: ['scope-a', 'scope-b'] } as const;
+      const onA = effect('effect-a', 'processor-a', 'scope-a');
+      const onB = effect('effect-b', 'processor-a', 'scope-b');
+      const achievedOnA = { ...twoScopes, evidence: [onA], executionStatus: 'ACHIEVED' } as const;
+      expect(yield* reasonOf(createExternalObligation(achievedOnA))).toContain('every affected scope');
+      // an acknowledgement or an approval about the other scope closes nothing there
+      const ackOnB = { ...ack('ack-b'), targetRef: 'scope-b' } as const;
+      expect(yield* reasonOf(createExternalObligation({ ...achievedOnA, evidence: [onA, ackOnB] }))).toContain(
+        'every affected scope',
+      );
+      const partial = yield* createExternalObligation({ ...achievedOnA, executionStatus: 'PARTIAL' });
+      expect(assessExternalObligations([partial]).complete).toBe(false);
+      // the effect held from the partial result still counts for its own scope
+      const achieved = yield* reviseExternalObligation(partial, {
+        ...partial,
+        evidence: [onA, onB],
+        executionStatus: 'ACHIEVED',
+        revision: 2,
+      });
+      expect(assessExternalObligations([achieved]).complete).toBe(true);
+      // a record stored before this rule is not read as complete
+      expect(assessExternalObligations([obligationOf(achievedOnA)])).toMatchObject({
+        complete: false,
+        unresolvedObligationIds: ['obligation-a'],
+      });
+    }),
+  );
+
+  it.effect('an effect about the holder held from a partial result never closes the remaining scopes (#1790)', () =>
+    Effect.gen(function* heldHolderEffect() {
+      const partial = yield* createExternalObligation({
+        ...base,
+        affectedScopeRefs: ['scope-a', 'scope-b'],
+        evidence: [effect('effect-holder-partial')],
+        executionStatus: 'PARTIAL',
+      });
+      const next = { ...partial, executionStatus: 'ACHIEVED', revision: 2 } as const;
+      const onA = effect('effect-a', 'processor-a', 'scope-a');
+      expect(
+        yield* reasonOf(reviseExternalObligation(partial, { ...next, evidence: [...partial.evidence, onA] })),
+      ).toContain('every affected scope');
+      // a new effect about the holder as a whole closes it
+      expect(
+        yield* reasonOf(
+          reviseExternalObligation(partial, {
+            ...next,
+            evidence: [...partial.evidence, effect('effect-holder-final')],
+          }),
+        ),
+      ).toBe('ACCEPTED');
+    }),
+  );
+
   it.effect.each([
     ['source decision', 'decision-1'],
     ['measure', 'measure-1'],

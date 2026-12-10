@@ -213,6 +213,26 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
     }).pipe(Effect.provide(layer)),
   );
 
+  it.live('closes only the evidenced scope, and the obligation only once every scope is (#1790)', () =>
+    Effect.gen(function* partialScopes() {
+      const w = yield* world();
+      const affectedScopeRefs = ['fictional-scope-a', 'fictional-scope-b'];
+      const onA = { ...effect('fictional-effect-a'), targetRef: 'fictional-scope-a' };
+      const onB = { ...effect('fictional-effect-b'), targetRef: 'fictional-scope-b' };
+      yield* w.record(w.obligation(1, { affectedScopeRefs }));
+      yield* w.record(w.obligation(2, { affectedScopeRefs, evidence: [onA], executionStatus: 'PARTIAL' }));
+      const closing = w.obligation(3, {
+        affectedScopeRefs,
+        evidence: [onA, { ...onA, ref: 'fictional-effect-a2' }],
+        executionStatus: 'ACHIEVED',
+      });
+      expect(yield* w.publishedRefusal(closing)).toMatchObject({ code: 'privacy_action_rejected', status: 422 });
+      expect((yield* w.stored).map(({ record, status }) => [record.revision, status])).toEqual([[2, 'PARTIAL']]);
+      yield* w.record(w.obligation(3, { affectedScopeRefs, evidence: [onA, onB], executionStatus: 'ACHIEVED' }));
+      expect((yield* w.stored).map(({ status }) => status)).toEqual(['ACHIEVED']);
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.live('publishes a changed identity as a final refusal, and only a stale revision as retryable', () =>
     Effect.gen(function* published() {
       const w = yield* world();
