@@ -29,6 +29,7 @@ on:
           - demo-modules
           - demo-storefront-client
           - diagnose-search
+          - storefront-access
       include_datastores:
         description: Also stop DEV database and authorization services (stop only; preserves data)
         type: boolean
@@ -641,6 +642,58 @@ jobs:
           path: ${{ runner.temp }}/demo/storefront-search-client.sealed.json
           if-no-files-found: ignore
           retention-days: 1
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env: *vpn-clear-env
+        run: *vpn-clear
+  # Every DEV storefront on registered access (ops/zerops-dev/storefront-access.mjs): its tenant's owner activates the
+  # Storefront API, registers the application with exactly its own origin, registers its Storefront Client and stores
+  # the client credentials in the storefront service's Zerops secrets; the summary carries the token and origin proofs.
+  storefront-access:
+    name: Put the DEV storefronts on registered access
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && inputs.mode == 'storefront-access'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The whole workspace: the registry step imports the owners' contract packages.
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: *dev-config
+      - name: Wake deployed DEV services
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *vpn-up
+      - name: Register the storefronts and their clients
+        env:
+          ONLY: ${{ inputs.modules }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          only=""
+          if [[ "$ONLY" =~ ^(storefront|shop|n1)(,(storefront|shop|n1))*$ ]]; then only="$ONLY"; fi
+          status=0
+          node ops/zerops-dev/storefront-access.mjs --config "$STABLE_CONFIG" --only "$only" >"$RUNNER_TEMP/storefront-access.json" || status=$?
+          { echo '### DEV storefront access'; echo '~~~json'; cat "$RUNNER_TEMP/storefront-access.json"; echo '~~~'; } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: *vpn-clear-env
