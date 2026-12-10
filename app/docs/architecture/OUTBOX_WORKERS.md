@@ -31,9 +31,9 @@ Matching uses the complete schema-free subscription snapshot from the validated 
 - `OUTBOX_WORKER_MAX_DELIVERIES` — maximum deliveries claimed per cycle from 1 through 1,000; default `100`.
 - `OUTBOX_WORKER_PROCESS_IDENTITY` — stable process identity; the process derives one from its process ID and a random process nonce by default. It only fills the suffix of each loop's `<owner prefix>:<process identity>` claim owner (at most 200 characters), so hosted loops never share a claim owner.
 
-An owner entry may also run one scoped maintenance loop next to its Outbox loops. It is a plain forked fiber of the owner's entry, not an Outbox handler. Two owners have one: Customer Context's opt-in Portal Auth relay and sweep ([inventory and failure domains](./DEPLOYMENT.md#outbox-worker-inventory-and-failure-domains)) and Payment's gateway reconciliation driver, described below. It runs one tick every 60 seconds and calls the owner's own A10 Action through a route scope. It makes no provider call and never marks anything resolved.
+An owner entry may also run one scoped maintenance loop next to its Outbox loops. It is a plain forked fiber of the owner's entry, not an Outbox handler. Two owners have one: Customer Context's opt-in Portal Auth relay and sweep ([inventory and failure domains](./DEPLOYMENT.md#outbox-worker-inventory-and-failure-domains)) and Payment's gateway reconciliation driver, described below. The driver runs one tick every 60 seconds and calls the owner's own A10 Action through a route scope. It makes no provider call and never marks anything resolved.
 
-- `/ready` does not cover this loop. `/ready` reports only the polling cycles. A defect that ends the loop ends it silently: the host keeps running and stays ready. Operators must watch the loop's log lines.
+- `/ready` does not cover the driver. `/ready` reports only the polling cycles. A defect that ends the loop ends it silently: the host keeps running and stays ready. Operators must watch the loop's log lines.
 - The loop runs only when the owner is in the release intent and the approved release is this build. Otherwise it logs one refusal per change and does nothing.
 - The tick has no failure channel. Every typed failure becomes an outcome. A defect is not caught, so it ends the fiber.
 
