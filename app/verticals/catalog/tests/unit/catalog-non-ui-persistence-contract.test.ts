@@ -31,6 +31,7 @@ import {
 } from '../../src/database/schema.ts';
 import { productSelectionTypeValueAxisBasisForScope } from '../../src/persistence/product-type-readiness-source.ts';
 import { setCompositionPersistenceForScope } from '../../src/persistence/set-composition-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -253,7 +254,7 @@ it.layer(NodeCrypto.layer)('Catalog non-UI scripted SQL contracts', (suite) => {
         expect(result.product.revision).toBe(1);
         expect(statements.filter((statement) => statement.startsWith('insert into "catalog".'))).toHaveLength(4);
         expect(statements.at(-1)).toBe('COMMIT');
-      }),
+      }).pipe(withUnrecordedStaffWrites),
     );
   }
 

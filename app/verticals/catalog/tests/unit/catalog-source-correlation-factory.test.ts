@@ -23,6 +23,7 @@ import {
   catalogSourceProductPageForScope,
 } from '../../src/persistence/catalog-source-correlation.ts';
 import { catalogProductCreateFingerprint } from '../../src/persistence/catalog-source-product-intent.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -356,5 +357,7 @@ it.effect('keeps the source create immutable while Czech localized facts change 
           expect(writes).toEqual(['current', 'revision', 'current', 'revision']);
         }),
     );
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  })
+    .pipe(Effect.provide(NodeCrypto.layer))
+    .pipe(withUnrecordedStaffWrites),
 );

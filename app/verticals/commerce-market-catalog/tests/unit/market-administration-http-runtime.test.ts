@@ -44,6 +44,7 @@ import { createMarketAction } from '../../src/actions/create-market.action.ts';
 import { retireMarketAction } from '../../src/actions/retire-market.action.ts';
 import { marketAdministrationRead } from '../../src/api/market-administration.read.ts';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
+import { UnrecordedStaffWritersLive } from '../support/unrecorded-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellerId = '22222222-2222-4222-8222-222222222222';
@@ -331,6 +332,6 @@ for (const scenario of scenarios) {
         expect(payload).not.toHaveProperty('market');
         expect(JSON.stringify(payload)).not.toContain(marketId);
       }
-    }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))),
   );
 }

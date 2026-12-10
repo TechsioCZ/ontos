@@ -10,7 +10,7 @@ import { moveProjectAction } from '../../src/actions/move-project.action.ts';
 import { requestSearchRebuildAction } from '../../src/actions/request-search-rebuild.action.ts';
 import { unarchiveProjectAction } from '../../src/actions/unarchive-project.action.ts';
 import { updateProjectAction } from '../../src/actions/update-project.action.ts';
-import { creatorId, ownerId, projectFixture, projectId, tenantId } from '../support/project.ts';
+import { withoutStaffWrites, creatorId, ownerId, projectFixture, projectId, tenantId } from '../support/project.ts';
 
 const projectModuleKey = 'projects.core';
 const refreshTopic = 'projects.core.search-refresh-requested.v1';
@@ -122,7 +122,7 @@ it.layer(Layer.succeed(ContextAccess, unusedContextAccess))('Projects search com
           expect(request.payloadJson).toEqual({ requestId: request.actionInvocationId });
           expect(uuidPattern.test(request.actionInvocationId)).toBe(true);
         }
-      }),
+      }).pipe(withoutStaffWrites),
   );
 
   test.effect('the authorized rebuild Action commits a QUEUED request and performs no owner read or index write', () =>
