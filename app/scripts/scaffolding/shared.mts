@@ -1970,7 +1970,7 @@ export const createOrAcceptGeneratedMutationEffect = (
         .pipe(Effect.mapError((cause) => scaffoldFailure(`failed to read generated business file ${filePath}`, cause))),
       formatGeneratedMutationContent(filePath, content),
     ]);
-    if (current === expected || acceptsCurrent(current)) {
+    if (current.replaceAll('\r\n', '\n') === expected.replaceAll('\r\n', '\n') || acceptsCurrent(current)) {
       return Option.none();
     }
     return yield* scaffoldFailure(`refusing to overwrite existing business file: ${filePath}`);
