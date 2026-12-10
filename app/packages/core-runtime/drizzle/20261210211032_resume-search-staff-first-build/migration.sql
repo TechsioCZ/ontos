@@ -30,7 +30,7 @@ BEGIN
     RAISE EXCEPTION 'staff search unit is not provisioned' USING ERRCODE = 'P7S01';
   END IF;
   IF p_registration_fingerprint <> v_unit.registration_fingerprint THEN
-    RAISE EXCEPTION 'staff search writer expects another registration than its unit' USING ERRCODE = '55000';
+    RAISE EXCEPTION 'staff search unit is provisioned under another registration' USING ERRCODE = 'P7S01';
   END IF;
   IF p_command = 'begin' THEN
     IF p_epoch IS NOT NULL OR (p_expected_epoch IS NOT NULL AND p_expected_epoch <> 0) THEN
