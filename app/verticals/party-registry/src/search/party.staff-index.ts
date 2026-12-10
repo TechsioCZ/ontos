@@ -137,6 +137,14 @@ export const tombstonePartyStaffIndexEntry = Effect.fn('PartyStaffIndex.tombston
   },
 );
 
+/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+export const beginPartyStaffIndexRebuild = Effect.fn('PartyStaffIndex.beginRebuild')(
+  function* beginPartyStaffIndexRebuild(scope: OperationalScope) {
+    const writer = yield* CoreSearchStaffWriter;
+    return yield* writer.changeEpoch({ kind: 'begin', unit: partyStaffIndexUnit }, scope);
+  },
+);
+
 /** Writes one record read from the owner after the rebuild began into that rebuild epoch. */
 export const backfillPartyStaffIndexEntry = Effect.fn('PartyStaffIndex.backfill')(
   function* backfillPartyStaffIndexEntry(entry: PartyStaffIndexEntry, rebuildEpoch: string, scope: OperationalScope) {
