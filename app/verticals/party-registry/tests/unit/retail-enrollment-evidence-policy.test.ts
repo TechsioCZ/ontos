@@ -9,6 +9,7 @@ import {
 import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
 import { partySubjectKeyFromString } from '../../shared/domain/identity-contracts.ts';
 import { acceptRetailEnrollmentEvidenceAction } from '../../src/actions/accept-retail-enrollment-evidence.action.ts';
+import { noCommercePortalCustomerPolicy } from '../../src/access/commerce-portal-customer.ts';
 import { acceptsRetailEnrollmentEvidence } from '../../src/policies/retail-enrollment-evidence.policy.ts';
 import { evaluatePartySubjectEvidence } from '../../src/policies/create-party-without-strong-identifier.policy.ts';
 
@@ -80,7 +81,7 @@ it('retains the native scaffold Action contract and original public schemas', ()
     idempotency: 'required',
     legalEntityScope: 'required',
     owningModuleKey: 'party.registry',
-    policies: [],
+    policies: [noCommercePortalCustomerPolicy],
     schemaVersion: '1',
   });
   expect(descriptor.payloadSchema).toBe(AcceptRetailEnrollmentEvidencePayloadSchema);
