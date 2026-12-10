@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+// DEV-only setup of the OntOS Demo tenant (ontos-demo) for the Commerce search proof, run by zerops-dev.yml over the
+// project VPN. Its owner (demo-owner, from DEV_EXTRA_ACCOUNTS_JSON) does everything through the governed paths:
+//
+//   node ops/zerops-dev/demo-storefront.mjs modules --config DEV.json --modules key,key,…
+//     activates the modules tenant-wide (activate-tenant-modules.mts on the app container: plan, then apply).
+//   node ops/zerops-dev/demo-storefront.mjs storefront-client --config DEV.json --recipient-file PUBLIC.pem --output FILE
+//     registers the ACTIVE B2C Storefront application and its Czech market, creates the Storefront Client service
+//     Principal, registers it (pnpm storefront:client register on the app container: Registry Action as demo-owner, Core
+//     workload bindings over the administrative database identity), issues or rotates its managed key, proves
+//     client_credentials, and writes the client credentials to FILE encrypted to the recipient's RSA public key.
+//
+// Workflow logs are public: no password, key or secret is printed, and the credentials leave the runner only sealed.
+import { constants, createCipheriv, createHash, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import { makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
+import { loadStableConfig } from '../zerops-stable/config.mjs';
+import { EXTRA_ACCOUNTS_KIND, REMOTE_PREAMBLE, modulesScript, runRemote } from '../zerops-stable/gha-bootstrap.mjs';
+
+const APP_ROOT = fileURLToPath(new URL('../../app/', import.meta.url));
+export const DEMO_TENANT_SLUG = 'ontos-demo';
+/** The storefront the search proof publishes on and searches through. */
+export const DEMO_STOREFRONT_APP_ID = 'ontos-demo-search';
+export const DEMO_MARKET_CODE = 'ONTOSDEMO-CZ';
+/** The Storefront Client service Principal, found again by this display name. */
+export const DEMO_CLIENT_NAME = 'ontos-demo-search-client';
+const SHELL_AUTH = '/shell-super-app-api/auth';
+const REASON = 'DEV search proof storefront (ontos-demo)';
+
+const fail = (message) => {
+  throw new Error(message);
+};
+const quoted = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
+const base64 = (text) => Buffer.from(text, 'utf8').toString('base64');
+
+/** The Demo tenant and its owner from DEV_EXTRA_ACCOUNTS_JSON. Errors name fields, never values. */
+export const demoTenant = (text) => {
+  let extra;
+  try {
+    extra = JSON.parse(text ?? '');
+  } catch {
+    return fail('DEV_EXTRA_ACCOUNTS_JSON is not JSON');
+  }
+  if (extra?.kind !== EXTRA_ACCOUNTS_KIND) fail(`DEV_EXTRA_ACCOUNTS_JSON must be of kind ${EXTRA_ACCOUNTS_KIND}`);
+  const tenant = (extra.tenants ?? []).find(({ slug }) => slug === DEMO_TENANT_SLUG);
+  if (tenant === undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON has no tenant ${DEMO_TENANT_SLUG}`);
+  const owner = tenant.accounts?.find(({ grants }) => grants?.owner === true);
+  if (owner === undefined) fail(`${DEMO_TENANT_SLUG} has no owner account`);
+  return {
+    legalEntityId: tenant.legalEntity.legalEntityId,
+    owner: { email: owner.email, password: owner.password },
+    tenantId: tenant.tenantId,
+  };
+};
+
+/** A name-derived UUID (v8 layout), so a rerun names the same market and association. */
+export const demoId = (tenantId, key) => {
+  const hex = createHash('sha256').update(`ontos.dev.demo-storefront:${tenantId}:${key}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${((Number.parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+};
+
+/**
+ * Runs in the app workspace over the public Shell, as the owner, with governed reads and Actions only: the ACTIVE B2C
+ * Storefront application, its Czech B2C market and their association. Each step reads first and writes only what is
+ * missing. stdin: the input with the password; stdout: one JSON line with the application and market ids.
+ */
+export const STOREFRONT_LAUNCHER = `
+import { Cause, DateTime, Duration, Effect, Exit, Redacted, Schedule, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { connectSeedClient, DemoSeedError } from './scripts/demo/seed-client.mts';
+import { AssociateStorefrontPayloadSchema, CreateMarketPayloadSchema, CreateMarketResultSchema, StorefrontAssociationResultSchema } from './verticals/commerce-market-catalog/shared/action-contracts.ts';
+import { CurrentMarketCatalogRequestSchema, CurrentMarketCatalogResponseSchema } from './verticals/commerce-market-catalog/shared/apis/current-market-catalog.ts';
+import { RegisterStorefrontApplicationPayloadSchema, RegisterStorefrontApplicationResultSchema } from './verticals/storefront-registry/shared/actions/register-storefront-application.ts';
+import { StorefrontApplicationsRequestSchema, StorefrontApplicationsResponseSchema } from './verticals/storefront-registry/shared/apis/storefront-applications.ts';
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+const enc = Schema.toEncoded;
+const effectiveFrom = '2026-01-01T00:00:00.000Z';
+const provenance = { kind: 'CONFIGURATION_ACTION', reference: 'ontos-dev-demo-storefront:v1' };
+const sellerRef = { moduleId: 'core.identity', resourceId: input.legalEntityId, resourceType: 'core.identity.legal-entity', tenantId: input.tenantId };
+const marketRef = { moduleId: 'commerce.market-catalog', resourceId: input.marketId, resourceType: 'commerce.market-catalog.market', tenantId: input.tenantId };
+const program = Effect.gen(function* () {
+  const client = yield* Effect.acquireRelease(
+    connectSeedClient({ legalEntityId: input.legalEntityId, shellUrl: input.shellUrl, tenantId: input.tenantId }, input.email, Redacted.make(input.password)),
+    (session) => session.signOut.pipe(Effect.ignore),
+  );
+  const now = () => DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  const applications = () => now().pipe(Effect.flatMap((at) => client.call('storefront-registry', '/reads/storefront-applications', enc(StorefrontApplicationsRequestSchema), { at }, enc(StorefrontApplicationsResponseSchema))));
+  const catalog = () => now().pipe(Effect.flatMap((at) => client.call('commerce-market-catalog', '/reads/current-market-catalog', enc(CurrentMarketCatalogRequestSchema), { at }, enc(CurrentMarketCatalogResponseSchema))));
+  const report = [];
+  if (!(yield* applications()).applications.some(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId)) {
+    report.push('registered ' + input.storefrontAppId);
+    yield* client.call('storefront-registry', '/storefront-registry/actions/register-storefront-application', enc(RegisterStorefrontApplicationPayloadSchema), {
+      allowedChannels: ['B2C'], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: input.reason, storefrontAppId: input.storefrontAppId,
+    }, enc(RegisterStorefrontApplicationResultSchema), true);
+  }
+  const application = (yield* applications()).applications.find(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId);
+  if (application === undefined || application.lifecycle !== 'ACTIVE' || !application.allowedChannels.includes('B2C')) {
+    return yield* new DemoSeedError({ reason: input.storefrontAppId + ' is not an ACTIVE B2C application' });
+  }
+  let markets = yield* catalog();
+  if (!markets.markets.some(({ marketRef: ref }) => ref.resourceId === input.marketId)) {
+    report.push('created market ' + input.marketCode);
+    yield* client.call('commerce-market-catalog', '/commerce-market-catalog/actions/create-market', enc(CreateMarketPayloadSchema), {
+      channels: ['B2C'], effectivePeriod: { startsAt: effectiveFrom }, jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }], lifecycle: 'ACTIVE',
+      marketCode: input.marketCode, marketId: input.marketId, purpose: 'Vyhledávání v e-shopu OntOS Demo', reason: input.reason,
+      sellingLegalEntityRef: sellerRef, supportedLocales: ['cs'],
+    }, enc(CreateMarketResultSchema), true);
+    markets = yield* catalog();
+  }
+  const definition = markets.markets.find(({ marketRef: ref }) => ref.resourceId === input.marketId);
+  if (definition === undefined) return yield* new DemoSeedError({ reason: 'market ' + input.marketCode + ' is not current' });
+  if (!markets.associations.some(({ marketRef: ref, storefrontRef }) => ref.resourceId === input.marketId && storefrontRef.appId === input.storefrontAppId)) {
+    report.push('associated ' + input.marketCode + ' with ' + input.storefrontAppId);
+    // A new Market joins its company scope through the containment worker; the association waits for it.
+    yield* client.call('commerce-market-catalog', '/commerce-market-catalog/actions/associate-storefront', enc(AssociateStorefrontPayloadSchema), {
+      associationId: input.associationId, channel: 'B2C', effectivePeriod: { startsAt: effectiveFrom },
+      expectedMarketDefinitionRevisionRef: definition.definitionRevisionRef, marketRef, provenance,
+      reason: input.reason, sellingLegalEntityRef: sellerRef,
+      storefrontRef: { appId: input.storefrontAppId, tenantId: input.tenantId },
+    }, enc(StorefrontAssociationResultSchema), true).pipe(
+      Effect.retry({ schedule: Schedule.spaced(Duration.seconds(3)), times: 40, while: (failure) => Schema.is(DemoSeedError)(failure) && / HTTP 403 /u.test(failure.reason) }),
+    );
+  }
+  return { marketId: input.marketId, report, storefrontApplicationId: application.storefrontApplicationRef.resourceId };
+});
+const exit = await Effect.runPromiseExit(program.pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer)));
+if (Exit.isSuccess(exit)) {
+  process.stdout.write(JSON.stringify(exit.value) + '\\n');
+} else {
+  const failure = Cause.squash(exit.cause);
+  process.stderr.write((Schema.is(DemoSeedError)(failure) ? failure.reason : 'the storefront step failed (' + (failure?._tag ?? 'unknown') + ')') + '\\n');
+  process.exitCode = 1;
+}
+`;
+
+const runStorefrontLauncher = (input) => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--no-warnings', '-e', STOREFRONT_LAUNCHER], {
+    cwd: APP_ROOT,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH },
+    input: JSON.stringify(input),
+    stdio: ['pipe', 'pipe', 2],
+  });
+  if (result.error || result.status !== 0) fail(`the storefront ${input.storefrontAppId} could not be registered`);
+  return JSON.parse(result.stdout.trim().split('\n').at(-1));
+};
+
+/** The client's Registry binding and Core workloads, as demo-owner with a short-lived key of its own. */
+export const registerClientScript = ({ legalEntityId, operatorKey, principalId, storefrontAppId, tenantId }) =>
+  [
+    ...REMOTE_PREAMBLE,
+    `ONTOS_OPERATOR_API_KEY="$(printf %s ${quoted(base64(operatorKey))} | base64 -d)"`,
+    'export ONTOS_OPERATOR_API_KEY',
+    // The app host's public port on loopback: the Shell, without a round trip through the balancer.
+    `node scripts/storefront-client.mts register --shell-origin http://127.0.0.1:3000 --tenant-id ${tenantId} ` +
+      `--principal-id ${principalId} --storefront-app-id ${quoted(storefrontAppId)} --legal-entity-id ${legalEntityId} ` +
+      `--reason ${quoted(REASON)}`,
+  ].join('\n');
+
+/** The Shell's identity routes the bootstrap client does not cover; secrets never reach an error. */
+const shellPost = async (origin, route, body, headers) => {
+  const response = await fetch(`${origin}${SHELL_AUTH}${route}`, {
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', origin, 'x-correlation-id': randomUUID(), ...headers },
+    method: 'POST',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (response.status !== 200) fail(`POST ${SHELL_AUTH}${route} answered HTTP ${response.status}`);
+  return response.json();
+};
+
+const secretOf = (issued, what) =>
+  typeof issued.secret === 'string' && issued.secret.length > 0 ? issued.secret : fail(`no secret was issued for ${what}`);
+
+/** client_credentials at the Shell's token endpoint; answers the status and, on success, the token lifetime only. */
+export const proveClientCredentials = async (origin, clientId, secret) => {
+  const response = await fetch(`${origin}${SHELL_AUTH}/oauth2/token`, {
+    body: 'grant_type=client_credentials',
+    headers: {
+      authorization: `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`,
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    method: 'POST',
+    signal: AbortSignal.timeout(20_000),
+  });
+  const body = await response.json().catch(() => ({}));
+  return { expiresIn: body.expires_in, status: response.status, tokenType: body.token_type };
+};
+
+/** AES-256-GCM over the document, its key wrapped with RSA-OAEP (SHA-256) for the recipient. Only ciphertext leaves. */
+export const sealFor = (publicKeyPem, document) => {
+  const key = randomBytes(32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(document), 'utf8'), cipher.final()]);
+  const wrapped = publicEncrypt({ key: publicKeyPem, oaepHash: 'sha256', padding: constants.RSA_PKCS1_OAEP_PADDING }, key);
+  return {
+    alg: 'RSA-OAEP-256+A256GCM',
+    data: data.toString('base64'),
+    iv: iv.toString('base64'),
+    key: wrapped.toString('base64'),
+    kind: 'ontos.dev.sealed',
+    tag: cipher.getAuthTag().toString('base64'),
+  };
+};
+
+export const storefrontClient = async ({ config, demo, log, output, recipient, remote = runRemote }) => {
+  const origin = config.origins.shell;
+  const marketId = demoId(demo.tenantId, `market:${DEMO_MARKET_CODE}`);
+  const storefront = runStorefrontLauncher({
+    associationId: demoId(demo.tenantId, `association:${DEMO_MARKET_CODE}:${DEMO_STOREFRONT_APP_ID}`),
+    email: demo.owner.email,
+    legalEntityId: demo.legalEntityId,
+    marketCode: DEMO_MARKET_CODE,
+    marketId,
+    password: demo.owner.password,
+    reason: REASON,
+    shellUrl: origin,
+    storefrontAppId: DEMO_STOREFRONT_APP_ID,
+    tenantId: demo.tenantId,
+  });
+  log(`storefront ${DEMO_STOREFRONT_APP_ID} ${storefront.storefrontApplicationId}, market ${marketId}: ${storefront.report.join('; ') || 'unchanged'}`);
+  const shell = makeShellIdentityClient({ origin });
+  const cookie = await shell.signIn(demo.owner.email, demo.owner.password);
+  const found = (await shell.listManaged(cookie)).filter(({ displayName }) => displayName === DEMO_CLIENT_NAME);
+  if (found.length > 1) fail(`${DEMO_TENANT_SLUG} has ${found.length} principals named ${DEMO_CLIENT_NAME}`);
+  if (found[0] !== undefined && (found[0].kind !== 'service' || found[0].principalStatus !== 'active')) {
+    fail(`${DEMO_CLIENT_NAME} is not an active service principal`);
+  }
+  const principalId =
+    found[0]?.principalId ??
+    (await shell.createServicePrincipal(cookie, DEMO_CLIENT_NAME, `dev-demo-storefront-client-${demo.tenantId}`));
+  log(`client principal ${principalId}${found[0] === undefined ? ' (created)' : ''}`);
+  // Registered before any key exists (a key issued first would make the Principal unfit to become a client).
+  const operator = await shellPost(origin, '/identity/api-keys/self', { name: 'storefront-client-op' }, {
+    cookie,
+    'idempotency-key': `dev-storefront-client-operator-${randomUUID()}`,
+  });
+  try {
+    remote(
+      registerClientScript({
+        legalEntityId: demo.legalEntityId,
+        operatorKey: secretOf(operator, 'the operator'),
+        principalId,
+        storefrontAppId: DEMO_STOREFRONT_APP_ID,
+        tenantId: demo.tenantId,
+      }),
+    );
+  } finally {
+    await shellPost(
+      origin,
+      '/identity/api-keys/self/status',
+      { authBindingId: operator.authBindingId, expectedStatus: 'active', newStatus: 'revoked', reason: 'Storefront client registered' },
+      { cookie, 'idempotency-key': `dev-storefront-client-operator-revoke-${operator.authBindingId}` },
+    );
+    log('operator key revoked');
+  }
+  // The secret cannot be read back, so a rerun rotates: the earlier secret is refused from this moment.
+  const existing = found[0]?.key;
+  const issued =
+    existing === null || existing === undefined
+      ? await shellPost(origin, '/identity/api-keys/managed', { name: DEMO_CLIENT_NAME, principalId, scope: 'tenant-managed' }, {
+          cookie,
+          'idempotency-key': `dev-storefront-client-key-${randomUUID()}`,
+        })
+      : await shellPost(
+          origin,
+          '/identity/api-keys/managed/rotate',
+          { name: DEMO_CLIENT_NAME, oldAuthBindingId: existing.authBindingId, principalId, reason: 'DEV search proof credentials reissued', scope: 'tenant-managed' },
+          { cookie, 'idempotency-key': `dev-storefront-client-rotate-${randomUUID()}` },
+        );
+  const secret = secretOf(issued, DEMO_CLIENT_NAME);
+  log(`client key ${existing ? 'rotated' : 'issued'} (value withheld; cleanupPending ${String(issued.cleanupPending)})`);
+  await fetch(`${origin}${SHELL_AUTH}/sign-out`, { body: '{}', headers: { 'content-type': 'application/json', cookie, origin }, method: 'POST' }).catch(() => undefined);
+  const proof = await proveClientCredentials(origin, principalId, secret);
+  log(`client_credentials: HTTP ${proof.status} ${proof.tokenType ?? ''} expires_in ${proof.expiresIn ?? '-'}`);
+  writeFileSync(
+    output,
+    `${JSON.stringify(
+      sealFor(recipient, {
+        clientId: principalId,
+        marketId,
+        secret,
+        sellingLegalEntityId: demo.legalEntityId,
+        storefrontAppId: DEMO_STOREFRONT_APP_ID,
+        storefrontApplicationId: storefront.storefrontApplicationId,
+      }),
+    )}\n`,
+    { mode: 0o600 },
+  );
+  if (proof.status !== 200) fail(`the client's client_credentials request answered HTTP ${proof.status}`);
+  return { clientId: principalId, marketId, storefrontAppId: DEMO_STOREFRONT_APP_ID, storefrontApplicationId: storefront.storefrontApplicationId, token: proof };
+};
+
+export const activateModules = ({ demo, log, moduleKeys, remote = runRemote }) => {
+  const input = { email: demo.owner.email, moduleKeys, password: demo.owner.password, tenantId: demo.tenantId };
+  log(`modules ${DEMO_TENANT_SLUG}: plan ${moduleKeys.join(', ')}`);
+  remote(modulesScript(input, false));
+  log(`modules ${DEMO_TENANT_SLUG}: apply`);
+  remote(modulesScript(input, true));
+  return { moduleKeys, tenantId: demo.tenantId };
+};
+
+const USAGE =
+  'Usage: demo-storefront.mjs modules --config DEV.json --modules key,… | storefront-client --config DEV.json --recipient-file PEM --output FILE';
+
+export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
+  const [phase, ...rest] = argv;
+  const { values } = parseArgs({
+    args: rest,
+    options: {
+      config: { type: 'string' },
+      modules: { type: 'string' },
+      output: { type: 'string' },
+      'recipient-file': { type: 'string' },
+    },
+    strict: true,
+  });
+  if (!values.config) fail(USAGE);
+  const config = await loadStableConfig(values.config);
+  const demo = demoTenant(env.DEV_EXTRA_ACCOUNTS_JSON);
+  if (phase === 'modules') {
+    const moduleKeys = (values.modules ?? '').split(',').map((key) => key.trim()).filter((key) => key.length > 0);
+    if (moduleKeys.length === 0) fail(USAGE);
+    return activateModules({ demo, log, moduleKeys });
+  }
+  if (phase === 'storefront-client') {
+    if (!values['recipient-file'] || !values.output) fail(USAGE);
+    const recipient = readFileSync(values['recipient-file'], 'utf8');
+    return storefrontClient({ config, demo, log, output: path.resolve(values.output), recipient });
+  }
+  return fail(USAGE);
+};
+
+if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.stdout.write(`${JSON.stringify(await main(process.argv.slice(2)), null, 2)}\n`);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}

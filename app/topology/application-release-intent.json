@@ -25,6 +25,9 @@
       "appId": "storefront-registry"
     },
     {
+      "appId": "commerce-storefront-api"
+    },
+    {
       "appId": "price-group-catalog"
     },
     {

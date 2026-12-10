@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { Array as Arr, Effect, Order, Schema } from 'effect';
+import { Array as Arr, ConfigProvider, Effect, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { isMap, isScalar, isSeq, parse, parseDocument, YAMLMap, YAMLSeq } from 'yaml';
 
@@ -16,6 +16,11 @@ import { MUTATION_MARKER } from '../zerops/delivery-plan.mts';
 import { DEMO_FIXTURES_ENABLED_VARIABLE, N1_STOREFRONT_ORIGIN_VARIABLE } from '../zerops/deployment-profile.mts';
 import { readZeropsDeploymentYaml } from './zerops-deployment.fixture.mts';
 import { declaresModuleCalls } from '../ops/owner-runtime-configuration.mts';
+import { loadStorefrontClientTokenLimits } from '../../apps/shell-super-app/api/auth/storefront-client/limits.ts';
+import {
+  channelRouteKeys,
+  channelRouteLimits,
+} from '../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 /** The whole stage deployment: the SpiceDB data plane, the storefront, and the one application container. */
 const SETUPS = ['spicedb', 'storefront', 'n1', 'app'];
@@ -888,3 +893,14 @@ it('names the packaged N1 Next build before its standalone bundle moves into the
   expect(build).toContain(String.raw`printf 'STAGE_N1_BUILD_ID=%s\n'`);
   expect(build.indexOf('STAGE_N1_BUILD_ID')).toBeLessThan(build.indexOf('mv "$package/.next/standalone"'));
 });
+
+it.effect('the app serves the storefront token endpoint and every declared Storefront API route a limit', () =>
+  Effect.gen(function* storefrontLimits() {
+    const app = serviceEnvironments().get('app') ?? {};
+    const provider = ConfigProvider.layer(ConfigProvider.fromUnknown(app));
+    yield* loadStorefrontClientTokenLimits.pipe(Effect.provide(provider));
+    for (const routeKey of channelRouteKeys) {
+      yield* channelRouteLimits(routeKey).pipe(Effect.provide(provider));
+    }
+  }),
+);

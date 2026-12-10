@@ -283,6 +283,17 @@ describe('routeRequest', () => {
   it('returns none for a module path that names the Shell', () => {
     expect(Option.isNone(routeRequest('/_m/shell-super-app/x', owners))).toBe(true);
   });
+
+  it('routes the public Commerce Storefront API to the edge with its path unchanged', () => {
+    const withEdge = new Map([...owners, ['commerce-storefront-api', 4210]]);
+    const path = '/commerce-storefront-api-api/storefront/v1/product-searches?x=1';
+    expect(Option.getOrUndefined(routeRequest(path, withEdge))).toEqual({ path, port: 4210 });
+    expect(Option.getOrUndefined(routeRequest('/commerce-storefront-api-apix', withEdge))).toEqual({
+      path: '/commerce-storefront-api-apix',
+      port: 3020,
+    });
+    expect(Option.isNone(routeRequest(path, owners))).toBe(true);
+  });
 });
 
 describe('finiteProcessEnvironment', () => {

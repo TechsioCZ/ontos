@@ -191,6 +191,17 @@ const OUTBOX_HEALTH_PORT = 4100;
 /** The Outbox Worker host bundle scripts/zerops/build-app.sh materializes under each owner's release identity. */
 const OUTBOX_HOST_BUNDLE = '.zerops/runtime/outbox-worker-host/worker.mjs';
 const MODULE_ASSET_PREFIX = '/_m/';
+/**
+ * The owners whose own API is a public ingress at the Shell origin, under its unchanged `/<appId>-api` path: the
+ * Commerce Storefront API edge, which storefront backends call with a Storefront Client token.
+ */
+const PUBLIC_API_UNITS: readonly string[] = ['commerce-storefront-api'];
+/** The public API owner a path names (`/<appId>-api`, `/<appId>-api/…` or `/<appId>-api?…`), if any. */
+const publicApiUnit = (url: string): string | undefined =>
+  PUBLIC_API_UNITS.find((appId) => {
+    const prefix = `/${appId}-api`;
+    return url.startsWith(prefix) && ['', '/', '?'].includes(url.charAt(prefix.length));
+  });
 const FEDERATION_MANIFEST_PATH = '/mf-manifest.json';
 const READY_PATH = '/_host/ready';
 /** Answers as soon as the host listens: the container is alive while it migrates and starts its units. */
@@ -456,11 +467,18 @@ export const derivedEnvironment = ({
   };
 };
 
-/** `/_m/<appId>/rest` → that owner's own root path; everything else → the Shell. */
+/**
+ * `/_m/<appId>/rest` → that owner's own root path; a public owner API (`/<appId>-api/…`) → that owner, path
+ * unchanged; everything else → the Shell.
+ */
 export const routeRequest = (
   url: string,
   owners: ReadonlyMap<string, number>,
 ): Option.Option<{ readonly path: string; readonly port: number }> => {
+  const publicApi = publicApiUnit(url);
+  if (publicApi !== undefined) {
+    return Option.map(Option.fromUndefinedOr(owners.get(publicApi)), (port) => ({ path: url, port }));
+  }
   if (!url.startsWith(MODULE_ASSET_PREFIX)) {
     return Option.some({ path: url, port: SHELL_PORT });
   }
@@ -1701,8 +1719,12 @@ export const hostControlApplication = <Failure, Requirements>(
     return HttpServerResponse.empty({ status: 404 });
   });
 
-/** The unit a public path is relayed to: `/_m/<appId>/…` names an owner, everything else is the Shell's. */
+/** The unit a public path is relayed to: `/_m/<appId>/…` or a public owner API names an owner, the rest the Shell's. */
 const routedUnit = (url: string) => {
+  const publicApi = publicApiUnit(requestPathOnly(url));
+  if (publicApi !== undefined) {
+    return publicApi;
+  }
   if (!url.startsWith(MODULE_ASSET_PREFIX)) {
     return SHELL_ID;
   }

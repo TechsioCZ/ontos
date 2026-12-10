@@ -26,11 +26,23 @@ on:
           - accounts-plan
           - accounts
           - inspect
+          - demo-modules
+          - demo-storefront-client
       include_datastores:
         description: Also stop DEV database and authorization services (stop only; preserves data)
         type: boolean
         required: false
         default: false
+      modules:
+        description: demo-modules only, the OntOS Demo module keys its owner activates, in order
+        type: string
+        required: false
+        default: party.registry,commerce.catalog,projects.core,commerce.storefront-registry,commerce.market-catalog,commerce.assortment,commerce.customer-context,commerce.storefront-api
+      recipient:
+        description: demo-storefront-client only, the base64 of an RSA public key (PEM) the client credentials are sealed to
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 # One DEV delivery at a time, across push and dispatch; never interrupt an active install.
@@ -524,6 +536,72 @@ jobs:
           if [[ "$MODE" == accounts ]]; then args+=(--apply); fi
           node ops/zerops-stable/gha-bootstrap.mjs "${args[@]}" >"$RUNNER_TEMP/dev-accounts.json"
           jq -r '"### DEV accounts (\(if .applied then "committed" else "dry run" end))\n", "- Created: \(.created | join(", ") | if . == "" then "none" else . end)", (if .backup then "- db18 backup: \(.backup)" else empty end)' "$RUNNER_TEMP/dev-accounts.json" >>"$GITHUB_STEP_SUMMARY"
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env: *vpn-clear-env
+        run: *vpn-clear
+  # The OntOS Demo tenant's search proof setup, by its owner through the governed paths (ops/zerops-dev/demo-storefront.mjs):
+  # demo-modules activates modules; demo-storefront-client registers the storefront, its market and its Storefront
+  # Client, and uploads the client credentials only sealed to the dispatcher's public key (logs are public).
+  demo:
+    name: Set up the OntOS Demo storefront
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'demo-modules' || inputs.mode == 'demo-storefront-client')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the app workspace dependencies
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile --filter app
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: *dev-config
+      - name: Wake deployed DEV services
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *vpn-up
+      - name: Run the OntOS Demo setup
+        env:
+          MODE: ${{ inputs.mode }}
+          MODULES: ${{ inputs.modules }}
+          RECIPIENT: ${{ inputs.recipient }}
+          DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/demo"
+          if [[ "$MODE" == demo-modules ]]; then
+            node ops/zerops-dev/demo-storefront.mjs modules --config "$STABLE_CONFIG" --modules "$MODULES" >"$RUNNER_TEMP/demo/result.json"
+          else
+            [[ -n "$RECIPIENT" ]] || { echo '::error::demo-storefront-client needs the recipient public key'; exit 1; }
+            base64 -d <<<"$RECIPIENT" >"$RUNNER_TEMP/demo/recipient.pem"
+            node ops/zerops-dev/demo-storefront.mjs storefront-client --config "$STABLE_CONFIG" \
+              --recipient-file "$RUNNER_TEMP/demo/recipient.pem" --output "$RUNNER_TEMP/demo/storefront-search-client.sealed.json" >"$RUNNER_TEMP/demo/result.json"
+          fi
+          { echo "### OntOS Demo: $MODE"; echo '~~~json'; cat "$RUNNER_TEMP/demo/result.json"; echo '~~~'; } >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the sealed Storefront Client credentials
+        # Also after a failed token proof: a key issued or rotated by this run is only ever delivered here.
+        if: always() && inputs.mode == 'demo-storefront-client'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: storefront-search-client-sealed
+          path: ${{ runner.temp }}/demo/storefront-search-client.sealed.json
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: *vpn-clear-env
