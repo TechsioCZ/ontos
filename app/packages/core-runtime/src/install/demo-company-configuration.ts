@@ -26,6 +26,9 @@ const screwSellerRegistration = 'DEMO-SROUBARNA';
 const rentalRegistrationNumber = 'DEMO-NAJEMPARK-RENTAL';
 const rentalLegacyLegalName = 'Siampark';
 const commercialRegistrationNumber = 'DEMO-NAJEMPARK';
+/** The registrations the two companies had before the Siampark demo became Nájempark; configuring re-registers them. */
+const legacyCommercialRegistration = 'DEMO-SIAMPARK';
+const legacyRentalRegistration = 'DEMO-SIAMPARK-RENTAL';
 type AdditionalDemoCompany = (typeof additionalDemoCompanies)[number];
 const knownCompanyIds: ReadonlySet<string> = new Set([
   commercialDemoCompany.legalEntityId,
@@ -69,12 +72,12 @@ const persistenceFailure = (cause: unknown) => {
   Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
   return failure;
 };
-const validCompany = (row: DemoCompanyRecord, legalEntityId: string, registrationNumber: string) =>
+const validCompany = (row: DemoCompanyRecord, legalEntityId: string, ...registrationNumbers: readonly string[]) =>
   row.tenantId === demoCompanyTenantId &&
   row.legalEntityId === legalEntityId &&
   row.status === 'active' &&
   row.registrationCountry === 'CZ' &&
-  row.registrationNumber === registrationNumber;
+  registrationNumbers.includes(row.registrationNumber);
 
 export const configureDemoCompanies = Effect.fn('DemoCompanyConfiguration.configure')(function* configureDemoCompanies(
   tenantId: string,
@@ -91,7 +94,12 @@ export const configureDemoCompanies = Effect.fn('DemoCompanyConfiguration.config
   const rental = rows.find((row) => row.legalEntityId === rentalDemoCompany.legalEntityId);
   if (
     commercial === undefined ||
-    !validCompany(commercial, commercialDemoCompany.legalEntityId, commercialRegistrationNumber) ||
+    !validCompany(
+      commercial,
+      commercialDemoCompany.legalEntityId,
+      commercialRegistrationNumber,
+      legacyCommercialRegistration,
+    ) ||
     !['Siampark DEMO s.r.o.', commercialDemoCompany.legalName].includes(commercial.legalName) ||
     rows.some((row) => !knownCompanyIds.has(row.legalEntityId)) ||
     additionalDemoCompanies.some((company) => {
@@ -108,7 +116,7 @@ export const configureDemoCompanies = Effect.fn('DemoCompanyConfiguration.config
       );
     }) ||
     (rental !== undefined &&
-      (!validCompany(rental, rentalDemoCompany.legalEntityId, rentalRegistrationNumber) ||
+      (!validCompany(rental, rentalDemoCompany.legalEntityId, rentalRegistrationNumber, legacyRentalRegistration) ||
         ![rentalLegacyLegalName, rentalDemoCompany.legalName].includes(rental.legalName)))
   ) {
     return yield* new IdentityLifecycleConflictError({
@@ -116,12 +124,18 @@ export const configureDemoCompanies = Effect.fn('DemoCompanyConfiguration.config
       reason: 'The fixed development companies conflict with existing company identity',
     });
   }
-  if (commercial.legalName !== commercialDemoCompany.legalName) {
+  if (
+    commercial.legalName !== commercialDemoCompany.legalName ||
+    commercial.registrationNumber !== commercialRegistrationNumber
+  ) {
     yield* persistence.renameCommercial;
   }
   if (rental === undefined) {
     yield* persistence.createRental;
-  } else if (rental.legalName !== rentalDemoCompany.legalName) {
+  } else if (
+    rental.legalName !== rentalDemoCompany.legalName ||
+    rental.registrationNumber !== rentalRegistrationNumber
+  ) {
     yield* persistence.renameRental;
   }
   if (
@@ -249,7 +263,11 @@ const persistenceFromTransaction = (
     Effect.flatMap((now) =>
       transaction
         .update(legalEntities)
-        .set({ legalName: commercialDemoCompany.legalName, updatedAt: now })
+        .set({
+          legalName: commercialDemoCompany.legalName,
+          registrationNumber: commercialRegistrationNumber,
+          updatedAt: now,
+        })
         .where(
           and(
             eq(legalEntities.tenantId, demoCompanyTenantId),
@@ -264,15 +282,15 @@ const persistenceFromTransaction = (
     Effect.flatMap((now) =>
       transaction
         .update(legalEntities)
-        .set({ legalName: rentalDemoCompany.legalName, updatedAt: now })
+        .set({ legalName: rentalDemoCompany.legalName, registrationNumber: rentalRegistrationNumber, updatedAt: now })
         .where(
           and(
             eq(legalEntities.tenantId, demoCompanyTenantId),
             eq(legalEntities.legalEntityId, rentalDemoCompany.legalEntityId),
             eq(legalEntities.registrationCountry, 'CZ'),
-            eq(legalEntities.registrationNumber, rentalRegistrationNumber),
+            inArray(legalEntities.registrationNumber, [rentalRegistrationNumber, legacyRentalRegistration]),
             eq(legalEntities.status, 'active'),
-            eq(legalEntities.legalName, rentalLegacyLegalName),
+            inArray(legalEntities.legalName, [rentalLegacyLegalName, rentalDemoCompany.legalName]),
           ),
         )
         .pipe(Effect.mapError(persistenceFailure)),
