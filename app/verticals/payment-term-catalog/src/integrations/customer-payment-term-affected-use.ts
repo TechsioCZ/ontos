@@ -15,7 +15,7 @@ import {
 } from '../../shared/domain/payment-term-errors.ts';
 import { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
 import type { CustomerContextGatewayConnection } from '../../shared/domain/customer-context-gateway-credential.ts';
-import type { PaymentTermAffectedUseAuthority } from '../actions/retire-payment-term.action.ts';
+import type { PaymentTermAffectedUseAuthority } from '../services/payment-term-retirement-preparation.ts';
 
 export { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
 

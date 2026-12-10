@@ -1,13 +1,14 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { paymentTermCatalogRegistration } from '../vertical.registration.ts';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { paymentTermStaffIndexUnit } from '../src/search/payment-term.staff-index.ts';
 import { PaymentTermStaffFirstBuildLive } from '../src/services/payment-term-staff-index.service.ts';
-import { paymentTermCatalogManifest } from '../vertical.manifest.ts';
+import { paymentTermCatalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
+  ActionAuthorizationPreflightDatabaseLive,
+  ActionRuntime,
   makeActionRuntimeLive,
   ContextAccessLive,
   CoreDatabasePool,
@@ -17,7 +18,7 @@ import {
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
 } from '@app/core-runtime';
-import type { ReadRuntime, GatewayAssertionRedemptionService, ActionRuntime } from '@app/core-runtime';
+import type { ReadRuntime, GatewayAssertionRedemptionService, ActionRuntimeService } from '@app/core-runtime';
 import {
   AccessDecisionLive,
   AccessEnforcementPortsLive,
@@ -47,6 +48,14 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 import { CustomerContextGatewayCredentialLive } from './payment-term-catalog-production-layers.ts';
+import {
+  executesPaymentTermRetirement,
+  PaymentTermRetirementPreflightLive,
+} from '../src/services/payment-term-retirement-preflight.ts';
+import {
+  emptyPaymentTermRetirementPreparations,
+  PaymentTermRetirementPreparations,
+} from '../src/services/payment-term-retirement-preparation.ts';
 import {
   paymentTermCatalogCorsAllowedHeaders,
   paymentTermCatalogCorsAllowedMethods,
@@ -153,10 +162,33 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, compositionHttpClientLive)))),
 );
 
-const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
-  ultramodernDeliveryUnit,
-  paymentTermCatalogRegistration,
-).pipe(
+/**
+ * Gives every executed retire request its own Customer Context preparation: the preflight reserves
+ * before the Payment Term write transaction opens and the post-attempt hook settles the reservation.
+ * A parked proposal gets none, so nothing is reserved until the approved command runs.
+ */
+const PaymentTermRetirementActionRuntimeLive = Layer.effect(
+  ActionRuntime,
+  Effect.gen(function* paymentTermRetirementActionRuntime() {
+    const base = yield* ActionRuntime;
+    const runtime: ActionRuntimeService = {
+      resolveActionCommit: base.resolveActionCommit,
+      runAction: (input) =>
+        executesPaymentTermRetirement(input)
+          ? base
+              .runAction(input)
+              .pipe(
+                Effect.provideServiceEffect(PaymentTermRetirementPreparations, emptyPaymentTermRetirementPreparations),
+              )
+          : base.runAction(input),
+    };
+    return runtime;
+  }),
+);
+
+/** The Payment Term Action runtime, with Customer Context retirement reservations outside the write transaction. */
+const paymentTermCatalogActionRuntime = PaymentTermRetirementActionRuntimeLive.pipe(
+  Layer.provide(makeActionRuntimeLive(ultramodernDeliveryUnit, paymentTermCatalogRegistration)),
   Layer.provide(
     Layer.mergeAll(
       activeApplicationCompositionLive,
@@ -168,6 +200,10 @@ const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
       accessEnforcementLive,
+      PaymentTermRetirementPreflightLive.pipe(
+        Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+        Layer.provide(corePersistenceLive),
+      ),
     ),
   ),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
@@ -187,7 +223,7 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
  * transactions, and the first build fills the unit Core provisioned, each as Payment Term Catalog's own writer only.
  */
 const paymentTermStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(paymentTermCatalogManifest) ?? [],
+  registrations: paymentTermCatalogStaffSearchDeployment,
   writerModuleKey: paymentTermStaffIndexUnit.writerModuleKey,
 });
 
