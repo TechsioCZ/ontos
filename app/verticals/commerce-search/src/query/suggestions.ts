@@ -43,6 +43,26 @@ const ready = <Hit extends { readonly identity: CommerceSearchResultIdentity }>(
   return { hits: [...unique.values()].slice(0, limit), state: 'ready' as const };
 };
 
+/** One optional group of suggestions: suppressed at limit 0, otherwise its owner's hits up to the limit. */
+const suggestionGroup = <E, R>(
+  group: typeof categories | typeof content,
+  limit: number,
+  {
+    binding,
+    intent,
+    readers,
+    states,
+  }: {
+    readonly binding: Parameters<typeof readOptionalGroup>[2];
+    readonly intent: Parameters<typeof readOptionalGroup>[1];
+    readonly readers: OptionalGroupReaders<E, R>;
+    readonly states: Parameters<typeof readOptionalGroup>[4];
+  },
+) =>
+  limit === 0
+    ? Effect.succeed(suppressed)
+    : readOptionalGroup(group, intent, binding, limit, states, readers).pipe(Effect.map((hits) => ready(hits, limit)));
+
 export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
   request: typeof StorefrontSuggestionsRequestSchema.Encoded,
   options: ProductQueryOptions<E, R>,
@@ -79,17 +99,12 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       const readGroups = Effect.fnUntraced(function* readGroups() {
         const registry = yield* CommerceSearchCapabilities;
         const states = yield* registry.read;
-        const categoryResult =
-          categoryLimit === 0
-            ? suppressed
-            : ready(
-                yield* readOptionalGroup(categories, intent, binding, categoryLimit, states, readers),
-                categoryLimit,
-              );
-        const contentResult =
-          contentLimit === 0
-            ? suppressed
-            : ready(yield* readOptionalGroup(content, intent, binding, contentLimit, states, readers), contentLimit);
+        const read = { binding, intent, readers, states };
+        // Two independent owner calls: neither answer decides whether the other is asked.
+        const [categoryResult, contentResult] = yield* Effect.all(
+          [suggestionGroup(categories, categoryLimit, read), suggestionGroup(content, contentLimit, read)],
+          { concurrency: 2 },
+        );
         return { categoryResult, contentResult };
       });
       const resolveProfileMetrics = () => {
