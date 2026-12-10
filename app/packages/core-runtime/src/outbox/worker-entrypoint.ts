@@ -97,6 +97,7 @@ export {
   ReadHandlerExecutionError,
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
+  ReadInputValidationError,
   ReadPermissionDenied,
   ReadPermissionUnavailable,
   ReadPolicyDenied,
@@ -129,15 +130,25 @@ export {
   coreSearchIngestionRegistryLayer,
   defineCoreSearchIngestionRegistrations,
 } from '../search/ingestion-registry.ts';
-export { CoreSearchProjectionStoreLive } from '../search/persistence.ts';
+// Commerce Search's projection worker builds and checkpoints generations through Core's projection store.
+export { CoreSearchProjectionStoreLive, makeCoreSearchProjectionStoreLive } from '../search/persistence.ts';
 export {
+  CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+  coreSearchGenerationDigest,
+  coreSearchGenerationPageFingerprint,
+  CoreSearchApplyChangeSchema,
+  CoreSearchGenerationProgressSchema,
   CoreSearchProjectionDocumentSchema,
   CoreSearchProjectionHitSchema,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionMutationSchema,
   CoreSearchProjectionReplacementSchema,
   CoreSearchProjectionStore,
+  CoreSearchProjectionUnavailable,
+  CoreSearchProjectionUnitSchema,
   CoreSearchResourceRefSchema,
+  resolveCoreSearchStructuredProfile,
+  validateCoreSearchStructuredDocument,
 } from '../search/projection.ts';
 export { CoreSearchWorkerSnapshot, CoreSearchWorkerSnapshotLive } from '../search/worker-snapshot.ts';
 // A worker that builds an owner's OntOS Search staff unit loads the owner manifest, whose search provider reads use it.
