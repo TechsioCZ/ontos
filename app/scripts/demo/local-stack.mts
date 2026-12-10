@@ -109,6 +109,7 @@ const up = Effect.gen(function* up() {
     .pipe(Config.withDefault('siampark_demo'))
     .parse(provider);
   const plans = yield* ownerPlans(app, options.verticals);
+  const externalN1Frontend = n1 !== undefined && options.n1FrontendMode === 'external';
   const full = options.verticals === undefined;
   const verticals = plans.modules.map(({ id }) => id);
   const evidence = path.join(scratch, 'legacy-completion-evidence');
@@ -157,7 +158,7 @@ const up = Effect.gen(function* up() {
     [
       options.compositionPort,
       options.dispatcherPort,
-      n1 === undefined ? 3070 : 3071,
+      ...(externalN1Frontend ? [] : [n1 === undefined ? 3070 : 3071]),
       ...plans.all.map(({ port }) => port),
     ],
     portAvailable,
@@ -390,7 +391,7 @@ const up = Effect.gen(function* up() {
       yield* run('check-akros-browser-bundle', node, ['akros-storefront/scripts/check-browser-bundle.mjs']);
       yield* start('akros-storefront', node, ['akros-storefront/scripts/with-demo-env.mjs', 'start'], false);
       yield* waitHttp(3070, '/cs', 'akros-storefront', 90);
-    } else {
+    } else if (!externalN1Frontend) {
       yield* start(
         n1Storefront,
         node,
@@ -450,7 +451,9 @@ const up = Effect.gen(function* up() {
     }
   }
   yield* say(
-    `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:${n1 === undefined ? 3070 : 3071}/cs | Mailpit: http://localhost:8025`,
+    externalN1Frontend
+      ? `UP. Backend/Shell: http://localhost:${plans.shell.port}/cs | Start N1 frontend in its checkout: mise run demo:n1:frontend`
+      : `UP. Shell: http://localhost:${plans.shell.port}/cs | Storefront: http://localhost:${n1 === undefined ? 3070 : 3071}/cs | Mailpit: http://localhost:8025`,
   );
   return yield* say(`Logs: ${logDir} | Stop: mise run demo:down`);
 });

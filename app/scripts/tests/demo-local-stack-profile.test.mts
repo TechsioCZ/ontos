@@ -3,7 +3,12 @@ import { ConfigProvider, Effect, Exit, FileSystem, Path } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
-import { readN1LocalEnvironment, readN1SourceRevision, StackOptions } from '../demo/local-stack-config.mts';
+import {
+  readN1LocalEnvironment,
+  readN1SourceRevision,
+  readN1StorefrontEnvironment,
+  StackOptions,
+} from '../demo/local-stack-config.mts';
 
 const optionsFrom = (settings: Readonly<Record<string, string>>) =>
   StackOptions.parse(ConfigProvider.fromUnknown(settings));
@@ -143,5 +148,32 @@ it.effect('refuses to start storefront observability without a real Git revision
     const app = yield* fs.makeTempDirectoryScoped({ prefix: 'n1-no-revision-' });
     const error = yield* readN1SourceRevision(app).pipe(Effect.flip);
     expect(error.message).toContain('Git HEAD');
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect('keeps N1 owners and preserved data when the frontend runs in the Windows checkout', () =>
+  Effect.gen(function* externalFrontend() {
+    const options = yield* optionsFrom({ DEMO_PROFILE: 'n1', N1_LOCAL_FRONTEND_MODE: 'external' });
+    expect(options).toMatchObject({ n1FrontendMode: 'external', reset: false });
+    expect(options.verticals).toContain('merchandise');
+  }),
+);
+
+it.effect('rejects an unknown frontend mode before stopping the stack', () =>
+  Effect.gen(function* invalidFrontendMode() {
+    const exit = yield* optionsFrom({ DEMO_PROFILE: 'n1', N1_LOCAL_FRONTEND_MODE: 'unknown' }).pipe(Effect.exit);
+    expect(Exit.isFailure(exit)).toBe(true);
+  }),
+);
+
+it.effect('loads standalone frontend configuration without a backend provider file', () =>
+  Effect.gen(function* standaloneFrontend() {
+    const { app, files } = yield* environmentFixture('http://localhost:3020');
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* fs.remove(path.join(app, files.n1BackendEnvPath));
+    const storefront = yield* readN1StorefrontEnvironment(app, files.n1StorefrontEnvPath);
+    expect(storefront.ONTOS_STOREFRONT_TENANT_ID).toBe(tenantId);
+    expect(Object.hasOwn(storefront, 'COMMERCE_TENANT_CREDENTIALS')).toBe(false);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

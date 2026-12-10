@@ -11,6 +11,9 @@ export class StackStartupError extends Schema.TaggedError<StackStartupError>()('
 
 const HttpPort = Schema.Int.check(Schema.isBetween({ maximum: 65_535, minimum: 1 }));
 const port = (key: string, value: number) => Config.schema(HttpPort, key).pipe(Config.withDefault(value));
+export const N1StorefrontEnvPath = Config.String('N1_LOCAL_STOREFRONT_ENV_PATH').pipe(
+  Config.withDefault('.scratch/n1-local/storefront.env'),
+);
 
 const n1Owners = [
   'party-registry',
@@ -38,9 +41,10 @@ export const StackOptions = Config.schema(Schema.Literals(['sales', 'n1']), 'DEM
       n1BackendEnvPath: Config.String('N1_LOCAL_BACKEND_ENV_PATH').pipe(
         Config.withDefault('.scratch/n1-local/backend.env'),
       ),
-      n1StorefrontEnvPath: Config.String('N1_LOCAL_STOREFRONT_ENV_PATH').pipe(
-        Config.withDefault('.scratch/n1-local/storefront.env'),
+      n1FrontendMode: Config.schema(Schema.Literals(['managed', 'external']), 'N1_LOCAL_FRONTEND_MODE').pipe(
+        Config.withDefault('managed'),
       ),
+      n1StorefrontEnvPath: N1StorefrontEnvPath,
       profile: Config.succeed(profile),
       rebuild: Config.String('DEMO_REBUILD').pipe(
         Config.withDefault('0'),
@@ -194,6 +198,41 @@ const n1StorefrontEnvironment = Schema.Struct({
   STOREFRONT_IMAGE_HOSTS: Schema.optionalKey(configuredText),
 });
 
+const requireLocalShell = Effect.fn('Demo.requireLocalShell')(function* requireLocalShell(address: string) {
+  const url = yield* Effect.try({
+    catch: () => new StackStartupError({ message: 'N1 local profile requires the local Shell on port 3020' }),
+    try: () => new URL(address),
+  });
+  if (
+    url.protocol !== 'http:' ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+    url.port !== '3020' ||
+    url.username.length > 0 ||
+    url.password.length > 0 ||
+    url.search.length > 0 ||
+    url.hash.length > 0
+  ) {
+    return yield* new StackStartupError({ message: 'N1 local profile requires the local Shell on port 3020' });
+  }
+  return yield* Effect.void;
+});
+
+export const readN1StorefrontEnvironment = Effect.fn('Demo.readN1StorefrontEnvironment')(
+  function* readN1StorefrontEnvironment(app: string, file: string) {
+    const storefront = yield* readDemoEnv(app, file).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(n1StorefrontEnvironment)),
+      Effect.mapError(
+        () =>
+          new StackStartupError({
+            message: 'N1 storefront environment is missing or invalid; see scripts/demo/README.md',
+          }),
+      ),
+    );
+    yield* requireLocalShell(storefront.ONTOS_SHELL_URL);
+    return storefront;
+  },
+);
+
 /** Local operator configuration only; never include secret-bearing decoder input in an error. */
 export const readN1LocalEnvironment = Effect.fn('Demo.readN1LocalEnvironment')(function* readN1LocalEnvironment(
   app: string,
@@ -206,31 +245,7 @@ export const readN1LocalEnvironment = Effect.fn('Demo.readN1LocalEnvironment')(f
         new StackStartupError({ message: 'N1 backend environment is missing or invalid; see scripts/demo/README.md' }),
     ),
   );
-  const storefront = yield* readDemoEnv(app, options.n1StorefrontEnvPath).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(n1StorefrontEnvironment)),
-    Effect.mapError(
-      () =>
-        new StackStartupError({
-          message: 'N1 storefront environment is missing or invalid; see scripts/demo/README.md',
-        }),
-    ),
-  );
-  for (const address of [backend.COMMERCE_CORE_IDENTITY_BASE_URL, storefront.ONTOS_SHELL_URL]) {
-    const url = yield* Effect.try({
-      catch: () => new StackStartupError({ message: 'N1 local profile requires the local Shell on port 3020' }),
-      try: () => new URL(address),
-    });
-    if (
-      url.protocol !== 'http:' ||
-      !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
-      url.port !== '3020' ||
-      url.username.length > 0 ||
-      url.password.length > 0 ||
-      url.search.length > 0 ||
-      url.hash.length > 0
-    ) {
-      return yield* new StackStartupError({ message: 'N1 local profile requires the local Shell on port 3020' });
-    }
-  }
+  const storefront = yield* readN1StorefrontEnvironment(app, options.n1StorefrontEnvPath);
+  yield* requireLocalShell(backend.COMMERCE_CORE_IDENTITY_BASE_URL);
   return { backend, storefront };
 });

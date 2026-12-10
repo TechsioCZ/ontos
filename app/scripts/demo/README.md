@@ -58,6 +58,20 @@ server-side and are never printed. The database and shared infrastructure still 
 On Windows, run the command in the Linux checkout with its Linux dependencies and Docker access; the process
 manager uses POSIX process groups. Stop a separately launched Windows frontend on `3071` before starting this profile.
 
+For development in a Windows checkout, keep the frontend beside the files you edit and the backend in WSL:
+
+```sh
+# WSL/Linux backend checkout, from app/:
+mise run demo:n1:backend
+# Windows working checkout, from app/, in another terminal:
+mise run demo:n1:frontend
+```
+
+The frontend task needs only the private `storefront.env` in its own checkout. It obtains its real Git SHA,
+keeps provider credentials in the backend checkout, and runs on port `3071` with file watching in the working tree.
+Stop this foreground frontend with Ctrl+C; `demo:down` stops the Linux backend. The backend task sets
+`N1_LOCAL_FRONTEND_MODE=external`, so it neither starts a second frontend nor claims that one is ready.
+
 `mise run demo:up` sets up the local database and services:
 
 1. Creates `app/.env` from `.env.example` if it is missing, with random auth secrets and database URLs
