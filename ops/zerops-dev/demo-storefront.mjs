@@ -32,6 +32,22 @@ export const DEMO_CLIENT_NAME = 'ontos-demo-search-client';
 /** The integration Principal that requests Commerce Search's projection work, found again by this display name. */
 export const DEMO_PROJECTION_NAME = 'ontos-demo-search-projection';
 export const DISCOVERY_PROJECTION_WORKLOAD = 'commerce.search.discovery-projection';
+const DISCOVERY_PROJECTION_WORKER = 'commerce.search.run-search-projection-work';
+const DISCOVERY_BUILD_WORKLOADS = [
+  DISCOVERY_PROJECTION_WORKLOAD,
+  'commerce.assortment.discovery-build-facts',
+  'commerce.customer-context.discovery-build-facts',
+];
+
+// Redrive only this Demo tenant's search worker after fixing the authority that caused its failures.
+const redriveSearchScript = (tenantId) => [
+  ...REMOTE_PREAMBLE,
+  `node scripts/outbox-dead-delivery.mts list --tenant-id ${quoted(tenantId)} > "$private/dead.txt"`,
+  `awk -v worker=${quoted(DISCOVERY_PROJECTION_WORKER)} '$1 == "--tenant-id" && $3 == "--message-id" && $5 == "--worker-key" && $6 == worker { print $4 }' "$private/dead.txt" > "$private/search.txt"`,
+  'while IFS= read -r message; do',
+  `  node scripts/outbox-dead-delivery.mts redrive --tenant-id ${quoted(tenantId)} --message-id "$message" --worker-key ${quoted(DISCOVERY_PROJECTION_WORKER)} --operator 'DEV Commerce Search setup' --reason 'Restore projection work after verifying requester and system workload bindings'`,
+  'done < "$private/search.txt"',
+].join('\n');
 /** The storefront language the projection is built for and searched in. */
 export const DEMO_SEARCH_LANGUAGE = 'cs-CZ';
 const SHELL_AUTH = '/shell-super-app-api/auth';
@@ -381,7 +397,7 @@ const runSearchLauncher = (input) => {
  * Commerce Search on the Demo storefront: the integration Principal bound to the discovery projection workload for the
  * selling company, its managed key (a rerun rotates it; the value never leaves this process), then the search steps.
  */
-export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, search = runSearchLauncher }) => {
+export const enableDemoSearch = async ({ config, demo, log, redrive = false, remote = runRemote, search = runSearchLauncher }) => {
   const origin = config.origins.shell;
   const shell = makeShellIdentityClient({ origin });
   const cookie = await shell.signIn(demo.owner.email, demo.owner.password);
@@ -400,6 +416,16 @@ export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, 
     ).principalId;
   if (typeof principalId !== 'string') fail(`no principal was created for ${DEMO_PROJECTION_NAME}`);
   log(`projection principal ${principalId}${found[0] === undefined ? ' (created)' : ''}`);
+  const system = await shellPost(
+    origin,
+    '/identity/system-workload-enrollments',
+    { _tag: 'ENROLL', moduleKey: 'commerce.search', reason: REASON, workloadKey: DISCOVERY_PROJECTION_WORKER },
+    { cookie, 'idempotency-key': `dev-demo-search-worker-${randomUUID()}` },
+  );
+  if (!['ENROLLED', 'ALREADY_ENROLLED'].includes(system._tag) || typeof system.principalId !== 'string') {
+    fail('The Commerce Search system workload has no active principal');
+  }
+
   remote(
     workloadsScript(
       {
@@ -408,14 +434,21 @@ export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, 
           {
             ownerPrincipalId: demo.owner.principalId,
             tenantId: demo.tenantId,
-            workloads: [{ legalEntityId: demo.legalEntityId, principalId, workloadKey: DISCOVERY_PROJECTION_WORKLOAD }],
+            workloads: [principalId, system.principalId].flatMap((holder) =>
+              DISCOVERY_BUILD_WORKLOADS.map((workloadKey) => ({
+                legalEntityId: demo.legalEntityId,
+                principalId: holder,
+                workloadKey,
+              })),
+            ),
           },
         ],
       },
       true,
     ),
   );
-  log(`${DISCOVERY_PROJECTION_WORKLOAD} registered for the selling company`);
+  log(`Discovery build workloads verified for the integration and system principals`);
+  if (redrive) remote(redriveSearchScript(demo.tenantId));
   const existing = found[0]?.key;
   const issued =
     existing === null || existing === undefined
@@ -447,14 +480,14 @@ export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, 
   return { failed: answer.failed, marketId, principalId, storefrontAppId: DEMO_STOREFRONT_APP_ID };
 };
 
-export const activateModules = async ({ config, demo, log, moduleKeys, remote = runRemote }) => {
+export const activateModules = async ({ config, demo, log, moduleKeys, redrive = false, remote = runRemote }) => {
   const input = { email: demo.owner.email, moduleKeys, password: demo.owner.password, tenantId: demo.tenantId };
   log(`modules ${DEMO_TENANT_SLUG}: plan ${moduleKeys.join(', ')}`);
   remote(modulesScript(input, false));
   log(`modules ${DEMO_TENANT_SLUG}: apply`);
   remote(modulesScript(input, true));
   // Commerce Search serves the Demo storefront once it is active there.
-  const search = moduleKeys.includes('commerce.search') ? await enableDemoSearch({ config, demo, log, remote }) : undefined;
+  const search = moduleKeys.includes('commerce.search') ? await enableDemoSearch({ config, demo, log, redrive, remote }) : undefined;
   return { moduleKeys, search, tenantId: demo.tenantId };
 };
 
@@ -470,6 +503,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       modules: { type: 'string' },
       output: { type: 'string' },
       'recipient-file': { type: 'string' },
+      'redrive-search': { type: 'boolean', default: false },
     },
     strict: true,
   });
@@ -479,7 +513,8 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   if (phase === 'modules') {
     const moduleKeys = (values.modules ?? '').split(',').map((key) => key.trim()).filter((key) => key.length > 0);
     if (moduleKeys.length === 0) fail(USAGE);
-    return activateModules({ config, demo, log, moduleKeys });
+    if (values['redrive-search'] && !moduleKeys.includes('commerce.search')) fail('--redrive-search requires commerce.search');
+    return activateModules({ config, demo, log, moduleKeys, redrive: values['redrive-search'] });
   }
   if (phase === 'storefront-client') {
     if (!values['recipient-file'] || !values.output) fail(USAGE);

@@ -38,6 +38,11 @@ on:
         type: string
         required: false
         default: party.registry,commerce.catalog,projects.core,commerce.storefront-registry,commerce.market-catalog,commerce.assortment,commerce.customer-context,commerce.storefront-api
+      redrive_search:
+        description: Redrive only dead OntOS Demo projection deliveries after verifying their workload bindings (demo-modules only)
+        type: boolean
+        required: false
+        default: false
       recipient:
         description: demo-storefront-client only, the base64 of an RSA public key (PEM) the client credentials are sealed to
         type: string
@@ -593,13 +598,16 @@ jobs:
           MODE: ${{ inputs.mode }}
           MODULES: ${{ inputs.modules }}
           RECIPIENT: ${{ inputs.recipient }}
+          REDRIVE_SEARCH: ${{ inputs.redrive_search }}
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: |
           set -euo pipefail
           umask 077
           mkdir -p "$RUNNER_TEMP/demo"
           if [[ "$MODE" == demo-modules ]]; then
-            node ops/zerops-dev/demo-storefront.mjs modules --config "$STABLE_CONFIG" --modules "$MODULES" >"$RUNNER_TEMP/demo/result.json"
+            args=(modules --config "$STABLE_CONFIG" --modules "$MODULES")
+            if [[ "$REDRIVE_SEARCH" == true ]]; then args+=(--redrive-search); fi
+            node ops/zerops-dev/demo-storefront.mjs "${args[@]}" >"$RUNNER_TEMP/demo/result.json"
           else
             [[ -n "$RECIPIENT" ]] || { echo '::error::demo-storefront-client needs the recipient public key'; exit 1; }
             base64 -d <<<"$RECIPIENT" >"$RUNNER_TEMP/demo/recipient.pem"

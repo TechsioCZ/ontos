@@ -129,8 +129,8 @@ export const signInAll = (config: DevProofConfig) =>
     return signedIn;
   });
 
-/** The accounts of the OntOS Demo tenant whose LIST access the Shell explains. */
-const DEMO_ACCOUNTS = ['owner', 'sales', 'finance', 'warehouse', 'norole'] as const;
+/** Shell only explains live members; the no-role account is checked by its blocked session and search responses. */
+const DEMO_ACCOUNTS = ['owner', 'sales', 'finance', 'warehouse'] as const;
 type DemoAccountKey = (typeof DEMO_ACCOUNTS)[number];
 
 /** Account → capability key → whether the Shell says the person may run it. */
@@ -185,10 +185,9 @@ export const explainListAccess = (
       }
       oracle.set(key, answers);
       const complete = answers.size === accesses.length;
-      const noroleClean = key !== 'norole' || [...answers.values()].every((allowed) => !allowed);
       yield* record(
-        check(ACCESS, `LIST access of ${account.email}`, complete && noroleClean ? 'PASS' : 'FAIL', {
-          expected: complete ? 'no LIST access for demo-norole' : 'an explanation of every LIST capability',
+        check(ACCESS, `LIST access of ${account.email}`, complete ? 'PASS' : 'FAIL', {
+          expected: 'an explanation of every LIST capability',
           fields,
           ...httpStatusField(worstStatus),
         }),
