@@ -6,6 +6,11 @@ import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtim
 import type { Redacted } from 'effect';
 
 import { CounterpartyAccessActionViewApi, CounterpartyAccessReadApi } from './counterparty-access.ts';
+import { CounterpartyAccessInvitationAcceptanceViewApi } from './counterparty-access-invitation-acceptance.ts';
+import {
+  CounterpartyAccessInvitationActionViewApi,
+  CounterpartyAccessInvitationReadViewApi,
+} from './counterparty-access-invitations.ts';
 import { CounterpartyProfileReadApi } from './counterparty-profile.ts';
 import { CustomerChangeCommitViewApi } from './customer-change-commits.ts';
 import { CustomerPaymentTermsReadApi } from './customer-payment-terms.ts';
@@ -13,6 +18,7 @@ import { PortalAccessSubjectsReadApi } from './portal-access-subjects.ts';
 import { PortalCounterpartySubjectsReadApi } from './portal-counterparty-subjects.ts';
 import { SavedAddressActionViewApi } from './retail-address-changes.ts';
 import { SavedAddressReadApi } from './retail-address-book.ts';
+import { RetailPaymentTermPreferenceActionViewApi } from './retail-payment-term-preference.ts';
 import { RetailProfileReadApi } from './retail-profile.ts';
 
 export interface RetailCustomerClientRequest {
@@ -63,6 +69,38 @@ export const counterpartyAccessReadClient = (request: RetailCustomerClientReques
 export const counterpartyAccessActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
   makeGovernedEffectBffClient(
     { api: CounterpartyAccessActionViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+export const counterpartyAccessInvitationActionClient = (
+  request: RetailCustomerClientRequest,
+  idempotencyKey: string,
+) =>
+  makeGovernedEffectBffClient(
+    { api: CounterpartyAccessInvitationActionViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+/** One invitation with the delivery the owner recorded, as the signed-in customer who may read the Counterparty's access. */
+export const counterpartyAccessInvitationReadClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient(
+    { api: CounterpartyAccessInvitationReadViewApi, ...clientConfiguration(request) },
+    transport(request),
+  );
+
+/** Accepting an invitation as the signed-in customer; the secret travels only in this one request body. */
+export const counterpartyAccessInvitationAcceptanceClient = (
+  request: RetailCustomerClientRequest,
+  idempotencyKey: string,
+) =>
+  makeGovernedEffectBffClient(
+    { api: CounterpartyAccessInvitationAcceptanceViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+export const retailPaymentTermPreferenceActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
+  makeGovernedEffectBffClient(
+    { api: RetailPaymentTermPreferenceActionViewApi, ...clientConfiguration(request), idempotencyKey },
     transport(request),
   );
 

@@ -1,10 +1,10 @@
 import { ObservationTenantIdSchema, ProviderKeySchema } from '@app/communications-contracts/message-handoff';
 import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
-import { parseResendEmailDeliveryConfig } from '@app/email-delivery/resend';
+import { parseResendEmailDeliveryConfig, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
 import type { ResendEmailDeliveryConfigValue } from '@app/email-delivery/resend';
 import { Effect, Option, Redacted, Schema } from 'effect';
 
-import { isUnsetReference, PROVIDER_WEBHOOKS_VARIABLE, resendWebhookRoutesIn } from './webhook-routes.ts';
+import { isUnsetReference, PROVIDER_WEBHOOKS_VARIABLE, resendWebhookConfigurationIn } from './webhook-routes.ts';
 import type { ResendWebhookRoute } from './webhook-routes.ts';
 
 /**
@@ -26,6 +26,11 @@ export interface ProviderVariables {
   readonly webhooks?: Redacted.Redacted | undefined;
 }
 
+/**
+ * The one origin a credential and a message are sent to (#1638 GOLD F2, #1603 GOLD G): a valid HTTPS URL is no proof that a
+ * destination is approved, so an endpoint elsewhere is refused when the configuration is read.
+ */
+const RESEND_API_ORIGIN = new URL(RESEND_EMAILS_ENDPOINT).origin;
 /** RFC 2104 section 3: an HMAC key shorter than the output of the hash (32 bytes for SHA-256) weakens it. */
 const MINIMUM_DIGEST_KEY_LENGTH = 32;
 /** A credential is sent as a header value; anything but visible ASCII is not sent as itself, or not sent at all. */
@@ -41,6 +46,8 @@ const {
 const SenderEntrySchema = Schema.Struct({
   accountRef: AccountRefSchema,
   apiKey: Schema.RedactedFromValue(Schema.String),
+  /** The account the credential was issued for, as its issuer names it; it must be the entry's own (#1641 GOLD F4). */
+  apiKeyAccountRef: Schema.optionalKey(AccountRefSchema),
   configurationRef: ConfigurationRefSchema,
   endpoint: Schema.optionalKey(Schema.String),
   environment: EnvironmentSchema,
@@ -142,18 +149,43 @@ const deliveryOf = ({ apiKey, endpoint, from }: SenderEntry) => {
 const accountOf = ({ accountRef, environment, ...entry }: SenderEntry | ResendWebhookRoute) =>
   [tenantOf(entry), accountRef, environment].join('\n');
 
+/** What the callback routes say of the senders: the accounts they serve, and the Tenants an unusable entry names. */
+interface WebhookAccounts {
+  readonly accounts: ReadonlySet<string>;
+  readonly refusedTenants: ReadonlySet<string>;
+}
+
+const hasRoute = (entry: SenderEntry, { accounts, refusedTenants }: WebhookAccounts) =>
+  accounts.has(accountOf(entry)) && !refusedTenants.has(tenantOf(entry));
+
+const isResendOrigin = (endpoint: ResendEmailDeliveryConfigValue['endpoint']) =>
+  new URL(endpoint ?? RESEND_EMAILS_ENDPOINT).origin === RESEND_API_ORIGIN;
+
 const senderOf = Effect.fnUntraced(function* sender(
   entry: SenderEntry,
   digestKey: ContentDigestKey,
-  webhookAccounts: Option.Option<ReadonlySet<string>>,
+  webhookAccounts: Option.Option<WebhookAccounts>,
 ) {
-  if (Option.isSome(webhookAccounts) && !webhookAccounts.value.has(accountOf(entry))) {
+  if (Option.isSome(webhookAccounts) && !hasRoute(entry, webhookAccounts.value)) {
     yield* report('PROVIDER_SENDER_WITHOUT_WEBHOOK', PROVIDER_WEBHOOKS_VARIABLE);
+    return [];
+  }
+  if (entry.apiKeyAccountRef === undefined) {
+    // A key carries no account of its own: undeclared, nothing can check it is used on its account (#1641 GOLD F4).
+    yield* Effect.logWarning('PROVIDER_SENDER_KEY_ACCOUNT_UNDECLARED').pipe(
+      Effect.annotateLogs({ variable: PROVIDER_SENDERS_VARIABLE }),
+    );
+  } else if (entry.apiKeyAccountRef !== entry.accountRef) {
+    yield* report('PROVIDER_SENDER_KEY_ACCOUNT_MISMATCH', PROVIDER_SENDERS_VARIABLE);
     return [];
   }
   const delivery = yield* deliveryOf(entry);
   if (Option.isNone(delivery)) {
     yield* report('PROVIDER_SENDER_UNUSABLE', PROVIDER_SENDERS_VARIABLE);
+    return [];
+  }
+  if (!isResendOrigin(delivery.value.endpoint)) {
+    yield* report('PROVIDER_SENDER_ENDPOINT_NOT_ALLOWED', PROVIDER_SENDERS_VARIABLE);
     return [];
   }
   const { accountRef, configurationRef, environment } = entry;
@@ -178,20 +210,20 @@ const digestKeyOf = Effect.fnUntraced(function* digestKey(
   return entry;
 });
 
-/** The accounts a usable callback route names; none when the variable is unset, an empty set when it gives no route. */
+/** The accounts a usable callback route names; none when the variable is unset, no account when it gives no route. */
 const webhookAccountsOf = Effect.fnUntraced(function* webhookAccounts(variable: Redacted.Redacted | undefined) {
   if (variable === undefined) {
-    return Option.none<ReadonlySet<string>>();
+    return Option.none<WebhookAccounts>();
   }
   if (isUnsetReference(variable)) {
     // said once, so a secret that was meant to resolve and does not is seen: sending goes on without any callback route
     yield* Effect.logWarning('PROVIDER_WEBHOOKS_UNSET_REFERENCE').pipe(
       Effect.annotateLogs({ variable: PROVIDER_WEBHOOKS_VARIABLE }),
     );
-    return Option.none<ReadonlySet<string>>();
+    return Option.none<WebhookAccounts>();
   }
-  const routes = yield* resendWebhookRoutesIn(variable);
-  return Option.some<ReadonlySet<string>>(new Set(routes.map(accountOf)));
+  const { refusedTenants, routes } = yield* resendWebhookConfigurationIn(variable);
+  return Option.some<WebhookAccounts>({ accounts: new Set(routes.map(accountOf)), refusedTenants });
 });
 
 const sendersOf = Effect.fnUntraced(function* senders(

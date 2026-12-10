@@ -3,7 +3,7 @@ import type { ProviderObservationInput } from '@app/communications-contracts/mes
 import { readResendCallback, verifyResendCallback } from '@app/messaging-adapter/resend-callback';
 import type { ResendCallbackHeaders } from '@app/messaging-adapter/resend-callback';
 import type { ResendWebhookRoute } from '@app/messaging-adapter/webhook-routes';
-import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { Cause, DateTime, Effect, Exit, Match, Option, Schema } from 'effect';
 
 import { deterministicUuid } from '../../domain/intake/identity.ts';
 import { ProviderEvidenceIngest, ProviderEvidenceNotTakenOver } from './resend-evidence-ingest.ts';
@@ -14,7 +14,8 @@ import { resendWebhookRouteOf } from './resend-webhook-routes.ts';
  * answer. It is the whole program behind the public provider webhook route (`api/provider-webhook/handlers.ts`).
  *
  * A success is the only answer a route may acknowledge: the ingest Action committed (any of its outcomes, or the same
- * invocation committed before), or the verified event is deliberately no evidence. Every failure must be answered with a
+ * invocation committed before), or the verified event is deliberately no evidence, unqualified evidence, or can never be
+ * read (said once, without its body, and not delivered again). Every failure must be answered with a
  * non-2xx status, so the provider keeps the event and delivers it again; nothing is kept here and nothing is ever sent.
  */
 
@@ -82,24 +83,51 @@ const receiveOnRoute = Effect.fnUntraced(function* receiveOnRoute(
   route: ResendWebhookRoute,
 ) {
   const receivedAt = yield* DateTime.now;
+  const { routeKey } = route;
   const reading = yield* verifyResendCallback({
     headers,
     rawBody,
     receivedAt,
     secrets: route.signingSecrets,
   }).pipe(
-    Effect.flatMap((verified) => readResendCallback(verified, route)),
+    Effect.map((verified) => readResendCallback(verified, route)),
     Effect.tapError(({ reason }) =>
-      Effect.logWarning('PROVIDER_CALLBACK_REFUSED').pipe(Effect.annotateLogs({ reason, routeKey: route.routeKey })),
+      Effect.logWarning('PROVIDER_CALLBACK_REFUSED').pipe(Effect.annotateLogs({ reason, routeKey })),
     ),
   );
-  if (reading.kind === 'IGNORED') {
-    yield* Effect.logInfo('PROVIDER_CALLBACK_IGNORED').pipe(
-      Effect.annotateLogs({ reason: reading.reason, routeKey: route.routeKey }),
-    );
-    return reading;
-  }
-  return yield* handOver(reading.observation, route);
+  return yield* Match.value(reading).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      IGNORED: (ignoredReading) =>
+        Effect.logInfo('PROVIDER_CALLBACK_IGNORED').pipe(
+          Effect.annotateLogs({ reason: ignoredReading.reason, routeKey }),
+          Effect.as(ignoredReading),
+        ),
+      OBSERVATION: ({ observation }) => handOver(observation, route),
+      // authentic evidence of the attempt that the owner contract cannot say yet (#1653 GOLD AC6, handoff to #1402/#1396)
+      UNQUALIFIED: (unqualified) =>
+        Effect.logWarning('PROVIDER_EVIDENCE_UNQUALIFIED').pipe(
+          Effect.annotateLogs({
+            attemptId: unqualified.attemptId,
+            eventType: unqualified.eventType,
+            reason: unqualified.reason,
+            routeKey,
+          }),
+          Effect.as(unqualified),
+        ),
+      // an authentic poison event is acknowledged, so it is not redelivered until the provider disables the endpoint; this
+      // bounded record carries its known type, the failure tag, the route and the time, never the body (T3-28)
+      UNREADABLE: (unreadable) =>
+        Effect.logWarning('PROVIDER_CALLBACK_UNREADABLE').pipe(
+          Effect.annotateLogs({
+            eventType: unreadable.eventType ?? 'UNKNOWN',
+            failure: unreadable.failure,
+            recordedAt: DateTime.formatIso(receivedAt),
+            routeKey,
+          }),
+          Effect.as(unreadable),
+        ),
+    }),
+  );
 });
 
 export const receiveResendCallback = Effect.fn('ResendWebhook.receive')(function* receive(

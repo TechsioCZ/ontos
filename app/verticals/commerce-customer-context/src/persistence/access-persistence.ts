@@ -1438,6 +1438,7 @@ export const counterpartyAccessPortForTransaction = (
       }
       const proof = yield* dependencies.proofLifecycle.issueAndStageDelivery({
         actionInvocationId: input.actionInvocationId,
+        contactRule: input.contactRule,
         counterpartyRef: invitation.counterpartyRef,
         deliveryMethod: invitation.deliveryMethod,
         deliveryReference: invitation.deliveryReference,
@@ -1489,7 +1490,7 @@ export const counterpartyAccessPortForTransaction = (
             )
         : Effect.fail(accessUnavailable()),
     resendInvitation: Effect.fn('CounterpartyAccessPort.resendInvitation')(function* resendInvitation(
-      input: InvitationMutationInput,
+      input: Parameters<CounterpartyAccessPortService['resendInvitation']>[0],
     ): Effect.fn.Return<ResendCounterpartyAccessInvitationOutcome, CounterpartyAccessDomainError> {
       const row = yield* mutateInvitation(dependencies, input, 'RESEND');
       const invitation = invitationFromRow(dependencies.scope.tenantId, row);
@@ -1498,6 +1499,7 @@ export const counterpartyAccessPortForTransaction = (
       }
       const proof = yield* dependencies.proofLifecycle.rotateAndStageDelivery({
         actionInvocationId: input.actionInvocationId,
+        contactRule: input.contactRule,
         counterpartyRef: invitation.counterpartyRef,
         deliveryMethod: invitation.deliveryMethod,
         deliveryReference: invitation.deliveryReference,

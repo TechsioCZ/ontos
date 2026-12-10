@@ -19,6 +19,7 @@ import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-cust
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
 import { ArchiveCustomerGroupActionApi } from './apis/archive-customer-group-action.ts';
 import { ArchiveCustomerProfileActionApi } from './apis/archive-customer-profile-action.ts';
+import { AssignConsentPortalRolesActionApi } from './apis/assign-consent-portal-roles-action.ts';
 import { AssignCounterpartyPriceGroupActionApi } from './apis/assign-counterparty-price-group-action.ts';
 import { AssignCustomerGroupActionApi } from './apis/assign-customer-group-action.ts';
 import { AssignCustomerPriceGroupActionApi } from './apis/assign-customer-price-group-action.ts';
@@ -31,6 +32,7 @@ import { ChangeCustomerProfileIcoActionApi } from './apis/change-customer-profil
 import { ChangeOrganizationCustomerProfileIcoActionApi } from './apis/change-organization-customer-profile-ico-action.ts';
 import { ChangePrincipalPurchaseLimitOverrideActionApi } from './apis/change-principal-purchase-limit-override-action.ts';
 import { ChangeRetailPaymentTermPreferenceActionApi } from './apis/change-retail-payment-term-preference-action.ts';
+import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { ClaimCounterpartyAccessInvitationActionApi } from './apis/claim-counterparty-access-invitation-action.ts';
 import { ClaimPortalEnrollmentTransitionActionApi } from './apis/claim-portal-enrollment-transition-action.ts';
 import { ClearDefaultBillingAddressActionApi } from './apis/clear-default-billing-address-action.ts';
@@ -117,6 +119,7 @@ import { PortalCounterpartySubjectsApi } from './apis/portal-counterparty-subjec
 import { PreparePurchaseProposalBasisActionApi } from './apis/prepare-purchase-proposal-basis-action.ts';
 import { PricingPurchaseContextVerificationApi } from './apis/pricing-purchase-context-verification.ts';
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
+import { PrivacyRetentionObligationsApi } from './apis/privacy-retention-obligations.ts';
 import { ProfileReconciliationReadApi } from './apis/profile-reconciliation-read.ts';
 import { PurchaseCurrencyPolicyCurrentApi } from './apis/purchase-currency-policy-current.ts';
 import { PurchaseCurrencyResolutionApi } from './apis/purchase-currency-resolution.ts';
@@ -225,6 +228,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ApplyCustomerGroupMembershipSourceActionApi
   | typeof ArchiveCustomerGroupActionApi
   | typeof ArchiveCustomerProfileActionApi
+  | typeof AssignConsentPortalRolesActionApi
   | typeof AssignCounterpartyPriceGroupActionApi
   | typeof AssignCustomerGroupActionApi
   | typeof AssignCustomerPriceGroupActionApi
@@ -237,6 +241,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ChangeCustomerProfileIcoActionApi
   | typeof ChangePrincipalPurchaseLimitOverrideActionApi
   | typeof ChangeRetailPaymentTermPreferenceActionApi
+  | typeof AcceptCounterpartyAccessInvitationApi
   | typeof ClaimCounterpartyAccessInvitationActionApi
   | typeof ClaimPortalEnrollmentTransitionActionApi
   | typeof ClearDefaultBillingAddressActionApi
@@ -321,6 +326,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PreparePurchaseProposalBasisActionApi
   | typeof PricingPurchaseContextVerificationApi
   | typeof PrivacyMeasureExecutionApi
+  | typeof PrivacyRetentionObligationsApi
   | typeof ProfileReconciliationReadApi
   | typeof PurchaseCurrencyPolicyCurrentApi
   | typeof PurchasingContextResolutionApi
@@ -396,6 +402,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
   .addHttpApi(ArchiveCustomerGroupActionApi)
   .addHttpApi(ArchiveCustomerProfileActionApi)
+  .addHttpApi(AssignConsentPortalRolesActionApi)
   .addHttpApi(AssignCounterpartyPriceGroupActionApi)
   .addHttpApi(AssignCustomerGroupActionApi)
   .addHttpApi(AssignCustomerPriceGroupActionApi)
@@ -408,6 +415,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ChangeOrganizationCustomerProfileIcoActionApi)
   .addHttpApi(ChangePrincipalPurchaseLimitOverrideActionApi)
   .addHttpApi(ChangeRetailPaymentTermPreferenceActionApi)
+  .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(ClaimCounterpartyAccessInvitationActionApi)
   .addHttpApi(ClaimPortalEnrollmentTransitionActionApi)
   .addHttpApi(ClearDefaultBillingAddressActionApi)
@@ -494,6 +502,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PreparePurchaseProposalBasisActionApi)
   .addHttpApi(PricingPurchaseContextVerificationApi)
   .addHttpApi(PrivacyMeasureExecutionApi)
+  .addHttpApi(PrivacyRetentionObligationsApi)
   .addHttpApi(ProfileReconciliationReadApi)
   .addHttpApi(PurchaseCurrencyPolicyCurrentApi)
   .addHttpApi(PurchaseCurrencyResolutionApi)

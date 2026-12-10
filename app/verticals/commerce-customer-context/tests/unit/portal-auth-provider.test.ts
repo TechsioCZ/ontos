@@ -29,7 +29,6 @@ import {
 } from '../../api/portal-auth/provider/account-create.ts';
 import { makeCommercePortalAuthOptions } from '../../api/portal-auth/provider/auth.ts';
 import { CommercePortalAuthVerificationReplay } from '../../src/portal-auth/communications/verification-replay.ts';
-import type { VerificationSubmissionRecord } from '../../src/portal-auth/communications/verification-replay.ts';
 import { VerificationReplayUnavailable } from '../../src/portal-auth/communications/verification-replay-unavailable.ts';
 import {
   COMMERCE_PORTAL_AUTH_SCHEMA_NAME,
@@ -480,10 +479,10 @@ it.effect('projects a Better Auth create response double without returning its t
   };
   return makeAccountGateway(auth, {
     emailRouteOfSubject: () => Effect.succeedNone,
+    emailVerifiedOfSubject: () => Effect.succeed(false),
     existsByEmail: () => Effect.succeed(false),
     existsByProviderSubject: () => Effect.succeed(true),
     subjectForOwnerInvocation: () => Effect.succeedNone,
-    verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
   }).pipe(
     Effect.flatMap((gateway) =>
       gateway.create({
@@ -535,10 +534,10 @@ it.effect('awaits the verification send after sign-up commits before returning t
     auth,
     {
       emailRouteOfSubject: () => Effect.succeedNone,
+      emailVerifiedOfSubject: () => Effect.succeed(false),
       existsByEmail: () => Effect.succeed(false),
       existsByProviderSubject: () => Effect.succeed(true),
       subjectForOwnerInvocation: () => Effect.succeedNone,
-      verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
     },
     {
       email: 'buyer@example.test',
@@ -576,10 +575,10 @@ it.effect('reports unavailable, not created, when the verification send fails af
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(true),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'buyer@example.test',
@@ -612,10 +611,10 @@ it.effect('does not treat Better Auth generic duplicate responses as created acc
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'existing@example.test',
@@ -656,10 +655,10 @@ it.effect('maps a definitive Better Auth validation failure to rejected', () => 
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'buyer@example.test',
@@ -692,10 +691,10 @@ const failureFor = (body: { readonly code?: string; readonly message?: string })
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'buyer@example.test',
@@ -737,10 +736,10 @@ it.effect('rejects an existing email before invoking Better Auth', () => {
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(true),
         existsByProviderSubject: () => Effect.succeed(true),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'existing@example.test',
@@ -781,11 +780,11 @@ it.effect('replays a correlated owner invocation to its committed subject instea
     auth,
     {
       emailRouteOfSubject: () => Effect.succeedNone,
+      emailVerifiedOfSubject: () => Effect.succeed(false),
       existsByEmail: () => Effect.succeed(true),
       existsByProviderSubject: () => Effect.succeed(true),
       subjectForOwnerInvocation: ({ ownerInvocationId: invocation }) =>
         invocation === ownerInvocationId ? Effect.succeedSome(providerSubjectId) : Effect.succeedNone,
-      verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
     },
     {
       email: 'buyer@example.test',
@@ -806,11 +805,7 @@ it.effect('replays a correlated owner invocation to its committed subject instea
 });
 
 /** A replay of the SAME owner invocation on a committed account, with the replay rule the test names. */
-const replayCreate = (
-  replay: Layer.Layer<CommercePortalAuthVerificationReplay>,
-  sends: { count: number },
-  submissionRecord: VerificationSubmissionRecord = 'NEVER_SUBMITTED',
-) =>
+const replayCreate = (replay: Layer.Layer<CommercePortalAuthVerificationReplay>, sends: { count: number }) =>
   runGatewayCreate(
     {
       api: {
@@ -822,11 +817,11 @@ const replayCreate = (
       },
     },
     {
-      emailRouteOfSubject: () => Effect.succeedNone,
+      emailRouteOfSubject: () => Effect.succeedSome('DIRECT'),
+      emailVerifiedOfSubject: () => Effect.succeed(false),
       existsByEmail: () => Effect.succeed(true),
       existsByProviderSubject: () => Effect.succeed(true),
       subjectForOwnerInvocation: () => Effect.succeedSome(providerSubjectId),
-      verificationRecordOfSubject: () => Effect.succeed(submissionRecord),
     },
     {
       email: 'buyer@example.test',
@@ -839,35 +834,32 @@ const replayCreate = (
     replay,
   );
 
-it.effect('the DIRECT replay rule sends when no earlier message ever left', () => {
-  const sends = { count: 0 };
-  return replayCreate(directReplayRuleLayer, sends).pipe(
-    Effect.tap(() =>
-      Effect.sync(() => {
-        expect(sends.count).toBe(1);
-      }),
-    ),
-  );
-});
-
-it.effect('[#1616] the DIRECT replay rule sends nothing while an earlier message may have left', () => {
-  const sends = { count: 0 };
-  return Effect.flip(replayCreate(directReplayRuleLayer, sends, 'POSSIBLY_SUBMITTED')).pipe(
-    Effect.tap((failure) =>
-      Effect.sync(() => {
-        expect(failure.reason).toContain('does not know what happened to the earlier verification email');
-        expect(sends.count).toBe(0);
-      }),
-    ),
-  );
-});
+it.effect(
+  '[regression #1681] the DIRECT replay rule keeps the direct behaviour: each replay re-sends the link exactly once',
+  () => {
+    const sends = { count: 0 };
+    return replayCreate(directReplayRuleLayer, sends).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          expect(sends.count).toBe(1);
+        }),
+      ),
+      Effect.andThen(replayCreate(directReplayRuleLayer, sends)),
+      Effect.tap((account) =>
+        Effect.sync(() => {
+          expect(account).toStrictEqual({ providerSubjectId });
+          expect(sends.count).toBe(2);
+        }),
+      ),
+    );
+  },
+);
 
 it.effect('a Communications replay rule that holds the previous issuance owed sends nothing on a replay', () => {
   const sends = { count: 0 };
   const owed = Layer.succeed(CommercePortalAuthVerificationReplay, {
     begin: () => Effect.succeed('NO_NEW_ISSUANCE'),
     release: () => Effect.void,
-    releaseUnsubmitted: () => Effect.void,
     requireOriginalRoute: () => Effect.void,
   });
   return replayCreate(owed, sends).pipe(
@@ -887,7 +879,6 @@ it.effect(
     const stopped = Layer.succeed(CommercePortalAuthVerificationReplay, {
       begin: () => Effect.fail(new VerificationReplayUnavailable({ reason: 'PREVIOUS_ISSUANCE_STOPPED' })),
       release: () => Effect.void,
-      releaseUnsubmitted: () => Effect.void,
       requireOriginalRoute: () => Effect.void,
     });
     return Effect.flip(replayCreate(stopped, sends)).pipe(
@@ -902,57 +893,6 @@ it.effect(
   },
 );
 
-it.effect.each([
-  ['a send that failed gives its claim back', new Error('delivery transport unavailable'), 1],
-  [
-    'a send given up on keeps its claim, because it may still be running (#1616)',
-    Object.assign(new Error('timed out'), {
-      _tag: 'CommercePortalAuthAccountCreationProviderFailure',
-      providerUnavailable: true,
-      timedOut: true,
-    }),
-    0,
-  ],
-] as const)('%s', ([_case, failure, expected]) => {
-  const returned = { count: 0 };
-  const claiming = Layer.succeed(CommercePortalAuthVerificationReplay, {
-    begin: () => Effect.succeed('ISSUE'),
-    release: () => Effect.void,
-    releaseUnsubmitted: () =>
-      Effect.sync(() => {
-        returned.count += 1;
-      }),
-    requireOriginalRoute: () => Effect.void,
-  });
-  const auth: CommercePortalAuthAccountCreationProvider = {
-    api: {
-      sendVerificationEmail: () => Effect.fail(failure),
-      signUpEmail: () => providerSuccess({ user: { id: providerSubjectId } }),
-    },
-  };
-  return Effect.flip(
-    runGatewayCreate(
-      auth,
-      {
-        emailRouteOfSubject: () => Effect.succeedNone,
-        existsByEmail: () => Effect.succeed(false),
-        existsByProviderSubject: () => Effect.succeed(true),
-        subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
-      },
-      {
-        email: 'buyer@example.test',
-        enrollmentAttemptId,
-        name: 'Buyer',
-        ownerInvocationId,
-        password: testPassword,
-        tenantId,
-      },
-      claiming,
-    ),
-  ).pipe(Effect.tap(() => Effect.sync(() => expect(returned.count).toBe(expected))));
-});
-
 it.effect('maps a malformed Better Auth success response to unavailable', () => {
   const auth: CommercePortalAuthAccountCreationProvider = {
     api: {
@@ -965,10 +905,10 @@ it.effect('maps a malformed Better Auth success response to unavailable', () => 
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(true),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'buyer@example.test',
@@ -1004,10 +944,10 @@ it.effect('maps an indeterminate Better Auth provider failure to unavailable wit
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'buyer@example.test',
@@ -1049,10 +989,10 @@ it.effect('maps a wrapped Better Auth storage failure to unavailable after one p
       auth,
       {
         emailRouteOfSubject: () => Effect.succeedNone,
+        emailVerifiedOfSubject: () => Effect.succeed(false),
         existsByEmail: () => Effect.succeed(false),
         existsByProviderSubject: () => Effect.succeed(false),
         subjectForOwnerInvocation: () => Effect.succeedNone,
-        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
       },
       {
         email: 'buyer@example.test',
@@ -1087,10 +1027,10 @@ it.effect('rejects raw password and missing owner invocation before any gateway 
   };
   const accountLookup: CommercePortalAuthAccountLookup = {
     emailRouteOfSubject: () => Effect.succeedNone,
+    emailVerifiedOfSubject: () => Effect.succeed(false),
     existsByEmail: () => Effect.succeed(false),
     existsByProviderSubject: () => Effect.succeed(true),
     subjectForOwnerInvocation: () => Effect.succeedNone,
-    verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
   };
   const rawPasswordInput = {
     email: 'buyer@example.test',
@@ -1378,6 +1318,7 @@ it.effect('normalizes the address once before the duplicate guard, the provider 
   };
   return makeAccountGateway(auth, {
     emailRouteOfSubject: () => Effect.succeedNone,
+    emailVerifiedOfSubject: () => Effect.succeed(false),
     existsByEmail: ({ email }) =>
       Effect.sync(() => {
         probedEmails.push(email);
@@ -1389,7 +1330,6 @@ it.effect('normalizes the address once before the duplicate guard, the provider 
         return true;
       }),
     subjectForOwnerInvocation: () => Effect.succeedNone,
-    verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
   }).pipe(
     Effect.flatMap((gateway) =>
       gateway.create({

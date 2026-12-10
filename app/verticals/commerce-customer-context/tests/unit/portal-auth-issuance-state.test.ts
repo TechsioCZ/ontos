@@ -23,11 +23,7 @@ import {
   CommercePortalAuthVerificationReplay,
   verificationReplayLayer,
 } from '../../src/portal-auth/communications/verification-replay.ts';
-import {
-  handoffOverDouble,
-  holdWithRequest,
-  verificationSendStoreDoubleLayer,
-} from '../support/portal-auth-communication-store.double.ts';
+import { handoffOverDouble, holdWithRequest } from '../support/portal-auth-communication-store.double.ts';
 
 /**
  * #1406 own-reason stops and OTP state: each lifecycle end of an issuance is its OWN state key (Communications maps each to its own
@@ -207,7 +203,6 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
               handoff,
               reader,
               commercePortalAuthPlatformCryptoLive,
-              verificationSendStoreDoubleLayer,
             ),
           ),
         ),
@@ -217,11 +212,11 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
         const replay = yield* CommercePortalAuthVerificationReplay;
         const store = yield* CommercePortalAuthProtectedHandoff;
         const begin = replay.begin({
+          emailVerified: false,
           ownerInvocationId: INVOCATION,
           pinnedRoute: Option.some('COMMUNICATIONS'),
           providerSubjectId: 'subject-1',
           replay: true,
-          submissionRecord: 'POSSIBLY_SUBMITTED',
         });
         const first = yield* begin;
         // the first creation held its issuance and submitted; the replays now race while the answer is lost

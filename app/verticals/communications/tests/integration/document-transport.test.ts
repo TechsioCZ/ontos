@@ -8,7 +8,7 @@ import { CommunicationRequestIdSchema } from '../../shared/communication-intake.
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { intentDocumentPins } from '../../src/database/schema.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
-import { processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
+import { processIntentHandoff, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import { fixtureRecovery } from '../unit/support/catalog-fixtures.ts';
 import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
@@ -164,8 +164,8 @@ describe('a document message on the wire of the composed Messaging Adapter (#168
       expect(texts).toHaveLength(2);
       expect(texts[1]).toBe(texts[0]?.replaceAll(first?.attemptId ?? 'none', second?.attemptId ?? 'none'));
       expect(adapter.requests.map(({ headers }) => headers['idempotency-key'])).toEqual([
-        `ontos-attempt-${first?.attemptId ?? ''}`,
-        `ontos-attempt-${second?.attemptId ?? ''}`,
+        `ontos-production-attempt-${first?.attemptId ?? ''}`,
+        `ontos-production-attempt-${second?.attemptId ?? ''}`,
       ]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
@@ -225,6 +225,25 @@ describe('a document message on the wire of the composed Messaging Adapter (#168
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live(
+    'an approved attachment stops as unsupported before the owner is asked, also while the owner is down (T3-36)',
+    () =>
+      Effect.gen(function* attachmentWhileOwnerDown() {
+        const { adapter, intentId, step, world } = yield* messageNaming({ attachment: true });
+        world.documents.setOutage(true);
+        const processing = yield* step();
+        expect(processing).toMatchObject({
+          kind: 'STOPPED',
+          reasons: [{ category: 'DOCUMENT_ATTACHMENT_UNSUPPORTED', proven: true }],
+        });
+        // never an owner outage that Core would be asked to redeliver
+        yield* requireRedeliveryWhenRetryDue(processing);
+        expect(world.documents.asked).toEqual([]);
+        expect(adapter.requests).toEqual([]);
+        expect(yield* attemptsOf(world, intentId)).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('a lost provider answer leaves the document message unknown with one request and one owner evaluation', () =>
     Effect.gen(function* unknown() {
       const { adapter, intentId, step, world } = yield* messageNaming({ provider: answerLost });
@@ -232,8 +251,9 @@ describe('a document message on the wire of the composed Messaging Adapter (#168
       world.documents.assign('doc-1', assetRef('asset-9'));
       expect(kindOf(yield* step())).toBe('SKIPPED:RECONCILIATION_REQUIRED');
       expect(adapter.requests).toHaveLength(1);
-      // the owner is asked twice in one evaluation: when the message is composed and as the last question before the call
-      expect(world.documents.asked).toHaveLength(2);
+      // the owner is asked three times in one evaluation: when the message is composed, as the last question of the
+      // preparation and in the final reading after the begin, right before the call permit
+      expect(world.documents.asked).toHaveLength(3);
       expect(yield* pinnedAssets(world, intentId)).toEqual(['LINK:asset-1']);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

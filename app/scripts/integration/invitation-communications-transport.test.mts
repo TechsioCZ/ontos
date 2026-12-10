@@ -19,6 +19,7 @@ import {
   nativeServices,
 } from '@app/communications/testing/source-owner-world';
 import type { CommunicationRequestEncoded } from '@app/communications/testing/source-owner-world';
+import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { Context, Effect, FileSystem, Layer, Option, Schema, Stream } from 'effect';
 import { assert, describe, expect, layer } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
@@ -47,8 +48,8 @@ import type { ProviderSide } from '../../verticals/communications/tests/support/
  * deployment variables.
  *
  * providerMode: CONTROLLED_DOUBLE. LABELLED DOUBLES: the provider's HTTP side (it counts what reaches it), every key and
- * sender, the copy, Privacy and its references (Privacy publishes no way to bind an invitee), the approved company name, the
- * original address and the claim link (no deployment supplies them), the grant engine of the owner Reads and the signed
+ * sender, the copy, Privacy and its references (Privacy binds no invitee unless a policy exists, and no deployment has one),
+ * the approved company name, the original address and the claim link (no deployment supplies them), the grant engine of the owner Reads and the signed
  * workload context. Intake runs the real handler with an in-memory Action collector, and the Read transports are test code
  * that answer every failure as 503. A STAND-IN confirmation (the Communications double of the owner's assessment) is used
  * only to queue and gate a message the real owner would never have let in, so that a handoff really runs against the real
@@ -462,7 +463,7 @@ describe('The real invitation owner and Communications, composed to the provider
           const [attempt, ...otherAttempts] = yield* attemptsOf(intentId);
           expect([attempt?.state, otherAttempts.length]).toEqual(['ACCEPTED', 0]);
           expect(adapter.requests.map(({ headers, method }) => [method, headers['idempotency-key']])).toEqual([
-            ['POST', `ontos-attempt-${attempt?.attemptId ?? ''}`],
+            ['POST', `ontos-production-attempt-${attempt?.attemptId ?? ''}`],
           ]);
           const [body] = adapter.sent();
           assert(body !== undefined);
@@ -568,10 +569,11 @@ describe('The real invitation owner and Communications, composed to the provider
               const before = yield* communications.intentRows;
               const asked = releasesAsked().length;
               const reads = owner.reads.length;
-              // the reference is visible before its commit (injected: the product commits both together)
+              // the reference is visible before its commit (injected: the product commits both together); an unconfirmed
+              // source is not final, so the hop waits while the invitation is valid (T3-31): a deferral, never a rejection
               for (let delivery = 0; delivery < 2; delivery += 1) {
                 const failure = yield* owner.publish(held.delivery, submit('FICTIONAL_PRIVACY')).pipe(Effect.flip);
-                expect(failure).toMatchObject({ retryable: true });
+                expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
               }
               expect(owner.reads.slice(reads).map(({ answer }) => answer)).toEqual(['UNCONFIRMED', 'UNCONFIRMED']);
               expect(yield* communications.intentRows).toHaveLength(before.length);
@@ -1044,7 +1046,7 @@ describe('The real invitation owner and Communications, composed to the provider
                 const [attempt] = yield* attemptsOf([handedOff, interrupted][index]?.intentId ?? '');
                 expect([request?.to, request?.idempotencyKey]).toEqual([
                   invitation.address,
-                  `ontos-attempt-${attempt?.attemptId ?? ''}`,
+                  `ontos-production-attempt-${attempt?.attemptId ?? ''}`,
                 ]);
                 expect(yield* owner.isProofDigestOf(invitation.delivery, request?.proofDigest ?? '')).toBe(true);
               }

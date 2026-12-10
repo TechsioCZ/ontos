@@ -103,6 +103,38 @@ export const OriginalContactBindingSchema = Schema.Struct({
 });
 export type OriginalContactBinding = typeof OriginalContactBindingSchema.Type;
 
+const privacyRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+
+/**
+ * How the source LOCATES the Privacy subject of THIS recipient, never who it is:
+ * - `PRIVACY_BINDING`: the subject Privacy itself bound for a source account whose address is not verified yet;
+ * - `SOURCE_ASSERTED`: an owner-qualified source record, with the Processing Activity the source declares for it (#1396);
+ * - `PARTY_TARGET`: the Party the source already holds, with the Processing Activity the source declares for it (#1396).
+ * The last two are asked of Privacy's source-processing Read together with the intended use (AD-1). No locator is an
+ * address, and none is proof of identity or of a right to process.
+ */
+export const CommunicationPrivacySubjectSchema = Schema.Union([
+  Schema.Struct({ bindingRef: PreVerificationBindingRefSchema, kind: Schema.Literal('PRIVACY_BINDING') }),
+  Schema.Struct({
+    kind: Schema.Literal('SOURCE_ASSERTED'),
+    operation: privacyRef,
+    source: Schema.Struct({
+      issuer: privacyRef,
+      namespace: privacyRef,
+      occurrenceId: privacyRef.pipe(Schema.brand('CommunicationPrivacySourceOccurrenceId')),
+      recordId: privacyRef.pipe(Schema.brand('CommunicationPrivacySourceRecordId')),
+      recordType: privacyRef,
+      routeRef: privacyRef,
+    }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('PARTY_TARGET'),
+    operation: privacyRef,
+    partyRef: CommunicationResourceRefSchema,
+  }),
+]);
+export type CommunicationPrivacySubject = typeof CommunicationPrivacySubjectSchema.Type;
+
 /**
  * What the source obtained from Privacy about THIS recipient, as references only (#1752): the versioned Privacy intended
  * use (the stable controller, purpose, activity and scope setting, which the source never restates) and the Privacy
@@ -111,7 +143,7 @@ export type OriginalContactBinding = typeof OriginalContactBindingSchema.Type;
  */
 export const CommunicationRecipientPrivacySchema = Schema.Struct({
   intendedUse: PrivacyIntendedUseRefSchema,
-  subject: Schema.Struct({ bindingRef: PreVerificationBindingRefSchema, kind: Schema.Literal('PRIVACY_BINDING') }),
+  subject: CommunicationPrivacySubjectSchema,
 });
 export type CommunicationRecipientPrivacy = typeof CommunicationRecipientPrivacySchema.Type;
 

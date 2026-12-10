@@ -1,5 +1,6 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import type { CallRefusal } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import { Deferred, Effect, Layer, Schema } from 'effect';
@@ -46,6 +47,8 @@ export const PERMIT = 3;
 export const ANSWER = 4;
 
 export const refusedEvidence = { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' };
+/** The refused evidence with the check of the call boundary that refused it (T3-8). */
+export const refusedBy = (refusal: CallRefusal) => ({ ...refusedEvidence, refusal });
 
 /** A world of the recoverable fixture type, unless other types are given. */
 export const setup = (types: readonly ReturnType<typeof recoverableType>[] = [recoverableType()]) =>
@@ -100,6 +103,23 @@ export const ackLost = (world: World, at: number) =>
   around(world, at, (transaction) =>
     transaction.pipe(Effect.andThen(Effect.fail(new HandoffStoreUnavailable({ reason: 'injected lost ack' })))),
   );
+
+/** The transaction commits, its acknowledgement is lost and the worker is dead from then on: no clean-up reaches the store. */
+export const ackLostThenDies = (world: World, at: number) => {
+  let count = 0;
+  const real = scopedIn(world);
+  const runner: ScopedRunner = (program) =>
+    Effect.suspend(() => {
+      count += 1;
+      if (count < at) {
+        return real(program);
+      }
+      return count === at
+        ? real(program).pipe(Effect.andThen(Effect.fail(new HandoffStoreUnavailable({ reason: 'injected lost ack' }))))
+        : crashed();
+    });
+  return runner;
+};
 
 /** A gate a test opens: the stalled program says it arrived and waits to be released. */
 export const makeStall = Effect.fnUntraced(function* stall() {

@@ -4,13 +4,13 @@ import {
   storefrontContractBreaks,
 } from '@app/commerce-storefront-api-contracts/contract-baseline';
 import type { StorefrontContractBaseline } from '@app/commerce-storefront-api-contracts/contract-baseline';
-import { storefrontRouteInventory } from '@app/commerce-storefront-api-contracts/route-inventory';
+import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { storefrontOpenApiDocument } from '@app/commerce-storefront-api-contracts/openapi';
 import { Config, Effect } from 'effect';
-import { OpenApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import { commerceStorefrontApiApi, commerceStorefrontApiApiContract } from '../../shared/api.ts';
 
 /*
  * The released request and response schemas of every published route are committed as a baseline. An internal change
@@ -30,9 +30,13 @@ const baselineFile = new URL(
 /** `UPDATE_STOREFRONT_CONTRACT=true` writes the baseline from the mounted API instead of comparing with it. */
 const updateContract = Config.Boolean('UPDATE_STOREFRONT_CONTRACT').pipe(Config.withDefault(false));
 
-const currentContract = decodeOpenApiDocument(OpenApi.fromApi(commerceStorefrontApiApi)).pipe(
-  Effect.map((document) => describeStorefrontContract(document, storefrontRouteInventory.version)),
-);
+const { endpoints } = readStorefrontEndpoints(commerceStorefrontApiApi);
+/** The one path version every published endpoint shares. */
+const version = String(Math.max(...endpoints.map((endpoint) => endpoint.version)));
+
+const currentContract = decodeOpenApiDocument(
+  storefrontOpenApiDocument(commerceStorefrontApiApi, commerceStorefrontApiApiContract.apiPrefix),
+).pipe(Effect.map((document) => describeStorefrontContract(document, version)));
 
 const releasedBaseline = Effect.gen(function* releasedBaseline() {
   if (yield* updateContract) {
@@ -43,13 +47,13 @@ const releasedBaseline = Effect.gen(function* releasedBaseline() {
 });
 
 describe('Commerce Storefront released contract baseline', () => {
-  it.effect('baselines every published route of the inventory, and only those', () =>
+  it.effect('baselines every endpoint of the definition, and only those', () =>
     Effect.gen(function* baselinedRoutes() {
       const released = yield* releasedBaseline;
       expect(Object.keys(released.routes).toSorted()).toStrictEqual(
-        storefrontRouteInventory.routes.map(({ routeKey }) => routeKey).toSorted(),
+        endpoints.map(({ operationId }) => operationId).toSorted(),
       );
-      expect(released.version).toBe(storefrontRouteInventory.version);
+      expect(new Set(endpoints.map((endpoint) => endpoint.version))).toStrictEqual(new Set([Number(released.version)]));
     }),
   );
 
@@ -59,11 +63,11 @@ describe('Commerce Storefront released contract baseline', () => {
     }),
   );
 
-  it.effect('states the method and the path the inventory states, without the mount prefix', () =>
+  it.effect('states the method and the path the definition states, without the mount prefix', () =>
     Effect.gen(function* statedRoutes() {
       const released = yield* releasedBaseline;
-      for (const { method, path, routeKey } of storefrontRouteInventory.routes) {
-        expect(released.routes[routeKey]).toMatchObject({
+      for (const { method, operationId, path } of endpoints) {
+        expect(released.routes[operationId]).toMatchObject({
           method,
           path: path.replaceAll(/:(?<name>\w+)/gu, '{$<name>}'),
         });

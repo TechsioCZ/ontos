@@ -31,6 +31,29 @@ describe('the handoff result the Messaging Adapter returns (step 21 contract, #1
     expect(accepts(MessageHandoffResultSchema)({ attemptId, outcome: outcomes[0] })).toBe(false);
   });
 
+  it('keeps why the call boundary refused a call, from a closed list, and only for a refused call (T3-8)', () => {
+    const refused = { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' } as const;
+    for (const refusal of [
+      'BLOCKED',
+      'CURRENT_GATE',
+      'NO_TIME_LEFT',
+      'PERMIT_NOT_CONFIRMED',
+      'TEMPLATE_GATE',
+      'WINDOW_CLOSED',
+    ]) {
+      expect(Schema.decodeUnknownSync(MessageHandoffOutcomeSchema)({ ...refused, refusal })).toEqual({
+        ...refused,
+        refusal,
+      });
+    }
+    expect(accepts(MessageHandoffOutcomeSchema)({ ...refused, refusal: 'SOMETHING_ELSE' })).toBe(false);
+    // no adapter is not a refusal of the call boundary: a refusal given with it is never kept
+    const noAdapter = { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' } as const;
+    expect(Schema.decodeUnknownSync(MessageHandoffOutcomeSchema)({ ...noAdapter, refusal: 'BLOCKED' })).toEqual(
+      noAdapter,
+    );
+  });
+
   it('says CALL_NOT_AUTHORIZED when the call boundary refused, and may carry the HTTP status of an unusable provider (#1617)', () => {
     expect(accepts(MessageHandoffOutcomeSchema)({ kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' })).toBe(true);
     expect(accepts(MessageHandoffOutcomeSchema)({ kind: 'NOT_ATTEMPTED', reason: 'PREPARATION_STOPPED' })).toBe(false);
@@ -89,30 +112,17 @@ describe('the provider observation input (step 22 hands evidence to Communicatio
     }
   });
 
-  it("says when a drop after the send was the provider's own suppression list (HR-35, #1672), and only for a drop", () => {
-    const suppressed = {
-      basis: 'PROVIDER_EVENT',
-      dropCause: 'PROVIDER_SUPPRESSION_LIST',
-      failureClass: 'DROPPED_BY_PROVIDER',
-      kind: 'DELIVERY_FAILED',
-    };
+  it('names no drop cause: a suppression-list drop is a DROPPED_BY_PROVIDER failure like any other (AD-5, T3-27)', () => {
+    const drop = { basis: 'PROVIDER_EVENT', failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' };
+    const legacy = { ...drop, dropCause: 'PROVIDER_SUPPRESSION_LIST' };
     const strict = Schema.decodeUnknownSync(ProviderObservationInputSchema, { onExcessProperty: 'error' });
-    expect(strict({ ...base, evidence: suppressed }).evidence).toEqual(suppressed);
-    // a drop of another kind keeps saying only that it is a drop
-    expect(
-      strict({
-        ...base,
-        evidence: { basis: 'PROVIDER_EVENT', failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' },
-      }).evidence,
-    ).not.toHaveProperty('dropCause');
-    for (const evidence of [
-      { ...suppressed, failureClass: 'BOUNCED_PERMANENT' },
-      { ...suppressed, failureClass: 'BOUNCED_TRANSIENT' },
-      { ...suppressed, dropCause: 'RECIPIENT_UNSUBSCRIBED' },
-      { basis: 'PROVIDER_EVENT', dropCause: 'PROVIDER_SUPPRESSION_LIST', kind: 'DELIVERY_PROVEN' },
-    ]) {
-      expect(() => strict({ ...base, evidence })).toThrow();
-    }
+    expect(strict({ ...base, evidence: drop }).evidence).toEqual(drop);
+    // the field is no part of the owner contract any more
+    expect(() => strict({ ...base, evidence: legacy })).toThrow();
+    // a producer of the earlier release is still read as the drop it is, its cause folded away
+    expect(Schema.decodeUnknownSync(ProviderObservationInputSchema)({ ...base, evidence: legacy }).evidence).toEqual(
+      drop,
+    );
   });
 
   it('keeps a Tenant claim a claim and carries no provider payload', () => {

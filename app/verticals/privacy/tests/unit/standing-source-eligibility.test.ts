@@ -137,7 +137,7 @@ const worker = (sourceAppId: string) =>
       originalWorkloadBindingIncarnation: ids.principalId,
       originalWorkloadKey: 'integration.symmy-admit',
       runReference: ids.principalId,
-      schemaVersion: '1',
+      schemaVersion: '2',
       sourceAppId,
       sourceBuildMarker: 'fixture',
       sourceMode: 'worker',

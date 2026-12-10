@@ -64,7 +64,7 @@ const stageAgain = (
         sql`select operation_outcome from commerce_customer_context.stage_invitation_claim_proof_delivery(
               ${scenario.realm.tenantId}::uuid, ${scenario.realm.legalEntityId}::uuid, ${row.invitation_id}::uuid,
               ${row.proof_reference}, ${change.invocation ?? row.issue_action_invocation_id}::uuid,
-              ${change.digest ?? row.secret_digest}, ${change.material})`,
+              ${change.digest ?? row.secret_digest}, ${change.material}, 'COMPANY_TIE')`,
         'objects',
       );
       return outcome?.operation_outcome;

@@ -157,6 +157,15 @@ const mapDomainIdentity = (identity: DomainProblemIdentity): ConsentSelfServiceA
 const mapDomainProblem = (error: DomainError): ConsentSelfServiceActionProblem =>
   Match.value(error).pipe(
     Match.tags({
+      OwnConsentRefused: (failure) =>
+        Match.value(failure.code).pipe(
+          Match.when('privacy_own_consent_denied', (code) => consentSelfServiceActionProblem.forbidden(code)),
+          Match.when('privacy_own_consent_not_found', (code) => consentSelfServiceActionProblem.notFound(code)),
+          Match.when('privacy_own_consent_stale', (code) => consentSelfServiceActionProblem.conflict(code)),
+          Match.when('privacy_own_consent_notice_invalid', (code) => consentSelfServiceActionProblem.ineligible(code)),
+          Match.when('privacy_own_consent_unavailable', (code) => consentSelfServiceActionProblem.unavailable(code)),
+          Match.exhaustive,
+        ),
       PrivacyActionRejected: () => consentSelfServiceActionProblem.ineligible('privacy_action_rejected'),
       PrivacyActionScopeRequired: () => consentSelfServiceActionProblem.ineligible('privacy_action_scope_required'),
       PrivacyOperationPersistenceError: (failure) =>

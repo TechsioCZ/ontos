@@ -84,8 +84,8 @@ const appDirectory = fileURLToPath(new URL('../../../../', import.meta.url));
 const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
-/** One binding activation holds this module's Retail customer role and Pricing's own display price role. */
-const ROLES_PER_ACTIVATION = 2;
+/** One binding activation holds this module's Retail customer role, Pricing's display price role and Privacy's own-Consent role. */
+const ROLES_PER_ACTIVATION = 3;
 const EXTERNAL_OWNERS: readonly ReconciliationOwner[] = ['APPROVAL', 'CONNECTOR_CORRELATION'];
 
 const externalOwnersStandIn: ProfileReconciliationOwnerVerifierService = {

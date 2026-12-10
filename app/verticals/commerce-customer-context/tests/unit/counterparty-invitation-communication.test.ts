@@ -2,9 +2,10 @@ import { CommunicationRequestSchema } from '@app/communications-contracts/commun
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
+import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
-import { Effect, Layer, Logger, Option, Result, Schema } from 'effect';
+import { Clock, Effect, Layer, Logger, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -197,6 +198,51 @@ const outage = () =>
     }),
   );
 
+const EXPIRES_MS = Date.parse(EXPIRES_AT);
+/** The worker retry policy's backoff ceiling: the step at which an unanswered hop is asked again. */
+const HOP_STEP_MS = 60_000;
+const communicationsDown = outage;
+const privacyDown = () =>
+  Effect.fail(
+    new SubmitPortalAuthCommunicationRequestRejected({
+      code: 'PRIVACY_UNAVAILABLE',
+      reason: 'FICTIONAL Privacy outage',
+      retryable: true,
+    }),
+  );
+
+/** An owner that is down for its first `times` calls and answers after that. */
+const downFor = <Success, Failure>(
+  times: number,
+  down: () => Effect.Effect<Success, Failure>,
+  up: () => Effect.Effect<Success, Failure>,
+) => {
+  let calls = 0;
+  return (): Effect.Effect<Success, Failure> => {
+    calls += 1;
+    return calls <= times ? down() : up();
+  };
+};
+
+/**
+ * Runs one delivery the way Core does: every deferral is settled at its wake time and the delivery runs again, until it
+ * ends. Returns how far ahead each wait was set.
+ */
+const waitsUntilDone = <Failure>(run: () => Effect.Effect<unknown, Failure>) =>
+  Effect.gen(function* deliver() {
+    const waits: number[] = [];
+    for (;;) {
+      const result = yield* Effect.result(run());
+      if (Result.isSuccess(result) || !Schema.is(OutboxWorkerDeferred)(result.failure)) {
+        expect(Result.isSuccess(result)).toBe(true);
+        return waits;
+      }
+      const now = yield* Clock.currentTimeMillis;
+      waits.push(result.failure.wakeAtMs - now);
+      yield* TestClock.setTime(result.failure.wakeAtMs);
+    }
+  });
+
 describe('The invitation relay Action (#1405)', () => {
   it.effect('queues the committed reference once for the source worker and decides nothing', () =>
     Effect.gen(function* queued() {
@@ -214,11 +260,8 @@ describe('The invitation relay Action (#1405)', () => {
         { delivery: reference },
         { delivery: reference },
       ]);
-      // only the request carries completion debt; the outcome observer's copy may stay pending for days and holds no drain
-      expect(material.outboxMessages.map(({ completion }) => completion)).toStrictEqual([
-        { consumerModuleKey: 'commerce.customer-context', originalRevision: COMPOSITION },
-        undefined,
-      ]);
+      // neither carries completion debt: both may wait for days within the invitation's validity and hold no drain (T3-31)
+      expect(material.outboxMessages.map(({ completion }) => completion)).toStrictEqual([undefined, undefined]);
     }),
   );
 
@@ -318,24 +361,46 @@ describe('The invitation relay worker (#1405)', () => {
     }),
   );
 
-  it.effect('defers no failure, so an unrelayed reference ends dead after Core’s retry budget', () =>
-    Effect.gen(function* fails() {
-      // long before the expiry: nothing but the retry budget decides how long the delivery stays open
-      yield* TestClock.setTime(ISSUED_MS);
-      for (const code of ['INVITATION_RELAY_NOT_CONFIGURED', 'INVITATION_RELAY_UNAVAILABLE'] as const) {
-        const relay = relayDouble(() =>
-          Effect.fail(new InvitationCommunicationRelayUnavailable({ code, reason: 'FICTIONAL' })),
-        );
-        for (const attemptNumber of [4, 5]) {
-          const failure = yield* handleRequestCounterpartyInvitationCommunication(
-            reference,
-            relayDelivery({ attemptNumber }),
-          ).pipe(Effect.provide(relay.layer), Effect.flip);
-          expect(Schema.is(InvitationCommunicationRelayUnavailable)(failure)).toBe(true);
-          expect(failure).toMatchObject({ code });
+  it.effect(
+    'keeps relaying through an outage longer than Core’s retry budget while the invitation is valid (T3-31)',
+    () =>
+      Effect.gen(function* waitsWhileValid() {
+        yield* TestClock.setTime(ISSUED_MS);
+        for (const code of ['INVITATION_RELAY_NOT_CONFIGURED', 'INVITATION_RELAY_UNAVAILABLE'] as const) {
+          // five unanswered relays a minute apart outlast the 15 s Core's retry budget would have allowed
+          const relay = relayDouble(
+            downFor(
+              5,
+              () => Effect.fail(new InvitationCommunicationRelayUnavailable({ code, reason: 'FICTIONAL' })),
+              () => Effect.void,
+            ),
+          );
+          const waits = yield* waitsUntilDone(() =>
+            handleRequestCounterpartyInvitationCommunication(reference, relayDelivery()).pipe(
+              Effect.provide(relay.layer),
+            ),
+          );
+          expect(waits).toStrictEqual([HOP_STEP_MS, HOP_STEP_MS, HOP_STEP_MS, HOP_STEP_MS, HOP_STEP_MS]);
+          expect(relay.relayed).toStrictEqual(Array.from({ length: 6 }, () => reference));
         }
-      }
-      expect(requestCounterpartyInvitationCommunicationWorker.descriptor.maxDeferralMs).toBeUndefined();
+        expect(requestCounterpartyInvitationCommunicationWorker.descriptor.maxDeferralMs).toBe(HOP_STEP_MS);
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('stops relaying at the invitation’s expiry when the outage outlasts it (T3-31)', () =>
+    Effect.gen(function* stops() {
+      yield* TestClock.setTime(EXPIRES_MS - HOP_STEP_MS);
+      const relay = relayDouble(() =>
+        Effect.fail(
+          new InvitationCommunicationRelayUnavailable({ code: 'INVITATION_RELAY_UNAVAILABLE', reason: 'FICTIONAL' }),
+        ),
+      );
+      const waits = yield* waitsUntilDone(() =>
+        handleRequestCounterpartyInvitationCommunication(reference, relayDelivery()).pipe(Effect.provide(relay.layer)),
+      );
+      // one last wait while still valid, then the delivery ends without a relay and without failing
+      expect(waits).toStrictEqual([HOP_STEP_MS]);
+      expect(relay.relayed).toHaveLength(2);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });
@@ -355,20 +420,56 @@ describe('The invitation source worker (#1405, #1664)', () => {
     }),
   );
 
-  it.effect('defers no unanswered intake: every attempt sends the same request and fails', () =>
+  it.effect('keeps binding and submitting through an outage longer than Core’s retry budget while valid (T3-31)', () =>
+    Effect.gen(function* waitsWhileValid() {
+      yield* TestClock.setTime(ISSUED_MS);
+      const privacy = privacyDouble(downFor(3, privacyDown, () => Effect.succeedNone));
+      const gateway = gatewayDouble(
+        downFor(3, communicationsDown, () => Effect.succeed(decided)),
+        privacy,
+      );
+      const waits = yield* waitsUntilDone(() =>
+        handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
+          Effect.provide(gateway.layer),
+        ),
+      );
+      // three minutes of Privacy outage, then three of Communications, then the same request is decided
+      expect(waits).toStrictEqual(Array.from({ length: 6 }, () => HOP_STEP_MS));
+      expect(privacy.asked).toHaveLength(7);
+      expect(gateway.submitted).toHaveLength(4);
+      expect(new Set(gateway.submitted.map(({ idempotency }) => idempotency.key)).size).toBe(1);
+      expect(submitCounterpartyInvitationCommunicationRequestWorker.descriptor.maxDeferralMs).toBe(HOP_STEP_MS);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('stops submitting at the invitation’s expiry when the outage outlasts it (T3-31)', () =>
+    Effect.gen(function* stops() {
+      yield* TestClock.setTime(EXPIRES_MS - HOP_STEP_MS);
+      const gateway = gatewayDouble(communicationsDown);
+      const waits = yield* waitsUntilDone(() =>
+        handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
+          Effect.provide(gateway.layer),
+        ),
+      );
+      expect(waits).toStrictEqual([HOP_STEP_MS]);
+      expect(gateway.submitted).toHaveLength(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('waits out no final refusal of the Shell or Communications: it fails the delivery at once', () =>
     Effect.gen(function* fails() {
       yield* TestClock.setTime(ISSUED_MS);
-      const gateway = gatewayDouble(outage);
-      for (const attemptNumber of [1, 5]) {
-        const failure = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
-          { delivery: reference },
-          submitDelivery({ attemptNumber }),
-        ).pipe(Effect.provide(gateway.layer), Effect.flip);
-        expect(Schema.is(SubmitPortalAuthCommunicationRequestRejected)(failure)).toBe(true);
-        expect(failure).toMatchObject({ code: 'COMMUNICATIONS_UNAVAILABLE' });
-      }
-      expect(new Set(gateway.submitted.map(({ idempotency }) => idempotency.key)).size).toBe(1);
-      expect(submitCounterpartyInvitationCommunicationRequestWorker.descriptor.maxDeferralMs).toBeUndefined();
+      const final = new SubmitPortalAuthCommunicationRequestRejected({
+        code: 'WORKER_CONTEXT_INVALID',
+        reason: 'FICTIONAL',
+        retryable: false,
+      });
+      const gateway = gatewayDouble(() => Effect.fail(final));
+      const failure = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
+        { delivery: reference },
+        submitDelivery(),
+      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      expect(failure).toStrictEqual(final);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -485,7 +586,8 @@ describe('The invitation source worker (#1405, #1664)', () => {
         { delivery: reference },
         submitDelivery(),
       ).pipe(Effect.provide(gateway.layer), Effect.flip);
-      expect(failure).toMatchObject({ retryable: true });
+      // the invitation is valid, so the delivery waits for Privacy
+      expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
       expect(gateway.submitted).toHaveLength(0);
 
       const unbound = gatewayDouble();

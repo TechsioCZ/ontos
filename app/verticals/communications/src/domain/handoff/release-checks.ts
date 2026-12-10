@@ -7,6 +7,7 @@ import { endpointMaskIsSafe } from '../recipient/original-binding.ts';
 import type { BoundEndpoint, EndpointIdentity, OriginalContactBinding } from '../recipient/original-binding.ts';
 import type { RecoveryStopReason } from '../recovery/vocabulary.ts';
 import type { ProtectedReleaseCase, ProtectedReleaseRequest } from './protected-release.ts';
+import type { ProtectedReleaseUnavailable } from './protected-release-errors.ts';
 
 /**
  * What Communications checks of a release before one byte of it is used (#1617). Pure. The released values are read only to
@@ -20,9 +21,26 @@ export const RELEASE_UNAVAILABLE: RecoveryStopReason = {
   proven: false,
 };
 
-/** A value or slot the message needs was not released. Nothing is proven against the message. */
-export const RELEASE_INCOMPLETE: RecoveryStopReason = {
+/**
+ * The release owner answered that it cannot yet see the source operation as committed (T3-34). Like an outage it is retryable
+ * and proves nothing against the message, but it is a different fact for whoever has to act, so the history keeps it apart.
+ */
+export const RELEASE_SOURCE_UNCONFIRMED: RecoveryStopReason = {
   category: 'SOURCE_AUTHORITY_UNAVAILABLE',
+  cause: 'PROTECTED_RELEASE_SOURCE_UNCONFIRMED',
+  proven: false,
+};
+
+/** The stop a release the owner could not give is recorded under: its own reason, never collapsed into an outage. */
+export const releaseUnavailableStopOf = ({ reason }: ProtectedReleaseUnavailable): RecoveryStopReason =>
+  reason === 'SOURCE_UNCONFIRMED' ? RELEASE_SOURCE_UNCONFIRMED : RELEASE_UNAVAILABLE;
+
+/**
+ * A value or slot the message needs was not released. Nothing is proven against the message, but the owner did answer: this is
+ * not an outage, so Core is not asked to deliver the same message again. It is evaluated again when the step runs again.
+ */
+export const RELEASE_INCOMPLETE: RecoveryStopReason = {
+  category: 'CONTENT_INCOMPLETE',
   cause: 'PROTECTED_RELEASE_INCOMPLETE',
   proven: false,
 };

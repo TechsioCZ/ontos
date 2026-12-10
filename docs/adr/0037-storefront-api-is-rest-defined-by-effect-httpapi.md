@@ -1,0 +1,220 @@
+---
+status: accepted
+---
+
+# ADR-0037: The Storefront API is standard REST defined by Effect HttpApi
+
+> **Status, 7 December 2026.** `accepted`: approved by the user as Product Owner on 7 December 2026 (chat
+> instruction in the implementing session: "yes, create the ADR and mark it as accepted"; nothing is posted on
+> GitHub). Partially supersedes [ADR-0034](0034-commerce-storefront-api-edge.md): only its rule that a dedicated
+> channel-ingress generator is the only way to add a public route.
+>
+> **Amended on 9 December 2026.** An [As built](#as-built) section records what the branch ships. Amendment accepted
+> by the product owner, 2026-12-09.
+
+A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
+REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
+code. The REST surface, its OpenAPI document and its documentation are artifacts derived from that definition,
+never written or kept by hand. Inside OntOS nothing about the transport changes: the edge still reaches the owners
+through Shell-issued assertions and their Reads and Actions.
+
+## Context
+
+The first Storefront API ([D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), merged on 6 December 2026)
+was already built on HttpApi, but it mixed in remote-procedure shapes: removals as `POST …/removal`, defaults set
+through verbs, availability and price switched on by query selectors of the Product detail, and separate routes to
+ask what happened to an unconfirmed change. The HttpApi groups were emitted by the `scaffold:channel-ingress`
+generator from command-line flags, and the routes were repeated by hand in `route-inventory.ts` and in the
+documentation. Content (D23) had no storefront route at all, and Counterparty invitations (D22 delivery) only an
+unmounted draft. The owners' Reads and Actions (`POST /reads/<name>`, `POST /<module>/actions/<name>`) are the
+platform's internal transport and were never meant for a storefront.
+
+## Decision
+
+1. **One definition.** The Effect HttpApi definition in `packages/commerce-storefront-api-contracts` is the only
+   statement of the Storefront API. Facts HTTP has no place for (actors, Channels, owner operations, error codes,
+   acceptance rows) are typed annotations on the endpoint. The OpenAPI 3.1 document (served and committed, with a
+   test that fails on drift), the Swagger documentation (`HttpApiSwagger`, public), the compatibility baseline and
+   the consumer route tables are generated from it. `route-inventory.ts` and the `scaffold:channel-ingress`
+   generator are removed.
+2. **Standard REST.** Plural nouns, ids in the path, no verbs. `GET` reads, `POST` creates on the collection (`201`
+   with `Location`), `PATCH` changes part, `PUT` sets, `DELETE` removes (`204`). An operation that is not create,
+   change or delete becomes a sub-resource that is created (a resend is a new `deliveries` item). Revisions travel
+   in `ETag` / `If-Match` (`412` when stale, `428` when missing). Errors are `application/problem+json` with the
+   existing stable codes.
+3. **A token on every request.** The storefront obtains an OAuth 2.0 Client Credentials token from Shell's token
+   endpoint (ADR-0034) and sends `Authorization: Bearer` on every request; a signed-in customer's session travels
+   in its own header on customer routes only.
+4. **Retry is a repeat.** Every change carries `Idempotency-Key`. A storefront that did not get an answer repeats
+   the same request with the same key. The edge first asks the owner whether that change is recorded: a recorded
+   change answers its original outcome (`Idempotent-Replayed: true`) and the same key with another body `422`. A
+   change the owner never recorded, or holds open with no commit yet, is sent under the same key; the owner's
+   idempotency runs it at most once, and a repeat that meets a first send still running waits for it. The
+   `change-resolutions` routes are removed. *[As built, the edge asks the owner first on 16 of the 23 change routes, and
+   `Idempotent-Replayed` is set per route as the table shows; amendment accepted by the product owner, 2026-12-09, see
+   [As built](#as-built).]*
+   Invitation acceptance deviates (8 December 2026): the body carries the invitation secret, which the edge never
+   hashes or keeps, so the owner checks the secret before the key and a reused key with another body is a `404` or
+   a `422` ([Counterparty invitations](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#counterparty-invitations)).
+5. **Only the outside connection changes.** The storefront reaches only the token endpoint and `/storefront/v1`;
+   its credential is refused by Shell's gateway issuance and by every owner. The edge keeps calling owners with a
+   Shell-issued assertion per call. The internal endpoints of D22 Communications, D23 Content and every other
+   module, Symmy's own integration API and provider callbacks are not part of this decision.
+6. **`/v1` is rewritten in place.** No storefront called the merged routes and no deployment served them, so the
+   new definition replaces them under `/storefront/v1` without a second version or a transition period.
+7. **Which routes exist.** Every route a storefront needs whose owner capability exists on `main` is defined,
+   including published Content, Counterparty invitations, the Retail payment-term preference and Retail consents
+   (the last answer the owner's refusal until Privacy wires its authority *[as built: Privacy answers them; amendment
+   accepted by the product owner, 2026-12-09, see [As built](#as-built)]*). An operation without a real owner
+   capability has no route and is listed as waiting on its owner.
+
+## As built
+
+Amendment accepted by the product owner, 2026-12-09 (the product owner's answer in the planning session of the
+Storefront REST audit remediation; nothing is posted on GitHub). The Storefront REST interface is frozen at the state
+below: where the decisions above and the shipped definition disagree, the definition is the interface and this ADR
+moves. This section records the shipped state and takes no further decision. Everything that differs from a sentence
+above and cannot change under the freeze is listed in the
+[frozen findings register](../storefront-rest-api-audit-frozen-findings.md).
+
+Paths are relative to the repository root; the definition is in `app/packages/commerce-storefront-api-contracts/src`
+(`contracts/…`) and the handlers in `app/verticals/commerce-storefront-api/api/ingress` (`ingress/…`).
+
+### Decision 7, as built: which routes exist
+
+- **Retail consents are answered by Privacy, not refused.** Privacy's authority is wired
+  (`OwnConsentAuthorityLive`, `app/verticals/privacy/api/index.ts:214`), so the clause "the last answer the owner's
+  refusal until Privacy wires its authority" no longer holds. Both routes are published:
+  `GET /storefront/v1/retail-profiles/{profileId}/consents` is Privacy's own-Consent Read
+  `privacy.core.api.own-consents` (`app/verticals/privacy/src/api/own-consents.read.ts:44`), and
+  `PUT /storefront/v1/retail-profiles/{profileId}/consents/{consentId}` is Privacy's Consent Self-Service Action in its
+  own-profile form. [ADR-0034](0034-commerce-storefront-api-edge.md) open decision 2 states the mechanics.
+- **Invitation acceptance exists.** `PUT /storefront/v1/invitations/{invitationId}/acceptance`
+  (`contracts/invitation-acceptance.ts:87`) runs the owner operation
+  `commerce.customer-context.accept-counterparty-access-invitation`, under the
+  [ADR-0034 amendment of 8 December 2026](0034-commerce-storefront-api-edge.md#amendment-8-december-2026-a-customer-with-no-portal-role-may-accept-an-invitation).
+- **The invitation detail read exists.** `GET /storefront/v1/counterparties/{counterpartyId}/invitations/{invitationId}`
+  (route key `counterparty-invitation-detail.read`) answers the invitation and its delivery state; the owner Read
+  behind it gained a required `delivery` field.
+- **Owner capabilities created by the rework.** The decision defines a route when its owner capability "exists on
+  `main`". Three of the capabilities behind the routes above do not exist on `origin/main` and were created by the
+  rework itself: `privacy.core.api.own-consents`, `commerce.customer-context.accept-counterparty-access-invitation`
+  and the `delivery` read (`read_invitation_delivery_state`). They and the other owner additions are recorded one row
+  each in [Owner capabilities added by the rework](0034-commerce-storefront-api-edge.md#owner-capabilities-added-by-the-rework).
+- **Content.** The routes `GET /contents`, `GET /contents/{useKey}`, `GET /content-changes`,
+  `GET /products/{productId}/contents/{useKey}` and `GET /products/{productId}/variants/{variantId}/contents/{useKey}`
+  are defined. The change feed is row 13 of the table linked above.
+
+### Decision 1, as built: what is stated once
+
+The definition holds 48 operations (25 `GET`, 5 `POST`, 2 `PATCH`, 7 `PUT`, 9 `DELETE`). Their paths, schemas,
+annotations and errors are stated once, in the definition, and the committed OpenAPI document
+(`app/packages/commerce-storefront-api-contracts/openapi/storefront-v1.json`) lists the same 48. The edge also keeps a
+route table, `channelRoutes` (`ingress/channel-routes.ts:124`), which names each route's Channels and owner calls;
+`app/verticals/commerce-storefront-api/tests/unit/storefront-definition.test.ts` fails when the table and the
+definition's endpoints disagree.
+
+### Decision 3, as built: request headers and the Bearer scheme in the document
+
+Request headers and the Bearer scheme are now stated in the definition's OpenAPI document (served and committed).
+Amendment accepted by the product owner, 2026-12-09; nothing is posted on GitHub. The document states them and decides
+nothing: the edge admits a request itself before anything of it is decoded (`StorefrontChannelBoundary`), and every
+status, problem code and answer is as it was; `storefront-header-characterization.test.ts` pins them before and after.
+
+- **Bearer.** Every one of the 48 operations declares `security: [{ bearer: [] }]` and the document holds one scheme,
+  `components.securitySchemes.bearer` (`http`, `Bearer`). Its description says the two documentation routes,
+  `GET /storefront/v1/openapi.json` and `GET /storefront/v1/docs`, are served without a token and are not operations of
+  the document.
+- **Header parameters** (names in lower case, as the response headers of the document are):
+
+  | Header | Declared on | Required |
+  | --- | --- | --- |
+  | `ontos-channel` | all 48 operations | yes |
+  | `traceparent`, `x-correlation-id` | all 48 operations | no |
+  | `ontos-customer-session` | the 38 customer routes, not the 10 public reads | yes |
+  | `idempotency-key` | the 23 changes | yes |
+  | `if-match` | the 17 versioned changes | yes (its schema keeps it optional because its absence is the answer `428`) |
+
+  The six changes that read and validate an `If-Match` they never use (access grant and revoke, both address-book adds,
+  invitation create, invitation acceptance) declare none; a malformed one is a `400`, as before.
+- **How.** The parameters are generated from the schemas of `request-headers.ts` and attached, with the Bearer scheme,
+  to the documented copy of the API only (`contracts/openapi-request-headers.ts`, applied in `contracts/openapi.ts`).
+  Endpoint-level `headers:` on the mounted definition was tried and refused: the framework then decodes the headers
+  inside the request: on `GET /context` even a valid request was answered `400 REQUEST_INVALID`, which the header
+  characterization tests caught. The mounted API therefore declares no header and no security.
+- **Not covered.** The platform's own document of the whole edge (`GET /openapi.json`, audit T4-8) is generated from the
+  mounted API and still declares no header and no security scheme.
+- **Held by tests.** `storefront-rest-conventions.test.ts` asserts every row above against the document and the edge's
+  route table; the contract baseline records the header request fields.
+
+### Decision 4, as built: which routes ask the owner first
+
+The edge asks the owner whether a change is recorded, and then sends it, on 16 of the 23 change routes; the other seven
+do not use that lookup. `Idempotent-Replayed: true` is declared and emitted per route as in the table. The lookup is
+Customer Context's `customer-change-commit` Read (`ingress/change-semantics.ts:90-105`, `repeatOrForwardChange`); the
+other routes go to the owner Action's own idempotency (`forwardOwnerIdempotentChange`, `ingress/change-semantics.ts:117`).
+
+| Change routes | Before the owner Action | `Idempotent-Replayed` declared | Emitted |
+| --- | --- | --- | --- |
+| Address book of a Retail profile and of a Counterparty profile: add, update, remove, set and clear the default billing and delivery address (7 routes each, 14) and the access grant and revoke of a Counterparty (2); 16 routes | Lookup of the recorded change, then forward | Yes | When the owner's record is `COMMITTED` or `REJECTED` (`ingress/change-semantics.ts:98-101`) |
+| Invitation create (`POST`), resend (`POST …/deliveries`) and revoke (`DELETE`) | None: straight to the owner Action's idempotency (`ingress/counterparty-invitation-ingress.ts:193,244,281`) | No (`contracts/counterparty-invitation.ts:271-289`) | Never |
+| Retail payment term preference, set (`PUT`) | The edge reads Customer Context first (held terms, the preference, the revision) and answers a term not held `422` and a stale revision `412` itself, then forwards (`ingress/retail-payment-term-preference-ingress.ts:137-144`) | Yes (`contracts/retail-payment-term-preference.ts:80`) | When the owner answers a change at a revision no newer than the one the edge's own read held (`ingress/retail-payment-term-preference-ingress.ts:157`) |
+| Retail payment term preference, clear (`DELETE`) | The same read; with no preference the edge answers `204` without asking the owner, and it decides `412` itself (`ingress/retail-payment-term-preference-ingress.ts:181-186`) | No (`contracts/retail-payment-term-preference.ts:85`) | Never |
+| Consent change (`PUT …/consents/{consentId}`) | None: straight to Privacy's Action (`ingress/retail-consent-change-ingress.ts:38`) | Yes (`contracts/retail-consent-change.ts:59`) | Never |
+| Invitation acceptance (`PUT …/acceptance`), the deviation the decision already names | None: the owner checks the secret before the key | Yes (`contracts/invitation-acceptance.ts:91`) | Only when the owner's outcome is `REPLAYED` (`ingress/invitation-acceptance-ingress.ts:77`) |
+
+The six routes that go straight to the owner's idempotency without the lookup are invitation create, resend and revoke,
+preference set and clear, and the consent change (the preference routes after the read described in the table). The
+owner Action still runs a change at most once and answers the same key with another body `422`. For these routes the
+split between a change that is recorded, held open and never recorded does not exist at the edge: the owner Action
+decides.
+
+### Decision 2, as built: where the shipped routes differ from the pattern
+
+- **Access grant `POST`** answers `201` with `Location` for every outcome the owner states: `APPLIED`, `ALREADY_ACTIVE`
+  and `CONFLICT` (`contracts/counterparty-access-change.ts:40,50`; `ingress/counterparty-access-change-ingress.ts:61`).
+- **Invitation create** answers `201` for `CREATED` and `200` for `ALREADY_PENDING`, so two success statuses exist for
+  one `POST` (`contracts/counterparty-invitation.ts:271-272`; `ingress/counterparty-invitation-ingress.ts:221-222`). The
+  invitation answered for `ALREADY_PENDING` is the pending one to the same contact, whatever its permissions, scope or
+  storefront (the operation's purpose, `contracts/counterparty-invitation.ts:304`).
+- **Address add** answers `201` with `Location` for `ADDED` and for `REUSED`, where an equal saved address already
+  existed and nothing was added; Retail and Counterparty share the schema
+  (`contracts/retail-address-book.ts:60`; `ingress/address-book-changes.ts:158`).
+- **`Location` does not always name a readable resource.** The `Location` of an invitation create and of a resend is the
+  invitation path without the `scope` query that the invitation read requires
+  (`ingress/counterparty-invitation-ingress.ts:170,208,260`; `contracts/counterparty-invitation.ts:99-101`). The
+  `Location` of an access grant is `…/access-grants/{grantId}`, where only `DELETE` exists
+  (`ingress/counterparty-access-change-ingress.ts:58-61`). The `Location` of a resend names the invitation, because
+  no `deliveries` item can be read.
+- **Acceptance is a `PUT` on `…/invitations/{invitationId}/acceptance`**, answers `200` and has no `Location`
+  (`contracts/invitation-acceptance.ts:87`; `ingress/invitation-acceptance-ingress.ts:80`). It is not a created
+  `acceptances` item.
+- **The consent `PUT` is not idempotent for `GIVEN` on a consent that is given.** Privacy refuses it like an unknown
+  consent (`app/verticals/privacy/src/services/own-consent.service.ts:537-547`), and the edge answers
+  `404 CONSENT_NOT_FOUND` (`ingress/owner-outcome-mapping.ts:171`; `contracts/error-catalogue.ts:152-158`). The consent
+  list declares no `ETag` and no single consent can be read; the revision a change states in `If-Match` is the
+  `revision` field of the list body (`contracts/retail-consents.ts:62`). The `ETag` of a consent change answer is that
+  revision plus one, computed by the edge (`ingress/retail-consent-change-ingress.ts:52`).
+- **A replayed stale change answers `409`, the first send `412`.** A stale `If-Match` answers `412` on the first send;
+  on the 16 lookup routes, when the owner's record of the change is `REJECTED`, the repeat keeps the owner's conflict as `409`
+  `ACTION_REVISION_CONFLICT` (`ingress/owner-outcome-mapping.ts:378-390`; the test
+  `app/verticals/commerce-storefront-api/tests/unit/change-semantics.test.ts:336-347`). The catalogue declares both
+  statuses for the code (`contracts/error-catalogue.ts:117-123`).
+
+## Considered options
+
+1. **Keep the generator as the source.** Rejected: a route would be stated in command-line flags, the HttpApi it
+   emits and a hand-kept inventory, three places that drift.
+2. **Make the owners REST as well, so the storefront token authorizes owner calls directly.** Rejected: owners would
+   either trust the edge without proof of the caller, or every owner module would have to accept the storefront
+   token, a security rewrite of all of them. The internal hop is what keeps each owner deciding for itself who is
+   asking.
+3. **Publish a `/v2` beside `/v1`.** Rejected: nothing depended on `/v1`.
+
+## Consequences
+
+- The Storefront API is REST while the modules inside keep `/reads` and `/actions`. A module that later moves to
+  REST does so through its own generators, not through this edge.
+- A route change is a change of the HttpApi definition and shows up in the committed OpenAPI document, which
+  review sees.
+- A Product page asks up to three resources (Product, price, availability) where one request answered before.

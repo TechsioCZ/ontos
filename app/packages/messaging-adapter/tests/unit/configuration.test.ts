@@ -64,13 +64,13 @@ describe('one approved sender of each Tenant (#1638)', () => {
     }),
   );
 
-  it.effect('keeps the endpoint of the entry that names one', () =>
+  it.effect('keeps the endpoint of the entry that names one on the Resend API origin', () =>
     Effect.gen(function* ownEndpoint() {
       const { configuration } = yield* resolved(
-        twoSenders([{ ...senderA, endpoint: 'https://relay.example.test/emails' }]),
+        twoSenders([{ ...senderA, endpoint: 'https://api.resend.com/v2/emails' }]),
       );
       expect(configuration.kind === 'CONFIGURED' && configuration.senders.get(TENANT_A)?.delivery.endpoint).toBe(
-        'https://relay.example.test/emails',
+        'https://api.resend.com/v2/emails',
       );
     }),
   );
@@ -252,8 +252,103 @@ describe('an entry that cannot be used takes only its own Tenant with it (#1638)
   );
 });
 
+// [#1638 GOLD F2, #1603 GOLD G] a valid HTTPS URL is no proof of an approved destination: the credential and the message go
+// to the Resend API origin alone, and any other host is refused when the configuration is read, never when a message is sent
+describe('an endpoint outside the Resend API origin is refused at load (#1638)', () => {
+  const foreign = [
+    'https://relay.example.test/emails',
+    'https://api.resend.com.example.test/emails',
+    'https://example.test/api.resend.com/emails',
+    'https://api.resend.com:8443/emails',
+    'https://resend.com/emails',
+  ];
+
+  it.effect.each(foreign)('%s', (endpoint) =>
+    Effect.gen(function* foreignHost() {
+      const { configuration, logged } = yield* resolved(twoSenders([{ ...senderA, endpoint }, senderB]));
+      expect(usable(configuration)).toStrictEqual([TENANT_B]);
+      expect(logged).toContain('PROVIDER_SENDER_ENDPOINT_NOT_ALLOWED');
+      expect(logged).not.toContain('example.test');
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('a plaintext Resend endpoint is refused too', () =>
+    Effect.gen(function* plaintext() {
+      const { configuration, logged } = yield* resolved(
+        twoSenders([
+          { ...senderA, endpoint: new URL('/emails', 'https://api.resend.com').href.replace(/^https:/u, 'http:') },
+          senderB,
+        ]),
+      );
+      expect(usable(configuration)).toStrictEqual([TENANT_B]);
+      expect(logged).toContain('PROVIDER_SENDER_UNUSABLE');
+    }),
+  );
+
+  it.effect.each(['https://api.resend.com/emails', 'HTTPS://API.RESEND.COM:443/emails'])(
+    'the Resend origin is accepted: %s',
+    (endpoint) =>
+      Effect.gen(function* resendOrigin() {
+        const { configuration, logged } = yield* resolved(twoSenders([{ ...senderA, endpoint }, senderB]));
+        expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+        expect(logged).toBe('');
+      }),
+  );
+});
+
+// [#1641 GOLD F4] a credential is used only where it is declared for the account its sender stands on
+describe('a credential declared for another account is refused at load (#1641)', () => {
+  it.effect('a credential declared for the entry’s own account is used', () =>
+    Effect.gen(function* sameAccount() {
+      const { configuration, logged } = yield* resolved(
+        twoSenders([{ ...senderA, apiKeyAccountRef: senderA.accountRef }, senderB]),
+      );
+      expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+      expect(logged).toBe('');
+    }),
+  );
+
+  it.effect('a credential with no declared account is used but never silently', () =>
+    Effect.gen(function* undeclaredAccount() {
+      const { apiKeyAccountRef: _omitted, ...undeclared } = senderA;
+      const { configuration, logged } = yield* resolved(twoSenders([undeclared, senderB]));
+      expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+      expect(logged).toContain('PROVIDER_SENDER_KEY_ACCOUNT_UNDECLARED');
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('a credential declared for another account leaves that Tenant alone without a sender', () =>
+    Effect.gen(function* otherAccount() {
+      const { configuration, logged } = yield* resolved(
+        twoSenders([{ ...senderA, apiKeyAccountRef: 'account-y' }, senderB]),
+      );
+      expect(usable(configuration)).toStrictEqual([TENANT_B]);
+      expect(logged).toContain('PROVIDER_SENDER_KEY_ACCOUNT_MISMATCH');
+      expect(logged).not.toContain('account-y');
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('a credential declaration outside the account alphabet is unreadable', () =>
+    Effect.gen(function* unreadableDeclaration() {
+      const { configuration, logged } = yield* resolved(
+        twoSenders([{ ...senderA, apiKeyAccountRef: 'account a' }, senderB]),
+      );
+      expect(usable(configuration)).toStrictEqual([]);
+      expect(logged).toContain('PROVIDER_SENDERS_UNREADABLE');
+    }),
+  );
+});
+
 describe('two Tenants use one provider account only where each says so (#1638)', () => {
-  const sharedKey = { ...senderB, accountRef: senderA.accountRef, apiKey: senderA.apiKey };
+  const sharedKey = {
+    ...senderB,
+    accountRef: senderA.accountRef,
+    apiKey: senderA.apiKey,
+    apiKeyAccountRef: senderA.accountRef,
+  };
   const notApproved: readonly (readonly [string, readonly SenderCase[]])[] = [
     ['neither entry says the account is shared', [senderA, sharedKey]],
     ['only one entry says it', [{ ...senderA, sharedAccount: true }, sharedKey]],
@@ -345,6 +440,51 @@ describe('where webhook entries are configured too, every sender is one of them 
         expect(logged).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
         expect(secretsIn(logged)).toStrictEqual([]);
       }
+    }),
+  );
+
+  it.effect(
+    'a malformed entry that names a Tenant stops that Tenant alone, though it has a usable entry too (AD-9)',
+    () =>
+      Effect.gen(function* isolated() {
+        const { routeKey: _routeKey, ...withoutRouteKey } = webhookOf(senderA);
+        const webhooks = [webhookOf(senderA), withoutRouteKey, webhookOf(senderB)];
+        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        expect(usable(configuration)).toStrictEqual([TENANT_B]);
+        expect(logged).toContain('PROVIDER_WEBHOOK_UNUSABLE');
+        expect(logged).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+        expect(secretsIn(logged)).toStrictEqual([]);
+      }),
+  );
+
+  it.effect('a malformed entry that names no Tenant stops no sender (AD-9)', () =>
+    Effect.gen(function* unnamed() {
+      const cases = [
+        [webhookOf(senderA), webhookOf(senderB), { ...webhookOf(senderB), tenantId: 'not-a-tenant' }],
+        [webhookOf(senderA), webhookOf(senderB), 'not an entry'],
+      ];
+      for (const webhooks of cases) {
+        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+        expect(logged).toContain('PROVIDER_WEBHOOK_UNUSABLE');
+        expect(logged).not.toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+      }
+    }),
+  );
+
+  // [#1651 GOLD F7] the current secret and, while it is rotated, the previous one: never an open list of old secrets
+  it.effect.each([
+    [1, [TENANT_A, TENANT_B]],
+    [2, [TENANT_A, TENANT_B]],
+    [3, [TENANT_B]],
+  ] as const)('an entry with %i signing secrets', ([count, senders]) =>
+    Effect.gen(function* secretCount() {
+      const secrets = Array.from({ length: count }, (_, index) => signingSecretOf(`account-a-${index}`));
+      const webhooks = [{ ...webhookOf(senderA), signingSecrets: secrets }, webhookOf(senderB)];
+      const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+      expect(usable(configuration)).toStrictEqual(senders);
+      expect(logged.includes('PROVIDER_WEBHOOK_UNUSABLE')).toBe(count > 2);
+      expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
 

@@ -264,7 +264,7 @@ export const providerBindingOf = ({ attemptId }: PreparedSubmission, providerKey
     contentDigest: 'fixture-content-digest',
     digestKeyRef: 'fixture-digest-key',
     environment: 'fixture',
-    idempotencyKey: `ontos-attempt-${attemptId}`,
+    idempotencyKey: `ontos-fixture-attempt-${attemptId}`,
     providerKey: ProviderKeySchema.make(providerKey),
   });
 
@@ -297,7 +297,14 @@ const submitting =
  * and `calls` only those that reached the scripted provider, so a test can prove that no second external attempt was made.
  * A call whose identities are not exactly the bound ones reaches no provider. It is NOT provider evidence.
  */
-export const handoffDouble = (answer: ProviderScript = acceptedAnswer, providerKey?: string) => {
+/** The time the double declares its one request may take: short enough for the short call windows of the tests. */
+export const DOUBLE_CALL_TIMEOUT_MS = 500;
+
+export const handoffDouble = (
+  answer: ProviderScript = acceptedAnswer,
+  providerKey?: string,
+  callTimeoutMs = DOUBLE_CALL_TIMEOUT_MS,
+) => {
   const bound: PreparedSubmission[] = [];
   const calls: PreparedSubmission[] = [];
   const service: MessageTransport = {
@@ -305,7 +312,7 @@ export const handoffDouble = (answer: ProviderScript = acceptedAnswer, providerK
       Effect.sync(() => {
         bound.push(message);
         const bindingOfMessage = providerBindingOf(message, providerKey);
-        return { binding: bindingOfMessage, kind: 'BOUND', submit: submitting(message, calls, answer) };
+        return { binding: bindingOfMessage, callTimeoutMs, kind: 'BOUND', submit: submitting(message, calls, answer) };
       }),
   };
   const layer = Layer.succeed(MessageHandoff, service);

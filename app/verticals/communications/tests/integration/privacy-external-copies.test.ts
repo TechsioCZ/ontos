@@ -430,7 +430,8 @@ describe('a provider change keeps the former account and what was owed there (#1
           (disclosures ?? []).map(({ certainty }) => certainty),
         ]),
       ).toStrictEqual([
-        [`step-22-provider:${ACCOUNT_X}`, 'PRIOR_PROVIDER', ['POSSIBLE']],
+        // another account of the same provider: its own closed relationship (T3-39)
+        [`step-22-provider:${ACCOUNT_X}`, 'PRIOR_ACCOUNT_SAME_PROVIDER', ['POSSIBLE']],
         [`step-22-provider:${ACCOUNT_Y}`, 'CURRENT_TRANSPORT', ['ACCEPTED']],
       ]);
       // the former account cannot be reached any more: still open, never completed or absent

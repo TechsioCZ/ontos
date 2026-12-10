@@ -24,12 +24,36 @@ const extensions = <const Codes extends readonly StorefrontProblemCode[]>(codes:
   severity: Schema.Literal('error'),
 });
 
-export const StorefrontInvalidRequestProblemSchema = makeProblemDetailsSchema(
+/*
+ * Each answer carries its tag as its schema identifier, so the generated OpenAPI document states it once as a component
+ * and every operation refers to it.
+ */
+const problemSchema = <
+  const Tag extends string,
+  const Status extends Parameters<typeof makeProblemDetailsSchema>[1],
+  const Fields extends Schema.Struct.Fields,
+>(
+  tag: Tag,
+  status: Status,
+  fields: Fields,
+) => makeProblemDetailsSchema(tag, status, fields).annotate({ identifier: tag });
+
+const retryableProblemSchema = <
+  const Tag extends string,
+  const Status extends Parameters<typeof makeRetryableProblemDetailsSchema>[1],
+  const Fields extends Schema.Struct.Fields,
+>(
+  tag: Tag,
+  status: Status,
+  fields: Fields,
+) => makeRetryableProblemDetailsSchema(tag, status, fields).annotate({ identifier: tag });
+
+export const StorefrontInvalidRequestProblemSchema = problemSchema(
   'StorefrontInvalidRequestProblem',
   400,
   extensions(['ACTION_INVALID_INPUT', 'REQUEST_INVALID']),
 );
-export const StorefrontAuthenticationProblemSchema = makeProblemDetailsSchema(
+export const StorefrontAuthenticationProblemSchema = problemSchema(
   'StorefrontAuthenticationProblem',
   401,
   extensions([
@@ -40,13 +64,15 @@ export const StorefrontAuthenticationProblemSchema = makeProblemDetailsSchema(
     'STOREFRONT_AUTHENTICATION_FAILED',
   ]),
 );
-export const StorefrontForbiddenProblemSchema = makeProblemDetailsSchema(
+export const StorefrontForbiddenProblemSchema = problemSchema(
   'StorefrontForbiddenProblem',
   403,
   extensions([
     'ACTION_APPROVAL_REQUIRED',
     'ACTION_PERMISSION_DENIED',
+    'INVITATION_EMAIL_UNVERIFIED',
     'INVITATION_NOT_AUTHORIZED',
+    'INVITATION_RECIPIENT_MISMATCH',
     'PROFILE_ACCESS_DENIED',
     'STOREFRONT_CHANNEL_FORBIDDEN',
     'STOREFRONT_NOT_CURRENT',
@@ -54,22 +80,30 @@ export const StorefrontForbiddenProblemSchema = makeProblemDetailsSchema(
   ]),
 );
 /** Hidden and absent resources share this one answer. */
-export const StorefrontNotFoundProblemSchema = makeProblemDetailsSchema(
+export const StorefrontNotFoundProblemSchema = problemSchema(
   'StorefrontNotFoundProblem',
   404,
-  extensions(['CUSTOMER_DATA_NOT_FOUND', 'PRODUCT_NOT_FOUND_OR_VISIBLE']),
+  extensions([
+    'CONSENT_NOT_FOUND',
+    'CONTENT_LANGUAGE_MISSING',
+    'CONTENT_NOT_FOUND',
+    'CUSTOMER_DATA_NOT_FOUND',
+    'INVITATION_NOT_FOUND',
+    'PRODUCT_NOT_FOUND_OR_VISIBLE',
+  ]),
 );
-export const StorefrontConflictProblemSchema = makeProblemDetailsSchema(
+export const StorefrontConflictProblemSchema = problemSchema(
   'StorefrontConflictProblem',
   409,
   extensions([
     'ACTION_IDEMPOTENCY_CONFLICT',
     'ACTION_REVISION_CONFLICT',
+    'CONTENT_CHANGES_RESTART_REQUIRED',
     'MARKET_SELECTION_REQUIRED',
     'PROFILE_RECONCILIATION_REQUIRED',
   ]),
 );
-export const StorefrontActionAlreadyCommittedProblemSchema = makeProblemDetailsSchema(
+export const StorefrontActionAlreadyCommittedProblemSchema = problemSchema(
   'StorefrontActionAlreadyCommittedProblem',
   409,
   {
@@ -79,77 +113,105 @@ export const StorefrontActionAlreadyCommittedProblemSchema = makeProblemDetailsS
     retryCommand: Schema.Literal(false),
   },
 );
-/** The shared helpers do not offer 413, so this one member is declared from their parts. */
-export const StorefrontRequestTooLargeProblemSchema = Schema.TaggedStruct('StorefrontRequestTooLargeProblem', {
-  ...problemDetailsFields,
-  ...extensions(['REQUEST_TOO_LARGE']),
-  status: Schema.Literal(413),
-}).pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(413));
-export const StorefrontIneligibleProblemSchema = makeProblemDetailsSchema(
+/** The shared helpers do not offer 412 and 413, so these members are declared from their parts. */
+const ownProblemSchema = <
+  const Tag extends string,
+  const Status extends 412 | 413,
+  Fields extends Schema.Struct.Fields,
+>(
+  tag: Tag,
+  status: Status,
+  fields: Fields,
+) =>
+  Schema.TaggedStruct(tag, { ...problemDetailsFields, ...fields, status: Schema.Literal(status) })
+    .pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(status))
+    .annotate({ identifier: tag });
+/** The `If-Match` revision is no longer the owner's current one; nothing was changed. */
+export const StorefrontPreconditionFailedProblemSchema = ownProblemSchema(
+  'StorefrontPreconditionFailedProblem',
+  412,
+  extensions(['ACTION_REVISION_CONFLICT']),
+);
+export const StorefrontRequestTooLargeProblemSchema = ownProblemSchema(
+  'StorefrontRequestTooLargeProblem',
+  413,
+  extensions(['REQUEST_TOO_LARGE']),
+);
+export const StorefrontIneligibleProblemSchema = problemSchema(
   'StorefrontIneligibleProblem',
   422,
   extensions([
+    'ACTION_IDEMPOTENCY_CONFLICT',
     'ACTION_INVALID_INPUT',
+    'CONSENT_NOTICE_INVALID',
     'CONSENT_UPDATE_REJECTED',
     'INVITATION_EXPIRED',
     'MARKET_UNAVAILABLE_FOR_SELECTION',
     'SAVED_ADDRESS_RECONCILIATION_REQUIRED',
   ]),
 );
-export const StorefrontPreconditionProblemSchema = makeProblemDetailsSchema(
+export const StorefrontPreconditionProblemSchema = problemSchema(
   'StorefrontPreconditionProblem',
   428,
-  extensions(['ACTION_IDEMPOTENCY_KEY_REQUIRED']),
+  extensions(['ACTION_IDEMPOTENCY_KEY_REQUIRED', 'ACTION_REVISION_REQUIRED']),
 );
-export const StorefrontRateLimitedProblemSchema = makeProblemDetailsSchema(
+export const StorefrontRateLimitedProblemSchema = problemSchema(
   'StorefrontRateLimitedProblem',
   429,
   extensions(['ACTION_RATE_LIMITED']),
 );
-export const StorefrontRetryableRateLimitedProblemSchema = makeRetryableProblemDetailsSchema(
+export const StorefrontRetryableRateLimitedProblemSchema = retryableProblemSchema(
   'StorefrontRetryableRateLimitedProblem',
   429,
   extensions(['ACTION_RATE_LIMITED', 'REQUEST_LIMIT_EXCEEDED']),
 );
-export const StorefrontInternalProblemSchema = makeProblemDetailsSchema(
+export const StorefrontInternalProblemSchema = problemSchema(
   'StorefrontInternalProblem',
   500,
   extensions(['INTERNAL_ERROR']),
 );
-export const StorefrontUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
+export const StorefrontUnavailableProblemSchema = retryableProblemSchema(
   'StorefrontUnavailableProblem',
   503,
   extensions([
     'ACTION_SERVICE_UNAVAILABLE',
     'ASSORTMENT_VERIFICATION_UNAVAILABLE',
     'AUTHORIZATION_UNAVAILABLE',
+    'CONTENT_UNAVAILABLE',
     'CUSTOMER_DATA_UNAVAILABLE',
     'PRODUCT_DATA_UNAVAILABLE',
     'STOREFRONT_CONFIGURATION_UNAVAILABLE',
   ]),
 );
-export const StorefrontActionUnavailableProblemSchema = makeProblemDetailsSchema(
+export const StorefrontActionUnavailableProblemSchema = problemSchema(
   'StorefrontActionUnavailableProblem',
   503,
   extensions(['ACTION_SERVICE_UNAVAILABLE']),
 );
-/** The change may or may not have happened. `invocationId` is absent when the owner never answered. */
-export const StorefrontActionCommitUnconfirmedProblemSchema = makeProblemDetailsSchema(
+/**
+ * The change may or may not have happened. The same request, with the same Idempotency-Key, is repeated: for the 16
+ * address and access changes the edge asks the owner first whether it recorded the change, so the repeat answers the
+ * first outcome or sends the change at most once (ADR-0037, decision 4). The other seven change routes (the invitation
+ * create, delivery and revoke, the payment term preference set and clear, the Consent change and, as the ADR's
+ * amendment of 8 December 2026 allows, the invitation acceptance) send the repeat straight to the owner Action, whose
+ * own idempotency answers it. `invocationId` is absent when the owner never answered.
+ */
+export const StorefrontActionCommitUnconfirmedProblemSchema = retryableProblemSchema(
   'StorefrontActionCommitUnconfirmedProblem',
   503,
   {
     ...extensions(['ACTION_COMMIT_UNCONFIRMED']),
     invocationId: Schema.optionalKey(invocationId),
-    resolution: Schema.Literal('RESOLVE_COMMIT'),
-    retryCommand: Schema.Literal(false),
+    resolution: Schema.Literal('RETRY_READ'),
+    retryCommand: Schema.Literal(true),
   },
 );
-export const StorefrontTimeoutProblemSchema = makeRetryableProblemDetailsSchema(
+export const StorefrontTimeoutProblemSchema = retryableProblemSchema(
   'StorefrontTimeoutProblem',
   504,
   extensions(['ACTION_SERVICE_UNAVAILABLE', 'OWNER_SERVICE_TIMEOUT']),
 );
-export const StorefrontActionTimeoutProblemSchema = makeProblemDetailsSchema(
+export const StorefrontActionTimeoutProblemSchema = problemSchema(
   'StorefrontActionTimeoutProblem',
   504,
   extensions(['ACTION_SERVICE_UNAVAILABLE']),
@@ -163,6 +225,7 @@ export const storefrontProblemSchemas = [
   StorefrontNotFoundProblemSchema,
   StorefrontConflictProblemSchema,
   StorefrontActionAlreadyCommittedProblemSchema,
+  StorefrontPreconditionFailedProblemSchema,
   StorefrontRequestTooLargeProblemSchema,
   StorefrontIneligibleProblemSchema,
   StorefrontPreconditionProblemSchema,
@@ -200,6 +263,9 @@ export type StorefrontProblemCause =
   | { readonly code: Exclude<StorefrontProblemCode, VariableProblemCode> }
   | { readonly code: 'ACTION_ALREADY_COMMITTED'; readonly invocationId: string }
   | { readonly code: 'ACTION_COMMIT_UNCONFIRMED'; readonly invocationId?: string }
+  /** The REST answers of a change; without `status` these codes keep their first (`409`) answer. */
+  | { readonly code: 'ACTION_IDEMPOTENCY_CONFLICT'; readonly status: 409 | 422 }
+  | { readonly code: 'ACTION_REVISION_CONFLICT'; readonly status: 409 | 412 }
   | { readonly code: 'ACTION_INVALID_INPUT'; readonly status: 400 | 422 }
   | { readonly code: 'ACTION_RATE_LIMITED'; readonly retryable: boolean }
   | { readonly code: 'ACTION_SERVICE_UNAVAILABLE'; readonly retryable: boolean; readonly status: 503 | 504 };
@@ -210,6 +276,7 @@ const tagByStatus = new Map<number, string>([
   [403, 'StorefrontForbiddenProblem'],
   [404, 'StorefrontNotFoundProblem'],
   [409, 'StorefrontConflictProblem'],
+  [412, 'StorefrontPreconditionFailedProblem'],
   [413, 'StorefrontRequestTooLargeProblem'],
   [422, 'StorefrontIneligibleProblem'],
   [428, 'StorefrontPreconditionProblem'],
@@ -244,7 +311,7 @@ const actionRecovery = (cause: StorefrontProblemCause) => {
   if (cause.code !== 'ACTION_COMMIT_UNCONFIRMED') {
     return {};
   }
-  const unconfirmed = { resolution: 'RESOLVE_COMMIT', retryCommand: false };
+  const unconfirmed = { resolution: 'RETRY_READ', retryCommand: true };
   return cause.invocationId === undefined ? unconfirmed : { ...unconfirmed, invocationId: cause.invocationId };
 };
 

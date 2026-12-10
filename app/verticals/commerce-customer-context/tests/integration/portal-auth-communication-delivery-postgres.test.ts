@@ -495,6 +495,9 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   const reported = yield* Ref.make<readonly (PortalAuthSubmission | { readonly refused: string })[]>([]);
   const reporter = Layer.succeed(CommercePortalAuthCommunicationDecisionReporter, {
     decided: (_request, submission) => Ref.update(reported, (all) => [...all, submission]),
+    // the pin is the outbox suite's and the unit suite's; this double pins nothing, as a host without Auth's store
+    pinnedSubmission: () => Effect.succeedNone,
+    pinSubmission: (_request, body) => Effect.succeed(body),
     refused: (_request, code) => Ref.update(reported, (all) => [...all, { refused: code }]),
   });
   const gateway = Layer.mergeAll(
@@ -793,7 +796,7 @@ it.live(
 );
 
 it.live(
-  '#1405/#1664: an invitation reference nobody answers ends dead, and its redrive submits the same request for its own company',
+  '#1405/#1664 (T3-31): an invitation reference unanswered past Core’s retry budget waits while valid, then submits the same request for its own company',
   () =>
     native(
       Effect.gen(function* invitation() {
@@ -805,18 +808,17 @@ it.live(
         const relayed = yield* world.relayInvitationAs(world.relayPrincipalId);
         expect(relayed).toMatchObject({ success: { outcome: 'RELAYED' } });
         yield* world.relayInvitationAs(world.relayPrincipalId);
-        // the request with its completion debt, and the debt-free observation of its outcome (#1405 INV-COM-12)
+        // the request and the observation of its outcome (#1405 INV-COM-12), both debt-free: they wait within the validity
         const committed = yield* world.messages;
         expect(committed.toSorted((left, right) => left.topic.localeCompare(right.topic))).toMatchObject([
           { payloadJson: { delivery: world.invitation }, topic: INVITATION_OBSERVATION_TOPIC },
           { payloadJson: { delivery: world.invitation }, topic: INVITATION_TOPIC },
         ]);
 
-        // long before the expiry: five unanswered attempts end it, so no pending delivery can hold a release publication
-        const unanswered = yield* settleDelivery(world, world.startedAt);
-        expect(unanswered).toMatchObject({ attempts: 5, status: 'dead' });
-        expect(yield* world.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
+        // six unanswered attempts outlast the five of Core's retry budget; the invitation is valid, so each one waits a
+        // backoff ceiling and the delivery never goes dead or needs an operator
         const settled = yield* settleDelivery(world, world.startedAt);
+        expect(settled.seen).not.toContain('dead');
         expect(settled.status).toBe('done');
         const received = yield* Ref.get(world.peers.received);
         // before every submission Privacy binds the invitation's recipient, who has verified no address: the subject is the
@@ -880,6 +882,25 @@ it.live(
             },
           });
         }
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#1664 (T3-31): an invitation reference unanswered until its expiry ends without a submission and never goes dead',
+  () =>
+    native(
+      Effect.gen(function* expires() {
+        // the invitation is valid for three minutes and Communications never answers
+        const world = yield* scenario({ outageCalls: 1000, validForMinutes: 3, workerKey: INVITATION_WORKER_KEY });
+        yield* world.relayInvitationAs(world.relayPrincipalId);
+        const settled = yield* settleDelivery(world, world.startedAt);
+        expect(settled.seen).not.toContain('dead');
+        expect(settled.status).toBe('done');
+        const received = yield* Ref.get(world.peers.received);
+        // one attempt at issue, then one a minute while valid: a few, all unanswered
+        expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH)).length).toBeGreaterThanOrEqual(3);
       }),
     ),
   { timeout: 180_000 },

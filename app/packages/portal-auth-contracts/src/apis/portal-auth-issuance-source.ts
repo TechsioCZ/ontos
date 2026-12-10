@@ -76,7 +76,7 @@ export const portalAuthIssuanceSourceOperation = moduleOperation({
   provider: {
     entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
     moduleId: 'commerce.customer-context',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: PortalAuthIssuanceSourceRequestSchema,
   response: PortalAuthIssuanceSourceResponseSchema,

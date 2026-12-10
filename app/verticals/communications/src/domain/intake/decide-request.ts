@@ -144,13 +144,21 @@ const factsFor = Effect.fn('Communications.readSourceFacts')(function* readFacts
   return yield* authority.read(request).pipe(
     Effect.map((source): SourceReading => ({ source, unresolved: Option.none() })),
     Effect.catchTag('SourceOccurrenceUnavailable', ({ reason }) =>
-      // an outage is retryable and never a final decision: a REQUIRED security message must not be lost to a brief outage
-      reason === 'OWNER_UNAVAILABLE'
-        ? Effect.fail(unavailable('The source owner could not be asked now'))
-        : Effect.succeed<SourceReading>({
+      // only an owner that answered it holds no such occurrence decides; an outage or a not-yet-committed source is
+      // retryable and never final: a REQUIRED security message must not be lost to a brief outage, and an operation not yet
+      // visible as committed is not invalid (#1664)
+      reason === 'OCCURRENCE_UNKNOWN'
+        ? Effect.succeed<SourceReading>({
             source: echoFactsOf(request),
             unresolved: Option.some(SOURCE_UNRESOLVED_REASON),
-          }),
+          })
+        : Effect.fail(
+            unavailable(
+              reason === 'SOURCE_UNCONFIRMED'
+                ? 'The source owner cannot yet see the operation as committed'
+                : 'The source owner could not be asked now',
+            ),
+          ),
     ),
   );
 });

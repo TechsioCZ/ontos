@@ -56,7 +56,8 @@ export const INVITATION_COMPANY_NAMES_VARIABLE = 'ONTOS_COMMERCE_INVITATION_COMP
 /**
  * `[{ tenantId, legalEntityId, storefrontId?, template }]`, one entry per company and Storefront; the entry without a
  * Storefront serves Counterparty-wide invitations only. `{proof}` stands exactly once in the template, in its fragment,
- * so no server ever receives it in a request line; `{invitationId}` and `{proofReference}` are optional.
+ * so no server ever receives it in a request line. `{invitationId}` and `{proofReference}` also stand exactly once each:
+ * a signed-in customer accepts with all three (`PUT /storefront/v1/invitations/{invitationId}/acceptance`).
  */
 export const INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE = 'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES';
 
@@ -128,7 +129,9 @@ const usableTemplate = (template: string): boolean => {
     url.password.length === 0 &&
     !/\s|[{}]/u.test(filled) &&
     placeholders.every((placeholder) => PLACEHOLDERS.has(placeholder)) &&
-    placeholders.filter((placeholder) => placeholder === '{proof}').length === 1 &&
+    [...PLACEHOLDERS].every(
+      (required) => placeholders.filter((placeholder) => placeholder === required).length === 1,
+    ) &&
     fragmentStart !== -1 &&
     proofStart > fragmentStart &&
     // no placeholder may form the origin
@@ -249,6 +252,23 @@ const tieRequirementOf = (operation: OperationalScope) => {
   );
 };
 
+type IssuedTieAuthority = Effect.Success<ReturnType<typeof acquireDelegatedGatewayContext>>;
+
+/**
+ * Party Registry's tie Read under an authority already issued for it. Every failed answer, Party Registry's own refusal of
+ * the asking Read (403) included, proves nothing about the tie: it is unavailable and asked again, never "not tied". A
+ * failed answer can repeat what it carried, so only its kind is kept.
+ */
+export const readContactTieUnder = (
+  authority: Pick<IssuedTieAuthority, 'apiBaseUrl' | 'authorization' | 'compositionRevision'>,
+  request: ContactPointCounterpartyLinkRequest,
+  operation: OperationalScope,
+): Effect.Effect<ContactPointCounterpartyLinkResponse, CounterpartyAccessUnavailable> =>
+  executeContactPointCounterpartyLinkWithAuthorization(request, authority.authorization, operation.correlationId, {
+    baseUrl: new URL(authority.apiBaseUrl),
+    compositionRevision: authority.compositionRevision,
+  }).pipe(Effect.mapError(unavailable));
+
 const askPartyRegistryForTie = (crypto: SecureRandom.SecureRandom['Service']): InvitationContactTieTransport =>
   Effect.fn('CounterpartyInvitationMessageFacts.askPartyRegistryForTie')(function* ask(request, operation) {
     const requirement = yield* Effect.fromOption(tieRequirementOf(operation)).pipe(Effect.mapError(unavailable));
@@ -267,13 +287,7 @@ const askPartyRegistryForTie = (crypto: SecureRandom.SecureRandom['Service']): I
       },
       crypto,
     ).pipe(Effect.mapError(unavailable));
-    return yield* executeContactPointCounterpartyLinkWithAuthorization(
-      request,
-      issued.authorization,
-      operation.correlationId,
-      { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
-      // a failed answer can repeat what it carried, so only its kind is kept
-    ).pipe(Effect.mapError(unavailable));
+    return yield* readContactTieUnder(issued, request, operation);
   });
 
 const PARTY_REF = { moduleId: 'party.registry' } as const;

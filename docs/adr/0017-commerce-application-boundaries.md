@@ -23,7 +23,9 @@ Each Storefront Application uses a Storefront-local BFF/proxy and a distinct Ten
 
 Native Commerce contracts are authoritative. A temporary Medusa Store Compatibility Facade may translate only the Store API shapes required by existing `new-engine` hooks. It does not introduce a Medusa runtime, schema, workflow owner, copied source, or permanent canonical contract. Future MCP/UCP Agentic Shopping Adapters are peer Channel adapters over native Commerce contracts, not clients of the Medusa facade.
 
-Commerce Operations is a purpose-built staff application for Order, Purchasing Approval, Fulfillment, Claim, reconciliation, recovery, and Assisted Support work over the same public module contracts. It uses the existing staff authentication boundary and does not become Shell/Core, a canonical fact owner, or a private mutation path.
+Commerce Operations provides purpose-built staff workflows for Order, Purchasing Approval, Fulfillment, Claim, reconciliation, recovery, and Assisted Support over public module contracts.
+
+**Staff surface clarification, 7 December 2026.** The [Commerce Operations decision](https://github.com/TechsioCZ/ontos/issues/1836) places these capabilities in the existing OntOS Admin. The earlier term “staff application” described the audience and workflows. It does not require another application, deployment or MicroVertical. Admin provides navigation, layout and the existing staff authentication boundary. Each module retains its own facts, authorization requirements, Actions, Reads and recovery. This keeps Shell/Core business-neutral and gives staff no private mutation path. The capability boundary does not imply that every workflow has an approved screen.
 
 ### Authentication, profiles, and authorization
 

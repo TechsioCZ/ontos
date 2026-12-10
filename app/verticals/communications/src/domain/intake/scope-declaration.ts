@@ -1,11 +1,11 @@
 import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 
 import type { CommunicationDecisionRequest } from '../catalog/decision-request.ts';
 import type { TransactionalMessageType } from '../catalog/message-type.ts';
 import type { AudienceSlotKey } from '../catalog/vocabulary.ts';
-import { PrivacyBindingRefSchema } from '../privacy/processing-scope.ts';
+import { SubjectLocatorSchema } from '../privacy/processing-scope.ts';
 import type { ProcessingScope } from '../privacy/processing-scope.ts';
 import type { OriginalRecipientBinding } from '../recipient/original-binding.ts';
 import { ProcessingScopeUndeclared } from './scope-declaration-errors.ts';
@@ -41,6 +41,12 @@ const MESSAGE_CHANNEL = 'email';
 
 const samePrivacy = Schema.toEquivalence(CommunicationRecipientPrivacySchema);
 
+/**
+ * The published locator as Communications' own: a Privacy binding, a source record or a Party target, each exactly as the
+ * source named it (AD-1). One that does not fit is no locator, so nothing is declared.
+ */
+const locatorOf = Schema.decodeUnknownOption(SubjectLocatorSchema, { onExcessProperty: 'error' });
+
 const sameRecipient = (
   published: CommunicationRequest['originalRecipients'][number],
   binding: OriginalRecipientBinding,
@@ -61,8 +67,10 @@ export const sourceDeclaredProcessingScopeLayer = Layer.succeed(ProcessingScopeD
     const published = sourceRecipients.filter((recipient) => sameRecipient(recipient, binding));
     const privacy = published[0]?.privacy;
     const [catalogPurposeRef, ...otherPurposes] = type.privacyPurposeRefs;
+    const subject = privacy === undefined ? Option.none() : locatorOf(privacy.subject);
     if (
       privacy === undefined ||
+      Option.isNone(subject) ||
       catalogPurposeRef === undefined ||
       otherPurposes.length > 0 ||
       !published.every((other) => other.privacy !== undefined && samePrivacy(other.privacy, privacy))
@@ -74,7 +82,7 @@ export const sourceDeclaredProcessingScopeLayer = Layer.succeed(ProcessingScopeD
       channel: MESSAGE_CHANNEL,
       intendedUse: privacy.intendedUse,
       recipient: binding.recipientRef,
-      subject: { bindingRef: PrivacyBindingRefSchema.make(privacy.subject.bindingRef), kind: privacy.subject.kind },
+      subject: subject.value,
     });
   },
 });

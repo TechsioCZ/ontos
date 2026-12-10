@@ -6,11 +6,7 @@ import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts
 import { MessageIntentIdSchema as IntentId } from '../../shared/communication-intake.ts';
 import type { TemplateContract } from '../../src/domain/catalog/template-contract.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
-import {
-  HandoffStoreUnavailable,
-  OwnerUnavailableRetryDue,
-  requireRedeliveryWhenRetryDue,
-} from '../../src/handoff/process-intent-handoff.ts';
+import { HandoffStoreUnavailable, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import {
   readLanguagePolicySnapshotRoutine,
   workerReadTemplateSnapshotRoutine,
@@ -504,24 +500,27 @@ describe('the message is complete before the transport binds it (#1631 AC5)', ()
     ['a blank value without an omission rule', { ...allValues, greeting: text(' ') }],
     ['a required value with a trailing space', { ...allValues, company_name: text(`${VALUE.company} `) }],
     ['an omittable value with a leading line break', { ...allValues, note: text(`\n${VALUE.note}`) }],
-  ] as const)('%s stops before the bind and is asked again', ([, ownerValues]) =>
-    Effect.gen(function* missing() {
-      const { intentId, world } = yield* supplyingWorld();
-      supplies(world, ownerValues);
-      const handoff = handoffDouble();
-      const processing = yield* stepWith(world, handoff, intentId);
-      expect(processing).toEqual({
-        intentId,
-        kind: 'STOPPED',
-        reasons: [{ category: 'SOURCE_AUTHORITY_UNAVAILABLE', cause: 'PROTECTED_RELEASE_INCOMPLETE', proven: false }],
-      });
-      expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(processing))).toBeInstanceOf(OwnerUnavailableRetryDue);
-      yield* nothingSubmitted(world, handoff, intentId);
+  ] as const)(
+    '%s stops before the bind, is not redelivered and is evaluated again on the next step',
+    ([, ownerValues]) =>
+      Effect.gen(function* missing() {
+        const { intentId, world } = yield* supplyingWorld();
+        supplies(world, ownerValues);
+        const handoff = handoffDouble();
+        const processing = yield* stepWith(world, handoff, intentId);
+        expect(processing).toEqual({
+          intentId,
+          kind: 'STOPPED',
+          reasons: [{ category: 'CONTENT_INCOMPLETE', cause: 'PROTECTED_RELEASE_INCOMPLETE', proven: false }],
+        });
+        // the owner answered without the value: an answer, not an outage, so Core is not asked to deliver it again (T3-7)
+        yield* requireRedeliveryWhenRetryDue(processing);
+        yield* nothingSubmitted(world, handoff, intentId);
 
-      supplies(world, allValues);
-      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({ kind: 'HANDED_OFF' });
-      expect(handoff.calls).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+        supplies(world, allValues);
+        expect(yield* stepWith(world, handoff, intentId)).toMatchObject({ kind: 'HANDED_OFF' });
+        expect(handoff.calls).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live('a blank value under the omission rule drops its paragraph like a value left out', () =>

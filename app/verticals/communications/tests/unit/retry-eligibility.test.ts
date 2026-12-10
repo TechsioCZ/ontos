@@ -4,6 +4,7 @@ import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry
 import { recoveryPolicyOf, resendPolicyOf } from '../../src/domain/catalog/message-type.ts';
 import { assessAttemptHistory, confirmContinuation } from '../../src/domain/recovery/retry-eligibility.ts';
 import type { CurrentGates } from '../../src/domain/recovery/retry-eligibility.ts';
+import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE } from '../../src/domain/handoff/release-checks.ts';
 import { isOwnerUnavailableStop, rejectionClassOf } from '../../src/domain/recovery/vocabulary.ts';
 import { fixtureRecovery, fixtureType } from './support/catalog-fixtures.ts';
 import { ATTEMPT_1, ATTEMPT_2, attempt, conflict, factsOf, observation } from './support/history-fixtures.ts';
@@ -338,6 +339,16 @@ describe('isOwnerUnavailableStop: an owner that could not be asked is the only s
     expect(isOwnerUnavailableStop([reason('PRIVACY_ACCESS_DENIED', false)])).toBe(false);
     expect(isOwnerUnavailableStop([reason('HANDOFF_INDETERMINATE', false)])).toBe(false);
     expect(isOwnerUnavailableStop([])).toBe(false);
+  });
+
+  it('is false for a release that left the message incomplete: that is an answer, not an outage (T3-7)', () => {
+    expect(isOwnerUnavailableStop([RELEASE_UNAVAILABLE])).toBe(true);
+    expect(isOwnerUnavailableStop([RELEASE_INCOMPLETE])).toBe(false);
+    expect(RELEASE_INCOMPLETE).toEqual({
+      category: 'CONTENT_INCOMPLETE',
+      cause: 'PROTECTED_RELEASE_INCOMPLETE',
+      proven: false,
+    });
   });
 
   it('is false when any reason is proven: a proven stop beside an outage stays final', () => {

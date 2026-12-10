@@ -34,7 +34,9 @@ const invalid = () =>
 
 describe('a message the adapter proved malformed (#1402 T3-11)', () => {
   it.live(
-    'is stored as MESSAGE_INVALID, reads as a proven FAILED with its own evidence, awaits no reconciliation and is never retried',
+    // T3-12, deliberate: the attempt row IS recorded (it is the history's evidence of the proven failure), but no call
+    // permit is taken and the provider is never asked
+    'is recorded as a MESSAGE_INVALID attempt with no call permit and no provider call, reads as a proven FAILED, awaits no reconciliation and is never retried',
     () =>
       Effect.gen(function* certainFailure() {
         const world = yield* setup({ types: [recoverableType()] });

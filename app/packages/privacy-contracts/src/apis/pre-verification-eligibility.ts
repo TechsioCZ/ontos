@@ -51,11 +51,13 @@ export type PreVerificationEligibilityRequest = typeof PreVerificationEligibilit
  * - SUBJECT_NOT_FOUND: no binding of that reference exists in this exact scope;
  * - RECIPIENT_MISMATCH: the original recipient is not the account the binding was made for;
  * - INTENDED_USE_NOT_CURRENT: the reference is unknown for this use or its version is not the configured one;
+ * - CHANNEL_NOT_COVERED: the intended use is current, but its policy does not cover the stated channel;
  * - MULTIPLE_CONTEXTS: the configuration holds more than one setting under the reference, so none is chosen;
  * - CONTEXT_NOT_CURRENT: the setting is outside its validity;
  * - DATA_CATEGORY_OUTSIDE_USE: a stated data category does not belong to the intended use.
  */
 export const PreVerificationNotEvaluatedCauseSchema = Schema.Literals([
+  'CHANNEL_NOT_COVERED',
   'CONTEXT_NOT_CURRENT',
   'DATA_CATEGORY_OUTSIDE_USE',
   'INTENDED_USE_NOT_CURRENT',

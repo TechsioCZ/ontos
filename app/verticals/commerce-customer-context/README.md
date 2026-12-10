@@ -160,6 +160,46 @@ read rather than a second dispatch. The `provider.account.create` transition is 
 there — its credential-carrying dispatch belongs to the start route alone — and a transition this
 deployment registers no owner effect for halts the journey with the Attempt untouched.
 
+## Counterparty invitation acceptance by a signed-in customer
+
+`POST /commerce-customer-context/counterparty-access-invitation-acceptance`
+(`accept-counterparty-access-invitation`, product owner, 8 December 2026) accepts an invitation for a customer who is
+already signed in to the Commerce portal, with no enrollment. The storefront edge
+(`PUT /storefront/v1/invitations/{invitationId}/acceptance`) forwards `{ invitationId, claimProofReference,
+invitationSecret }` under the customer's own Shell-issued assertion. That assertion names the inviting company and
+the Storefront, so no delegation pair is involved. It is restricted to this one operation (claim `operation`,
+[ADR-0034 amendment of 8 December 2026](../../../docs/adr/0034-commerce-storefront-api-edge.md)): Shell issues it
+to a signed-in Commerce portal session without asking whether the customer may select the company, so a person with
+no portal role there yet can accept. Only this route's authentication (`api/invitation-acceptance/acceptance-principal.ts`)
+accepts it; every other route refuses it. `Idempotency-Key` is required.
+
+`src/invitation-acceptance/accept-invitation.ts` reuses the enrollment claim's steps in one owner transaction:
+
+1. An acceptance this customer already completed with the same secret is answered again
+   (`read_invitation_acceptance_replay`): `REPLAYED` when Core's commit lookup
+   (`ActionCommitLookup.committedInvocationOfKey`) finds that this request's Idempotency-Key committed that very
+   claim, otherwise `ALREADY_ACCEPTED`.
+2. The secret is redeemed for the customer. A wrong one counts an attempt, which stays, and so does a rate limit or
+   an expiry. Every invitation the secret does not open is one `invitation_not_found`. When the redemption waited on
+   a concurrent request that has meanwhile completed this customer's acceptance, the acceptance is read again in the
+   same transaction and answered as step 1, and no attempt is counted.
+3. Only then are two checks made. A Storefront invitation must be for the customer's own trusted Storefront, or it
+   is `invitation_not_found`; a Counterparty-wide one may be accepted on any Storefront of the company. The
+   customer's own verified email, read from the portal session the assertion names
+   (`src/portal-auth/persistence/portal-auth-verified-address.ts`, trimmed and lower-cased, no Unicode
+   normalisation, so another form fails closed), must give the proof's recipient digest
+   (`verify_invitation_proof_recipient`), or it is `invitation_recipient_mismatch`. A customer with no verified address,
+   or whose verification expired, is `invitation_email_unverified` (product owner, 8 December 2026). Last, an
+   Idempotency-Key that already committed another acceptance is `action_request_hash_conflict`. A refusal from
+   here on rolls back to a savepoint taken before the redemption, so the secret does not stay redeemed for a
+   customer the invitation refused.
+4. The customer is admitted as the invitation's invitee for as long as the proof is valid, and the governed claim
+   Action runs as the customer. Its grants are `APPLIED` or `ALREADY_ACTIVE`; other grants and any Retail profile
+   are untouched.
+
+The secret leaves the handler only as its digests; no answer or problem names it. A refused request is recorded
+under the caller's correlation id as `An Action request did not succeed`, with tags and codes only.
+
 ## Counterparty invitation proof delivery — `COMMERCE_INVITATION_PROOF_SEAL_KEY`
 
 Creating or resending a Counterparty Access Invitation seals its one-time proof with a key derived from
@@ -215,14 +255,29 @@ visits for the Tenant, or a context Core cannot verify, is refused instead. The 
 `tests/unit/counterparty-invitation-communication-outcome.test.ts` (the late bounce, the stop) and
 `scripts/integration/communications-owner-admission.test.mts` (the Shell admission).
 
-**Neither submitting worker defers a delivery.** This departs from frozen design 3.8 of #1598, which reused the Portal Auth
-deferral. Create and Resend publish their message with a completion consumer, a `pending` delivery blocks every release
-publication, and an operator can redrive or release only a `dead` one, so deferring until the invitation expired would
-have blocked publications for days. Neither worker has a state that surely resolves by itself: the reference exists only
-once its proof is committed, and a refused or missing authorization, workload binding, credential or configuration looks
-like an outage to the caller (Communications answers the same unavailable when its own call to this module is refused).
-Each delivery therefore has Core's ordinary retry budget and no more: five attempts, 1, 2, 4 and 8 seconds apart, then
-`dead` and redrivable. The price is that a longer outage needs an operator's redrive.
+**The record is read back through the invitation Read.** `counterparty-access-invitation-read` answers
+`{ "delivery", "invitation" }` to the readers who may already see the invitation (the Counterparty-access read
+permission in the invitation's scope); an invitation outside that scope, or absent, is the same not found, and the
+delivery is read only after the invitation passed those checks. `delivery` is `{ "state", "observedAt" }` of the
+invitation's NEWEST proof, through the `read_invitation_delivery_state` routine (a resend rotates the proof, so an
+earlier message's outcome is never stated for a later one): `NOT_OBSERVED` (nothing recorded yet, no `observedAt`),
+`NOT_SUBMITTED`, `PENDING`, `PROVIDER_ACCEPTED`, `NOT_SENT`, `FAILED` or `UNCERTAIN`. The stored `SENT` is read as
+`PROVIDER_ACCEPTED` only: it means every message is at least provider-accepted, and the record keeps no later
+provider-reported delivery, so no state ever claims a delivery. Never in the answer: the recipient, the claim proof, the
+delivery reference or the feed's codes. Tests: `tests/unit/invitation-delivery-persistence.test.ts`,
+`tests/unit/access-reads.test.ts` and `tests/integration/counterparty-invitation-delivery-state-postgres.test.ts`.
+
+**The invitation hops wait while the invitation is valid.** A relay, Privacy or Communications that does not answer, and a
+missing relay credential or configuration, are asked again one step (60 seconds, the retry policy's ceiling) later as a
+deferral Core never charges to the retry budget (`waitWhileInvitationValid`), so an outage that ends before the expiry
+still requests the message (#1664, BR-09, T3-31). Once the invitation has expired nothing valid is left to request: the
+delivery ends with a warning. The messages of both hops carry **no completion debt**, so a waiting delivery does not
+block a release publication. A refusal no wait can change ends the delivery `dead` at once and is redriven by an
+operator: the relay Action's own refusal (`INVITATION_RELAY_REFUSED`; a 409 that the request is already committed counts
+as success), a Communications refusal for good, a delivery Core cannot verify, a reference the contract cannot express.
+When the relay committed and no hop submitted the message before the expiry, the outcome observer records it on the
+proof (`NOT_SUBMITTED` / `NOT_SUBMITTED_BY_EXPIRY`); a relay that never committed leaves only a warning, because the
+Tenant-wide relay hop has no company scope to record in (accepted gap).
 
 **The recipient is bound in Privacy before the submit.** An invitee has verified no address, so the source worker
 first binds `counterparty-invitation-recipient` / invitation id as a pre-verification subject, for the invitation's
@@ -238,17 +293,29 @@ no submission. The proof is opened only by the owner's release judgement
 (`src/services/counterparty-invitation-release.service.ts`), asked anew each time: the issuing operation is
 committed, the asked binding is the stored one, the invitation and proof are Current and the inviting
 administrator still manages the Counterparty's access. Work that is not visible as committed is
-unconfirmed, which releases nothing and proves nothing invalid.
+unconfirmed, which releases nothing and proves nothing invalid; Communications records that apart from an owner outage
+(`PROTECTED_RELEASE_SOURCE_UNCONFIRMED`, retryable).
 
-No job clears stored sealed values: their retention is an owner and Privacy decision. A value sealed under a
-replaced secret can no longer be opened, so it is never released. **Leave the secret unset** in a deployment
-until the owner decision OD-6 is closed and the relay credential is bound: until then no invitation message can
-be sent, and every Create or Resend would leave a delivery that blocks release publication until an operator resolves it.
+**Sealed proof material is owned by this module, and its retention is an open obligation handed to the Privacy
+owner (AD-12).** commerce-customer-context, the #326 invitation owner, seals, stores and alone opens the material
+(`counterparty_invitation_claim_proofs.sealed_delivery_material`). Once a proof is expired, revoked, claimed or
+rotated the release refuses it, but the material stays stored and decryptable with the deployment key. How long it
+may stay is not this module's decision: the Privacy owner decides it under a Privacy rule, with human confirmation.
+Until then the obligation is reported open (`src/database/sealed-proof-retention.ts`, test
+`tests/unit/sealed-proof-retention.test.ts`), with every retention input pending and none defaulted. **Nothing
+destroys the material automatically**: no state transition, trigger or sweep clears a sealed value (#1606 addendum
+§5, #1598 R1-R9 §3). Privacy asks this module for it: the Read `commerce.customer-context.api.privacy-retention-obligations` (Privacy only,
+tenant-level, configuration only, no record read and nothing written, no status of its own) states the obligation, and
+Privacy's owner inventory shows it as a `CONFIGURATION_GAP` on an `INDETERMINATE` entry of this owner. Only Privacy's
+External Obligation ledger states a status. No HTTP gateway test of that Read as Privacy exists yet (gap). A value sealed under a replaced secret can no longer be opened, so it is never
+released. **Leave the secret unset** in a deployment until the owner decision OD-6 is closed and the relay credential
+is bound: until then no invitation message can be sent, and each Create or Resend leaves a delivery that waits, without
+blocking release publication, until the invitation expires.
 
 Communications asks through two Reads published in `@app/counterparty-invitation-contracts`, both
 Legal-Entity-scoped and answered only to the Communications module calling as the exact registered workload.
 No other public operation confirms a release (`counterparty-access-invitation-read` is a person's Read of the
-invitation and its Permissions), and no other module calls the staging or release routines:
+invitation, its Permissions and its recorded delivery state), and no other module calls the staging or release routines:
 
 - `counterparty-invitation-assessment` (`…communications-invitation-assessment`): the judgement, a mask of the
   original address, the approved inviting-company name or its absence, and whether a claim link can be composed.
@@ -264,19 +331,28 @@ The three facts the module does not hold come from `src/integrations/invitation-
   that Read as a declared follow-up of the Read Communications asked, under the same system Principal;
 - the company display name from `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, with no default and no legal name;
 - the claim link from the https template in `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES`, per company and
-  Storefront. **The claim page it points to does not exist yet.**
+  Storefront. It names `{invitationId}`, `{proofReference}` and `{proof}` once each, because the storefront's
+  acceptance needs all three. **The claim page it points to does not exist yet.**
 
-Create and Resend accept only `VERIFIED_CONTACT_POINT` with that shape, and only a contact the inviter is entitled
-to (`src/integrations/invitation-contact-access.ts`), always decided by Party Registry with the inviter's own relayed
-identity:
+The release also records, once per proof, a digest of the address it releases to, keyed by the raw proof
+(`record_invitation_proof_recipient`; `recipient_digest`, never the address). A repeat to the same address is
+replayed; another address writes nothing, and the release answers unavailable. A proof released before this existed
+has no digest: its acceptance by a signed-in customer is refused as another address, and the inviter resends.
 
-- a person who holds `counterparty.access.manage` for the Counterparty (a customer administrator, no Party permission
-  needed) may use only a contact tied to that Counterparty's company: Party Registry's
-  `contact-point-counterparty-link` Read, `TIED` for the Counterparty's own Party or a Party with a Current ACTIVE
-  `CONTACT_PERSON_OF` to it, after alias and merge resolution, for an ACTIVE Current e-mail at the named revision;
-- anyone else must be allowed to read the contact (`contact-point.read` and `contact-point-value.read`). The owner
-  rule today requires `counterparty.access.manage` of every principal that runs Create or Resend, so this rule is the
-  fallback only.
+Create and Resend accept every delivery binding #326 publishes, as before D22 (AD-2), `APPROVED_RECIPIENT_DISCOVERY`
+and any reference shape included; only the **message** needs `VERIFIED_CONTACT_POINT` with that shape, and an
+invitation without it is created and its message stops. A contact the inviter names is accepted only when the inviter
+is entitled to it, always decided by Party Registry with the inviter's own relayed identity
+(`src/integrations/invitation-contact-access.ts`), by the **kind of inviter**, taken from the authentication namespace
+the principal signed in through and never from its grants (`shared/domain/invitation-contact-reference.ts`):
+
+- a portal (customer) administrator, Commerce portal namespace (`COMPANY_TIE`), may use only a contact tied to that
+  Counterparty's company: Party Registry's `contact-point-counterparty-link` Read, `TIED` for the Counterparty's own
+  Party or a Party with a Current ACTIVE `CONTACT_PERSON_OF` to it, after alias and merge resolution, for an ACTIVE
+  Current e-mail at the named revision;
+- staff, the Shell staff namespace (`PARTY_READ`), keep the Party-read rule: they must be allowed to read the contact
+  (`contact-point.read` and `contact-point-value.read`);
+- an inviter of any other kind is refused before any Read is asked (`inviter_authority_denied`).
 
 Every refusal is the same `invitation_invalid`, so none says whether a contact exists. **Open handoff, PROPOSED until the
 Party Registry owner confirms it:** (1) both ties count, the Counterparty's own Party and its contact persons; (2) staff
@@ -284,11 +360,12 @@ keep maintaining `CONTACT_PERSON_OF`, the only writers of the relationship the R
 is not asked, so every Current e-mail of a tied Party counts, a person's private one included (accepted). An archived
 Party is never tied.
 
-The revision and the tie are asked again whenever the message is assessed and released: a contact that no longer belongs
-to the company (the person left) is refused for good (`CONTACT_NOT_TIED`), nothing is released and nothing is sent. Which
-rule admitted the contact is not stored: a proof is releasable only while its inviter holds `counterparty.access.manage`,
-and the holder is held to the tie, so every releasable invitation is asked (`contactTied`, through the invitation
-workload).
+The revision is asked again whenever the message is assessed and released, and the tie only of a proof the tie rule
+admitted: the rule is recorded with the proof (`counterparty_invitation_claim_proofs.contact_rule`; proofs staged before
+migration `20261208202150` are `COMPANY_TIE`). A contact that no longer belongs to the company (the person left) is
+refused for good (`CONTACT_NOT_TIED`) for a tie-admitted proof, nothing is released and nothing is sent; a staff proof
+is not asked. A tie Read that Party Registry refuses to the caller reads as denied, never as unavailable, so a refusal
+stays retryable and is never recorded as `CONTACT_NOT_TIED`.
 
 A revision that is not Current is refused for good (`CONTACT_NOT_CURRENT`), and the assessment states a missing
 company name or claim-link template, so Communications records the message as not sent and its delivery completes.

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { Effect, Layer, Option, Schema } from 'effect';
 
 import { withSafeCause } from '../../../api/portal-auth/provider/safe-failure.ts';
@@ -14,12 +14,6 @@ import { user } from './portal-auth-tables.ts';
 /** A statement here carries an address, so only the safe kind of a failure is kept. */
 const unavailable = (operation: VerificationSendStoreUnavailable['operation']) => (cause: unknown) =>
   withSafeCause(new VerificationSendStoreUnavailable({ operation }), cause);
-
-const claimable = (input: { readonly onlyWhenNothingSubmitted: boolean; readonly providerSubjectId: string }) =>
-  and(
-    eq(user.id, input.providerSubjectId),
-    input.onlyWhenNothingSubmitted ? eq(user.verificationPossibleSubmissions, 0) : undefined,
-  );
 
 export const makeCommercePortalAuthVerificationSendStore = (
   database: CommercePortalAuthDatabaseExecutor,
@@ -54,23 +48,6 @@ export const makeCommercePortalAuthVerificationSendStore = (
         ),
         Effect.mapError(unavailable('read-account')),
       ),
-  claim: (input) =>
-    database
-      .update(user)
-      .set({ verificationSendClaimed: true })
-      // one statement decides and takes: of two concurrent callers the second finds the row already claimed
-      .where(and(claimable(input), eq(user.verificationSendClaimed, false)))
-      .returning({ id: user.id })
-      .pipe(
-        Effect.map((rows) => rows.length > 0),
-        Effect.mapError(unavailable('claim')),
-      ),
-  releaseClaim: (input) =>
-    database
-      .update(user)
-      .set({ verificationSendClaimed: false })
-      .where(claimable(input))
-      .pipe(Effect.asVoid, Effect.mapError(unavailable('release-claim'))),
 });
 
 export const CommercePortalAuthVerificationSendStoreLive = Layer.effect(

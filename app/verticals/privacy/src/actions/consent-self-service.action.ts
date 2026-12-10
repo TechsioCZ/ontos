@@ -3,23 +3,41 @@
 // @ontos-action-slug consent-self-service
 import type { ActionHandlerContext, OperationalScope } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { Context, DateTime, Effect, Layer } from 'effect';
+import { Context, DateTime, Effect, Option, Schema } from 'effect';
 
 import {
   ConsentSelfServicePayloadSchema,
   ConsentSelfServiceResultSchema,
+  isOwnConsentChange,
 } from '../../shared/actions/consent-self-service.ts';
 import type { ConsentSelfServicePayload } from '../../shared/actions/consent-self-service.ts';
+import { OwnConsentRefused } from '../../shared/domain/own-consent-refused.ts';
 import {
   ConsentSelfServiceAuthorizationError,
   resolveAndAuthorizeConsentSelfService,
 } from '../../shared/domain/privacy-consent-self-service.ts';
-import type { ConsentSelfServiceAuthorityPorts } from '../../shared/domain/privacy-consent-self-service.ts';
+import type {
+  ConsentSelfServiceAuthorization,
+  ConsentSelfServiceAuthorityPorts,
+} from '../../shared/domain/privacy-consent-self-service.ts';
+import {
+  OwnConsentAuthority,
+  ownBindingEvidenceRef,
+  ownConsentAuthorityUnavailable,
+} from '../integrations/commerce-customer-context/own-consent-authority.service.ts';
+import type { NoticeProvisionRepositoryService } from '../persistence/notice-provision-repository.ts';
+import { noticeProvisionRepositoryForScope } from '../persistence/notice-provision-postgres-repository.ts';
 import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
 import type { PrivacyOperationRepositoryService } from '../persistence/privacy-operation-repository.ts';
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
 import { processingPurposeRepositoryForScope } from '../persistence/processing-purpose-postgres-repository.ts';
 import type { ProcessingPurposeRepositoryService } from '../persistence/processing-purpose-repository.ts';
+import {
+  isStorefrontCustomerScope,
+  prepareOwnConsentChange,
+  staleOwnConsent,
+} from '../services/own-consent.service.ts';
+import type { OwnConsentServices, PreparedOwnConsentChange } from '../services/own-consent.service.ts';
 import { createRecordConsentDecisionPrivacyConsentDecisionRecordedOutboxMessage as createOutboxMessage } from './record-consent-decision-privacy-consent-decision-recorded.outbox-message.ts';
 import {
   PrivacyActionAuditEvidenceSchema,
@@ -31,7 +49,7 @@ import {
   requirePrivacyActionScope,
 } from './privacy-operation-action-support.ts';
 
-const ConsentSelfServiceActionErrorSchema = PrivacyActionErrorSchema;
+const ConsentSelfServiceActionErrorSchema = Schema.Union([...PrivacyActionErrorSchema.members, OwnConsentRefused]);
 
 const mapSelfServiceAuthorizationError = (
   error: ConsentSelfServiceAuthorizationError,
@@ -44,14 +62,30 @@ const mapSelfServiceAuthorizationError = (
     : new PrivacyActionRejected({ code: 'privacy_action_rejected', reason: error.reason });
 
 export interface ConsentSelfServiceAuthorityService {
+  /**
+   * The authority over a signed-in customer's own change only (#332): asked exclusively for a request the Action built
+   * itself from an own change, never for a request a caller stated. Without it no own change is authorized.
+   */
+  readonly forOwnScope?: (input: OwnConsentSelfServiceAuthorityScope) => ConsentSelfServiceAuthorityPorts;
   /** Explicit host assembly only; the Action supplies its actual scope and owner transaction. */
   readonly forScope?: (input: ConsentSelfServiceAuthorityScope) => ConsentSelfServiceAuthorityPorts;
+  readonly ownPorts?: ConsentSelfServiceAuthorityPorts;
   readonly ports: ConsentSelfServiceAuthorityPorts;
+  /**
+   * Set where `ports` came from `forScope`: only an authority the host assembled for stated requests is asked about
+   * one from a storefront customer. Every other customer request must be their own change.
+   */
+  readonly statedByStorefrontCustomer?: boolean;
 }
 
 export interface ConsentSelfServiceAuthorityScope {
   readonly scope: OperationalScope;
   readonly subjects: Pick<PrivacyOperationRepositoryService, 'listSubjects' | 'readCurrentConsent'>;
+}
+
+export interface OwnConsentSelfServiceAuthorityScope {
+  readonly scope: OperationalScope;
+  readonly subjects: Pick<PrivacyOperationRepositoryService, 'listPartySubjects'>;
 }
 
 export class ConsentSelfServiceAuthority extends Context.Service<
@@ -60,10 +94,22 @@ export class ConsentSelfServiceAuthority extends Context.Service<
 >()('@app/privacy/actions/consent-self-service.action/ConsentSelfServiceAuthority') {}
 
 export const consentSelfServiceAuthorityForScope = Effect.fn('ConsentSelfServiceAuthority.forScope')(function* forScope(
-  input: ConsentSelfServiceAuthorityScope,
+  input: ConsentSelfServiceAuthorityScope & {
+    readonly subjects: Partial<OwnConsentSelfServiceAuthorityScope['subjects']>;
+  },
 ) {
   const authority = yield* ConsentSelfServiceAuthority;
-  return { ports: authority.forScope?.(input) ?? authority.ports } satisfies ConsentSelfServiceAuthorityService;
+  const { listPartySubjects } = input.subjects;
+  const ownPorts =
+    authority.forOwnScope === undefined || listPartySubjects === undefined
+      ? authority.ownPorts
+      : authority.forOwnScope({ scope: input.scope, subjects: { listPartySubjects } });
+  const hostAssembled = authority.forScope?.(input);
+  const stated =
+    hostAssembled === undefined
+      ? { ports: authority.ports }
+      : { ports: hostAssembled, statedByStorefrontCustomer: true };
+  return (ownPorts === undefined ? stated : { ownPorts, ...stated }) satisfies ConsentSelfServiceAuthorityService;
 });
 
 /** No authority provider means no self-service mutation. */
@@ -93,16 +139,73 @@ export const consentSelfServiceAuthorityUnavailable = Object.freeze({
   },
 }) satisfies ConsentSelfServiceAuthorityService;
 
-export const ConsentSelfServiceAuthorityUnavailableLive = Layer.succeed(
-  ConsentSelfServiceAuthority,
-  consentSelfServiceAuthorityUnavailable,
-);
-
 export interface ConsentSelfServiceServices {
   readonly authority: ConsentSelfServiceAuthorityService;
   readonly consentDecision: Pick<PrivacyOperationRepositoryService, 'recordConsentDecision'> &
     Pick<ProcessingPurposeRepositoryService, 'get'>;
+  /** A signed-in storefront customer's own change (#332); absent where no host provides it. */
+  readonly own?: OwnConsentServices & {
+    readonly provisions: Pick<NoticeProvisionRepositoryService, 'record'>;
+    readonly revisions: Pick<PrivacyOperationRepositoryService, 'lockConsentScopeRevision'>;
+  };
 }
+
+/** A customer's own change is refused in the customer's terms: who may not, and what is not available. */
+const ownAuthorizationFailure = (error: ConsentSelfServiceAuthorizationError): OwnConsentRefused =>
+  new OwnConsentRefused({
+    code: error.code === 'AUTHORITY_UNAVAILABLE' ? 'privacy_own_consent_unavailable' : 'privacy_own_consent_denied',
+    reason: error.reason,
+  });
+
+/** The last binding observation must be the binding, at the revision, the own change was prepared under. */
+const sameOwnBinding = (prepared: PreparedOwnConsentChange, authorization: ConsentSelfServiceAuthorization) =>
+  authorization.evidenceRefs.includes(ownBindingEvidenceRef(prepared.binding));
+
+/**
+ * Holds the scope until the Action commits and checks again the revision the customer saw: a concurrent change that
+ * committed after the preparation read is answered as stale, never appended beside it.
+ */
+const holdOwnRevision = Effect.fn('ConsentSelfServiceAction.holdOwnRevision')(function* holdOwnRevision(
+  prepared: PreparedOwnConsentChange,
+  revisions: Pick<PrivacyOperationRepositoryService, 'lockConsentScopeRevision'>,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) {
+  const revision = yield* revisions.lockConsentScopeRevision(
+    scope.tenantId,
+    scope.legalEntityId,
+    prepared.request.scope.scopeRef,
+  );
+  return revision === prepared.expectedRevision ? undefined : yield* staleOwnConsent();
+});
+
+const prepareOwn = Effect.fn('ConsentSelfServiceAction.prepareOwn')(function* prepareOwn(
+  payload: ConsentSelfServicePayload,
+  context: ActionHandlerContext<typeof privacyConsentDecisionDomainEvents, ConsentSelfServiceServices>,
+  now: string,
+) {
+  if (!isOwnConsentChange(payload)) {
+    // A storefront customer states only their own change, unless the host assembled an authority for stated requests.
+    return isStorefrontCustomerScope(context.scope) && context.services.authority.statedByStorefrontCustomer !== true
+      ? yield* new PrivacyActionRejected({
+          code: 'privacy_action_rejected',
+          reason: 'A storefront customer changes only their own Consent',
+        })
+      : undefined;
+  }
+  const { own } = context.services;
+  if (own === undefined) {
+    return yield* new OwnConsentRefused({
+      code: 'privacy_own_consent_unavailable',
+      reason: 'Own Consent is not configured',
+    });
+  }
+  return yield* prepareOwnConsentChange(
+    context.scope,
+    payload,
+    { actionInvocationId: context.actionInvocationId, now },
+    own,
+  );
+});
 
 const MODULE_KEY = 'privacy.core' as const;
 
@@ -112,25 +215,44 @@ export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.hand
 ) {
   const scope = yield* requirePrivacyActionScope(context.scope);
   const now = DateTime.formatIso(yield* DateTime.now);
+  const own = yield* prepareOwn(payload, context, now);
+  const request = own?.request ?? (isOwnConsentChange(payload) ? undefined : payload);
+  if (request === undefined) {
+    return yield* new PrivacyActionRejected({ code: 'privacy_action_rejected', reason: 'No Consent request' });
+  }
   const authorization = yield* resolveAndAuthorizeConsentSelfService({
     now,
-    ports: context.services.authority.ports,
+    // An own change is authorized only by the own authority; a stated request never reaches it.
+    ports:
+      own === undefined
+        ? context.services.authority.ports
+        : (context.services.authority.ownPorts ?? consentSelfServiceAuthorityUnavailable.ports),
     principalRef: { principalId: context.scope.principalId, tenantId: scope.tenantId },
-    request: payload,
-  }).pipe(Effect.mapError(mapSelfServiceAuthorizationError));
+    request,
+  }).pipe(
+    Effect.mapError((error) =>
+      own === undefined ? mapSelfServiceAuthorizationError(error) : ownAuthorizationFailure(error),
+    ),
+  );
+  if (own !== undefined && (!authorization.allowed || !sameOwnBinding(own, authorization))) {
+    return yield* new OwnConsentRefused({
+      code: 'privacy_own_consent_denied',
+      reason: `Own Consent authorization denied: ${authorization.outcome}`,
+    });
+  }
   if (!authorization.allowed) {
     return yield* new PrivacyActionRejected({
       code: 'privacy_action_rejected',
       reason: `Consent self-service authorization denied: ${authorization.outcome}`,
     });
   }
-  if (payload.path.operation === 'CONSENT_READ') {
+  if (request.path.operation === 'CONSENT_READ') {
     return yield* new PrivacyActionRejected({
       code: 'privacy_action_rejected',
       reason: 'A read operation cannot record a Consent Decision',
     });
   }
-  if (payload.path.operation === 'CONSENT_WITHDRAW' && payload.decision !== 'WITHDRAWN') {
+  if (request.path.operation === 'CONSENT_WITHDRAW' && request.decision !== 'WITHDRAWN') {
     return yield* new PrivacyActionRejected({
       code: 'privacy_action_rejected',
       reason: 'A withdrawal operation must record a WITHDRAWN decision',
@@ -143,15 +265,15 @@ export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.hand
       authMethod: context.scope.authMethod,
       impersonatedBy: null,
     },
-    decision: payload.decision,
-    decisionId: `consent-self-service:${payload.path.requestRef}`,
+    decision: request.decision,
+    decisionId: `consent-self-service:${request.path.requestRef}`,
     effectiveAt: now,
     flowEvidenceRefs: authorization.evidenceRefs,
     flowEvidenceTrust: 'TRUSTED_OPERATION_CONTEXT' as const,
-    noticeEvidenceRefs: payload.noticeEvidenceRefs,
-    provenanceRefs: [...new Set([...authorization.evidenceRefs, payload.path.operationRef])],
+    noticeEvidenceRefs: request.noticeEvidenceRefs,
+    provenanceRefs: [...new Set([...authorization.evidenceRefs, request.path.operationRef])],
     recordedAt: now,
-    scope: payload.scope,
+    scope: request.scope,
   };
   yield* loadAndValidateConsentPurpose(decision, scope, context.services.consentDecision.get);
   if (decision.scope.privacySubjectRef.tenantId !== scope.tenantId) {
@@ -159,6 +281,20 @@ export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.hand
       code: 'privacy_action_rejected',
       reason: 'Consent Decision must belong to the trusted Tenant',
     });
+  }
+  if (own !== undefined && context.services.own !== undefined) {
+    yield* holdOwnRevision(own, context.services.own.revisions, scope);
+  }
+  if (own?.provision !== undefined && context.services.own !== undefined) {
+    // The Notice the customer was shown, bound to their Subject and scope; the decision cites it as evidence.
+    yield* context.services.own.provisions
+      .record(scope.tenantId, scope.legalEntityId, context.actionInvocationId, own.provision)
+      .pipe(
+        Effect.mapError(
+          ({ reason }) =>
+            new PrivacyOperationPersistenceError({ code: 'privacy_operation_persistence_unavailable', reason }),
+        ),
+      );
   }
   const result = yield* context.services.consentDecision.recordConsentDecision(
     scope.tenantId,
@@ -206,13 +342,25 @@ export const consentSelfServiceAction = defineAction(
   },
   handleConsentSelfService,
   Effect.fn('ConsentSelfServiceAction.services')(function* makeConsentSelfServiceServices(transaction, scope) {
-    const [operations, purposes] = yield* Effect.all(
-      [privacyOperationRepositoryForScope(transaction, scope), processingPurposeRepositoryForScope(transaction, scope)],
+    const [operations, purposes, provisions] = yield* Effect.all(
+      [
+        privacyOperationRepositoryForScope(transaction, scope),
+        processingPurposeRepositoryForScope(transaction, scope),
+        noticeProvisionRepositoryForScope(transaction, scope),
+      ],
       { concurrency: 2 },
     );
+    const ownAuthority = yield* Effect.serviceOption(OwnConsentAuthority);
     return {
       authority: yield* consentSelfServiceAuthorityForScope({ scope, subjects: operations }),
       consentDecision: { get: purposes.get, recordConsentDecision: operations.recordConsentDecision },
+      own: {
+        authority: Option.getOrElse(ownAuthority, () => ownConsentAuthorityUnavailable),
+        operations,
+        provisions,
+        purposes,
+        revisions: operations,
+      },
     } satisfies ConsentSelfServiceServices;
   }),
 );

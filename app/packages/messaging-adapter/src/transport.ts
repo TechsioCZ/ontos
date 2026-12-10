@@ -8,13 +8,14 @@ import type {
   PreparedSubmission,
   ProviderBinding,
 } from '@app/communications-contracts/prepared-submission';
-import { makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
+import { DEFAULT_RESEND_TIMEOUT, makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
 import type { EmailDeliveryMessage, EmailDeliveryServiceContract } from '@app/email-delivery/server';
-import { Cause, Effect, Exit, Option, Redacted } from 'effect';
-import { HttpClient } from 'effect/http';
+import { Cause, Duration, Effect, Exit, Option, Redacted } from 'effect';
+import { HttpClient, HttpClientError } from 'effect/http';
 
 import type { ProviderConfiguration, ProviderSender } from './configuration.ts';
 import { contentDigestOf } from './content-digest.ts';
+import { idempotencyKeyOf } from './idempotency-key.ts';
 import { providerReferenceOf } from './provider-reference.ts';
 
 /**
@@ -28,15 +29,40 @@ import { providerReferenceOf } from './provider-reference.ts';
 const providerStatusOf = (status: number | undefined) =>
   status !== undefined && status >= 100 && status <= 599 ? { providerStatus: status } : {};
 
+/**
+ * A client that never makes a request. The email transport over it checks a message exactly as a submission does and stops
+ * where the request would start, so `bind` proves a malformed message with the transport's own rules and no I/O (#1602).
+ */
+const noRequest = HttpClient.make((request) =>
+  Effect.fail(
+    new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({ cause: 'checked, never sent', request }),
+    }),
+  ),
+);
+
 /** The sender of one Tenant with the email transport built for exactly its account. */
 interface Transport {
+  readonly callTimeoutMs: number;
+  /** The same transport over `noRequest`: it answers whether the message is one the transport would send. */
+  readonly check: EmailDeliveryServiceContract['send'];
   readonly send: EmailDeliveryServiceContract['send'];
   readonly sender: ProviderSender;
 }
 
 const transportOf = Effect.fnUntraced(function* transport([tenant, sender]: readonly [string, ProviderSender]) {
-  const { send } = yield* makeResendEmailDelivery(sender.delivery);
-  return [tenant, { send, sender } satisfies Transport] as const;
+  // the transport's own default, handed to it explicitly: the timeout the caller plans with is the one the request is held to
+  const timeout = sender.delivery.timeout ?? DEFAULT_RESEND_TIMEOUT;
+  const delivery = { ...sender.delivery, timeout };
+  const [{ send }, { send: check }] = yield* Effect.all(
+    [
+      makeResendEmailDelivery(delivery),
+      makeResendEmailDelivery(delivery).pipe(Effect.updateService(HttpClient.HttpClient, () => noRequest)),
+    ],
+    { concurrency: 1 },
+  );
+  const callTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout));
+  return [tenant, { callTimeoutMs, check, send, sender } satisfies Transport] as const;
 });
 
 /** Only the declared fields of the published result: nothing of a receipt or an error is ever spread into it. */
@@ -72,17 +98,30 @@ const answerOf = (
           reason,
         }),
       // the outcome keeps no status, and a bad credential must be told apart from a bad message
-      EmailDeliveryRejected: ({ reason, status }) =>
-        Effect.logError('PROVIDER_SUBMISSION_REFUSED').pipe(
-          Effect.annotateLogs({ attemptId, status }),
-          Effect.as<MessageHandoffOutcome>({ kind: 'REJECTED', reason }),
-        ),
-      EmailDeliveryUnavailable: ({ reason, status }) =>
-        Effect.succeed<MessageHandoffOutcome>(
+      // a quota and a rate limit's wait are closed facts of the refusal; the outcome cannot hold them, the log line does
+      EmailDeliveryRejected: ({ quota, reason, retryAfterSeconds, status }) => {
+        let refused = Effect.logError('PROVIDER_SUBMISSION_REFUSED').pipe(Effect.annotateLogs({ attemptId, status }));
+        if (quota !== undefined) {
+          refused = refused.pipe(Effect.annotateLogs('quota', quota));
+        }
+        if (retryAfterSeconds !== undefined) {
+          refused = refused.pipe(Effect.annotateLogs('retryAfterSeconds', retryAfterSeconds));
+        }
+        return refused.pipe(Effect.as<MessageHandoffOutcome>({ kind: 'REJECTED', reason }));
+      },
+      EmailDeliveryUnavailable: ({ conflict, reason, status }) => {
+        const outcome: MessageHandoffOutcome =
           reason === 'configuration'
             ? { kind: 'UNAVAILABLE', reason }
-            : { kind: 'UNAVAILABLE', reason, ...providerStatusOf(status) },
-        ),
+            : { kind: 'UNAVAILABLE', reason, ...providerStatusOf(status) };
+        // which of Resend's two idempotency conflicts answered (#1649 GOLD F3): a closed fact the outcome cannot hold
+        return conflict === undefined
+          ? Effect.succeed(outcome)
+          : Effect.logWarning('PROVIDER_SUBMISSION_CONFLICT').pipe(
+              Effect.annotateLogs({ attemptId, conflict }),
+              Effect.as(outcome),
+            );
+      },
     }),
     // the client would record the URL and the request headers, the idempotency key among them, in a span of its own
     Effect.updateService(HttpClient.TracerDisabledWhen, () => () => true),
@@ -133,10 +172,10 @@ const emailOf = (
 const sameCall = (left: CallAuthorization, right: CallAuthorization) =>
   left.tenantId === right.tenantId && left.intentId === right.intentId && left.attemptId === right.attemptId;
 
-const boundTo = (message: PreparedSubmission, { send, sender }: Transport): BindResult => {
+const bindingOf = (message: PreparedSubmission, { sender }: Transport): ProviderBinding => {
   const { accountRef, configurationRef, delivery, digestKey, environment, providerKey } = sender;
   const tags = tagsOf(message);
-  const binding: ProviderBinding = {
+  return {
     accountRef,
     configurationRef,
     contentDigest: contentDigestOf(
@@ -146,12 +185,22 @@ const boundTo = (message: PreparedSubmission, { send, sender }: Transport): Bind
     ),
     digestKeyRef: digestKey.ref,
     environment,
-    // one key for one attempt: it stays the same when a credential of the account is rotated
-    idempotencyKey: `ontos-attempt-${message.attemptId}`,
+    // one key for one attempt in one environment: it stays the same when a credential of the account is rotated
+    idempotencyKey: idempotencyKeyOf(environment, message.attemptId),
     providerKey,
   };
+};
+
+const boundTo = (
+  message: PreparedSubmission,
+  { callTimeoutMs, send, sender }: Transport,
+  binding: ProviderBinding,
+): BindResult => {
+  const { providerKey } = sender;
+  const tags = tagsOf(message);
   return {
     binding,
+    callTimeoutMs,
     kind: 'BOUND',
     submit: (authorization) =>
       sameCall(authorization, message)
@@ -171,20 +220,48 @@ const notSubmitted = (message: PreparedSubmission, outcome: NotSubmittedOutcome)
 const SUPPORTED_FORMS: ReadonlySet<string> = new Set(['LINK']);
 const linksOnly = ({ documents }: PreparedSubmission) => documents.every(({ form }) => SUPPORTED_FORMS.has(form));
 
-const bindWith = (transports: ReadonlyMap<string, Transport>, message: PreparedSubmission): BindResult => {
+/**
+ * The message as the transport itself checks it, with no request: a malformed field is proven here, before any attempt can be
+ * called. Every other answer of the check leaves the message to bind, and `submit` checks it once more.
+ */
+const formatFailureOf = (check: Transport['check'], message: EmailDeliveryMessage) =>
+  Effect.suspend(() => check(message)).pipe(
+    Effect.map(() => Option.none<NotSubmittedOutcome>()),
+    Effect.catchTag('EmailDeliveryInvalidMessage', ({ field, reason }) =>
+      Effect.succeed(
+        Option.some<NotSubmittedOutcome>({ field, kind: 'MESSAGE_INVALID', proof: 'PROVIDER_NOT_ASKED', reason }),
+      ),
+    ),
+    // a usable message ends where the request would start; nothing else of the check is a proof about the message
+    Effect.catchTags({
+      EmailDeliveryAcceptanceIndeterminate: () => Effect.succeed(Option.none<NotSubmittedOutcome>()),
+      EmailDeliveryRejected: () => Effect.succeed(Option.none<NotSubmittedOutcome>()),
+      EmailDeliveryUnavailable: () => Effect.succeed(Option.none<NotSubmittedOutcome>()),
+    }),
+    // the check would trace the request it never makes, with the idempotency key among its headers
+    Effect.updateService(HttpClient.TracerDisabledWhen, () => () => true),
+  );
+
+const bindWith = Effect.fnUntraced(function* bind(
+  transports: ReadonlyMap<string, Transport>,
+  message: PreparedSubmission,
+): Effect.fn.Return<BindResult> {
   const transport = transports.get(message.tenantId.toLowerCase());
   if (transport === undefined) {
     return notSubmitted(message, { kind: 'UNAVAILABLE', reason: 'configuration' });
   }
-  return linksOnly(message)
-    ? boundTo(message, transport)
-    : notSubmitted(message, {
-        field: 'text',
-        kind: 'MESSAGE_INVALID',
-        proof: 'PROVIDER_NOT_ASKED',
-        reason: 'invalid_format',
-      });
-};
+  if (!linksOnly(message)) {
+    return notSubmitted(message, {
+      field: 'documents',
+      kind: 'MESSAGE_INVALID',
+      proof: 'PROVIDER_NOT_ASKED',
+      reason: 'invalid_format',
+    });
+  }
+  const binding = bindingOf(message, transport);
+  const failure = yield* formatFailureOf(transport.check, emailOf(message, binding, tagsOf(message)));
+  return Option.isSome(failure) ? notSubmitted(message, failure.value) : boundTo(message, transport, binding);
+});
 
 /**
  * The transport over a resolved configuration and the deployment's HTTP client. Without any provider variable it answers
@@ -200,5 +277,5 @@ export const makeMessagingTransport = Effect.fnUntraced(function* messagingTrans
     };
   }
   const transports = new Map(yield* Effect.forEach(configuration.senders, transportOf, { concurrency: 1 }));
-  return { bind: (message) => Effect.sync(() => bindWith(transports, message)) };
+  return { bind: (message) => bindWith(transports, message) };
 });

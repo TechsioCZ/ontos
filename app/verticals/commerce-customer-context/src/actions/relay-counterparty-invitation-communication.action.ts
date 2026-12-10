@@ -69,9 +69,8 @@ export const handleRelayCounterpartyInvitationCommunication = Effect.fn(
     subjectResourceId: delivery.invitationRef.resourceId,
     subjectResourceType: delivery.invitationRef.resourceType,
   });
-  yield* context.addOutboxMessage(event, createRequestedOutboxMessage({ delivery }), {
-    consumerModuleKey: MODULE_KEY,
-  });
+  // no completion debt: the source worker waits within the invitation's validity and must hold no release drain (T3-31)
+  yield* context.addOutboxMessage(event, createRequestedOutboxMessage({ delivery }));
   const observation = yield* context.addDomainEvent({
     eventType: OBSERVATION_REQUESTED,
     payloadJson: { delivery },

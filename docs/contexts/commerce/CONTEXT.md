@@ -108,6 +108,12 @@ Application. Its own rotatable credentials authenticate the application. A prote
 operation separately establishes the acting Principal, the target and the required Current
 Permissions.
 
+**Storefront Client Binding** — Authorized association of a **Storefront Client** with one
+**Storefront Application** in the same **Tenant** and an explicitly permitted set of **Selling Legal
+Entities**. It is distinct from a **Storefront Host Binding** and grants no visitor **Permission**.
+_Avoid_: host binding for a client association, customer binding, client credentials as customer
+authority.
+
 **Commerce Storefront API** — Native server-to-server Channel edge for the backend of a Storefront
 Application. It verifies the Storefront Client, establishes the acting Principal or Guest context
 required by the operation, resolves trusted Commerce Purchasing Context, and exposes explicitly
@@ -163,21 +169,40 @@ visibility.
 
 ## Storefront routing and public presentation
 
-**Storefront Host Binding** — Authorized association of one public hostname with exactly one
-Storefront Application and its Tenant in the applicable serving scope. The association identifies
-presentation scope, not Commerce Market, Selling Legal Entity, Price or a visitor's Permission.
+**Storefront Host Binding** — Authorized association of a public hostname with one **Storefront
+Application** and its **Tenant**, with at most one Current binding for that hostname in the
+governed public host space. It identifies presentation scope, not Commerce Market, Selling Legal
+Entity, Price or a visitor's Permission.
+_Avoid_: Storefront Client Binding, hostname as Market or customer authority.
 
 **Storefront Route Target** — Explicit typed subject of a Storefront page: a Product, Product
-Category or Content with its exact page use; its identity persists when Current public use is
-unavailable. A Variant can be an exact choice within a Product page; a homepage is the Storefront
-presentation root, not a new Catalog or Content Resource.
+Category, Content with its approved page use and exact **Content Scope**, or the Storefront's
+own homepage root. Its identity persists when Current public use is unavailable; a Variant
+is a choice within a Product page, and the homepage is not a Catalog or Content Resource.
 _Avoid_: slug as Resource identity, unqualified Category, implicit Content use.
 
-**Canonical Storefront URL** — The preferred public address of an exact Storefront Route Target
-in one Storefront Application and actual language; a Product has at most one indexable canonical
-address in that scope. It neither grants public visibility nor changes with a visitor's purchasing
-context, Product Category ordering or Variant choice.
+**Storefront Address Assignment** — Durable, authorized association of a public address with an
+exact **Storefront Route Target**, **Storefront Application** and actual language, owned by that
+application. Its existence is not evidence that the target is Current or publicly disclosable.
+_Avoid_: URL cache, slug as Resource identity, address assignment as a disclosure grant.
+
+**Canonical Storefront URL** — The preferred public address of an exact **Storefront Route Target**
+in one **Storefront Application** and actual language, on that language's explicitly preferred host;
+a Product has at most one indexable canonical address in that scope. It neither grants public
+visibility nor changes with a visitor's purchasing context, Product Category ordering or Variant choice.
 _Avoid_: first Product Category URL, Variant canonical, Storefront URL as Catalog Selection.
+
+**Storefront Deep Link** — An address of a Product detail that denotes an exact supported choice of
+**Catalog Selection Target** within that Product, with any further explicitly supported selection
+parameters. It is not a second **Canonical Storefront URL**, a purchase-ready Catalog Selection,
+a price or an availability guarantee.
+_Avoid_: Variant canonical, guessed offer URL, optional navigation hint as an exact deep link.
+
+**Storefront Navigation Hint** — An optional requested preselection of an exact **Catalog
+Selection Target** accompanying an independently requested Product navigation; the hint may be
+explicitly unapplied without invalidating that Product navigation. It is not a required
+**Storefront Deep Link**, **Catalog Selection** or purchase authority.
+_Avoid_: exact deep link with silent fallback, inferred default Variant.
 
 **Storefront URL Alias** — A historical public address reserved for its original target and
 Storefront scope after an authorized URL change. It preserves address continuity without transferring
@@ -188,88 +213,90 @@ _Avoid_: Resource Alias used for a URL change, reusable slug, automatic alias ex
 approved usable replacement. It preserves the historical address reservation and is distinct from
 Content Withdrawal, missing translation, denied visibility or an owner outage.
 
-**Storefront URL Resolution** — Current result establishing whether an exact Storefront Route Target
-has a safely usable address for the requested Storefront, actual language and disclosure context.
-Each Content language representation requires its own explicit Content Variant Selection for the
-same page use, without automatic substitution by language or scope.
+**Storefront URL Resolution** — Current, purpose-scoped result establishing whether an exact
+**Storefront Route Target** has a safely usable address for the requested **Storefront
+Application**, actual language and authorized disclosure context, including commercial context
+where material. Each Content language representation requires its own explicit **Content
+Variant Selection** for the approved page use and exact **Content Scope**, without automatic
+substitution by language or scope.
+
+**Storefront Site Scope** — An explicitly approved public host and applicable path boundary of one
+**Storefront Application**, within which eligible public representations in their actual languages
+are determined. It remains distinguishable when no representation is currently eligible; it is
+not the eligible set, a Commerce Market or a separate application identity.
+_Avoid_: whole Tenant as site, all hosts of an application as one implicit publication scope.
+
+**Storefront Address Inventory** — Owner-governed set of **Storefront Address Assignments** and
+their relevant address dispositions in an explicitly authorized scope. Completeness of this set
+does not by itself prove completeness of currently disclosable, indexable or purchasable targets.
+_Avoid_: Product listing as complete URL inventory, public eligible set as the durable address state.
 
 ## Channel Publication
 
 **Channel Publication** — Commerce capability that derives and issues public machine-readable
-representations for an approved **Publication Context** using the authoritative facts and public-use
-decisions of their owners. It owns the derived output and its issuance, not **Catalog**, **Content
-Publication**, **Assortment**, **Pricing**, **Tax**, **Availability** or **Canonical Storefront URL**.
-_Avoid_: source publication, another source of commercial truth, recipient as Commerce Channel.
+representations from the authoritative facts and public-use decisions of their owners. It owns
+the output and its issuance while each source retains authority over its facts and their use.
+_Avoid_: Content Publication, a second source of commercial truth.
 
-**Publication Target** — Stable identity of one derived output for one **Tenant**, purpose,
-**Publication Recipient** and approved **Publication Context**; materially different recipient or
-context means a different target, while an ordinary configuration change preserves its identity.
-One sitemap target covers one approved public **Storefront Application** site scope and its eligible
-actual languages; a language or part within that scope is not another target.
+**Publication Target** — Stable identity of one output for a **Tenant**, purpose,
+**Publication Recipient** and **Publication Context**. An ordinary configuration change preserves
+the target, while a materially different recipient or context requires a distinct target.
+_Avoid_: a separate target for each language or file of one sitemap.
 
-**Publication Recipient** — Intended external consumer or class of consumers of a **Publication
-Target**, whose supported meaning constrains its representation. It is distinct from a B2C or B2B
-**Channel**, and neither registration nor a successful retrieval proves acceptance of an output.
-_Avoid_: Channel for a feed provider, recipient account as disclosure authority.
+**Publication Recipient** — Intended consumer or class of consumers of a **Publication Target**.
+Its rules determine how an offer is identified and which set of entries a replacement covers.
+_Avoid_: recipient as a B2C or B2B Channel, recipient account as a disclosure grant.
 
-**Publication Context** — Exact public representation scope of a **Publication Target** within one
-**Tenant**: a product feed has one actual language and one explicit **Storefront Application**,
-Channel, **Commerce Market**, **Selling Legal Entity**, currency, purpose and public audience, while
-a sitemap covers the approved public site scope with independently eligible language representations.
-It is neither a **Commerce Purchasing Context** nor authority to read or disclose facts; Storefront
-presentation scope never becomes a **Pricing Commercial Scope** monetary selector.
-_Avoid_: Public Publication Context as a separate concept, worker identity as public audience.
+**Publication Context** — Exact public scope within one **Tenant**. A product feed has one
+**Storefront Application**, actual language, **Channel**, **Commerce Market**, **Selling Legal Entity**,
+currency, purpose and public audience, while a sitemap covers one **Storefront Site Scope** across
+all its eligible actual languages, even when none currently qualify.
+_Avoid_: Commerce Purchasing Context, worker permission, Storefront as a price selector.
 
-**Publication Configuration** — Governed settings of a **Publication Target** that determine its
-format, mappings, exclusions, compatible recipient registration scope and permitted update behavior
-within its approved **Publication Context**. A change has distinguishable meaning for later
-generation and never rewrites an earlier **Publication Revision** or grants **Publication Eligibility**.
+**Publication Configuration** — Governed settings of a **Publication Target** within its approved
+**Publication Context**, including format, mappings, exclusions, explicitly selected product
+configurations, compatible recipient registration and update settings. The settings are distinct
+from the intent to issue the output and confer no **Publication Eligibility**.
 
-**Publication Item** — One derived entry in a **Publication Target**, representing an exact public page or
-offered **Catalog Selection** with its relevant **Quantity** and **Unit**.
-Its identity survives temporary ineligibility without granting **Publication Eligibility** and is
-distinct from source Resource identity and the recipient's identifier or registration key, whose
-mapping must preserve the same offer meaning under that recipient's rules.
-_Avoid_: Product, SKU, GTIN or target-local ID as an automatic recipient item key.
+**Publication Item** — One entry of a **Publication Target** representing either an exact
+**Storefront Route Target** in its actual language or an offered **Catalog Selection** with the
+relevant **Quantity** and **Unit**. Its identity survives temporary ineligibility or a change of
+address for the same subject and remains distinct from the recipient's key.
+_Avoid_: URL, Product, SKU, GTIN or a target-local identifier as an automatic recipient key.
 
-**Publication Eligibility** — Current suitability of a **Publication Item** or **Publication
-Target** for the exact representation, established from all facts, public-use decisions and
-completeness evidence required by its owners and recipient.
-It is a derived decision, not a second **Assortment** decision, an authorization grant or evidence
-that missing source results mean confirmed absence.
+**Publication Eligibility** — Current suitability of a **Publication Item** or **Publication Target**
+for its exact representation under the required owner decisions and recipient rules. A target
+also needs evidence of the required coverage and compatibility of the output as a whole, even
+when every included item qualifies.
+_Avoid_: a second Assortment decision, permission to read a source, unknown as confirmed absence.
 
-**Publication Generation Attempt** — One attempt to construct an output for an exact **Publication
-Target** and **Publication Configuration**. Its success or failure is distinguishable from the
-existence, actual issuance and recipient acknowledgement of a **Publication Revision**.
-_Avoid_: generation success as published or received.
+**Publication Generation Attempt** — One attempt to construct an output for a **Publication Target**
+and **Publication Configuration**. Its outcome is distinct from creation, issuance or receipt of a
+**Publication Revision**.
 
-**Publication Revision** — Completed, immutable derived representation for one **Publication
-Target** and relevant **Publication Configuration**, with distinguishable source evidence and
-context; a sitemap index and all its parts belong to the same revision.
-It is not a new source fact, a continuing public-use grant or a requirement to retain historical
-output bytes.
+**Publication Revision** — Completed, immutable representation for one **Publication Target** with
+its **Publication Context**, **Publication Configuration** and distinguishable supporting evidence.
+A sitemap index and all its parts belong to one revision.
+_Avoid_: file contents alone as revision identity, historical evidence as continuing permission.
 
-**Published Revision** — The **Publication Revision** actually being issued for a **Publication
-Target** under its still-valid intent, **Publication Eligibility** and required owner evidence.
-A completed revision, retrieval, remote import and **Recipient Acknowledgement** are separate facts.
-_Avoid_: Published Publication Revision, generated revision as proof of current issuance.
+**Published Revision** — The **Publication Revision** currently issued at the entry point of a
+**Publication Target** under valid intent, **Publication Eligibility** and required owner evidence.
+The target can exist without a Published Revision.
+_Avoid_: a completed attempt, access to an earlier part, or a retrieval as proof of current issuance.
 
-**Publication Withdrawal** — Authorized end of issuance of a **Publication Target**, which pending
-generation, retry or recovery cannot undo without a new authorized intent and Current owner evidence.
-It is distinct from an individual item's loss of **Publication Eligibility**, a temporary outage,
-**Content Withdrawal**, **Storefront URL Retirement** or physical data disposition.
-_Avoid_: withdrawal as guaranteed deletion of a recipient's copy.
+**Publication Withdrawal** — Authorized end of issuance of a **Publication Target** until a new
+authorized intent and Current evidence permit issuance again. It is distinct from loss of an item's
+**Publication Eligibility**, temporary unavailability, **Content Withdrawal**, **Storefront URL
+Retirement** and physical disposition.
+_Avoid_: guaranteed deletion of a recipient's copy.
 
-**Publication Reconciliation** — Re-establishment of agreement between a derived publication and
-the Current authoritative facts, eligibility and complete relevant scope of its owners.
-It changes no source facts and cannot treat an incomplete read, an old output or silence from a
-change source as proof of completeness or continuing public use.
+**Publication Reconciliation** — Re-establishment of agreement between a derived output, the
+verified intent and **Publication Configuration** of its target, and the Current facts and complete
+relevant scope of its owners. Source facts alone cannot restore an earlier publication decision.
 
-**Recipient Acknowledgement** — Actual evidence from a **Publication Recipient** confirming the
-identified stage of receipt or acceptance of a particular **Publication Revision**, only where its
-delivery contract supplies that evidence.
-Issuance or a recorded retrieval alone proves neither remote import, indexing nor removal.
-_Avoid_: successful generation or HTTP retrieval as confirmed import.
+**Recipient Acknowledgement** — Evidence from a **Publication Recipient** identifying the stage of
+receipt or acceptance of a particular **Publication Revision**. Issuance or retrieval alone does
+not establish remote import, indexing or removal.
 
 ## Commerce Search
 
@@ -669,10 +696,21 @@ no other Permission is implied.
 Permission from a Principal for one Counterparty and optional Storefront scope. V1 revocation is
 immediate for new operations and does not erase historical attribution or unrelated Permissions.
 
-**Counterparty Access Invitation** — Time-limited, one-time, revocable invitation to complete
-Commerce Portal Account/Principal enrollment and then invoke explicit Counterparty Access Grants.
+**Counterparty Access Invitation** — Time-limited (at most 7 days from its creation; a resend keeps
+its expiry), one-time, revocable invitation to complete Commerce Portal Account/Principal enrollment
+and then invoke explicit Counterparty Access Grants.
 The invitation is not a Permission or Current access. Delivery endpoint, email domain, Party
 Relationship, account existence, or invitation delivery alone never grant authority.
+
+**Counterparty Access Invitation acceptance** — A customer already signed in to the Commerce
+Portal accepts an invitation without enrolling again: with the invitation secret, and only when the
+customer's own verified email address, normalised, is the address the invitation was released to.
+The secret is checked first: an unknown, revoked, already used or wrongly stated invitation is one
+neutral answer, and only the holder of the secret learns that it expired or was sent to another
+address. A Counterparty-wide invitation is accepted on any Storefront of the inviting Selling Legal
+Entity, a Storefront invitation only on its own Storefront. Accepting grants only the missing
+invited Permissions, leaves every other grant and any Retail profile unchanged, and repeating it is
+the same acceptance. A customer cannot recover an invitation; the inviter sends a new one.
 
 ## Catalog language and exact selection
 
@@ -1006,9 +1044,15 @@ Its position and the relationships that give it meaning, such as which Product a
 comparison value, are part of the Content Revision. A separately selected block has its own variant
 and revision.
 
+**Content Scope** — The Tenant, a specified Channel in that Tenant, or a specified **Storefront
+Application** in a Channel within that Tenant, identifying a variant's intended applicability
+or a selection's exact target. A scope is not a Commerce Market, language, hostname or permission.
+_Avoid_: implicit scope precedence, host as scope authority, scope as publication or access grant.
+
 **Content Variant Selection** — The Tenant's explicit choice of one Content Variant, or none, for a
-particular use, actual language and target scope. Several uses may select the same shared variant.
-An absent or unusable selection authorizes no substitution by language, scope or publication date.
+particular use, actual language and exact target **Content Scope**. Several uses may select the
+same shared variant; an absent or unusable selection authorizes no substitution by language,
+scope or publication date.
 
 **Content Publication** — The authorized release of one exact Content Revision for its variant.
 At most one revision is published as Current per variant. A new draft leaves that revision in place. Public use also requires a matching Content Variant Selection.
@@ -1416,6 +1460,19 @@ absence. Product alone, Storefront, Cart, Order, Purchase Demand Occurrence, Qua
 or write time are not Price identity dimensions. An exact Price is looked up by its complete key;
 there is no Product-to-Variant, Channel-only, Storefront, or multi-axis specificity inheritance.
 _Avoid_: Product Price, Storefront Price, broad runtime Price rule, cheapest/latest Price winner.
+
+**Display Price** — Informational **Pricing** result for browsing before a **Cart**, for one exact
+**Catalog Selection** with requested **Quantity** and **Unit**, within an explicit **Pricing
+Commercial Scope** and currency. Its amount is the total before **Tax** for that quantity, not a
+reusable **Price** fact, a **Pricing Quotation**, a **Reservation** or a purchase commitment.
+_Avoid_: Storefront Price, quoted price, guaranteed price, unit price for a quantity total.
+
+**Display Price Context** — Bounded commercial context issued by the owner of customer commercial
+context solely for a **Display Price** before a **Cart**, bound to the trusted **Tenant**,
+**Selling Legal Entity**, **Channel** and **Storefront Application**, with an owner-resolved
+**Commerce Market** and purchase currency. It is not a **Guest session** or proof of a
+**Guest Purchase Context**, and grants no authority for a **Cart**, **Pricing Quotation** or **Order**.
+_Avoid_: Guest session, Guest purchase evidence, Cart context, purchasing authority.
 
 **Price Revision** — Immutable version of one Price when amount, effectivity, or provenance changes
 without changing the Price identity. Changing the exact Variant/selection meaning, Selling Legal

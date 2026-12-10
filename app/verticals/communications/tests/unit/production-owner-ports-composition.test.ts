@@ -19,7 +19,7 @@ import { makeInMemoryTemplatePort } from '../support/in-memory-template-port.ts'
 import { communicationRequest } from '../support/intake-fixtures.ts';
 import { baseIdentity, makeInMemoryLanguagePolicyPort, seedLanguages } from '../support/language-fixtures.ts';
 import { FIXTURE_TENANT_ID } from './support/catalog-fixtures.ts';
-import { FIXTURE_RESOLVED_SCOPE } from './support/privacy-fixtures.ts';
+import { FIXTURE_RESOLVED_SCOPE, sourceProcessingWireAnswer } from './support/privacy-fixtures.ts';
 import { binding } from './support/recipient-fixtures.ts';
 
 /**
@@ -79,7 +79,11 @@ const authBinding = () =>
 const BINDING = '30000000-0000-4000-8000-0000000000b7';
 
 /** A labelled Privacy double ON THE WIRE: it allows exactly the question it was asked and echoes it. */
-const allowing = ({ request }: Parameters<PrivacyOwnerTransport>[0]) => {
+const allowing = (question: Parameters<PrivacyOwnerTransport>[0]) => {
+  if (question.kind === 'SOURCE_PROCESSING') {
+    return sourceProcessingWireAnswer(question.request, 'fixture-privacy-subject', 'ALLOWED');
+  }
+  const { request } = question;
   const { consumerModuleId: _consumer, intendedUse, ...facts } = request;
   return {
     evaluatedAt: '2026-11-19T10:00:00.000Z',

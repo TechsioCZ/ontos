@@ -7,7 +7,9 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   SourceProcessingEligibilityRequestSchema,
   SourceProcessingEligibilityResponseSchema,
+  sourceProcessingEligibilityOperation,
 } from '@app/privacy-contracts/source-processing-eligibility';
+import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
 import {
   runSourceProcessingEligibility,
@@ -36,7 +38,9 @@ const denial = (eligibility: Readonly<Record<string, string>>) => ({
 const decodeRequest = Schema.decodeUnknownResult(SourceProcessingEligibilityRequestSchema, {
   onExcessProperty: 'error',
 });
-const communicationsRequest = { ...fixture.request, consumerModuleId: 'communications.core' };
+/** The versioned intended use the source named for the message (#1752); it travels with the locator (AD-1). */
+const intendedUse = { ref: 'fixture:intended-use', version: 'fixture-use-version-1' };
+const communicationsRequest = { ...fixture.request, consumerModuleId: 'communications.core', intendedUse };
 type Candidate = Parameters<typeof decodeRequest>[0];
 const accepted = (input: Candidate) => Result.isSuccess(decodeRequest(input));
 
@@ -48,6 +52,22 @@ describe('#1396 the Communications consumer of the source processing contract', 
     ).toBe(true);
     // A native owner operation (no source, no target) identifies nobody: it is not a Communications use.
     expect(accepted({ ...communicationsRequest, source: null, target: null })).toBe(false);
+  });
+
+  it('requires the intended-use reference from Communications and refuses it from every other consumer (AD-1)', () => {
+    const { intendedUse: _named, ...withoutIntendedUse } = communicationsRequest;
+    expect(accepted(withoutIntendedUse)).toBe(false);
+    expect(accepted({ ...communicationsRequest, intendedUse: { ref: 'fixture:intended-use' } })).toBe(false);
+    for (const consumerModuleId of ['party.registry', 'commerce.customer-context']) {
+      expect(accepted({ ...fixture.request, consumerModuleId, intendedUse })).toBe(false);
+    }
+  });
+
+  it('publishes the Read as schema version 2: a version 1 Communications request is refused (AD-7)', () => {
+    expect(sourceProcessingEligibilityRead.descriptor.schemaVersion).toBe('2');
+    expect(sourceProcessingEligibilityOperation.provider.schemaVersion).toBe('2');
+    // the D21 Communications request named no intended use
+    expect(accepted({ ...fixture.request, consumerModuleId: 'communications.core' })).toBe(false);
   });
 
   it('refuses the organization, Symmy and counterparty uses that belong to other consumers', () => {
@@ -111,9 +131,13 @@ describe('#1396 the Communications consumer of the source processing contract', 
       'symmy-integration',
       'communications',
     ]);
-    // The same enrolled workload and the same declaration: no new authority path was invented for Communications.
     expect(sourceProcessingEligibilityRead.descriptor.accessActor?.subjectWorkloads).toEqual([
       'privacy.core.source-processing-check',
+    ]);
+    // Communications asks as its own registered workload, as it asks the pre-verification Read (AD-1)
+    expect(sourceProcessingEligibilityRead.descriptor.accessWorkload?.workloads).toEqual([
+      'privacy.core.source-processing-check',
+      'privacy.core.communications-source-processing-check',
     ]);
     expect(sourceProcessingEligibilityRead.descriptor.accessDeclaration?.key).toBe(
       'privacy.core.source-processing-eligibility.read',
@@ -154,6 +178,42 @@ const callFrom = (appId: string | undefined, authMethod: 'api_key' | 'session' =
       });
 };
 
+/** A call as the Shell delivers it for a registered workload: a sealed workload claim and no delegated actor. */
+const workloadCall = (overrides: Readonly<Record<string, string>> = {}): OperationalScope =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:fixture:run:1',
+        authMethod: 'system',
+        principalId: ids.principalId,
+        tenantId: ids.tenantId,
+      }),
+      correlationId: 'fixture:source-processing-workload',
+    },
+    compositionRevision,
+    undefined,
+    undefined,
+    Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+      admissionInvocationId: '60000000-0000-4000-8000-0000000000e2',
+      bindingIncarnation: '60000000-0000-4000-8000-0000000000e3',
+      declarationKey: 'privacy.core.source-processing-eligibility.read',
+      entrypointKey: 'privacy.core.api.source-processing-eligibility',
+      jobKey: 'communications.core.message-handoff',
+      legalEntityScope: 'required',
+      originalOwnerBindingIncarnation: '60000000-0000-4000-8000-0000000000e6',
+      originalPrincipalId: '40000000-0000-4000-8000-0000000000e2',
+      originalWorkloadBindingIncarnation: '60000000-0000-4000-8000-0000000000e5',
+      originalWorkloadKey: 'fixture.source-admit',
+      runReference: '60000000-0000-4000-8000-0000000000e2',
+      schemaVersion: '2',
+      sourceAppId: 'communications',
+      sourceBuildMarker: 'fixture-build',
+      sourceMode: 'admission',
+      workloadKey: 'privacy.core.communications-source-processing-check',
+      ...overrides,
+    }),
+  );
+
 describe('#1396 the caller is bound to the consumer it claims, in both directions', () => {
   const communicationsId = 'communications.core';
   const symmyId = 'integration.symmy';
@@ -165,6 +225,23 @@ describe('#1396 the caller is bound to the consumer it claims, in both direction
       expect(sourceProcessingCallerAdmitted(communicationsId, callFrom(appId))).toBe(false);
     }
     expect(sourceProcessingCallerAdmitted(communicationsId, callFrom(undefined, 'api_key'))).toBe(false);
+  });
+
+  it('admits communications.core from the registered Communications workload, and from no other workload (AD-1)', () => {
+    expect(sourceProcessingCallerAdmitted(communicationsId, workloadCall())).toBe(true);
+    expect(sourceProcessingCallerAdmitted(communicationsId, workloadCall({ sourceAppId: 'party-registry' }))).toBe(
+      false,
+    );
+    expect(
+      sourceProcessingCallerAdmitted(
+        communicationsId,
+        workloadCall({ workloadKey: 'privacy.core.source-processing-check' }),
+      ),
+    ).toBe(false);
+    // the Communications workload can never claim another consumer
+    for (const consumer of ['party.registry', 'commerce.customer-context', symmyId]) {
+      expect(sourceProcessingCallerAdmitted(consumer, workloadCall())).toBe(false);
+    }
   });
 
   it('refuses the Communications module claiming the identity of any other consumer', () => {

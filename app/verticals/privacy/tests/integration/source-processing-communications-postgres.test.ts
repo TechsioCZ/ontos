@@ -6,6 +6,7 @@ import { Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
+import { PrivacyIntendedUseRefSchema } from '@app/privacy-contracts/domain/privacy-intended-use-ref';
 import { SourceProcessingEligibilityResponseSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
@@ -43,6 +44,16 @@ import type { PrivacyLedgerScope } from '../support/privacy-ledger-scope.ts';
  * native harness); the evaluator below is exactly the function that Read runs after authorization.
  */
 const communications = 'communications.core' as const;
+/** The versioned intended use a Communications message names (#1752, AD-1); FICTIONAL. */
+const INTENDED_USE = Schema.decodeSync(PrivacyIntendedUseRefSchema)({
+  ref: 'fictional:intended-use',
+  version: 'fictional-use-version-1',
+});
+/** Another consumer's request names no intended use. */
+const withoutIntendedUse = ({
+  intendedUse: _communicationsOnly,
+  ...request
+}: SourceProcessingEligibilityRequest): SourceProcessingEligibilityRequest => request;
 const layer = Layer.mergeAll(NodeCrypto.layer, privacyLedgerDatabaseLive);
 
 const unavailable = () => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'fixture' });
@@ -140,10 +151,11 @@ const seed = Effect.fn('PrivacyTests.seedCommunicationsLedger')(function* seedLe
           ? {
               ...base.request,
               consumerModuleId: communications,
+              intendedUse: INTENDED_USE,
               source: null,
               target: { kind: 'PARTY', resourceId: partyId },
             }
-          : { ...base.request, consumerModuleId: communications };
+          : { ...base.request, consumerModuleId: communications, intendedUse: INTENDED_USE };
       const context = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
         ...base.context,
         request,
@@ -448,7 +460,10 @@ it.live('says when the purpose is retired, absent or no longer the one of the co
     });
     expect(yield* check(scope, ledger, ledger.request, [otherVersion])).toEqual(purposeDenied);
     // Every other consumer receives its existing plain denial for the same state, byte for byte.
-    const partyRequest: SourceProcessingEligibilityRequest = { ...ledger.request, consumerModuleId: 'party.registry' };
+    const partyRequest: SourceProcessingEligibilityRequest = withoutIntendedUse({
+      ...ledger.request,
+      consumerModuleId: 'party.registry',
+    });
     const partyContext = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
       ...otherVersion,
       request: partyRequest,
@@ -564,7 +579,10 @@ it.live('keeps the response of every other consumer exactly as it was, even for 
     const scope = yield* freshPrivacyLedgerScope();
     const ledger = yield* seed(scope);
     yield* interveneOn(scope, ledger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:1');
-    const partyRequest: SourceProcessingEligibilityRequest = { ...ledger.request, consumerModuleId: 'party.registry' };
+    const partyRequest: SourceProcessingEligibilityRequest = withoutIntendedUse({
+      ...ledger.request,
+      consumerModuleId: 'party.registry',
+    });
     const partyContext = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
       ...ledger.context,
       request: partyRequest,

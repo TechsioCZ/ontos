@@ -20,11 +20,19 @@ import type {
   IssuanceLedgerProbe,
   ProtectedHandoffService,
 } from '../../src/portal-auth/communications/protected-handoff.ts';
+import { CommercePortalAuthCommunicationRequestSubmitter } from '../../src/portal-auth/communications/communication-request-submitter.ts';
+import {
+  CommercePortalAuthCommunicationDecisionReporter,
+  communicationDecisionReporterLayer,
+} from '../../src/portal-auth/communications/decision-report.ts';
+import { relayCommunicationRequests } from '../../src/portal-auth/communications/request-relay.ts';
 import { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
 import {
   communicationStoreLayers,
   makeCommunicationStoreDouble,
+  recordDecided,
 } from '../support/portal-auth-communication-store.double.ts';
+import type { PortalAuthCommunicationStoreService } from '../../src/portal-auth/communications/communication-store.ts';
 
 /**
  * #1632, #1633: the protected release of one attempt through the published contract. Auth checks its own lifecycle and binding
@@ -68,23 +76,30 @@ const probe: IssuanceLedgerProbe = (entry) =>
     ? Effect.fail(new PortalAuthIssuanceStateUnavailable({ flow: entry.issuance.flow }))
     : Effect.succeed(offered.value);
 
+/** The store the current test's handoff runs over: the test records Communications' decision in it. */
+const current = { store: makeCommunicationStoreDouble().service } satisfies {
+  store: PortalAuthCommunicationStoreService;
+};
+
 const withHandoff = Effect.suspend(() => {
   offered.unreadable = false;
   offered.value = probing('CURRENT');
+  current.store = makeCommunicationStoreDouble().service;
   return Effect.gen(function* handoff() {
     return yield* CommercePortalAuthProtectedHandoff;
-  }).pipe(
-    Effect.provide(
-      protectedHandoffLayer(probe).pipe(
-        Layer.provide(communicationStoreLayers(makeCommunicationStoreDouble().service)),
-      ),
-    ),
-  );
+  }).pipe(Effect.provide(protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreLayers(current.store)))));
 });
 
-const holding = (handoff: ProtectedHandoffService, value: HeldIssuance) =>
+/** Holds the issuance with its request, without any decision of Communications recorded yet. */
+const holdingUndecided = (handoff: ProtectedHandoffService, value: HeldIssuance) =>
   portalAuthCommunicationRequest(value.issuance, { tenantId: TENANT }).pipe(
     Effect.flatMap((request) => handoff.hold(value, { request, supersede: true, tenantId: TENANT })),
+  );
+
+/** Holds the issuance and records that Communications decided its request with `intentId` pending handoff. */
+const holding = (handoff: ProtectedHandoffService, value: HeldIssuance, intentId = BINDING.intentId) =>
+  holdingUndecided(handoff, value).pipe(
+    Effect.andThen(recordDecided(current.store, value.issuance.issuanceRef, [intentId])),
   );
 
 const decodeRequest = Schema.decodeUnknownSync(PortalAuthProtectedReleaseRequestSchema, { onExcessProperty: 'error' });
@@ -92,6 +107,7 @@ const decodeRequest = Schema.decodeUnknownSync(PortalAuthProtectedReleaseRequest
 const releaseOf = (
   handoff: ProtectedHandoffService,
   overrides: {
+    readonly binding?: Partial<typeof BINDING>;
     readonly flow?: PortalAuthEmailFlow;
     readonly issuanceRef: string;
     readonly recipientSubjectId?: string;
@@ -101,7 +117,7 @@ const releaseOf = (
   const flow = overrides.flow ?? 'verify-email';
   return portalAuthProtectedReleaseAnswer(
     decodeRequest({
-      binding: BINDING,
+      binding: { ...BINDING, ...overrides.binding },
       flow,
       issuanceRef: overrides.issuanceRef,
       recipientSubjectId: overrides.recipientSubjectId ?? 'subject-1',
@@ -192,6 +208,135 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
       );
       expect(yield* releaseOf(handoff, { issuanceRef: 'pa-unknown' })).toStrictEqual(refused('SOURCE_NOT_RESUMABLE'));
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "[T3-17] refuses an attempt of a foreign intent (one Communications never decided for this issuance's request) and other content than the intent's first release served",
+    () =>
+      Effect.gen(function* binding() {
+        const handoff = yield* withHandoff;
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        yield* holding(handoff, held('verify-email', 'pa-b'), 'intent-A');
+        const ineligible = refused('SOURCE_STATE_INELIGIBLE');
+        // Auth binds the intent and the content only; which attempt of a decided intent asks is Communications' own to bind
+        // (Auth records no attempt). An attempt of an intent Communications never decided for this request gets nothing.
+        expect(
+          yield* releaseOf(handoff, { binding: { attemptId: 'attempt-B', intentId: 'intent-B' }, issuanceRef: 'pa-b' }),
+        ).toStrictEqual(ineligible);
+        // the decided intent is released, and its answer echoes exactly that binding
+        const first = { attemptId: 'attempt-A1', intentId: 'intent-A', templateContentDigest: 'digest-A' };
+        expect(yield* releaseOf(handoff, { binding: first, issuanceRef: 'pa-b' })).toMatchObject({
+          binding: first,
+          kind: 'RELEASED',
+        });
+        // a retried attempt of the same intent into the same content is released again
+        const retried = { ...first, attemptId: 'attempt-A2' };
+        expect(yield* releaseOf(handoff, { binding: retried, issuanceRef: 'pa-b' })).toMatchObject({
+          binding: retried,
+          kind: 'RELEASED',
+        });
+        // other content than the first release served is refused: the value never fills a different template
+        expect(
+          yield* releaseOf(handoff, {
+            binding: { ...first, templateContentDigest: 'digest-other' },
+            issuanceRef: 'pa-b',
+          }),
+        ).toStrictEqual(ineligible);
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    '[T3-17] a decision that leaves no message serves no intent, and an undecided request is unavailable, never released',
+    () =>
+      Effect.gen(function* undecided() {
+        const handoff = yield* withHandoff;
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        yield* holdingUndecided(handoff, held('verify-email', 'pa-w'));
+        const failure = yield* Effect.flip(releaseOf(handoff, { issuanceRef: 'pa-w' }));
+        expect(Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(failure)).toBe(true);
+        yield* holdingUndecided(handoff, held('reset-password', 'pa-n'));
+        yield* recordDecided(current.store, ref('pa-n'), []);
+        expect(yield* releaseOf(handoff, { flow: 'reset-password', issuanceRef: 'pa-n' })).toStrictEqual(
+          refused('SOURCE_STATE_INELIGIBLE'),
+        );
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    '[T3-17] pins the content per intent: two decided intents of one request each serve their own template content',
+    () =>
+      Effect.gen(function* perIntent() {
+        const handoff = yield* withHandoff;
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        yield* holdingUndecided(handoff, held('verify-email', 'pa-2'));
+        yield* recordDecided(current.store, ref('pa-2'), ['intent-A', 'intent-B']);
+        const ofIntent = (intentId: string, templateContentDigest: string) =>
+          releaseOf(handoff, {
+            binding: { attemptId: `attempt-${intentId}`, intentId, templateContentDigest },
+            issuanceRef: 'pa-2',
+          });
+        expect(yield* ofIntent('intent-A', 'digest-A')).toMatchObject({ kind: 'RELEASED' });
+        // the second intent has a template of its own: it is not refused as a stop for the first intent's content
+        expect(yield* ofIntent('intent-B', 'digest-B')).toMatchObject({ kind: 'RELEASED' });
+        expect(yield* ofIntent('intent-B', 'digest-B')).toMatchObject({ kind: 'RELEASED' });
+        // each intent still keeps its own first content
+        expect(yield* ofIntent('intent-A', 'digest-B')).toStrictEqual(refused('SOURCE_STATE_INELIGIBLE'));
+        expect(yield* ofIntent('intent-B', 'digest-A')).toStrictEqual(refused('SOURCE_STATE_INELIGIBLE'));
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    '[T3-17] a request the production relay only RELAYED is unavailable, and is released once its decision is reported',
+    () =>
+      Effect.gen(function* relayed() {
+        const handoff = yield* withHandoff;
+        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+        const value = held('verify-email', 'pa-r');
+        const request = yield* portalAuthCommunicationRequest(value.issuance, { tenantId: TENANT });
+        yield* handoff.hold(value, { request, supersede: true, tenantId: TENANT });
+        // the production transport only queues the request for the source worker: the row ends RELAYED, not decided
+        const tick = yield* relayCommunicationRequests({
+          leaseMillis: 60_000,
+          leaseOwner: 'relay-test',
+          limit: 10,
+          maxRetryMillis: 60_000,
+          retryMillis: 1000,
+          tenantId: TENANT,
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              communicationStoreLayers(current.store),
+              Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
+                submit: () => Effect.succeed({ outcome: 'RELAYED' as const }),
+              }),
+            ),
+          ),
+        );
+        expect(tick.relayed).toBe(1);
+        expect(Option.getOrUndefined(yield* current.store.decisionOf(ref('pa-r')))).toBe('{"outcome":"RELAYED"}');
+        const failure = yield* Effect.flip(releaseOf(handoff, { issuanceRef: 'pa-r' }));
+        expect(Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(failure)).toBe(true);
+        // the source worker reports Communications' decision: the same release is now served
+        const reporter = yield* CommercePortalAuthCommunicationDecisionReporter.pipe(
+          Effect.provide(
+            communicationDecisionReporterLayer.pipe(Layer.provide(communicationStoreLayers(current.store))),
+          ),
+        );
+        yield* reporter.decided(request, {
+          decision: {
+            intents: [{ intentId: BINDING.intentId, status: 'PENDING_HANDOFF' }],
+            kind: 'MESSAGE_INTENTS',
+          },
+          decisionId: 'decision-r',
+          outcome: 'DECIDED',
+          replayed: false,
+          requestId: 'request-r',
+        });
+        expect(yield* releaseOf(handoff, { issuanceRef: 'pa-r' })).toMatchObject({
+          binding: BINDING,
+          kind: 'RELEASED',
+        });
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect('an Auth that cannot answer is unavailable, never a refusal, and releases nothing', () =>

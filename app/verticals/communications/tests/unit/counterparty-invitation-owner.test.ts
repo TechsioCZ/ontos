@@ -10,13 +10,22 @@ import { communicationsOwnerPortsOver } from '../../src/composition/owner-ports.
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import { CommunicationOutcome } from '../../src/domain/catalog/decision.ts';
 import { CommunicationDecisionRequestSchema } from '../../src/domain/catalog/decision-request.ts';
-import { invitationCopyReview, invitationDefaultCopy } from '../../src/domain/catalog/invitation-copy-draft.ts';
+import {
+  INVITATION_COPY_APPROVAL,
+  INVITATION_COPY_VERSION,
+  invitationCopyReview,
+  invitationDefaultCopy,
+} from '../../src/domain/catalog/invitation-copy-draft.ts';
 import { templateContractOf } from '../../src/domain/catalog/template-contract.ts';
 import { CommunicationResourceRefSchema } from '../../src/domain/catalog/vocabulary.ts';
 import type { ProtectedReleaseRequest } from '../../src/domain/handoff/protected-release.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
+import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
 import { releaseStopOf } from '../../src/domain/handoff/release-checks.ts';
 import { decideRequest } from '../../src/domain/intake/decide-request.ts';
+import { decodeIntakeInput } from '../../src/domain/intake/intake-input.ts';
+import { SourceOccurrenceAuthority } from '../../src/domain/intake/source-authority.ts';
+import { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-authority-errors.ts';
 import { renderPinnedRevision } from '../../src/domain/language/handoff-render.ts';
 import type { BoundEndpoint } from '../../src/domain/recipient/original-binding.ts';
 import { OWNER_ASK_CONSUMERS } from '../../src/handoff/requirement-keys.ts';
@@ -188,6 +197,37 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
       }),
   );
 
+  it.effect.each([
+    ['UNCONFIRMED', 'SOURCE_UNCONFIRMED'],
+    ['OUTAGE', 'OWNER_UNAVAILABLE'],
+  ] as const)(
+    'the source read reports %s as %s, so history tells a not-yet-committed source from an outage',
+    ([state, reason]) =>
+      Effect.gen(function* sourceReason() {
+        const request = invitationCommunicationRequest({
+          privacy: INVITATION_PRIVACY_REFERENCES,
+          tenantId: FIXTURE_TENANT_ID,
+        });
+        const { decisionRequest } = yield* decodeIntakeInput(request);
+        const failure = yield* Effect.gen(function* readSource() {
+          const authority = yield* SourceOccurrenceAuthority;
+          return yield* authority.read(decisionRequest);
+        }).pipe(
+          Effect.provide(
+            communicationsOwnerPortsOver({
+              invitation: invitationOwnerDouble(state).assessment,
+              portalAuth: () => Effect.die('not asked'),
+              privacy: allowingPrivacy,
+            }),
+          ),
+          underOwnerCall(ownerCall),
+          withSoleRecipientReading(request.originalRecipients),
+          Effect.flip,
+        );
+        expect(failure).toEqual(new SourceOccurrenceUnavailable({ reason }));
+      }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect('sends the request’s own contact to the owner, which refuses a contact of another proof', () =>
     Effect.gen(function* mismatch() {
       const owner = invitationOwnerDouble('BINDING_MISMATCH');
@@ -347,10 +387,13 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
     }),
   );
 
-  it.effect.each(['UNCONFIRMED', 'OUTAGE'] as const)('%s is unavailable, never a refusal', (state) =>
+  it.effect.each([
+    ['UNCONFIRMED', 'SOURCE_UNCONFIRMED'],
+    ['OUTAGE', 'OWNER_UNAVAILABLE'],
+  ] as const)('%s is unavailable, never a refusal, and keeps its own reason %s (T3-34)', ([state, reason]) =>
     Effect.gen(function* unavailable() {
       const failure = yield* Effect.flip(release(invitationOwnerDouble(state).release));
-      expect(failure).toMatchObject({ reason: 'OWNER_UNAVAILABLE' });
+      expect(failure).toEqual(new ProtectedReleaseUnavailable({ reason }));
     }),
   );
 
@@ -406,9 +449,23 @@ describe('The invitation seed copy is a draft that says only what PO 1B allows (
       }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it('the review marks every text PENDING-APPROVER and previews it with invented values only', () => {
+  it('pins the digests of the wording the owner approved on 9 December 2026: any reworded text fails until re-approved', () => {
+    expect(INVITATION_COPY_VERSION).toBe(1);
+    expect(INVITATION_COPY_APPROVAL).toEqual({
+      approvedBy: 'product owner and invitation owner',
+      approvedOn: '2026-12-09',
+      state: 'APPROVED',
+    });
+    expect(invitationDefaultCopy.map((copy) => [copy.language, copy.contentDigest])).toEqual([
+      ['cs', 'e40dce673d6178046bf01e4ce2851484d839e28fec61790e797e7793d2d81e4e'],
+      ['en', '63bdfd5cd2a32f89fc248c1d5788e71554a693e195c24084f61eaf4262d1aa30'],
+    ]);
+  });
+
+  it('the review marks every text approved by the owner and previews it with invented values only', () => {
     const review = invitationCopyReview();
-    expect(review.match(/Approval: PENDING-APPROVER/gu)).toHaveLength(2);
+    expect(review.match(/Approval: APPROVED by product owner and invitation owner on 2026-12-09/gu)).toHaveLength(2);
+    expect(review).not.toContain('PENDING-APPROVER');
     expect(review).toContain('FICTIONAL Example Company');
     expect(review).toContain('https://example.invalid/invitation#FICTIONAL');
   });

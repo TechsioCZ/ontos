@@ -1,4 +1,5 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
+import { sourceProcessingEligibilityOperation } from '@app/privacy-contracts/source-processing-eligibility';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -140,7 +141,8 @@ describe('Communications module contract', () => {
       provider: {
         entrypointKey: 'communications.core.api.privacy-owner-coverage',
         moduleId: 'communications.core',
-        schemaVersion: '1',
+        // 2: PRIOR_ACCOUNT_SAME_PROVIDER, the provider capability and the obligation handoff without a status (AD-7)
+        schemaVersion: '2',
       },
     });
     const actionKeys = communicationsManifest.publicSurface.actions.map((action) => action.descriptor.actionKey);
@@ -166,6 +168,7 @@ describe('Communications module contract', () => {
       legalEntityScope: 'optional',
     });
     // the coverage Read is decided the same way: on the requester's own scope-wide grant, never on identity alone
+    expect(privacyOwnerCoverageRead.descriptor.schemaVersion).toBe('2');
     expect(privacyOwnerCoverageRead.descriptor).toMatchObject({
       accessActor: { callers: ['privacy'], subject: 'rights' },
       accessDeclaration: { key: 'communications.core.privacy-owner-coverage.read', kind: 'read', selectors: [] },
@@ -231,10 +234,18 @@ describe('Communications module contract', () => {
   it('[D-2] declares one operation requirement per consuming entrypoint and owner Read it asks, with the keys the adapters send', () => {
     const operations = communicationsManifest.requirements?.operations ?? [];
     const consumers = Object.values(OWNER_ASK_CONSUMERS);
+    // T4-7: the reconcile worker asks no owner, so no requirement of it is declared and it is no owner-ask consumer
+    expect(consumers).toEqual([
+      'communications.core.prepare-message-handoff',
+      'communications.core.submit-communication-request',
+    ]);
+    expect(operations.filter(({ key }) => key.includes('reconcile-evidence'))).toEqual([]);
+    expect(operations.filter(({ entrypointKey }) => entrypointKey.includes('reconcile-provider-evidence'))).toEqual([]);
     const asks = [
       'AUTH_ISSUANCE_SOURCE',
       'INVITATION_ASSESSMENT',
       'PRIVACY_PRE_VERIFICATION',
+      'PRIVACY_SOURCE_PROCESSING',
     ] as const satisfies readonly OwnerAsk[];
     expect(communicationsManifest.requirements?.coreCapabilities).toEqual([
       { id: 'ontos.module-dependency-contracts', version: '1' },
@@ -245,7 +256,6 @@ describe('Communications module contract', () => {
     expect(operations).toHaveLength(4 + asks.length * consumers.length + releases.length);
     for (const release of releases) {
       expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, release)).toBeUndefined();
-      expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE, release)).toBeUndefined();
     }
     expect(operations.filter(({ key }) => key.includes('invitation-release'))).toEqual([
       expect.objectContaining({
@@ -283,7 +293,10 @@ describe('Communications module contract', () => {
       'commerce.customer-context.api.counterparty-invitation-assessment',
       'commerce.customer-context.api.portal-auth-issuance-source',
       'privacy.core.api.pre-verification-eligibility',
+      'privacy.core.api.source-processing-eligibility',
     ]);
+    // the source-processing Read grew the intended use a strict decoder of schema 1 refuses: both ends say schema 2 (AD-1)
+    expect(OWNER_ASKS.PRIVACY_SOURCE_PROCESSING.provider).toStrictEqual(sourceProcessingEligibilityOperation.provider);
   });
 
   it('[#1660, #1672] each history Read asks Core for its own Outbox delivery state under its own requirement', () => {
@@ -338,9 +351,6 @@ describe('Communications module contract', () => {
     const question = { ask: 'AUTH_ISSUANCE_SOURCE', declarationKey: 'x.read', decodedRequest: {} } as const;
     expect(workerOwnerCall(context, OWNER_ASK_CONSUMERS.PREPARE_HANDOFF).subjectFor(question)).toMatchObject({
       operationRequirementKey: 'communications.core.requirement.prepare-handoff-auth-issuance-source',
-    });
-    expect(workerOwnerCall(context, OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE).subjectFor(question)).toMatchObject({
-      operationRequirementKey: 'communications.core.requirement.reconcile-evidence-auth-issuance-source',
     });
   });
 

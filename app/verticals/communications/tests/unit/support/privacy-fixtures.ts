@@ -103,9 +103,19 @@ export const ownerEvidence = (
     recipient: scope.recipient,
     sourcePurposeRef: scope.catalogPurposeRef,
   };
+  // the source-processing Read echoes nothing of the message: the evidence is about the scope the adapter declared
+  const declared = {
+    basis: 'DECLARED_NOT_ECHOED' as const,
+    catalogPurposeRef: scope.catalogPurposeRef,
+    channel: scope.channel,
+    intendedUse: scope.intendedUse,
+    recipient: scope.recipient,
+    subject: scope.subject,
+  };
+  const echoed = scope.dataCategoryRefs === undefined ? echo : { ...echo, dataCategoryRefs: scope.dataCategoryRefs };
   return {
     authoritativeReferences: [{ kind: 'FIXTURE_OWNER_FACT', reference: `fixture:${outcome}`, revision: '1' }],
-    echo: scope.dataCategoryRefs === undefined ? echo : { ...echo, dataCategoryRefs: scope.dataCategoryRefs },
+    echo: scope.subject.kind === 'PRIVACY_BINDING' ? echoed : declared,
     evaluatedScope: {
       ...decodeResolved(FIXTURE_RESOLVED_SCOPE),
       dataCategoryRefs: scope.dataCategoryRefs ?? FIXTURE_RESOLVED_SCOPE.dataCategoryRefs,
@@ -211,3 +221,31 @@ export const currentSource = SourceCurrentness.Current();
 export const staleSource = (
   reason: 'SOURCE_NO_LONGER_VALID' | 'SOURCE_REVISION_NOT_CURRENT' | 'SOURCE_STATE_INELIGIBLE',
 ) => SourceCurrentness.Stale({ reason });
+
+/**
+ * LABELLED Privacy double ON THE WIRE for its source-processing Read (AD-1): the published answer about exactly the
+ * locator and activity asked, with this outcome. The Read echoes no message facts; its evidence names the subject it
+ * resolved and the policy revision of the intended use asked.
+ */
+export const sourceProcessingWireAnswer = (
+  request: { readonly intendedUse?: { readonly ref: string; readonly version: string }; readonly operation: string },
+  subjectRef: string,
+  outcome: 'ALLOWED' | 'INDETERMINATE' | 'NOT_ALLOWED',
+) => {
+  const evaluatedAt = '2026-11-19T10:00:01.000Z';
+  const evidence = {
+    authoritativeReferences: [],
+    evaluatedScope: { ...FIXTURE_RESOLVED_SCOPE, operation: request.operation, subjectRef: { resourceId: subjectRef } },
+    outcome,
+    policyRevisions:
+      request.intendedUse === undefined
+        ? []
+        : [{ policyRef: request.intendedUse.ref, revision: request.intendedUse.version }],
+    reasonCodes: [`fixture_${outcome.toLowerCase()}`],
+    trustedDecisionTime: '2026-11-19T10:00:00.000Z',
+  };
+  if (outcome === 'ALLOWED') {
+    return { evaluatedAt, evidence, outcome };
+  }
+  return { eligibility: { evidence, outcome }, evaluatedAt, outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' };
+};

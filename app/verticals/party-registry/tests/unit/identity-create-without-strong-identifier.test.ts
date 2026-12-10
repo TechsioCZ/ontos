@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 import { partySubjectKeyFromString } from '../../shared/domain/identity-contracts.ts';
 import type { PartyActorAttestation, PartyCandidate } from '../../shared/domain/identity-contracts.ts';
 import { createPartyAction } from '../../src/actions/create-party.action.ts';
+import { noCommercePortalCustomerPolicy } from '../../src/access/commerce-portal-customer.ts';
 import { evaluatePartySubjectEvidence } from '../../src/policies/create-party-without-strong-identifier.policy.ts';
 import { candidateFingerprint } from '../../src/services/party-matching-persistence.service.ts';
 
@@ -82,7 +83,8 @@ it('technical records, managed Legal Entities and multiple subjects fail closed'
 });
 
 it('Create keeps subject evaluation and duplicate decisions inside the owner Action', () => {
-  expect(createPartyAction.descriptor.policies).toEqual([]);
+  // No eligibility Policy runs before the handler; the only one refuses a relayed shop customer (ADR-0035 amendment).
+  expect(createPartyAction.descriptor.policies).toStrictEqual([noCommercePortalCustomerPolicy]);
   expect(createPartyAction.descriptor.accessActor).toEqual(
     expect.objectContaining({
       callers: ['commerce-customer-context'],

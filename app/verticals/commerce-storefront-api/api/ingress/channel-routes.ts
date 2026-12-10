@@ -1,79 +1,48 @@
+import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import type { StorefrontEndpoint } from '@app/commerce-storefront-api-contracts/annotations';
+import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront-api';
 import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
-import { Config, Effect, Schema, Struct } from 'effect';
+import { Config, Effect, Option, Schema, Struct } from 'effect';
+import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 /**
- * What every route of the edge must declare before it may be mounted: the adapter form, the
- * mandatory Channels and the owner capabilities one request may call. Declaring a route here mounts
- * nothing.
+ * What every route of the edge is handled with: the adapter form, the mandatory Channels and the owner capabilities one
+ * request may call. The HttpApi definition states all three once (ADR-0037, decision 1); the table below is read from it.
  */
+const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicRead']);
+export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
+
 interface ChannelRouteDeclaration {
-  readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];
-  readonly form: 'customerAction' | 'customerRead' | 'publicRead';
+  readonly channels: readonly StorefrontChannel[];
+  readonly form: ChannelRouteForm;
   /**
    * The most owner attempts one request makes, where it calls a declared owner more than once, or only some of the
    * declared ones.
    */
   readonly ownerAttempts?: number;
-  readonly ownerCalls: readonly [string, ...string[]];
+  readonly ownerCalls: readonly string[];
 }
 
-const currentApplication = 'commerce.storefront-registry.api.current-storefront-application';
-const portalSubjects = 'commerce.customer-context.api.portal-access-subjects';
-const portalCounterpartySubjects = 'commerce.customer-context.api.portal-counterparty-subjects';
-const customerContext = 'commerce.customer-context';
+type StorefrontGroups = typeof StorefrontApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
-const both = ['B2C', 'B2B'] as const;
-const retailOnly = ['B2C'] as const;
-const counterpartyOnly = ['B2B'] as const;
+/** The operation ids of one group, with the HTTP method of each: `<group>.<endpoint>`. */
+type OperationsOf<Group> =
+  Group extends HttpApiGroup.HttpApiGroup<infer Id, infer Endpoints, infer _TopLevel>
+    ? Endpoints extends { readonly identifier: infer Name extends string; readonly method: infer Method }
+      ? { readonly id: `${Id}.${Name}`; readonly method: Method }
+      : never
+    : never;
 
-/** A route whose owner checks the stated profile or Counterparty itself needs no subject read first. */
-const ownerCheckedRoute = <
-  const Channels extends ChannelRouteDeclaration['channels'],
-  const Form extends 'customerAction' | 'customerRead',
->(
-  channels: Channels,
-  form: Form,
-  capability: string,
-) => ({ channels, form, ownerCalls: [currentApplication, capability] as const });
-const retailProfileRead = (capability: string) => ownerCheckedRoute(retailOnly, 'customerRead', capability);
-const retailChange = (slug: string) => ownerCheckedRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
-const counterpartyRead = (capability: string) => ownerCheckedRoute(counterpartyOnly, 'customerRead', capability);
-const counterpartyChange = (slug: string) =>
-  ownerCheckedRoute(counterpartyOnly, 'customerAction', `${customerContext}.${slug}`);
+type Operation = OperationsOf<StorefrontGroups>;
 
-const profileRead = `${customerContext}.api.customer-profile-read`;
-const addressList = `${customerContext}.api.saved-address-list`;
-const addressDetail = `${customerContext}.api.saved-address-detail`;
-const addressDefaults = `${customerContext}.api.saved-address-defaults`;
-const paymentTermEntitlements = `${customerContext}.api.customer-payment-term-entitlement-read`;
-const currentPaymentTerms = 'payment.term-catalog.api.current-payment-terms';
+/** `<group>.<endpoint>` of every operation the Storefront API defines, which the compiler reads from its definition. */
+export type ChannelRouteKey = Operation['id'];
 
-/**
- * The signed-in customer's current payment terms: Customer Context answers which terms the stated profile holds, as the
- * customer; Payment Term Catalog then names them, as the storefront workload, and is not asked when there are none.
- */
-const paymentTermsRead = <const Channels extends ChannelRouteDeclaration['channels']>(channels: Channels) => ({
-  channels,
-  form: 'customerRead' as const,
-  ownerCalls: [currentApplication, paymentTermEntitlements, currentPaymentTerms] as const,
-});
+/** The operations that change something: every one that is not a `GET`. They are handled as `customerAction`. */
+export type ChangeRouteKey = Extract<Operation, { readonly method: 'DELETE' | 'PATCH' | 'POST' | 'PUT' }>['id'];
 
-/*
- * What happened to a change the customer already sent (#1423): the change's owner reads its own record of exactly that
- * change for that customer. Nothing is dispatched, and one request asks one owner.
- */
-const customerChangeCommit = `${customerContext}.api.customer-change-commit`;
-const counterpartyChangeResolution = counterpartyRead(customerChangeCommit);
-
-const catalogProductPage = 'commerce.catalog.api.customer-product-page';
-const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
-const productListing = 'commerce.assortment.api.storefront-product-listing';
-const productVisibility = 'commerce.assortment.api.storefront-product-visibility';
-const currentAvailability = 'commerce.availability.api.current-availability';
-const storefrontPurchasingContext = 'commerce.customer-context.api.storefront-purchasing-context';
-const customerPurchasingContext = 'commerce.customer-context.api.customer-purchasing-context';
-const quantityPreparation = 'commerce.catalog.api.quantity-preparation';
-const currentPricingDecision = 'commerce.pricing.api.current-pricing-decision';
+/** The operations that read: handled as `publicRead` or `customerRead`, as the definition's actors say. */
+export type ReadRouteKey = Extract<Operation, { readonly method: 'GET' }>['id'];
 
 /*
  * The Product list scan. These are constants, not deployment configuration, because they decide what a page may reveal.
@@ -89,104 +58,131 @@ export const PRODUCT_SUMMARY_BATCH_SIZE = 25;
 /** One candidate page costs its Catalog and Assortment calls and, at most, one summary call per step of candidates. */
 const productScanPageCalls = 2 + Math.ceil(PRODUCT_SCAN_PAGE_SIZE / PRODUCT_SUMMARY_STEP);
 
-/** The routes the design marks publishable; blocked and deferred operations have no entry. */
-export const channelRoutes = {
-  'context.read': {
-    channels: both,
-    form: 'publicRead',
-    ownerCalls: [currentApplication, `${customerContext}.api.market-bootstrap-resolution`],
-  },
-  'counterparty-access-change.grant': counterpartyChange('grant-counterparty-commerce-access'),
-  'counterparty-access-change.revoke': counterpartyChange('revoke-counterparty-commerce-access'),
-  'counterparty-access.list': counterpartyRead(`${customerContext}.api.counterparty-commerce-access-list`),
-  'counterparty-address-book.add': counterpartyChange('add-saved-address'),
-  'counterparty-address-book.clear-default-billing': counterpartyChange('clear-default-billing-address'),
-  'counterparty-address-book.clear-default-delivery': counterpartyChange('clear-default-delivery-destination'),
-  'counterparty-address-book.remove': counterpartyChange('remove-saved-address'),
-  'counterparty-address-book.set-default-billing': counterpartyChange('set-default-billing-address'),
-  'counterparty-address-book.set-default-delivery': counterpartyChange('set-default-delivery-destination'),
-  'counterparty-address-book.update': counterpartyChange('update-saved-address'),
-  'counterparty-change-resolution.access': counterpartyChangeResolution,
-  'counterparty-change-resolution.profile': counterpartyChangeResolution,
-  'counterparty-payment-terms.read': paymentTermsRead(counterpartyOnly),
-  'counterparty-profile.address-defaults.read': counterpartyRead(addressDefaults),
-  'counterparty-profile.address.list': counterpartyRead(addressList),
-  'counterparty-profile.address.read': counterpartyRead(addressDetail),
-  'counterparty-profile.read': counterpartyRead(profileRead),
-  /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
-  'me.read': {
-    channels: both,
-    form: 'customerRead',
-    ownerAttempts: 2,
-    ownerCalls: [currentApplication, portalSubjects, portalCounterpartySubjects],
-  },
-  /**
-   * Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog.
-   * Availability and the display price (ADR-0036) are asked last, only when the storefront asks about an exact
-   * purchase, for the one purchasing context Customer Context issues then; a failure of any of them never fails the
-   * Product.
-   */
-  'products.detail': {
-    channels: retailOnly,
-    form: 'publicRead',
-    ownerCalls: [
-      currentApplication,
-      productVisibility,
-      catalogProductDetail,
-      storefrontPurchasingContext,
-      currentAvailability,
-      quantityPreparation,
-      currentPricingDecision,
-    ],
-  },
-  /**
-   * Catalog pages of candidates, of which Assortment names the disclosable ones and Catalog then summarizes those it
-   * lists, until one page is filled.
-   */
-  'products.list': {
-    channels: retailOnly,
-    form: 'publicRead',
-    ownerAttempts: 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
-    ownerCalls: [currentApplication, catalogProductPage, productListing],
-  },
-  'retail-address-book.add': retailChange('add-saved-address'),
-  'retail-address-book.clear-default-billing': retailChange('clear-default-billing-address'),
-  'retail-address-book.clear-default-delivery': retailChange('clear-default-delivery-destination'),
-  'retail-address-book.remove': retailChange('remove-saved-address'),
-  'retail-address-book.set-default-billing': retailChange('set-default-billing-address'),
-  'retail-address-book.set-default-delivery': retailChange('set-default-delivery-destination'),
-  'retail-address-book.update': retailChange('update-saved-address'),
-  'retail-change-resolution.resolve': {
-    channels: retailOnly,
-    form: 'customerRead',
-    ownerAttempts: 2,
-    ownerCalls: [currentApplication, customerChangeCommit],
-  },
-  'retail-payment-terms.read': paymentTermsRead(retailOnly),
-  /**
-   * A signed-in Retail customer's display price (ADR-0036), only for a Product the public visibility already shows.
-   * Customer Context issues the customer's own context and Pricing is asked as the customer.
-   */
-  'retail-product-price.read': {
-    channels: retailOnly,
-    form: 'customerRead',
-    ownerCalls: [
-      currentApplication,
-      productVisibility,
-      catalogProductDetail,
-      storefrontPurchasingContext,
-      customerPurchasingContext,
-      quantityPreparation,
-      currentPricingDecision,
-    ],
-  },
-  'retail-profile.address-defaults.read': retailProfileRead(addressDefaults),
-  'retail-profile.address.list': retailProfileRead(addressList),
-  'retail-profile.address.read': retailProfileRead(addressDetail),
-  'retail-profile.read': retailProfileRead(profileRead),
-} as const satisfies Record<string, ChannelRouteDeclaration>;
+/** The most Products one Assortment listing decides, which is how a Content answer's named Products are asked. */
+export const CONTENT_VISIBILITY_BATCH_SIZE = 50;
+/** The most listings one Content request asks; a named Product beyond them is not shown. */
+export const CONTENT_VISIBILITY_BATCH_BUDGET = 2;
 
-export type ChannelRouteKey = keyof typeof channelRoutes;
+/**
+ * A Content read asks Assortment, for the Products it names, as often as its listings need: one call is the Content
+ * read itself and the rest are the declared owner calls but one.
+ */
+const contentOwnerAttempts = (ownerCalls: number) => ownerCalls - 1 + CONTENT_VISIBILITY_BATCH_BUDGET;
+
+/**
+ * The routes that make more owner attempts than they declare owner calls, or fewer. The number is a budget of the edge,
+ * not a fact of the definition, so it stays here; a route without an entry makes one attempt per declared owner call.
+ */
+const ownerAttemptsOf = {
+  'contents.changes': contentOwnerAttempts,
+  'contents.list': contentOwnerAttempts,
+  'contents.product-read': contentOwnerAttempts,
+  'contents.read': contentOwnerAttempts,
+  'contents.variant-read': contentOwnerAttempts,
+  /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
+  'me.read': () => 2,
+  'products.list': () => 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
+} as const satisfies Partial<Record<ChannelRouteKey, (ownerCalls: number) => number>>;
+
+const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf)));
+
+/**
+ * The form of a route follows from who calls it and its method: a guest reads publicly; a customer reads or, with any
+ * other method than `GET`, changes.
+ */
+const formOf = ({ annotations, method }: StorefrontEndpoint): ChannelRouteForm => {
+  if (annotations.audience.actors.includes('guest')) {
+    return 'publicRead';
+  }
+  return method === 'GET' ? 'customerRead' : 'customerAction';
+};
+
+const declarationOf = (endpoint: StorefrontEndpoint): ChannelRouteDeclaration => {
+  const { audience, ownerOperations } = endpoint.annotations;
+  const base = { channels: audience.channels, form: formOf(endpoint), ownerCalls: ownerOperations };
+  return hasOwnerAttempts(endpoint.operationId)
+    ? { ...base, ownerAttempts: ownerAttemptsOf[endpoint.operationId](ownerOperations.length) }
+    : base;
+};
+
+type ChannelRouteTable = Readonly<Record<ChannelRouteKey, ChannelRouteDeclaration>>;
+
+const { endpoints: definedEndpoints, gaps: undefinedEndpoints } = readStorefrontEndpoints(StorefrontApi);
+
+const declarations = new Map(definedEndpoints.map((endpoint) => [endpoint.operationId, declarationOf(endpoint)]));
+
+/** What the definition states for one route; a route of `ChannelRouteKey` that the definition lacks is a start-up error. */
+const declared = (routeKey: ChannelRouteKey): ChannelRouteDeclaration =>
+  Option.getOrThrow(Option.fromNullishOr(declarations.get(routeKey)));
+
+/**
+ * Every route of the Storefront API with what the edge handles it with. The facts (Channels, owner operations, form)
+ * are read from the endpoint annotations of the definition and stated nowhere else; only the route names are listed
+ * here, because the compiler needs them to hold the table to exactly the routes of the definition: a route that is
+ * missing or extra does not compile. A definition with an endpoint that is not fully stated has no table: the edge
+ * does not start with a route it cannot admit.
+ */
+export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
+  Option.liftPredicate(
+    {
+      'contents.changes': declared('contents.changes'),
+      'contents.list': declared('contents.list'),
+      'contents.product-read': declared('contents.product-read'),
+      'contents.read': declared('contents.read'),
+      'contents.variant-read': declared('contents.variant-read'),
+      'context.read': declared('context.read'),
+      'counterparty-access-change.grant': declared('counterparty-access-change.grant'),
+      'counterparty-access-change.revoke': declared('counterparty-access-change.revoke'),
+      'counterparty-access.list': declared('counterparty-access.list'),
+      'counterparty-address-book.add': declared('counterparty-address-book.add'),
+      'counterparty-address-book.clear-default-billing': declared('counterparty-address-book.clear-default-billing'),
+      'counterparty-address-book.clear-default-delivery': declared('counterparty-address-book.clear-default-delivery'),
+      'counterparty-address-book.remove': declared('counterparty-address-book.remove'),
+      'counterparty-address-book.set-default-billing': declared('counterparty-address-book.set-default-billing'),
+      'counterparty-address-book.set-default-delivery': declared('counterparty-address-book.set-default-delivery'),
+      'counterparty-address-book.update': declared('counterparty-address-book.update'),
+      'counterparty-invitation-detail.read': declared('counterparty-invitation-detail.read'),
+      'counterparty-invitation.create': declared('counterparty-invitation.create'),
+      'counterparty-invitation.deliver': declared('counterparty-invitation.deliver'),
+      'counterparty-invitation.revoke': declared('counterparty-invitation.revoke'),
+      'counterparty-payment-terms.read': declared('counterparty-payment-terms.read'),
+      'counterparty-profile.address-defaults.read': declared('counterparty-profile.address-defaults.read'),
+      'counterparty-profile.address.list': declared('counterparty-profile.address.list'),
+      'counterparty-profile.address.read': declared('counterparty-profile.address.read'),
+      'counterparty-profile.read': declared('counterparty-profile.read'),
+      'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
+      'me.read': declared('me.read'),
+      'products.availability': declared('products.availability'),
+      'products.detail': declared('products.detail'),
+      'products.list': declared('products.list'),
+      'products.price': declared('products.price'),
+      'retail-address-book.add': declared('retail-address-book.add'),
+      'retail-address-book.clear-default-billing': declared('retail-address-book.clear-default-billing'),
+      'retail-address-book.clear-default-delivery': declared('retail-address-book.clear-default-delivery'),
+      'retail-address-book.remove': declared('retail-address-book.remove'),
+      'retail-address-book.set-default-billing': declared('retail-address-book.set-default-billing'),
+      'retail-address-book.set-default-delivery': declared('retail-address-book.set-default-delivery'),
+      'retail-address-book.update': declared('retail-address-book.update'),
+      'retail-consent-change.change': declared('retail-consent-change.change'),
+      'retail-consents.list': declared('retail-consents.list'),
+      'retail-payment-term-preference.clear': declared('retail-payment-term-preference.clear'),
+      'retail-payment-term-preference.set': declared('retail-payment-term-preference.set'),
+      'retail-payment-terms.read': declared('retail-payment-terms.read'),
+      'retail-product-price.read': declared('retail-product-price.read'),
+      'retail-profile.address-defaults.read': declared('retail-profile.address-defaults.read'),
+      'retail-profile.address.list': declared('retail-profile.address.list'),
+      'retail-profile.address.read': declared('retail-profile.address.read'),
+      'retail-profile.read': declared('retail-profile.read'),
+    },
+    () => undefinedEndpoints.length === 0,
+  ),
+);
+
+const pathsOf = new Map(definedEndpoints.map(({ operationId, path }) => [operationId, path]));
+
+/** The path of a route as its definition states it, relative to the mount prefix, with `:name` path selectors. */
+export const channelRoutePath = (routeKey: ChannelRouteKey) =>
+  Option.getOrThrow(Option.fromNullishOr(pathsOf.get(routeKey)));
 
 export const channelRouteKeys = Struct.keys(channelRoutes);
 

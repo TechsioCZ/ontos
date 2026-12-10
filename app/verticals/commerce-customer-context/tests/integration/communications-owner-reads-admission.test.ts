@@ -37,6 +37,7 @@ import {
 } from '../support/counterparty-invitation-acceptance.ts';
 import type { CounterpartyInvitationRealm } from '../support/counterparty-invitation-acceptance.ts';
 import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
+import { CommerceAuthSha256, makeCommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { portalAuthIssuanceSourceRead } from '../../src/api/portal-auth-issuance-source.read.ts';
 import { portalAuthProtectedReleaseRead } from '../../src/api/portal-auth-protected-release.read.ts';
 import {
@@ -48,6 +49,7 @@ import { CommercePortalAuthTrustedScope } from '../../src/portal-auth/communicat
 import {
   communicationStoreLayers,
   makeCommunicationStoreDouble,
+  recordDecided,
 } from '../support/portal-auth-communication-store.double.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import {
@@ -253,6 +255,8 @@ const owner = Effect.gen(function* authOwner() {
     { endpoint: Redacted.make(ADDRESS), issuance, secret: Redacted.make(SECRET) },
     { request, supersede: true, tenantId: randomUUID() },
   );
+  // a release is served only for an intent Communications decided PENDING_HANDOFF for this issuance's request (T3-17)
+  yield* recordDecided(store.service, ISSUANCE, [releaseInput.binding.intentId]);
   return handoff;
 });
 
@@ -358,7 +362,7 @@ const world = Effect.gen(function* admissionWorld() {
           ActiveApplicationCompositionService,
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
-        everyPersonGranted,
+        { decisions: everyPersonGranted },
       ),
       CommerceAuthenticationNamespaceRegistryLive,
       NodeCrypto.layer,
@@ -375,6 +379,8 @@ const world = Effect.gen(function* admissionWorld() {
   const services = runtime.pipe(
     Context.merge(yield* Layer.build(capture.live)),
     Context.merge(invitationMessageFactsDouble),
+    // the release records the digest of the address it releases a proof to
+    Context.add(CommerceAuthSha256, makeCommerceAuthSha256(globalThis.crypto)),
     Context.add(CommercePortalAuthProtectedHandoff, handoff),
     // the realm of this deployment operates in ONE Tenant
     Context.add(CommercePortalAuthTrustedScope, { current: Effect.succeed({ tenantId: tenant.tenantId }) }),

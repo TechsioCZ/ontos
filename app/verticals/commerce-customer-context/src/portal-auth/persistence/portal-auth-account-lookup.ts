@@ -6,7 +6,6 @@ import { CommercePortalAuthAccountCreationUnavailable } from '../../../api/porta
 import { CommercePortalAuthAccountLookupService } from '../../../api/portal-auth/provider/account-lookup-service.ts';
 import type { CommercePortalAuthAccountLookup } from '../../../api/portal-auth/provider/account-lookup-service.ts';
 import { PortalAuthEmailRouteSchema } from '../communications/email-route.ts';
-import { verificationSubmissionRecordOf } from '../communications/verification-replay.ts';
 import { normalizeCommercePortalAuthEmail } from '../email-normalization.ts';
 import { CommercePortalAuthDatabase } from './portal-auth-database.ts';
 import type { CommercePortalAuthDatabaseExecutor } from './portal-auth-database-types.ts';
@@ -63,6 +62,16 @@ const makeCommercePortalAuthAccountLookup = (
           ),
           Effect.mapError(lookupUnavailable),
         ),
+    emailVerifiedOfSubject: ({ providerSubjectId }) =>
+      database
+        .select({ emailVerified: user.emailVerified })
+        .from(user)
+        .where(eq(user.id, providerSubjectId))
+        .limit(1)
+        .pipe(
+          Effect.mapError(lookupUnavailable),
+          Effect.map(([account]) => account?.emailVerified === true),
+        ),
     existsByEmail: ({ email }) => existsWhere(eq(user.email, normalizeCommercePortalAuthEmail(email))),
     existsByProviderSubject: ({ email, providerSubjectId }) =>
       existsWhere(
@@ -70,22 +79,6 @@ const makeCommercePortalAuthAccountLookup = (
           ? eq(user.id, providerSubjectId)
           : and(eq(user.id, providerSubjectId), eq(user.email, normalizeCommercePortalAuthEmail(email))),
       ),
-    verificationRecordOfSubject: ({ providerSubjectId }) =>
-      database
-        .select({
-          emailVerified: user.emailVerified,
-          possibleSubmissions: user.verificationPossibleSubmissions,
-          refusedSubmissions: user.verificationRefusedSubmissions,
-        })
-        .from(user)
-        .where(eq(user.id, providerSubjectId))
-        .limit(1)
-        .pipe(
-          Effect.mapError(lookupUnavailable),
-          Effect.map(([account]) =>
-            account === undefined ? 'POSSIBLY_SUBMITTED' : verificationSubmissionRecordOf(account),
-          ),
-        ),
     // The correlation is keyed by the governed invocation alone: an address is never part of this
     // probe, so a lost provider answer is resolved from what the deployment itself dispatched
     // rather than from a login identifier a caller could supply. It is read off the account row the
