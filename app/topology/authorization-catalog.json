@@ -13911,11 +13911,13 @@
           "actor": {
             "callers": [
               "assortment",
+              "commerce-storefront-api",
               "pricing"
             ],
             "subject": "identity",
             "subjectWorkloads": [
-              "commerce.market-catalog.source-read"
+              "commerce.market-catalog.source-read",
+              "commerce.storefront-client"
             ]
           }
         },
