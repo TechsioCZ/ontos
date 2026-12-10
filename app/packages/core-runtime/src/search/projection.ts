@@ -28,6 +28,7 @@ import type { CoreSearchCoverageInvalidation, CoreSearchStagingPatchReceipt } fr
 import { CoreSearchProjectionStore, coreSearchQueryMatchesScope } from './projection-store.ts';
 import type { CoreSearchProjectionStoreService } from './projection-store.ts';
 import type { CoreSearchQueryRuntimeService } from './query-runtime.ts';
+import { coreSearchTokens, createCoreSearchValueMatcher } from './search-contract.ts';
 import {
   CoreSearchBoundedTextSchema,
   CoreSearchDigestSchema,
@@ -1153,7 +1154,10 @@ const substringMatcher =
 
 const projectionTextMatcher = (query: CoreSearchQuery, slots?: ExactLexicalSlots) => {
   if (slots === undefined) {
-    return substringMatcher(normalize(query.query));
+    // Legacy candidate searches retain folded tokens; registered projections use their own matching contract.
+    return query.projection === undefined
+      ? createCoreSearchValueMatcher(coreSearchTokens(query.query))
+      : substringMatcher(normalize(query.query));
   }
   return (values: readonly string[]): boolean => {
     const surfaces = values.map(encodeExactLexicalSurface);

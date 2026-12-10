@@ -387,7 +387,7 @@ it.effect(
         {
           journalName: '__drizzle_migrations_core',
           ownerId: coreOwner,
-          runtimeIdentityIds: ['shared_runtime', 'shell_gateway_issuer'],
+          runtimeIdentityIds: ['shared_runtime', 'shell_gateway_issuer', 'assortment_request'],
           schemas: ['core', 'trust', 'demo_email'],
           verifierPaths: ['scripts/verify-core-db-schema.mts'],
         },

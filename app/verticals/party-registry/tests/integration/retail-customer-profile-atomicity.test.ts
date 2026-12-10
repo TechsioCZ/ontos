@@ -1,4 +1,5 @@
-import { ActionRuntime, ReadRuntime, findPostgresFailure } from '@app/core-runtime';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { DATABASE_POOLS, ActionRuntime, ReadRuntime, findPostgresFailure } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -97,7 +98,7 @@ const makeProfileFixture = Effect.fn('RetailCustomerProfileAtomicity.fixture')(f
     ),
   );
   const core = yield* testCoreDatabase.pipe(Effect.provideContext(adminContext));
-  const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+  const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   const providerSubjectId = yield* nextId;
   const evidenceRef = yield* nextId;
@@ -272,7 +273,7 @@ const waitForProfileLockWaiter = (
     ),
   );
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.mergeAll(services, UnrecordedPartyStaffWritersLive), { excludeTestServices: true })((suite) => {
   suite.effect('schema-valid invalid phone or surname removal cannot partially change the profile', () =>
     Effect.gen(function* invalidPhoneRollback() {
       const fixture = yield* makeProfileFixture();

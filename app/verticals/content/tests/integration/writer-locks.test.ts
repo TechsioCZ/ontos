@@ -1,16 +1,20 @@
+import {
+  authoringServicesIn,
+  makeContentDatabase,
+  nativeServices,
+  principalId,
+} from '../support/persistence.fixture.ts';
 import { SubjectKeySchema } from '@app/content-contracts/subject';
 import { Deferred, Effect, Fiber, Option } from 'effect';
 import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'effect-rstest';
 
-import { contentAuthoringService } from '../../src/services/content-authoring.service.ts';
 import { contentPublicationService } from '../../src/services/content-publication.service.ts';
 import { selectionDeterminationService } from '../../src/services/selection-determination.service.ts';
 import type { DeterminationKey } from '../../src/services/selection-determination.service.ts';
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
 import { contentModel } from '../support/model.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
-import { makeContentDatabase, nativeServices, principalId } from '../support/persistence.fixture.ts';
 
 /*
  * A writer holds its row to commit while it waits for the Tenant's change position, and a writer holding that position
@@ -77,12 +81,12 @@ describe('writers that only reference a held row on native PostgreSQL', () => {
         },
         {
           hold: (transaction: Transaction) =>
-            contentAuthoringService(transaction).pipe(Effect.flatMap((service) => service.lockContent(contentId))),
+            authoringServicesIn(transaction).pipe(Effect.flatMap((service) => service.lockContent(contentId))),
           next: chosen,
         },
         {
           hold: (transaction: Transaction) =>
-            contentAuthoringService(transaction).pipe(
+            authoringServicesIn(transaction).pipe(
               Effect.flatMap((service) => service.lockVariant(contentId, variantId)),
             ),
           next: { choice: 'NONE' } as const,

@@ -1,3 +1,4 @@
+import { DATABASE_POOLS, loadActiveApplicationComposition } from '@app/core-runtime';
 // A won opportunity the worker cannot or need not draft is an ordinary outcome of selling, not a system failure: its
 // Outbox delivery completes. Run through Core's real Outbox runtime and repository on PostgreSQL, each business outcome
 // leaves its delivery `done`, and the app host's startup gate (`scripts/zerops/outbox-dead-startup-gate.mts`, over
@@ -5,7 +6,6 @@
 // not-ready window) stays pending for its retry.
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { loadActiveApplicationComposition } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import {
@@ -134,8 +134,8 @@ it.layer(nativeServices, { excludeTestServices: true })('won opportunity Outbox 
       yield* isolated.migrateCoreSchema();
       const claimFixture = makeNativeOutboxWorkerFixture([registration]);
       yield* isolated.publishInitialComposition(yield* loadActiveApplicationComposition(claimFixture.authority));
-      const { executor } = yield* makeCoreDatabase(isolated.connections.runtime);
-      const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin);
+      const { executor } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.operator);
+      const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
       yield* executor.insert(tenants).values({
         defaultLocale: 'cs',
         name: 'Won opportunity settlement',

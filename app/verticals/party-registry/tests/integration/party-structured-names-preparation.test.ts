@@ -1,3 +1,4 @@
+import { DATABASE_POOLS } from '@app/core-runtime';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -126,7 +127,7 @@ it.layer(nativeServices, { excludeTestServices: true })('party structured names 
       }
       const isolated = yield* makeIsolatedNativeDatabaseFixture({ mode: 'empty', purpose: fixturePurpose });
       yield* isolated.migrateCoreSchema();
-      const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+      const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
       const client = yield* PgClient.makeClient({ url: Redacted.make(isolated.connections.admin.connectionString) });
       const fs = yield* FileSystem.FileSystem;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-party-structured-names-' });

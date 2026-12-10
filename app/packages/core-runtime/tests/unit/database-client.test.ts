@@ -8,7 +8,7 @@ import { expect, it } from 'effect-rstest';
 
 import { guardedPgClientLayer } from '../../src/db/client.ts';
 import { DatabasePoolRegistryLive, DatabasePools, openDatabaseClient } from '../../src/db/database-client.ts';
-import { configureDatabasePool } from '../../src/db/pool-configuration.ts';
+import { DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
 
 /** One physical backend session the fake server accepted. */
 interface FakeSession {
@@ -285,10 +285,15 @@ const ownerClient = (
   settings?: { readonly maxConnections?: number; readonly statementTimeout?: number },
 ) =>
   Effect.gen(function* openOwnerClient() {
+    const pool = {
+      ...DATABASE_POOLS.ownerPrivate,
+      maxConnections: settings?.maxConnections ?? DATABASE_POOLS.ownerPrivate.maxConnections,
+    };
     const configuration = yield* configureDatabasePool(
       url,
-      settings?.statementTimeout === undefined ? undefined : { statement_timeout: settings.statementTimeout },
-      settings?.maxConnections,
+      settings?.statementTimeout === undefined
+        ? pool
+        : { ...pool, deadlines: { statement_timeout: settings.statementTimeout } },
     );
     const reactivity = yield* Reactivity.make;
     return yield* openDatabaseClient(configuration).pipe(
@@ -343,14 +348,14 @@ it.live('serves twelve owners from the process budget and queues another checkou
     const leases = yield* Effect.forEach(Array.from({ length: 12 }), () =>
       Effect.gen(function* reserveForOwner() {
         const scope = yield* Scope.fork(parent);
-        const client = yield* ownerClient(url, parent);
+        const client = yield* ownerClient(url, parent, { maxConnections: 12 });
         yield* client.reserve.pipe(Scope.provide(scope));
         return scope;
       }),
     );
     expect(fake.sessions).toHaveLength(12);
 
-    const next = yield* ownerClient(url, parent);
+    const next = yield* ownerClient(url, parent, { maxConnections: 12 });
     const acquired = yield* Deferred.make<boolean>();
     const started = yield* Deferred.make<boolean>();
     yield* Effect.scoped(
@@ -434,7 +439,7 @@ it.live('keeps session advisory locks on a private session', () =>
 
     yield* Effect.scoped(
       Effect.gen(function* acquirePrivateLock() {
-        const configuration = yield* configureDatabasePool(url, undefined, 1);
+        const configuration = yield* configureDatabasePool(url, { ...DATABASE_POOLS.operator, maxConnections: 1 });
         const reactivity = yield* Reactivity.make;
         const privateClient = yield* PgClient.make(configuration).pipe(
           Effect.provideService(Reactivity.Reactivity, reactivity),
@@ -525,7 +530,10 @@ it.live('opens the configured minimum for the shared runtime-role pool only, bef
     yield* Effect.scoped(
       Effect.gen(function* privateLockSession() {
         const services = yield* Layer.build(
-          guardedPgClientLayer(fake.url('ontos_runtime'), { maxConnections: 1, pooling: 'private' }),
+          guardedPgClientLayer(fake.url('ontos_runtime'), {
+            pool: { ...DATABASE_POOLS.operator, maxConnections: 1 },
+            pooling: 'private',
+          }),
         );
         yield* Context.get(services, PgClient.PgClient).unsafe("select pg_try_advisory_lock(hashtextextended('k', 0))");
       }),
@@ -540,7 +548,7 @@ it.live('opens the configured minimum for the shared runtime-role pool only, bef
 it.live('does not share pools with different minimums', () =>
   Effect.gen(function* distinctMinimums() {
     const fake = yield* fakePostgres;
-    const configuration = yield* configureDatabasePool(fake.url('ontos_runtime'));
+    const configuration = yield* configureDatabasePool(fake.url('ontos_runtime'), DATABASE_POOLS.ownerPrivate);
     const reactivity = yield* Reactivity.make;
     const open = (minConnections: number) =>
       openDatabaseClient({ ...configuration, minConnections }).pipe(

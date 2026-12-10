@@ -1,3 +1,4 @@
+import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
@@ -28,6 +29,7 @@ import { testCoreDatabase, deleteTestCoreOutbox } from '@app/core-runtime/testin
 import { aresLookupReadApiLive } from '../../api/ares-lookup-read-server.ts';
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import {
+  gatewayAssertionRedemptionPgClient,
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
 } from '../../api/auth/gateway-assertion-redemption.ts';
@@ -227,6 +229,9 @@ it.layer(nativeServices, { excludeTestServices: true })((suite) => {
         const upstream = AresSubjectServiceLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, provider)));
         const redemption = GatewayAssertionRedemptionLive.pipe(
           Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+          Layer.provide(
+            Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
+          ),
           Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
         );
         const api = HttpApi.make('PartyRegistryApi')

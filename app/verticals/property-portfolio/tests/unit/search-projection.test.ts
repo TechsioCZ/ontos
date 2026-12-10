@@ -313,6 +313,7 @@ it.effect('current scoped labels ignore foreign index rows and require company a
         seen.push(query);
         return Effect.succeed(forged);
       },
+      searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
     };
     const result = yield* loadOwnerSearch(
       scope,

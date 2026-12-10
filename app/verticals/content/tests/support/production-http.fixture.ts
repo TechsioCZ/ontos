@@ -1,4 +1,5 @@
 import {
+  DATABASE_POOLS,
   DatabaseIdentityEnrollmentContext,
   defineDatabaseIdentityEnrollment,
   loadDatabaseConnectionPair,
@@ -120,7 +121,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     (value) => value.close().pipe(Effect.orDie),
   );
   const fixture = yield* newTenant;
-  const core = yield* makeCoreDatabase(connections.admin);
+  const core = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const administrator = Context.get(
     yield* Layer.build(
       PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(Layer.provide(Reactivity.layer)),

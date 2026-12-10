@@ -105,9 +105,9 @@ it('keeps publication authority singleton state admin-owned with one read-only r
   expect(policy?.for).toBe('select');
   expect(policy?.to).toEqual([
     'ontos_runtime',
+    'assortment_runtime',
     'party_registry_runtime',
     'party_registry_worker',
-    'assortment_runtime',
   ]);
   expect(policy?.withCheck).toBeUndefined();
   for (const name of [
