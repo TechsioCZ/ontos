@@ -599,27 +599,32 @@ const recorded = <Value, Failure, Requirements>(self: Effect.Effect<Value, Failu
     return { statements: yield* Ref.get(log), value };
   });
 
-const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, title: string) =>
+type LabelRevision = readonly [label: string, state: 'APPROVED' | 'RETIRED'];
+
+/** A Category label head whose current decision is the last of `revisions`. */
+const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, revisions: readonly LabelRevision[]) =>
   admin.withTransaction(
     Effect.gen(function* addLabel() {
       const labelId = yield* uuid;
       yield* admin.unsafe(
         `insert into catalog.discovery_localized_labels
           (tenant_id, label_id, resource_type, resource_id, locale, current_revision)
-          values ($1, $2, $3, $4, $5, 1)`,
-        [tenant, labelId, categoryType, categoryId, locale],
+          values ($1, $2, $3, $4, $5, $6)`,
+        [tenant, labelId, categoryType, categoryId, locale, revisions.length],
       );
-      yield* admin.unsafe(
-        `insert into catalog.discovery_localized_label_revisions
-          (tenant_id, label_id, revision, label, state, reason, action_invocation_id, acting_principal_id)
-          values ($1, $2, 1, $3, 'APPROVED', 'Search source proof', gen_random_uuid(), gen_random_uuid())`,
-        [tenant, labelId, title],
-      );
+      for (const [index, [label, state]] of revisions.entries()) {
+        yield* admin.unsafe(
+          `insert into catalog.discovery_localized_label_revisions
+            (tenant_id, label_id, revision, label, state, reason, action_invocation_id, acting_principal_id)
+            values ($1, $2, $3, $4, $5, 'Search source proof', gen_random_uuid(), gen_random_uuid())`,
+          [tenant, labelId, index + 1, label, state],
+        );
+      }
     }),
   );
 
 it.live(
-  'limits ranked public categories in one statement after checking all three grants',
+  'limits ranked public categories in one statement after checking all three grants and the current label',
   () =>
     Effect.gen(function* publicCategorySearch() {
       const { admin, principalId, runtime } = yield* setup();
@@ -627,10 +632,11 @@ it.live(
       const seed = Effect.fnUntraced(function* seed(
         title: string,
         omit: 'identity' | 'display' | 'match' | 'future-match' | 'wrong-language' | 'none',
+        revisions: readonly LabelRevision[] = [[title, 'APPROVED']],
       ) {
         const id = yield* uuid;
         yield* addCategory(admin, tenant, id, null);
-        yield* addCategoryLabel(admin, tenant, id, title);
+        yield* addCategoryLabel(admin, tenant, id, revisions);
         if (omit !== 'identity') {
           yield* addGrant(admin, tenant, categoryGrant(id));
         }
@@ -652,6 +658,12 @@ it.live(
         yield* seed('Židle', omission);
         yield* seed('Židle', omission);
       }
+      // Fully granted, but the label that matched best is no longer the current approved decision.
+      yield* seed('Židle', 'none', [
+        ['Židle', 'APPROVED'],
+        ['Stoly', 'APPROVED'],
+      ]);
+      yield* seed('Židle', 'none', [['Židle', 'RETIRED']]);
       const shown = yield* seed('Židle dřevěné', 'none');
       yield* seed('Dřevěné židle', 'none');
       const { statements, value } = yield* inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
