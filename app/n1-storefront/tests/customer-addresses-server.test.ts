@@ -10,6 +10,7 @@ import {
 import { portalRequestContext } from "../src/ontos/portal-server";
 import type { StorefrontConfiguration } from "../src/ontos/config";
 import { CustomerProfileFailure } from "../src/ontos/customer-profile-server";
+import { TEST_ACCESS_TOKEN, ownerFetch, storefrontClient } from "./support/owner-relay";
 
 const tenantId = "71000000-0000-4000-8000-000000000098";
 const partyId = "71000000-0000-4000-8000-000000000096";
@@ -186,7 +187,7 @@ it.effect("distinguishes a real empty address book from malformed or foreign-ten
 );
 
 const config = {
-  apiKey: "test-only-address-service-key",
+  ...storefrontClient,
   appId: "n1-storefront",
   legalEntityId: "71000000-0000-4000-8000-000000000099",
   shellUrl: "https://shell.example",
@@ -196,18 +197,8 @@ const config = {
 const backend = (mode: "ready" | "changed" | "anonymous" | "refused" | "malformed") => {
   const calls: Request[] = [];
   let accounts = 0;
-  const fetch: typeof globalThis.fetch = async (url, init) => {
-    const request = new Request(url, init);
-    calls.push(request.clone());
+  const fetch = ownerFetch(async (request) => {
     const path = new URL(request.url).pathname;
-    if (path.endsWith("/gateway-context")) {
-      return Response.json({
-        apiBaseUrl: "/shell-super-app-api/gateway/commerce-customer-context",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 9_999_999_999,
-        token: `address-assertion-${calls.length}`,
-      });
-    }
     if (path.endsWith("/customer-account")) {
       accounts += 1;
       return Response.json(
@@ -245,7 +236,7 @@ const backend = (mode: "ready" | "changed" | "anonymous" | "refused" | "malforme
         : Response.json(native);
     }
     return Response.json({}, { status: 503 });
-  };
+  }, calls);
   return { calls, fetch };
 };
 
@@ -263,9 +254,7 @@ it.effect(
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(result).toMatchObject({ state: "ready", viewerEmail: viewer.viewerEmail });
-      const reads = owner.calls.filter(
-        (call) => !new URL(call.url).pathname.endsWith("/gateway-context"),
-      );
+      const reads = owner.calls;
       expect(reads.map((call) => new URL(call.url).pathname.split("/").at(-1))).toEqual([
         "customer-account",
         "customer-address-book",
@@ -277,7 +266,10 @@ it.effect(
         expect(read.headers.get("x-api-key")).toBeNull();
         expect(new URL(read.url).search).toBe("");
       }
-      expect(new Set(reads.map((read) => read.headers.get("authorization"))).size).toBe(3);
+      // Every relayed read carries the storefront's access token, never the customer's.
+      expect(
+        reads.every((read) => read.headers.get("authorization") === `Bearer ${TEST_ACCESS_TOKEN}`),
+      ).toBe(true);
       expect(JSON.stringify(result)).not.toContain("Not an address recipient");
     }),
 );

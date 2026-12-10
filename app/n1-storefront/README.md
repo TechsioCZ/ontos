@@ -172,7 +172,8 @@ do `NEXT_PUBLIC_*`, zdrojového kódu ani prohlížeče:
 
 | Proměnná                           | Účel                                                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `ONTOS_N1_STOREFRONT_API_KEY`      | Vlastní omezený N1 Storefront Client klíč                                                               |
+| `ONTOS_STOREFRONT_CLIENT_ID`       | Client ID registrovaného N1 Storefront Clientu (client_credentials u Shellu)                            |
+| `ONTOS_STOREFRONT_CLIENT_SECRET`   | Jeho secret; přístupový token zůstává na serveru a s ním jdou požadavky přes Storefront API edge        |
 | `ONTOS_STOREFRONT_TENANT_ID`       | Tenant přiřazeného N1 storefrontu                                                                       |
 | `ONTOS_STOREFRONT_LEGAL_ENTITY_ID` | Prodávající N1 Legal Entity                                                                             |
 | `ONTOS_SHELL_URL`                  | Shell origin; lokálně výchozí `http://localhost:3020`, na Zerops interní `http://app:3000`, jinak HTTPS |

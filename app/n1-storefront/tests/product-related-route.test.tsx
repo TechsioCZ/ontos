@@ -6,6 +6,13 @@ import { renderToReadableStream } from "react-dom/server";
 import ProductPage from "../src/app/[locale]/produkt/[slug]/page";
 import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
 import { getDictionary } from "../src/i18n";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  ownerHead,
+  storefrontClientEnvironment,
+} from "./support/owner-relay";
 
 const tenantId = "70000000-0000-4000-8000-000000000099";
 const legalEntityId = "71000000-0000-4000-8000-000000000099";
@@ -59,23 +66,22 @@ let relatedStatus = 200;
 let relatedGate: Promise<null> | null = null;
 const reads: (typeof CatalogQuery.Type)[] = [];
 let previousInterceptor: typeof window.happyDOM.settings.fetch.interceptor;
-const gatewayHeaders = {
-  "x-ontos-gateway-context": JSON.stringify({
-    apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-    compositionRevision: "a".repeat(64),
-    expiresAt: 9_999_999_999,
-    token: "route-test-read-assertion",
-  }),
-};
+const gatewayHeaders = ownerHead();
 beforeAll(() => {
   // Exercise getCatalog, configuration, market admission and gateway decoding, not an internal catalog replacement.
   previousInterceptor = window.happyDOM.settings.fetch.interceptor;
   window.happyDOM.settings.fetch.interceptor = {
     beforeAsyncRequest: async ({ request, window }) => {
-      expect(request.url).toBe(
-        "https://shell.example/shell-super-app-api/auth/api-key/gateway-read",
-      );
-      const read = Schema.decodeUnknownSync(GatewayRead)(await request.json());
+      if (request.url === `https://shell.example${TOKEN_PATH}`) {
+        return window.Response.json({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 });
+      }
+      expect(request.url).toBe(`https://shell.example${RELAY_PATH}`);
+      const relayed = await request.json();
+      const read = Schema.decodeUnknownSync(GatewayRead)({
+        audience: relayed.owner,
+        query: relayed.body,
+        readName: String(relayed.path).replace(/^\/reads\//u, ""),
+      });
       if (read.readName === "current-market-catalog") {
         return window.Response.json(marketCatalog, { headers: gatewayHeaders });
       }
@@ -97,10 +103,7 @@ beforeAll(() => {
           market: { configured: true, currency: "CZK", marketId },
           products: query.categorySlug === undefined ? products : related,
         },
-        {
-          headers: gatewayHeaders,
-          status: query.categorySlug === undefined ? 200 : relatedStatus,
-        },
+        { headers: ownerHead(query.categorySlug === undefined ? 200 : relatedStatus) },
       );
     },
   };
@@ -109,7 +112,11 @@ afterAll(() => {
   window.happyDOM.settings.fetch.interceptor = previousInterceptor;
 });
 beforeEach(() => {
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "route-test-service-key");
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_ID);
+  rs.stubEnv(
+    "ONTOS_STOREFRONT_CLIENT_SECRET",
+    storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+  );
   rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", tenantId);
   rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");

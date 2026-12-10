@@ -13,9 +13,15 @@ import {
   recoverCheckoutWithConfiguration,
   submitCheckoutWithConfiguration,
 } from "../src/ontos/checkout-server";
+import {
+  EdgeRefusal,
+  TEST_ACCESS_TOKEN,
+  ownerFetch,
+  storefrontClient,
+} from "./support/owner-relay";
 
 const config = {
-  apiKey: "checkout-test-only-key",
+  ...storefrontClient,
   appId: "n1-storefront",
   legalEntityId: "71000000-0000-4000-8000-000000000099",
   shellUrl: "https://shell.example",
@@ -92,14 +98,7 @@ interface BackendOptions {
   readonly proposal?: boolean;
   readonly shippingPriceMinor?: number;
 }
-const readHeaders = {
-  "x-ontos-gateway-context": JSON.stringify({
-    apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-    compositionRevision: "a".repeat(64),
-    expiresAt: 9_999_999_999,
-    token: "redeemed-read-token",
-  }),
-};
+const readHeaders = {};
 const catalogResponse = (productIds: readonly string[], options: BackendOptions) => {
   if (options.catalogStall === true) {
     // An open transport response body exercises the optional read deadline without a new Effect root.
@@ -138,6 +137,10 @@ const receiptOrders = (placed: boolean, options: BackendOptions) => {
 };
 const portalResponse = async (request: Request, options: BackendOptions) => {
   const path = new URL(request.url).pathname;
+  if (path.startsWith("/commerce-customer-context/") && options.portalGatewayStatus !== undefined) {
+    // The edge refuses the portal relay itself.
+    throw new EdgeRefusal({ response: Response.json({}, { status: options.portalGatewayStatus }) });
+  }
   if (path.endsWith("/customer-account")) {
     return Response.json(
       options.portalAnonymous === true
@@ -146,22 +149,7 @@ const portalResponse = async (request: Request, options: BackendOptions) => {
       { status: options.portalStatus ?? 200 },
     );
   }
-  if (!path.endsWith("/gateway-context")) {
-    return null;
-  }
-  const payload = await request.clone().json();
-  if (payload.audience !== "commerce-customer-context") {
-    return null;
-  }
-  if (options.portalGatewayStatus !== undefined) {
-    return Response.json({}, { status: options.portalGatewayStatus });
-  }
-  return Response.json({
-    apiBaseUrl: "/shell-super-app-api/gateway/portal",
-    compositionRevision: "a".repeat(64),
-    expiresAt: 9_999_999_999,
-    token: "portal-test-only-assertion",
-  });
+  return null;
 };
 const nonCommittedActionResponse = (options: BackendOptions) => {
   if (options.actionStatus !== undefined) {
@@ -185,18 +173,16 @@ const backend = (options: BackendOptions = {}) => {
   const shippingPriceMinor = options.shippingPriceMinor ?? 12_900;
   const supportedLocale = options.locale === "en" ? "en-GB" : "cs-CZ";
   let placed = false;
-  const fetch: typeof globalThis.fetch = async (url, init) => {
-    const request = new Request(url, init);
-    calls.push(request.clone());
+  const fetch = ownerFetch(async (request) => {
     const path = new URL(request.url).pathname;
     const portal = await portalResponse(request, options);
     if (portal !== null) {
       return portal;
     }
     const payload = await request.clone().json();
-    if (path.endsWith("/gateway-read")) {
+    if (path.includes("/reads/")) {
       let body;
-      if (payload.audience === "commerce-market-catalog") {
+      if (path.startsWith("/commerce-market-catalog/")) {
         const period = { startsAt: "1970-01-01T00:00:00.000Z" };
         body = {
           associations: [
@@ -223,9 +209,9 @@ const backend = (options: BackendOptions = {}) => {
             },
           ],
         };
-      } else if (payload.query.view.storefrontCatalog?.productIds !== undefined) {
-        return catalogResponse(payload.query.view.storefrontCatalog.productIds, options);
-      } else if (payload.query.view.orderClientRequestId === undefined) {
+      } else if (payload.view.storefrontCatalog?.productIds !== undefined) {
+        return catalogResponse(payload.view.storefrontCatalog.productIds, options);
+      } else if (payload.view.orderClientRequestId === undefined) {
         body = {
           checkout: {
             carrierTrackingAvailable: false,
@@ -242,14 +228,6 @@ const backend = (options: BackendOptions = {}) => {
         body = { orders: receiptOrders(placed, options) };
       }
       return Response.json(body, { headers: readHeaders });
-    }
-    if (path.endsWith("/gateway-context")) {
-      return Response.json({
-        apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 9_999_999_999,
-        token: "new-action-token",
-      });
     }
     const stopped = nonCommittedActionResponse(options);
     if (stopped !== null) {
@@ -281,7 +259,7 @@ const backend = (options: BackendOptions = {}) => {
         totalVatMinor: 2659,
       },
     });
-  };
+  }, calls);
   return { calls, fetch };
 };
 const decode = (input: typeof CheckoutRequestSchema.Encoded = draft) =>
@@ -299,7 +277,7 @@ const customerOrder = {
 };
 
 describe("checkout derives customer ownership from fresh native Portal admission", () => {
-  it.effect("maps a definite Portal gateway refusal to forbidden before any Action", () =>
+  it.effect("ends at the edge's refusal of the Portal relay before any Action", () =>
     Effect.gen(function* refusedPortalGate() {
       const owner = backend({ portalGatewayStatus: 403 });
       const input = yield* decode();
@@ -310,7 +288,8 @@ describe("checkout derives customer ownership from fresh native Portal admission
       );
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
-        expect(result.failure.state).toBe("forbidden");
+        // The Storefront API answers the refusal of the storefront itself; the customer is never inferred.
+        expect(result.failure.state).toBe("unavailable");
       }
       expect(
         owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
@@ -540,7 +519,7 @@ describe("owner-backed guest checkout", () => {
       expect(context.paymentAvailable).toBe(false);
       expect(context.shippingMethods.map((method) => method.id)).toEqual(["PPL"]);
       const records = yield* Effect.promise(() => owner.calls[1]?.json());
-      expect(records.query.view).toEqual({
+      expect(records.view).toEqual({
         storefront: true,
         storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
         storefrontCheckout: true,
@@ -583,9 +562,9 @@ describe("owner-backed guest checkout", () => {
         if (Result.isFailure(result)) {
           expect(result.failure.state).toBe("invalid");
         }
-        expect(
-          owner.calls.every((call) => new URL(call.url).pathname.endsWith("/gateway-read")),
-        ).toBe(true);
+        expect(owner.calls.every((call) => new URL(call.url).pathname.includes("/reads/"))).toBe(
+          true,
+        );
       }),
     );
   }
@@ -605,7 +584,7 @@ describe("owner-backed guest checkout", () => {
         totalVatMinor: 2659,
       });
       const action = owner.calls.at(-1);
-      expect(action?.headers.get("authorization")).toBe("Bearer new-action-token");
+      expect(action?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
       expect(action?.headers.get("x-api-key")).toBeNull();
       const payload = yield* Effect.promise(async () => await action?.json());
       expect(payload).toMatchObject({
@@ -633,11 +612,7 @@ describe("owner-backed guest checkout", () => {
         outcome: "PLACED",
         receipt: null,
       });
-      const actions = owner.calls.filter(
-        (call) =>
-          !new URL(call.url).pathname.endsWith("/gateway-read") &&
-          !new URL(call.url).pathname.endsWith("/gateway-context"),
-      );
+      const actions = owner.calls.filter((call) => !new URL(call.url).pathname.includes("/reads/"));
       expect(actions).toHaveLength(1);
       expect(actions[0]?.headers.get("idempotency-key")).toBe(
         `n1-checkout-place-${clientRequestId}`,
@@ -687,7 +662,7 @@ describe("owner-backed guest checkout", () => {
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(result).toMatchObject({ orderId: "order-1", outcome: "PLACED", receipt: null });
-      expect(owner.calls).toHaveLength(5);
+      expect(owner.calls).toHaveLength(4);
       expect(new URL(owner.calls.at(-1)?.url ?? "https://unexpected.example").pathname).toMatch(
         /\/place-storefront-order$/u,
       );
@@ -714,11 +689,11 @@ describe("owner-backed guest checkout", () => {
         state: "confirmed",
       });
       expect(owner.calls).toHaveLength(4);
-      expect(
-        owner.calls.every((call) => new URL(call.url).pathname.endsWith("/gateway-read")),
-      ).toBe(true);
+      expect(owner.calls.every((call) => new URL(call.url).pathname.includes("/reads/"))).toBe(
+        true,
+      );
       const lookup = yield* Effect.promise(() => owner.calls[2]?.json());
-      expect(lookup.query.view).toEqual({
+      expect(lookup.view).toEqual({
         includeCategories: false,
         limit: 0,
         orderClientRequestId: clientRequestId,
@@ -742,22 +717,20 @@ describe("owner-backed guest checkout", () => {
         },
       });
       const catalog = yield* Effect.promise(() => owner.calls[3]?.json());
+      expect(new URL(owner.calls[3]?.url ?? "https://unexpected.example").pathname).toBe(
+        "/merchandise/reads/records",
+      );
       expect(catalog).toMatchObject({
-        audience: "merchandise",
-        legalEntityId: config.legalEntityId,
-        query: {
-          view: {
-            storefront: true,
-            storefrontCatalog: {
-              fields: "card",
-              includeCategories: false,
-              marketId,
-              pageSize: 1,
-              productIds: ["product-1"],
-            },
+        view: {
+          storefront: true,
+          storefrontCatalog: {
+            fields: "card",
+            includeCategories: false,
+            marketId,
+            pageSize: 1,
+            productIds: ["product-1"],
           },
         },
-        readName: "records",
       });
     }),
   );
@@ -787,23 +760,20 @@ describe("owner-backed guest checkout", () => {
         { concurrency: 1 },
       );
       const catalogs = reads.filter(
-        (read) => read.query.view?.storefrontCatalog?.productIds !== undefined,
+        (read) => read.view?.storefrontCatalog?.productIds !== undefined,
       );
-      expect(catalogs.map((read) => read.query.view.storefrontCatalog.productIds.length)).toEqual([
+      expect(catalogs.map((read) => read.view.storefrontCatalog.productIds.length)).toEqual([
         24, 24, 2,
       ]);
-      expect(catalogs.map((read) => read.query.view.storefrontCatalog.pageSize)).toEqual([
-        24, 24, 2,
-      ]);
+      expect(catalogs.map((read) => read.view.storefrontCatalog.pageSize)).toEqual([24, 24, 2]);
       expect(
         catalogs.every(
           (read) =>
-            read.legalEntityId === config.legalEntityId &&
-            read.query.view.storefrontCatalog.marketId === marketId &&
-            read.query.view.storefrontCatalog.fields === "card",
+            read.view.storefrontCatalog.marketId === marketId &&
+            read.view.storefrontCatalog.fields === "card",
         ),
       ).toBe(true);
-      expect(catalogs.flatMap((read) => read.query.view.storefrontCatalog.productIds)).toEqual(
+      expect(catalogs.flatMap((read) => read.view.storefrontCatalog.productIds)).toEqual(
         lines.map((line) => line.productId),
       );
       expect(owner.calls).toHaveLength(6);
@@ -840,7 +810,7 @@ describe("owner-backed guest checkout", () => {
         state: "confirmed",
       });
       const catalog = yield* Effect.promise(() => owner.calls[3]?.json());
-      expect(catalog.query.view.storefrontCatalog.productIds).toEqual(["product-1"]);
+      expect(catalog.view.storefrontCatalog.productIds).toEqual(["product-1"]);
       expect(owner.calls).toHaveLength(4);
     }),
   );

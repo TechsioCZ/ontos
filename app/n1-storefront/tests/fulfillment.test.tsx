@@ -10,6 +10,7 @@ import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.
 import { FulfillmentSnapshotSchema, projectFulfillment } from "../src/ontos/fulfillment-model";
 import { FulfillmentView } from "../src/features/fulfillment-view";
 import { getDictionary } from "../src/i18n";
+import { ownerFetch, storefrontClient } from "./support/owner-relay";
 
 const serverNavigation = () => {
   throw new Error("Navigation must not run during server rendering");
@@ -48,7 +49,7 @@ describe("governed fulfillment read", () => {
     () =>
       Effect.gen(function* scopedRead() {
         const config = {
-          apiKey: "test-only-service-key",
+          ...storefrontClient,
           appId: "n1-storefront",
           legalEntityId: "71000000-0000-4000-8000-000000000099",
           shellUrl: "https://shell.example",
@@ -78,27 +79,15 @@ describe("governed fulfillment read", () => {
           ],
         };
         const requests: Request[] = [];
-        const fetch: typeof globalThis.fetch = (url, init) => {
-          const index = requests.length;
-          requests.push(new Request(url, init));
-          return Promise.resolve(
+        const fetch = ownerFetch(
+          () =>
             Response.json(
-              index === 0
+              requests.length === 1
                 ? catalog
                 : { ...snapshot, market: { ...snapshot.market, currency: "EUR" } },
-              {
-                headers: {
-                  "x-ontos-gateway-context": JSON.stringify({
-                    apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-                    compositionRevision: "a".repeat(64),
-                    expiresAt: 9_999_999_999,
-                    token: "test-redeemed-token",
-                  }),
-                },
-              },
             ),
-          );
-        };
+          requests,
+        );
         const info = yield* readFulfillment(config, "en").pipe(
           Effect.provide(FetchHttpClient.layer),
           Effect.provideService(FetchHttpClient.Fetch, fetch),
@@ -108,17 +97,15 @@ describe("governed fulfillment read", () => {
         expect(requests).toHaveLength(2);
         const request = requests.at(1);
         const body = request === undefined ? null : yield* Effect.promise(() => request.json());
+        expect(new URL(request?.url ?? "https://unexpected.example").pathname).toBe(
+          "/merchandise/reads/records",
+        );
         expect(body).toMatchObject({
-          audience: "merchandise",
-          legalEntityId: config.legalEntityId,
-          query: {
-            view: {
-              storefront: true,
-              storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
-              storefrontCheckout: true,
-            },
+          view: {
+            storefront: true,
+            storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
+            storefrontCheckout: true,
           },
-          readName: "records",
         });
       }),
   );

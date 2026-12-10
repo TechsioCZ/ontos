@@ -601,7 +601,7 @@ it('runs the N1 e-shop on one minimal service of its own, from the n1 setup, wit
   expect(n1.get('maxContainers')).toBe(1);
   expect(block).not.toMatch(/akros-storefront|ONTOS_AKROS_STOREFRONT_API_KEY|DATABASE_URL|SMTP_|PAYMENT_|SHIPPING_/u);
   expect(block).toContain('ONTOS_SHELL_URL: http://app:3000');
-  expect(block).toContain('test -n "$ONTOS_N1_STOREFRONT_API_KEY"');
+  expect(block).toContain('test -n "$ONTOS_STOREFRONT_CLIENT_ID" && test -n "$ONTOS_STOREFRONT_CLIENT_SECRET"');
   expect(stagePush).toContain(`n1) printf '%s n1' "\${ZEROPS_N1_STOREFRONT_SERVICE_ID:?n1 service id is required}"`);
   expect(workflow).toContain(`n1-storefront-api-key: \${{ secrets.ONTOS_N1_STOREFRONT_API_KEY }}`);
   expect(delivery).toContain(`ONTOS_N1_STOREFRONT_API_KEY: \${{ inputs.n1-storefront-api-key }}`);
