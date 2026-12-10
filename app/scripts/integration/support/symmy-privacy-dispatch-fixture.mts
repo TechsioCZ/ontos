@@ -20,6 +20,7 @@ import {
   startProductOwner,
   startProductWorker,
 } from './symmy-c14-product-runtime.mts';
+import { startPrivacyReportRelay } from './symmy-privacy-report-relay.mts';
 
 const marketApp = 'commerce-market-catalog';
 const symmyApp = 'symmy-integration';
@@ -28,6 +29,7 @@ const importWorkload = 'commerce.catalog.symmy-product-import';
 const evidenceReadWorkload = 'commerce.catalog.symmy-product-read';
 const sourceIssuer = 'INTERNAL_PRIVACY_DISPATCH_ISSUER';
 const sourceNamespace = 'INTERNAL_PRIVACY_DISPATCH_PRODUCTS';
+const reportRelayName = 'privacy-report-relay';
 export const privateIntentMarker = 'INTERNAL_PRIVACY_DISPATCH_PRIVATE_INTENT';
 export const retentionCapability = 'integration.symmy.symmy-retention.execute';
 const receiptCapability = 'integration.symmy.privacy-measure.read-receipt';
@@ -105,8 +107,19 @@ const bindKey = (
 export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative.fixture')(function* fixture(
   omittedOwners?: Parameters<typeof productComposition>[2],
 ) {
-  const ports = yield* nativePorts(['catalog', symmyApp, 'privacy', marketApp]);
+  const ports = yield* nativePorts(['catalog', symmyApp, 'privacy', marketApp, reportRelayName]);
   const backends = Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`]));
+  // Other owners reach Privacy through the Composition backend, so their reports cross this relay.
+  const relayPort = ports.get(reportRelayName);
+  const privacyPort = ports.get('privacy');
+  if (relayPort === undefined || privacyPort === undefined) {
+    return yield* new PrivacyDispatchNativeFailure({ reason: 'The Privacy report relay has no port' });
+  }
+  backends['privacy'] = `http://127.0.0.1:${relayPort}/`;
+  const reportRelay = yield* startPrivacyReportRelay({
+    ownerOrigin: `http://127.0.0.1:${privacyPort}`,
+    port: relayPort,
+  });
   const { contracts, snapshot } = yield* productComposition(backends, [], omittedOwners);
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
@@ -345,6 +358,7 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
     keys,
     legalEntityId,
     ports,
+    reportRelay,
     shell,
     snapshot,
     sourceKey,

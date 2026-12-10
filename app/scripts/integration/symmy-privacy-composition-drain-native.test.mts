@@ -193,6 +193,28 @@ it.live(
         expect(yield* Ref.get(quiescencePhases)).toEqual([]);
         expect(yield* Ref.get(ddlPhases)).toEqual([]);
 
+        // Privacy records the owner's outcome, but the owner never learns that it did.
+        yield* fixture.reportRelay.lose(true);
+        const unacknowledged = yield* fixture.startWorker();
+        yield* observePrivacyDispatchUntil(
+          'The owner outcome report did not reach Privacy',
+          fixture.reportRelay.reports,
+          (reports) => reports.length > 0,
+        );
+        yield* unacknowledged.child.kill();
+        yield* unacknowledged.child.exitCode;
+        const lostReports = yield* fixture.reportRelay.reports;
+        expect(lostReports.every(({ lost }) => lost)).toBe(true);
+        expect(lostReports[0]?.status).toBe(200);
+        expect((yield* accepted.observe()).outcomes).toMatchObject([{ status: 'SUCCEEDED' }]);
+        // Longer than the command's drain poll: a recorded outcome alone releases neither the debt nor the seal.
+        yield* Effect.sleep('4 seconds');
+        expect(yield* authority).toEqual({ durableWorkAdmission: 'closed', phase: 'active' });
+        expect(yield* trackedWork).toEqual([debt]);
+        expect(yield* Ref.get(ddlPhases)).toEqual([]);
+
+        // A restarted worker repeats the report from the owner's saved receipt.
+        yield* fixture.reportRelay.lose(false);
         yield* fixture.startWorker();
         yield* Fiber.join(migrating).pipe(
           Effect.timeoutOrElse({
@@ -211,7 +233,12 @@ it.live(
           }),
         );
 
-        expect((yield* accepted.observe()).outcomes).toMatchObject([{ status: 'SUCCEEDED' }]);
+        const delivered = yield* accepted.observe();
+        expect(delivered.outcomes).toMatchObject([{ status: 'SUCCEEDED' }]);
+        expect((yield* fixture.reportRelay.reports).at(-1)).toEqual({ lost: false, status: 200 });
+        const [effects] = yield* fixture.admin<{ executions: number }>`select count(*)::integer as executions
+          from symmy_integration.privacy_measure_executions where tenant_id=${fixture.tenantId}`;
+        expect(effects?.executions).toBe(1);
         expect(yield* trackedWork).toEqual([]);
         // Retired executables are observed while still active and again after the drain, before the seal.
         expect(yield* Ref.get(quiescencePhases)).toEqual(['active', 'draining']);
