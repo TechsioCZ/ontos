@@ -72,6 +72,14 @@ const SearchPage = () => {
       </main>
     );
   }
+  const pageTitle = t('shell.search.title');
+  if (model.state === 'ready' && model.query.length === 0) {
+    return (
+      <ShellContentLayout controls={controls} shell={model.shell} title={pageTitle}>
+        <StatusText status="default">{t('shell.search.placeholder')}</StatusText>
+      </ShellContentLayout>
+    );
+  }
   const content =
     model.state !== 'ready' ? (
       <StatusText aria-live="polite" showIcon status="error">
@@ -80,7 +88,7 @@ const SearchPage = () => {
     ) : (
       <section aria-labelledby="search-results-title" className="grid w-full max-w-5xl gap-300">
         <h2 className="text-2xl" id="search-results-title">
-          {t('shell.search.title')}
+          {pageTitle}
         </h2>
         {model.response.partial ? (
           <StatusText aria-live="polite" showIcon status="warning">
@@ -101,7 +109,7 @@ const SearchPage = () => {
       </section>
     );
   return (
-    <ShellContentLayout controls={controls} shell={model.shell} title={t('shell.search.title')}>
+    <ShellContentLayout controls={controls} shell={model.shell} title={pageTitle}>
       {content}
     </ShellContentLayout>
   );
