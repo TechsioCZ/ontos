@@ -43,7 +43,12 @@ import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../s
 import { EffectiveConfigurationCache, EffectiveConfigurationCacheLive } from '../src/query/configuration.ts';
 import { commerceSearchApi } from '../shared/api.ts';
 import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
-import { DiscoveryGenerationStoreLive, DiscoveryReadStores, DiscoveryReadStoresLive } from '../src/query/lane-store.ts';
+import {
+  DiscoveryGenerationRegistrationsLive,
+  DiscoveryGenerationStoreLive,
+  DiscoveryReadStores,
+  DiscoveryReadStoresLive,
+} from '../src/query/lane-store.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
@@ -246,7 +251,7 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
             // Storefront reads page Czech lanes with the installed morphology lexicons the worker indexed them with.
             DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
             // Each storefront read checks the published generation of the lane it pages.
-            DiscoveryGenerationStoreLive,
+            DiscoveryGenerationStoreLive.pipe(Layer.provide(DiscoveryGenerationRegistrationsLive)),
           ),
         ),
       ),
