@@ -823,7 +823,7 @@ const judgeStatement = (statement: CapturedStatement, index: number, bounds: Cas
     Effect.map((plan: SearchPlanNode) => {
       const kind = kindOf(statement.sql);
       const named = (violation: string) => `${kind} statement ${String(index)}: ${violation}`;
-      return searchPlanViolations(searchPlanWork(plan), budgetOf(kind, bounds)).map(named);
+      return searchPlanViolations(searchPlanWork(plan), budgetOf(kind, bounds), plan).map(named);
     }),
   );
 

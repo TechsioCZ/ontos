@@ -507,9 +507,9 @@ describe('prospective counts', () => {
       sql: 'select p.entry_id, b.own_bit from paths p cross join unnest($1::integer[]) b(own_bit) where p.live and (p.fails & ~b.own_bit) = 0 group by p.entry_id, b.own_bit',
     });
     // The entry part of the values is carried by the lifted entries, the own part by the lifted paths.
-    expect(tv?.query.sql).toContain('join req r on r.key_id = v.key_id and r.own_bit = l.own_bit union all ');
+    expect(tv?.query.sql).toContain('join req r on r.key_id = v.key_id and r.own_bit = v.own_bit union all ');
     expect(tv?.query.sql).toContain(
-      'join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0) x group by x.key_id, x.own_bit, x.entry_id',
+      'join req r on r.key_id = v.key_id where (v.fails & ~r.own_bit) = 0) x group by x.key_id, x.own_bit, x.entry_id',
     );
     expect(tc?.query).toEqual({
       params: [],
@@ -780,8 +780,13 @@ describe('page statement', () => {
     ]);
     const query = render(structuredPageStatement(plan));
     expect(query.sql.startsWith('with code as (select k.entry_id, k.member_ordinal')).toBe(true);
-    // No relation is forced to be materialized.
-    expect(query.sql).not.toContain('materialized');
+    // Only the two count incidence streams are fenced before the dictionary join.
+    expect(
+      query.sql
+        .matchAll(/\b(?<name>\w+) as materialized/gu)
+        .map(({ groups }) => groups?.['name'])
+        .toArray(),
+    ).toEqual(['product_values', 'own_values']);
     // The anchor is the row handle, resolved in this read; the page seeks the rows after it.
     expect(unnumbered(query.sql)).toContain(
       'anchor as (select q.* from ranked q where q.entry_id = $n::uuid), page as (select q.* from ranked q join anchor a on ((q.k1, q.k2, q.k3, q.k4 collate "C") > (a.k1, a.k2, a.k3, a.k4 collate "C") or ',

@@ -71,8 +71,6 @@ const SELECTED_MINIMUM = sql`min(e.lo)`;
 const SELECTED_MAXIMUM = sql`max(e.hi)`;
 const PATH_DOC = sql`join doc d on d.entry_id = p.entry_id`;
 const LIFTED_COLUMNS = sql`p.entry_id, b.own_bit`;
-const PRODUCT_CARRIED_COLUMNS = sql`r.key_id, r.own_bit, l.entry_id`;
-const OWN_CARRIED_COLUMNS = sql`r.key_id, r.own_bit, p.entry_id`;
 const CARRIED_COLUMNS = sql`x.key_id, x.own_bit, x.entry_id`;
 
 type MetricFilter = Extract<ResolvedFilter, { readonly kind: 'metric-range' }>;
@@ -192,9 +190,22 @@ const carriedValuesSql = ({ compiled, scope }: StructuredSqlPlan): SQL => {
   const facets = [...new Set(termsCounts(compiled).map(({ request }) => request.facet))];
   const productIncidences = structuredEntryTermIncidencesSql(scope, 'd', facets);
   const ownIncidences = structuredTermIncidencesSql(scope, structuredPathValues('p'), facets);
-  const product = sql`select ${structuredSqlList([PRODUCT_CARRIED_COLUMNS, ...carriedFoldColumns(compiled, 'l')])} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences}) v join req r on r.key_id = v.key_id and r.own_bit = l.own_bit`;
-  const own = sql`select ${structuredSqlList([OWN_CARRIED_COLUMNS, ...pathFoldColumns(compiled)])} from paths p cross join lateral (${ownIncidences}) v join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0`;
-  return sql`select ${structuredSqlList([CARRIED_COLUMNS, ...combinedFoldColumns(compiled)])} from (${product} union all ${own}) x group by x.key_id, x.own_bit, x.entry_id`;
+  // Expand each lifted entry or live path before joining the request dictionary. Otherwise a
+  // nested loop with the dictionary outermost can repeat a physical segment probe for each key.
+  const productColumns = structuredSqlList([
+    sql`v.key_id, l.own_bit, l.entry_id`,
+    ...carriedFoldColumns(compiled, 'l'),
+  ]);
+  const ownColumns = structuredSqlList([sql`v.key_id, p.entry_id, p.fails`, ...pathFoldColumns(compiled)]);
+  const matchedOwnColumns = structuredSqlList([
+    sql`v.key_id, r.own_bit, v.entry_id`,
+    ...carriedFoldColumns(compiled, 'v'),
+  ]);
+  const productValues = sql`select ${productColumns} from lf l join doc d on d.entry_id = l.entry_id cross join lateral (${productIncidences}) v`;
+  const ownValues = sql`select ${ownColumns} from paths p cross join lateral (${ownIncidences}) v where p.live`;
+  const product = sql`select v.* from product_values v join req r on r.key_id = v.key_id and r.own_bit = v.own_bit`;
+  const own = sql`select ${matchedOwnColumns} from own_values v join req r on r.key_id = v.key_id where (v.fails & ~r.own_bit) = 0`;
+  return sql`with product_values as materialized (${productValues}), own_values as materialized (${ownValues}) select ${structuredSqlList([CARRIED_COLUMNS, ...combinedFoldColumns(compiled)])} from (${product} union all ${own}) x group by x.key_id, x.own_bit, x.entry_id`;
 };
 
 /**
