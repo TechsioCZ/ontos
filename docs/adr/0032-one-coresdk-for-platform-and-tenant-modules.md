@@ -232,9 +232,9 @@ Module Runtime in decision 3.
       an authenticated provider lookup and is never evidence of a business outcome. For a public API
       it is an authenticated API client and, where the route needs one, a signed-in member of a
       Module Audience. That policy decides whom the handler acts as, and a missing or failed member
-      session never falls back to the client alone. Every public route is declared explicitly. Until
-      the declaration shape of a public route is settled, the channel-ingress rule of
-      [ADR-0034](0034-commerce-storefront-api-edge.md) stands.
+      session never falls back to the client alone. Every public route is declared explicitly. The
+      Storefront API states its routes once, in an Effect HttpApi definition
+      ([ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md)).
     - Every declaration has a checked owning Module ID and a stable wire key, and migration
       preserves both.
     - A handler cannot write a Resource owned by another Module. The Resource declaration carries
