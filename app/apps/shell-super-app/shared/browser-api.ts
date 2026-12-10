@@ -9,6 +9,7 @@ import {
 import { coreOperations } from '@app/core-runtime/sdk/core';
 import { ExternalIdentityApiGroup } from '@app/shared-contracts/external-identity';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
+import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, Schema } from '@modern-js/bff-effect/effect-client';
 import { coreHostedOperationErrors } from './core-hosted-operations.ts';
 // @ontos-codesmith-core-read-contract-imports:start
@@ -1123,6 +1124,18 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
       HttpApiEndpoint.get('downloadAsset', '/core/media/assets/:mediaAssetId/content', {
         error: identityErrors,
         params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
+        success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
+      }),
+    ),
+  )
+  // The bytes of one asset a person linked to a business owner's document, for that owner's own deployment (#1791):
+  // authenticated by the deployment's module credential, never by a session, and decided by the same `download` Read.
+  .add(
+    HttpApiGroup.make('coreMediaDocumentDownload').add(
+      HttpApiEndpoint.post('downloadDocumentAsset', '/core/media/document-downloads', {
+        error: identityErrors,
+        headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
+        payload: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema }),
         success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
       }),
     ),

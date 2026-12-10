@@ -162,6 +162,7 @@ export {
   registeredAdmissionAuthContextRef,
 } from './auth/system-principal-context.ts';
 export { registerSystemWorkload } from './auth/system-workload-registration.ts';
+export { CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD } from './media/linked-owner.ts';
 export type { SystemWorkloadRegistration } from './auth/system-workload-registration.ts';
 export {
   SupportRecoveryPrincipalContextDeniedError,

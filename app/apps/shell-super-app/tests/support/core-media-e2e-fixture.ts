@@ -392,7 +392,7 @@ const openFaultInjection = (storage: OpenedStorage) =>
 // ---------------------------------------------------------------------------------------------
 
 export interface ShellRequest {
-  readonly actor: E2eActor | undefined;
+  readonly actor?: E2eActor | undefined;
   readonly body?: Uint8Array<ArrayBuffer> | string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly method: string;

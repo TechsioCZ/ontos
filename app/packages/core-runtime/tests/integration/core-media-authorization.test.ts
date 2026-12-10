@@ -943,9 +943,9 @@ const linkAs = (
         payload: {
           change,
           documentRef: {
-            moduleId: 'catalog',
+            moduleId: 'commerce.catalog',
             resourceId: document.resourceId ?? 'datasheet-1',
-            resourceType: 'catalog.product-document',
+            resourceType: 'commerce.catalog.document-assignment',
             tenantId: document.tenantId ?? mediaAssetRef.tenantId,
           },
           mediaAssetRef,

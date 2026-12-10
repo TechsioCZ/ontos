@@ -203,6 +203,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(ShellBrowserApi.groups.coreActionChangeDocumentLink)
   // @ontos-codesmith-core-action-server-api-groups:end
   .add(ShellBrowserApi.groups.coreMediaDownload)
+  .add(ShellBrowserApi.groups.coreMediaDocumentDownload)
   .add(ShellBrowserApi.groups.coreHostedOperations)
   .add(ShellBrowserApi.groups.coreMediaUpload)
   .add(GatewayContextApiGroup)

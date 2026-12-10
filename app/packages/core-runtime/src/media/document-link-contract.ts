@@ -18,7 +18,7 @@ export const ChangeDocumentLinkPayloadSchema = Schema.Struct({
     resourceId: Schema.toEncoded(DocumentIdSchema),
     resourceType: Schema.String.check(
       Schema.isMaxLength(200),
-      Schema.isPattern(/^catalog\.[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u),
+      Schema.isPattern(/^commerce\.catalog\.[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u),
     ),
     tenantId: Schema.toEncoded(DocumentTenantIdSchema),
   }),
