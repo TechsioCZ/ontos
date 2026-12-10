@@ -18,6 +18,7 @@ import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
   gatewayAssertionRedemptionPgClient,
+  makeGatewayAssertionRedemption,
   sweepExpiredGatewayAssertionRedemptions,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
@@ -183,7 +184,8 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
       fixture().pipe(
         Effect.flatMap((test) =>
           Effect.gen(function* expiryAndUnavailableStorage() {
-            const redemption = yield* test.redemption;
+            // The bare ledger: the production layer's background sweep would race the sweep asserted below.
+            const ledger = makeGatewayAssertionRedemption(test.runtime);
             const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
             const expired = assertion(
               '22222222-2222-4222-8222-222222222222',
@@ -199,7 +201,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
                 DateTime.toDateUtc(DateTime.makeUnsafe(expired.expiresAtEpochSeconds * 1000)),
               ],
             );
-            const rejected = yield* redemption.consume(expired).pipe(Effect.result);
+            const rejected = yield* ledger.consume(expired).pipe(Effect.result);
             expect(Result.isFailure(rejected)).toBe(true);
             if (Result.isFailure(rejected)) {
               expect(Schema.is(GatewayAssertionReplayError)(rejected.failure)).toBe(true);
@@ -207,12 +209,13 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry durable g
             expect(
               yield* test.runtime.unsafe('select jti from storefront_registry.gateway_assertion_redemptions'),
             ).toHaveLength(1);
-            yield* redemption.consume(assertion('33333333-3333-4333-8333-333333333333', now + 300));
+            yield* ledger.consume(assertion('33333333-3333-4333-8333-333333333333', now + 300));
             // Redemption never cleans up; the periodic sweep of the runtime removes the expired nonce.
             expect(yield* sweepExpiredGatewayAssertionRedemptions(test.runtime)).toBe(1);
             expect(
               yield* test.runtime.unsafe('select jti::text from storefront_registry.gateway_assertion_redemptions'),
             ).toEqual([{ jti: '33333333-3333-4333-8333-333333333333' }]);
+            const redemption = yield* test.redemption;
             yield* test.admin.unsafe('drop table storefront_registry.gateway_assertion_redemptions');
             const unavailable = yield* redemption
               .consume(assertion('44444444-4444-4444-8444-444444444444', now + 300))
