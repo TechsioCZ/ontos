@@ -15,6 +15,7 @@ import { DiscoveryProductHitSchema, discoveryTargetHint } from '@app/commerce-se
 import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
+import { withDeferredAdmission } from './context.ts';
 import { buildCoreQuery } from './core-query.ts';
 import {
   CompleteListingPlanner,
@@ -389,18 +390,21 @@ export const runCompleteListingPage: <E, R>(
       return yield* unavailableCoreQuery();
     }
     const input = productQueryInput(intent, options, 24, true);
-    const binding = yield* resolveServingDiscoveryBinding(input, context);
-    if ('kind' in binding) {
-      return yield* unavailableCoreQuery();
-    }
-    const result = yield* runBoundDiscoveryQuery(input, { ...binding, emitContinuation: false }, context).pipe(
-      Effect.catchTag('RestartRequired', unavailableCoreQuery),
-    );
-    const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-    if (observation.completeInput === undefined) {
-      return yield* unavailableCoreQuery();
-    }
-    return new CompleteListingPage(completeListingPageMint, result.verifiedPage);
+    const page = Effect.fnUntraced(function* completeListingPage(runContext: typeof context) {
+      const binding = yield* resolveServingDiscoveryBinding(input, runContext);
+      if ('kind' in binding) {
+        return yield* unavailableCoreQuery();
+      }
+      const result = yield* runBoundDiscoveryQuery(input, { ...binding, emitContinuation: false }, runContext).pipe(
+        Effect.catchTag('RestartRequired', unavailableCoreQuery),
+      );
+      const observation = readVerifiedDiscoveryPage(result.verifiedPage);
+      if (observation.completeInput === undefined) {
+        return yield* unavailableCoreQuery();
+      }
+      return new CompleteListingPage(completeListingPageMint, result.verifiedPage);
+    });
+    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, page);
   },
 );
 
@@ -420,28 +424,31 @@ export const runProductListing: <E, R>(
   > {
     const intent = yield* decodeListing(request);
     const input = productQueryInput(intent, options, 24, options.total === true);
-    const binding = yield* resolveServingDiscoveryBinding(input, context);
-    if ('kind' in binding) {
-      return yield* mapDiscoveryOutcome(intent, binding);
-    }
-    const result = yield* runBoundDiscoveryQuery(input, binding, context).pipe(
-      Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
-    );
-    if (!('kind' in result)) {
-      return yield* mapDiscoveryOutcome(intent, result);
-    }
-    const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-    const hits = yield* assembleProducts(observation);
-    const outcome = {
-      appliedSort: intent.sort ?? binding.configuration.options.defaultSort ?? RELEVANCE,
-      kind: intent.kind,
-      products: publicProductPage(result.page, hits),
-    };
-    const response = yield* mapDiscoveryOutcome(
-      intent,
-      intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
-    );
-    yield* ensureGroupRelease(observation);
-    return response;
+    const listing = Effect.fnUntraced(function* listing(runContext: typeof context) {
+      const binding = yield* resolveServingDiscoveryBinding(input, runContext);
+      if ('kind' in binding) {
+        return yield* mapDiscoveryOutcome(intent, binding);
+      }
+      const result = yield* runBoundDiscoveryQuery(input, binding, runContext).pipe(
+        Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
+      );
+      if (!('kind' in result)) {
+        return yield* mapDiscoveryOutcome(intent, result);
+      }
+      const observation = readVerifiedDiscoveryPage(result.verifiedPage);
+      const hits = yield* assembleProducts(observation);
+      const outcome = {
+        appliedSort: intent.sort ?? binding.configuration.options.defaultSort ?? RELEVANCE,
+        kind: intent.kind,
+        products: publicProductPage(result.page, hits),
+      };
+      const response = yield* mapDiscoveryOutcome(
+        intent,
+        intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
+      );
+      yield* ensureGroupRelease(observation);
+      return response;
+    });
+    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, listing);
   },
 );

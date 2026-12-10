@@ -1,3 +1,4 @@
+import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq, ne, sql } from 'drizzle-orm';
@@ -11,8 +12,24 @@ type LaneRow = typeof sliceLanes.$inferSelect;
 interface DirectoryEntry {
   readonly configurationGeneration: number;
   readonly lane: LaneRow | null;
+  readonly marketId: string;
   readonly sliceState: string;
 }
+
+/** The Guest dimensions a request is served under: exactly the natural key of its discovery slice. */
+export type DiscoveryGuest = Pick<
+  GuestStorefrontDiscoveryContext,
+  'channel' | 'languageTag' | 'marketId' | 'sellingLegalEntityId' | 'storefrontAppId' | 'tenantId'
+>;
+
+/**
+ * A slice key whose market may be open: before admission names the storefront's default market, only the one live
+ * slice of the storefront, channel and language identifies a lane.
+ */
+export type DiscoveryLaneKey = Omit<DiscoveryGuest, 'marketId'> & { readonly marketId?: DiscoveryGuest['marketId'] };
+
+const guestSubjectClass: GuestStorefrontDiscoveryContext['subject']['kind'] = 'GUEST';
+const decodeMarketId = Schema.decodeUnknownOption(GuestStorefrontDiscoveryContextSchema.fields.marketId);
 
 export type ServingLane = Omit<
   LaneRow,
@@ -34,8 +51,9 @@ interface LaneSelection {
 }
 
 export interface SliceDirectory {
+  /** The one slice of the key; none when no slice or (for an open market) more than one live slice matches. */
   readonly lookup: (
-    guest: GuestStorefrontDiscoveryContext,
+    key: DiscoveryLaneKey,
     selection?: LaneSelection,
   ) => Effect.Effect<Option.Option<DirectoryEntry>, EffectDrizzleQueryError>;
 }
@@ -54,8 +72,8 @@ export const queryUnavailable = (
 };
 
 export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' | 'select'>): SliceDirectory => ({
-  lookup: (guest, selection) => {
-    if (tx.scope.tenantId !== guest.tenantId || tx.scope.legalEntityId !== guest.sellingLegalEntityId) {
+  lookup: (key, selection) => {
+    if (tx.scope.tenantId !== key.tenantId || tx.scope.legalEntityId !== key.sellingLegalEntityId) {
       return Effect.succeed(Option.none());
     }
     return (
@@ -64,6 +82,7 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
         .select({
           configurationGeneration: sql<number>`coalesce(${configurationHeads.activeGeneration}, 0)`,
           lane: sliceLanes,
+          marketId: discoverySlices.marketId,
           sliceState: discoverySlices.state,
         })
         .from(discoverySlices)
@@ -80,17 +99,19 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
         .leftJoin(configurationHeads, eq(configurationHeads.tenantId, discoverySlices.tenantId))
         .where(
           and(
-            eq(discoverySlices.tenantId, guest.tenantId),
-            eq(discoverySlices.sellingLegalEntityId, guest.sellingLegalEntityId),
-            eq(discoverySlices.storefrontAppId, guest.storefrontAppId),
-            eq(discoverySlices.marketId, guest.marketId),
-            eq(discoverySlices.channel, guest.channel),
-            eq(discoverySlices.languageTag, guest.languageTag),
-            eq(discoverySlices.subjectClass, guest.subject.kind),
+            eq(discoverySlices.tenantId, key.tenantId),
+            eq(discoverySlices.sellingLegalEntityId, key.sellingLegalEntityId),
+            eq(discoverySlices.storefrontAppId, key.storefrontAppId),
+            key.marketId === undefined
+              ? ne(discoverySlices.state, retired)
+              : eq(discoverySlices.marketId, key.marketId),
+            eq(discoverySlices.channel, key.channel),
+            eq(discoverySlices.languageTag, key.languageTag),
+            eq(discoverySlices.subjectClass, guestSubjectClass),
           ),
         )
-        .limit(1)
-        .pipe(Effect.map(([entry]) => Option.fromNullishOr(entry)))
+        .limit(2)
+        .pipe(Effect.map((entries) => (entries.length === 1 ? Option.fromNullishOr(entries[0]) : Option.none())))
     );
   },
 });
@@ -103,28 +124,29 @@ const decodeInterval = Schema.decodeUnknownOption(
   }),
 );
 
+/** The lane the selection names (by default the serving lane) of the key's own Tenant. */
+const isSelectedLane = (lane: LaneRow, key: DiscoveryLaneKey, selection: LaneSelection | undefined): boolean =>
+  lane.tenantId === key.tenantId &&
+  lane.state === (selection?.expectedState ?? serving) &&
+  (selection === undefined || lane.laneId === selection.laneId);
+
 const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
-  guest: GuestStorefrontDiscoveryContext,
+  key: DiscoveryLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,
   selection?: LaneSelection,
 ) {
   const entry = yield* directory
-    .lookup(guest, selection)
+    .lookup(key, selection)
     .pipe(Effect.catch((error) => queryUnavailable(scope, 'QueryProjectionUnavailable', error)));
   if (Option.isNone(entry)) {
     return yield* queryUnavailable(scope, 'SliceMissing');
   }
   const { configurationGeneration, lane, sliceState } = entry.value;
+  const marketId = key.marketId ?? Option.getOrUndefined(decodeMarketId(entry.value.marketId));
   const notServing = 'LaneNotServing';
-  if (
-    sliceState === retired ||
-    lane === null ||
-    lane.tenantId !== guest.tenantId ||
-    lane.state !== (selection?.expectedState ?? serving) ||
-    (selection !== undefined && lane.laneId !== selection.laneId)
-  ) {
+  if (marketId === undefined || sliceState === retired || lane === null || !isSelectedLane(lane, key, selection)) {
     return yield* queryUnavailable(scope, notServing);
   }
   const { coreActiveRevision, coreInvalidationRevision } = lane;
@@ -151,6 +173,14 @@ const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
   }
   return {
     configurationGeneration,
+    guest: {
+      channel: key.channel,
+      languageTag: key.languageTag,
+      marketId,
+      sellingLegalEntityId: key.sellingLegalEntityId,
+      storefrontAppId: key.storefrontAppId,
+      tenantId: key.tenantId,
+    } satisfies DiscoveryGuest,
     lane: {
       ...lane,
       coreActiveRevision: coreActiveRevision.toString(),
@@ -163,14 +193,14 @@ const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
 });
 
 export const readServingLane = (
-  guest: GuestStorefrontDiscoveryContext,
+  key: DiscoveryLaneKey,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,
-) => readLane(guest, directory, scope, now);
+) => readLane(key, directory, scope, now);
 
 export const readBoundLane = (
-  guest: GuestStorefrontDiscoveryContext,
+  guest: DiscoveryGuest,
   directory: SliceDirectory,
   scope: OperationalScope,
   now: DateTime.Utc,

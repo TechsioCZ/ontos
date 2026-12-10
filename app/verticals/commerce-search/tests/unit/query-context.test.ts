@@ -119,6 +119,7 @@ const activeSlice = 'ACTIVE';
 const readyEntry = (now: DateTime.Utc, configurationGeneration = 1) => ({
   configurationGeneration,
   lane: laneAt(now),
+  marketId: 'online-cz',
   sliceState: activeSlice,
 });
 const AdmissionSchema = Schema.Literals(['admitted', 'denied', 'revoked', 'unavailable']);
@@ -438,7 +439,7 @@ describe('guest discovery context', () => {
         guest.languageTag,
         guest.subject.kind,
       ];
-      expect(statement?.params).toEqual(['RETIRED', ...tupleParams, 1]);
+      expect(statement?.params).toEqual(['RETIRED', ...tupleParams, 2]);
       expect(statement?.sql).toContain(
         `left join ${lane} on ((${lane}."tenant_id" = ${slice}."tenant_id") and (${lane}."slice_id" = ${slice}."slice_id") and (${lane}."lane_id" = ${slice}."serving_lane_id") and (${slice}."state" <> $1))`,
       );
@@ -456,11 +457,32 @@ describe('guest discovery context', () => {
       expect(statements[2]?.sql).toContain(
         `(${lane}."lane_id" = $1) and (${lane}."lane_id" = ${slice}."serving_lane_id")`,
       );
-      expect(statements[1]?.params).toEqual([laneId, 'RETIRED', ...tupleParams, 1]);
+      expect(statements[1]?.params).toEqual([laneId, 'RETIRED', ...tupleParams, 2]);
       expect(statements[2]?.params).toEqual(statements[1]?.params);
       yield* directory.lookup({ ...guest, tenantId: principalId }, { expectedState: 'VERIFIED', laneId });
       yield* directory.lookup({ ...guest, sellingLegalEntityId: principalId }, { expectedState: 'VERIFIED', laneId });
       expect(statements).toHaveLength(3);
+      // Without a named market only the one live slice of the storefront, channel and language identifies a lane.
+      const { channel, languageTag, sellingLegalEntityId, storefrontAppId: storefront, tenantId: tenant } = guest;
+      yield* directory.lookup({
+        channel,
+        languageTag,
+        sellingLegalEntityId,
+        storefrontAppId: storefront,
+        tenantId: tenant,
+      });
+      expect(statements[3]?.sql).toContain(`(${slice}."storefront_app_id" = $4) and (${slice}."state" <> $5)`);
+      expect(statements[3]?.params).toEqual([
+        'RETIRED',
+        tenant,
+        sellingLegalEntityId,
+        storefront,
+        'RETIRED',
+        channel,
+        languageTag,
+        guest.subject.kind,
+        2,
+      ]);
     }),
   );
 

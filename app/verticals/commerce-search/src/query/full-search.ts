@@ -13,6 +13,7 @@ import {
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
 } from './discovery-pipeline.ts';
+import { withDeferredAdmission } from './context.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
 import type {
@@ -142,37 +143,40 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
   > {
     const intent = yield* decodeFullSearch(request);
     const input = productQueryInput(intent, options, 24, options.total === true);
-    const binding = yield* resolveServingDiscoveryBinding(input, context);
-    if ('kind' in binding) {
-      return yield* mapDiscoveryOutcome(intent, binding);
-    }
-    if (!binding.configuration.options.fullSearch.products) {
-      return yield* unavailableCoreQuery();
-    }
-    const registry = yield* CommerceSearchCapabilities;
-    const states = yield* registry.read;
-    const groups = yield* readFullGroup(categories, intent, binding, states, readers).pipe(
-      Effect.flatMap((categoryResult) =>
-        readFullGroup(content, intent, binding, states, readers).pipe(
-          Effect.map((contentResult) => ({ categoryResult, contentResult })),
+    const search = Effect.fnUntraced(function* fullSearch(runContext: typeof context) {
+      const binding = yield* resolveServingDiscoveryBinding(input, runContext);
+      if ('kind' in binding) {
+        return yield* mapDiscoveryOutcome(intent, binding);
+      }
+      if (!binding.configuration.options.fullSearch.products) {
+        return yield* unavailableCoreQuery();
+      }
+      const registry = yield* CommerceSearchCapabilities;
+      const states = yield* registry.read;
+      const groups = yield* readFullGroup(categories, intent, binding, states, readers).pipe(
+        Effect.flatMap((categoryResult) =>
+          readFullGroup(content, intent, binding, states, readers).pipe(
+            Effect.map((contentResult) => ({ categoryResult, contentResult })),
+          ),
         ),
-      ),
-    );
-    const { categoryResult, contentResult, result } = yield* runBoundDiscoveryQuery(input, binding, context).pipe(
-      Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
-      Effect.map((pageResult) => ({ ...groups, result: pageResult })),
-    );
-    if (!('kind' in result)) {
-      return yield* mapDiscoveryOutcome(intent, result);
-    }
-    const observation = readVerifiedDiscoveryPage(result.verifiedPage);
-    const hits = yield* assembleProducts(observation);
-    const response = yield* mapDiscoveryOutcome(intent, {
-      categories: categoryResult,
-      content: contentResult,
-      kind: intent.kind,
-      products: publicProductPage(result.page, hits),
+      );
+      const { categoryResult, contentResult, result } = yield* runBoundDiscoveryQuery(input, binding, runContext).pipe(
+        Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
+        Effect.map((pageResult) => ({ ...groups, result: pageResult })),
+      );
+      if (!('kind' in result)) {
+        return yield* mapDiscoveryOutcome(intent, result);
+      }
+      const observation = readVerifiedDiscoveryPage(result.verifiedPage);
+      const hits = yield* assembleProducts(observation);
+      const response = yield* mapDiscoveryOutcome(intent, {
+        categories: categoryResult,
+        content: contentResult,
+        kind: intent.kind,
+        products: publicProductPage(result.page, hits),
+      });
+      yield* ensureGroupRelease(observation);
+      return response;
     });
-    yield* ensureGroupRelease(observation);
-    return response;
+    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, search);
   });

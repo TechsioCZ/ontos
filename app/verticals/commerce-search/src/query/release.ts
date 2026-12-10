@@ -4,19 +4,21 @@ import {
   catalogSearchBasisStamp,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
-import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
 import type { DiscoveryQueryCallSet } from '../requirements/query-calls.ts';
+import { recordCoverageVerdict } from './context.ts';
+import type { DeferredAdmission } from './context.ts';
 import type { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable } from './slice-directory.ts';
+import type { DiscoveryGuest } from './slice-directory.ts';
 
 export type DiscoveryReleaseContext = Pick<
   ReadRunContext<unknown, DiscoveryQueryCallSet, NoAccessQuestions>,
   'call' | 'scope'
->;
+> & { readonly deferredAdmission?: DeferredAdmission | undefined };
 
 export interface DiscoveryReleaseIdentity {
   readonly analyzerIdentity: string;
@@ -35,12 +37,14 @@ export interface DiscoveryReleaseIdentity {
 export interface VerifiedDiscoveryRelease {
   readonly allowsReleaseAt: (at: DateTime.Utc) => boolean;
   readonly releasedAt: DateTime.Utc;
+  /** The exclusive end of the coverage answer: the seal, the Guest's material and its applicability boundary. */
+  readonly validUntil: DateTime.Utc;
 }
 
 export interface DiscoveryReleaseEvidence {
   readonly catalogBasis: CatalogSearchBasis;
   readonly facets: readonly FacetGroup[];
-  readonly guest: GuestStorefrontDiscoveryContext;
+  readonly guest: DiscoveryGuest;
   readonly identity: DiscoveryReleaseIdentity;
   /** The local release deadline, independent of the issued seal interval. */
   readonly laneValidUntil: DateTime.Utc | null;
@@ -70,8 +74,6 @@ const facetBelongsTo = (facet: FacetGroup, tenantId: string): boolean => {
     ),
   );
 };
-
-const beforeEnd = (at: DateTime.Utc, end?: DateTime.Utc): boolean => end === undefined || DateTime.isLessThan(at, end);
 
 const sameCatalogBasis = Schema.toEquivalence(CatalogSearchBasisSchema);
 
@@ -107,7 +109,11 @@ const matchesScope = (evidence: DiscoveryReleaseEvidence, scope: DiscoveryReleas
   );
 };
 
-/** Verify live admission, then prove the serving publication stayed unchanged. */
+/**
+ * Verify live admission, then prove the serving publication stayed unchanged. The coverage verification's fresh
+ * admission is the authority on the Guest: Assortment checks its material basis against the seal and ends CURRENT at
+ * the Guest's applicability boundary and material end.
+ */
 export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryRelease')(
   function* verifyDiscoveryRelease<R>(
     evidence: DiscoveryReleaseEvidence,
@@ -117,10 +123,7 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
     const { catalogBasis, guest, identity, laneValidUntil, productRefs, readAt, requestedMarketId, seal } = evidence;
     const { call, scope } = context;
     const unavailable = queryUnavailable(scope, 'QueryProjectionUnavailable');
-    const material = guest.materialBasis;
     if (
-      material === undefined ||
-      material.basisKey !== seal.sliceBasisKey ||
       !matchesScope(evidence, scope) ||
       !sameCatalogBasis(identity.catalogBasis, catalogBasis) ||
       !sameDeadline(laneValidUntil, identity.releaseDeadline) ||
@@ -145,6 +148,7 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       requestedMarketId === undefined ? request : { ...request, requestedMarketId },
     );
     const coverageAnswer = Option.getOrUndefined(callAnswer(coverage));
+    yield* recordCoverageVerdict(context.deferredAdmission, coverageAnswer?.status === 'CURRENT');
     if (coverageAnswer?.status !== 'CURRENT') {
       return yield* unavailable;
     }
@@ -154,8 +158,6 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
     }
 
     const coverageEnd = coverageAnswer.validUntil;
-    const materialEnd = material.interval.validUntil;
-    const guestEnd = guest.nextApplicabilityBoundary;
     const sealEnd = seal.validUntil;
     const catalogEnd = catalogBasis.nextBoundary;
     const releasedAt = yield* DateTime.now;
@@ -164,9 +166,7 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       const sampleEnd = DateTime.add(at, { milliseconds: 1 });
       return (
         !DateTime.isLessThan(at, releasedAt) &&
-        beforeEnd(at, coverageEnd) &&
-        beforeEnd(at, materialEnd) &&
-        beforeEnd(at, guestEnd) &&
+        DateTime.isLessThan(at, coverageEnd) &&
         DateTime.isLessThan(at, sealEnd) &&
         (laneValidUntil === null || DateTime.isLessThan(at, laneValidUntil)) &&
         (catalogEnd === undefined || DateTime.formatIso(sampleEnd).replace('Z', '000Z') <= catalogEnd)
@@ -175,6 +175,6 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
     if (DateTime.isLessThan(releasedAt, readAt) || !allowsReleaseAt(releasedAt)) {
       return yield* unavailable;
     }
-    return { allowsReleaseAt, releasedAt };
+    return { allowsReleaseAt, releasedAt, validUntil: coverageEnd };
   },
 );

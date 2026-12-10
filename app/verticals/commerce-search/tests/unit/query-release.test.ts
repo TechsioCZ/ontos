@@ -262,15 +262,12 @@ describe('discovery release', () => {
         operationAt: readAt,
         services: () => ({}),
       });
-      const fiber = yield* verifyDiscoveryRelease(
-        { ...evidence, guest: { ...guest, evaluatedAt: at(1) } },
-        { call, scope },
-        () =>
-          Effect.gen(function* recheck() {
-            order.push('recheck');
-            yield* TestClock.setTime(epoch + 4);
-            return { ...evidence.identity, catalogBasis: { ...catalogBasis } };
-          }),
+      const fiber = yield* verifyDiscoveryRelease(evidence, { call, scope }, () =>
+        Effect.gen(function* recheck() {
+          order.push('recheck');
+          yield* TestClock.setTime(epoch + 4);
+          return { ...evidence.identity, catalogBasis: { ...catalogBasis } };
+        }),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(coverageStarted);
       expect(order).toEqual([]);
@@ -437,17 +434,13 @@ describe('discovery release', () => {
     }),
   );
 
-  it.effect('rejects a regressing sample and exclusive Guest, lane and coverage ends', () =>
+  it.effect('rejects a regressing sample and exclusive lane and coverage ends', () =>
     Effect.gen(function* checkIntervals() {
       yield* TestClock.setTime(epoch);
       yield* TestClock.setTime(epoch - 1);
       yield* expectUnavailable(evidence, currentCoverage);
       yield* TestClock.setTime(epoch);
       yield* expectUnavailable(withDeadline(readAt), currentCoverage);
-      yield* expectUnavailable(
-        { ...evidence, guest: { ...guest, nextApplicabilityBoundary: readAt } },
-        currentCoverage,
-      );
       yield* TestClock.setTime(epoch + 1000);
       yield* expectUnavailable(evidence, currentCoverage);
     }),
@@ -522,23 +515,18 @@ describe('discovery release', () => {
     }),
   );
 
-  it.effect('rejects independently invalid material, scope and exclusive validity edges', () =>
+  it.effect('rejects an independently invalid seal, scope and exclusive validity edges', () =>
     Effect.gen(function* evidenceGuards() {
       yield* TestClock.setTime(epoch);
       const { call } = withAnswers(currentCoverage);
       const page = { ...evidence, productRefs };
       expect((yield* verifyPage(page, { call, scope })).releasedAt).toEqual(readAt);
-      const { materialBasis, ...guestWithoutMaterial } = guest;
-      if (materialBasis === undefined) {
-        return yield* Effect.die('Expected the admitted Guest material basis');
-      }
       const [first, ...rest] = productRefs;
       if (first === undefined) {
         return yield* Effect.die('Expected a Product ref on the page');
       }
       const differentLocale = withCatalogBasis({ ...catalogBasis, locale: 'en' });
       const invalidPages: readonly DiscoveryReleaseEvidence[] = [
-        { ...page, guest: guestWithoutMaterial },
         { ...page, seal: { ...page.seal, sliceBasisKey: otherSeal.sliceBasisKey } },
         { ...page, seal: { ...page.seal, catalogBasis: catalogSearchBasisStamp(differentLocale.catalogBasis) } },
         { ...differentLocale, productRefs },
@@ -546,7 +534,6 @@ describe('discovery release', () => {
         { ...page, requestedMarketId: 'online-sk' },
         { ...page, seal: { ...page.seal, validFrom: at(1) } },
         { ...page, seal: { ...page.seal, validUntil: readAt } },
-        { ...page, guest: { ...guest, materialBasis: { ...materialBasis, interval: { validUntil: readAt } } } },
       ];
       return yield* Effect.forEach(invalidPages, (invalidPage) => expectUnavailable(invalidPage, currentCoverage), {
         discard: true,

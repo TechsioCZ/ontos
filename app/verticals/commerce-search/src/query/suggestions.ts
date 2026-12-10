@@ -9,6 +9,7 @@ import {
   runBoundDiscoveryQuery,
   withBoundOptionalGroupRelease,
 } from './discovery-pipeline.ts';
+import { withDeferredAdmission } from './context.ts';
 import { categories, content, copyAdapterBinding, explicitSetting, readOptionalGroup } from './full-search.ts';
 import type { OptionalGroupReaders } from './full-search.ts';
 import { assembleProducts, ensureGroupRelease, productGroup, productQueryInput } from './listing.ts';
@@ -59,79 +60,85 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
     R | GroupReaderEnv | GroupEnv
   > {
     const intent = yield* decodeSuggestions(request);
-    const binding = yield* resolveServingDiscoveryBinding(productQueryInput(intent, options, 1, false), context);
-    if ('kind' in binding) {
-      return yield* mapDiscoveryOutcome(intent, binding);
-    }
-    const { autocompleteEnabled, autocompleteLimits, groupOrder } = binding.configuration.options;
-    if (!autocompleteEnabled) {
-      const setting = explicitSetting(binding, 'autocompleteEnabled');
-      return setting === undefined
-        ? yield* unavailableCoreQuery()
-        : yield* mapDiscoveryOutcome(intent, { kind: 'disabled', setting });
-    }
-    const { categories: categoryLimit, content: contentLimit, products: productLimit } = autocompleteLimits;
-    if (productLimit > 24) {
-      return yield* unavailableCoreQuery();
-    }
-    const readGroups = Effect.fnUntraced(function* readGroups() {
-      const registry = yield* CommerceSearchCapabilities;
-      const states = yield* registry.read;
-      const categoryResult =
-        categoryLimit === 0
-          ? suppressed
-          : ready(yield* readOptionalGroup(categories, intent, binding, categoryLimit, states, readers), categoryLimit);
-      const contentResult =
-        contentLimit === 0
-          ? suppressed
-          : ready(yield* readOptionalGroup(content, intent, binding, contentLimit, states, readers), contentLimit);
-      return { categoryResult, contentResult };
-    });
-    const resolveProfileMetrics = () => {
-      const { configuration, discovery } = copyAdapterBinding(binding);
-      return options.resolveTerms(discovery, configuration);
-    };
-    const optionalOnly =
-      productLimit === 0 && (categoryLimit > 0 || contentLimit > 0)
-        ? yield* resolveProfileMetrics().pipe(
-            Effect.flatMap(({ metrics }) =>
-              withBoundOptionalGroupRelease(
-                { ...binding, profileMetrics: Object.values(metrics) },
-                context,
-                readGroups,
-              ),
-            ),
-          )
-        : undefined;
-    const { categoryResult, contentResult } =
-      optionalOnly?.value ??
-      (productLimit === 0 ? { categoryResult: suppressed, contentResult: suppressed } : yield* readGroups());
-    const input = productQueryInput(intent, options, productLimit, false);
-    const result =
-      productLimit === 0
-        ? undefined
-        : yield* runBoundDiscoveryQuery(input, binding, context).pipe(
-            Effect.catchTag('RestartRequired', unavailableCoreQuery),
-          );
-    const observation = result === undefined ? undefined : readVerifiedDiscoveryPage(result.verifiedPage);
-    const productResult =
-      observation === undefined ? suppressed : ready(yield* assembleProducts(observation), productLimit);
-    const groups = {
-      [categoryGroup]: { group: categoryGroup, result: categoryResult },
-      [contentGroup]: { group: contentGroup, result: contentResult },
-      [productGroup]: { group: productGroup, result: productResult },
-    };
-    const response = yield* mapDiscoveryOutcome(intent, {
-      groups: groupOrder.map((group) => groups[group]),
-      kind: intent.kind,
-    });
-    if (observation !== undefined) {
-      yield* ensureGroupRelease(observation);
-    } else if (optionalOnly !== undefined) {
-      const at = yield* DateTime.now;
-      if (!optionalOnly.proof.allowsReleaseAt(at)) {
+    const suggestions = Effect.fnUntraced(function* suggestions(runContext: typeof context) {
+      const binding = yield* resolveServingDiscoveryBinding(productQueryInput(intent, options, 1, false), runContext);
+      if ('kind' in binding) {
+        return yield* mapDiscoveryOutcome(intent, binding);
+      }
+      const { autocompleteEnabled, autocompleteLimits, groupOrder } = binding.configuration.options;
+      if (!autocompleteEnabled) {
+        const setting = explicitSetting(binding, 'autocompleteEnabled');
+        return setting === undefined
+          ? yield* unavailableCoreQuery()
+          : yield* mapDiscoveryOutcome(intent, { kind: 'disabled', setting });
+      }
+      const { categories: categoryLimit, content: contentLimit, products: productLimit } = autocompleteLimits;
+      if (productLimit > 24) {
         return yield* unavailableCoreQuery();
       }
-    }
-    return response;
+      const readGroups = Effect.fnUntraced(function* readGroups() {
+        const registry = yield* CommerceSearchCapabilities;
+        const states = yield* registry.read;
+        const categoryResult =
+          categoryLimit === 0
+            ? suppressed
+            : ready(
+                yield* readOptionalGroup(categories, intent, binding, categoryLimit, states, readers),
+                categoryLimit,
+              );
+        const contentResult =
+          contentLimit === 0
+            ? suppressed
+            : ready(yield* readOptionalGroup(content, intent, binding, contentLimit, states, readers), contentLimit);
+        return { categoryResult, contentResult };
+      });
+      const resolveProfileMetrics = () => {
+        const { configuration, discovery } = copyAdapterBinding(binding);
+        return options.resolveTerms(discovery, configuration);
+      };
+      const optionalOnly =
+        productLimit === 0 && (categoryLimit > 0 || contentLimit > 0)
+          ? yield* resolveProfileMetrics().pipe(
+              Effect.flatMap(({ metrics }) =>
+                withBoundOptionalGroupRelease(
+                  { ...binding, profileMetrics: Object.values(metrics) },
+                  runContext,
+                  readGroups,
+                ),
+              ),
+            )
+          : undefined;
+      const { categoryResult, contentResult } =
+        optionalOnly?.value ??
+        (productLimit === 0 ? { categoryResult: suppressed, contentResult: suppressed } : yield* readGroups());
+      const input = productQueryInput(intent, options, productLimit, false);
+      const result =
+        productLimit === 0
+          ? undefined
+          : yield* runBoundDiscoveryQuery(input, binding, runContext).pipe(
+              Effect.catchTag('RestartRequired', unavailableCoreQuery),
+            );
+      const observation = result === undefined ? undefined : readVerifiedDiscoveryPage(result.verifiedPage);
+      const productResult =
+        observation === undefined ? suppressed : ready(yield* assembleProducts(observation), productLimit);
+      const groups = {
+        [categoryGroup]: { group: categoryGroup, result: categoryResult },
+        [contentGroup]: { group: contentGroup, result: contentResult },
+        [productGroup]: { group: productGroup, result: productResult },
+      };
+      const response = yield* mapDiscoveryOutcome(intent, {
+        groups: groupOrder.map((group) => groups[group]),
+        kind: intent.kind,
+      });
+      if (observation !== undefined) {
+        yield* ensureGroupRelease(observation);
+      } else if (optionalOnly !== undefined) {
+        const at = yield* DateTime.now;
+        if (!optionalOnly.proof.allowsReleaseAt(at)) {
+          return yield* unavailableCoreQuery();
+        }
+      }
+      return response;
+    });
+    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, suggestions);
   });

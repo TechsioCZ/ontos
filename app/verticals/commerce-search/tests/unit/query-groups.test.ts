@@ -300,6 +300,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   const now = yield* DateTime.now;
   const from = DateTime.subtract(now, { seconds: 1 });
   const until = DateTime.add(now, { minutes: 1 });
+  const guestBoundary = DateTime.add(now, { milliseconds: guestDurationMs });
   const guest = Schema.decodeUnknownSync(
     GuestStorefrontDiscoveryContextSchema,
     parse,
@@ -327,7 +328,7 @@ const fixture = Effect.fnUntraced(function* fixture({
       storefrontApplicationId,
       tuple,
     },
-    nextApplicabilityBoundary: DateTime.formatIso(DateTime.add(now, { milliseconds: guestDurationMs })),
+    nextApplicabilityBoundary: DateTime.formatIso(guestBoundary),
     subject: { kind: 'GUEST', subjectRef: basisKey },
   });
   const variantRefs = [redVariant, catalogRef('variant', '7')];
@@ -637,11 +638,15 @@ const fixture = Effect.fnUntraced(function* fixture({
       coverage: () =>
         ownerCall(
           'coverage',
+          // Assortment's fresh admission ends CURRENT at the Guest's applicability boundary.
           DateTime.now.pipe(
             Effect.map((validFrom) =>
               stale
                 ? ({ _tag: 'Ok', value: { status: 'STALE' } } as const)
-                : ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil: until } } as const),
+                : ({
+                    _tag: 'Ok',
+                    value: { status: 'CURRENT', validFrom, validUntil: DateTime.min(until, guestBoundary) },
+                  } as const),
             ),
           ),
         ),
@@ -696,6 +701,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                 validFrom: DateTime.toDateUtc(from),
                 validUntil: DateTime.toDateUtc(DateTime.add(now, { milliseconds: sealDurationMs })),
               },
+              marketId: tuple.marketId,
               sliceState: 'ACTIVE',
             });
           }),
@@ -925,15 +931,16 @@ describe('commerce discovery groups', () => {
           { count: 1, value: { categoryRef: catalogRef('product-category', '3'), kind: categoryKind } },
         ]),
       );
+      // Full Search and suggestions fail closed before any coverage verification, so each answers admitted-first;
+      // the released listing is admitted by its coverage verification alone.
       expect(steps.filter((step) => step.kind === 'call' && step.name === 'guest')).toEqual(
-        Array.from({ length: 3 }, () => ({
+        Array.from({ length: 2 }, () => ({
           input: { channel: tuple.channel, languageTag, storefrontAppId, tenantId },
           kind: 'call',
           name: 'guest',
         })),
       );
       expect(steps.flatMap((step) => (step.kind === 'call' ? [step.name] : []))).toEqual([
-        'guest',
         'guest',
         'guest',
         'coverage',
@@ -1138,7 +1145,7 @@ describe('commerce discovery groups', () => {
           }),
         { concurrency: 1 },
       );
-      const ordered = ['call:guest', 'lane', 'page', 'call:coverage', 'lane'];
+      const ordered = ['lane', 'page', 'call:coverage', 'lane'];
       expect(measured).toEqual(
         Object.keys(operations).map((name) => ({
           // Binding, then the final release recheck after the last owner answer; nothing else opens.
@@ -1146,16 +1153,13 @@ describe('commerce discovery groups', () => {
           events: ordered,
           hits: ['Table 0', 'Table 1'],
           ledger: {
-            // Guest admission, then the one combined coverage proof: no third top-level hop.
-            causalDepth: 2,
+            // The one combined coverage proof (P-4) admits the Guest of this unambiguous lane (P-5): one hop.
+            causalDepth: 1,
             commits: 0,
             evidenceRows: 4,
             mints: 0,
-            ownerCalls: 2,
-            ownerCallTargets: [
-              { count: 1, key: 'coverage' },
-              { count: 1, key: 'guest' },
-            ],
+            ownerCalls: 1,
+            ownerCallTargets: [{ count: 1, key: 'coverage' }],
             redemptions: 0,
             statements: 0,
             transactions: 0,

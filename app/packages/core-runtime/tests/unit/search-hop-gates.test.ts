@@ -44,9 +44,9 @@ import { searchWorstCaseCorpus, searchWorstCaseStaffVisibility } from '../suppor
  *
  * - OntOS discovery (F-4): module states in one statement, one Core page in one snapshot, one
  *   set-based evidence write; no owner call, so no mint, redemption or causal depth.
- * - Storefront request (W7-4): the serial owner hops guest, coverage and currentness, each one
- *   mint, one redemption and one governed callee transaction (fence, post-lock authority, scope
- *   install, read-back with the trusted time, the owner's body, commit), then the run's one evidence
+ * - Storefront request (W7-4, P-4, P-5): one coverage hop for an unambiguous lane, guest then
+ *   coverage otherwise (Catalog's currentness rides inside coverage), each hop one mint, one
+ *   redemption and one governed callee transaction (fence, post-lock authority, scope install, read-back with the trusted time, the owner's body, commit), then the run's one evidence
  *   write. Every hop stays within Fable's per-hop allocation (foundation section 4): at most 14
  *   database round trips and 2 commits.
  *
@@ -288,12 +288,21 @@ const ownerHop = (target: string) =>
     return yield* recorder.ownerCall(target)(Effect.andThen(recorder.mint(Effect.void), recorder.redemption(answer)));
   });
 
-/** The W7-4 call order of one storefront read: guest, then (after the page) coverage, then currentness. */
-const STOREFRONT_HOPS = ['guest', 'coverage', 'currentness'] as const;
+/**
+ * The owner hops of one storefront read (P-4, P-5). Catalog's search-basis verdict rides inside Assortment's
+ * coverage verification, so no read pays a separate currentness hop. An unambiguous lane is served on the
+ * coverage verification's fresh admission alone; every other read admits the Guest first, then (after the page)
+ * verifies coverage.
+ */
+const STOREFRONT_PATHS = {
+  admittedFirst: ['guest', 'coverage'],
+  unambiguousLane: ['coverage'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+type StorefrontHops = (typeof STOREFRONT_PATHS)[keyof typeof STOREFRONT_PATHS];
 
-const storefrontEvidence = (backend: SearchGateBackend) => {
+const storefrontEvidence = (backend: SearchGateBackend, hops: StorefrontHops) => {
   const read = evidenceRow(searchGateScope, 'commerce-search.api.listing', discoveryHits);
-  const calls = STOREFRONT_HOPS.map((hop): PersistReadEvidenceInput => ({
+  const calls = hops.map((hop): PersistReadEvidenceInput => ({
     ...read,
     outcomeCode: 'call_ok',
     outcomeStage: 'execution',
@@ -303,19 +312,20 @@ const storefrontEvidence = (backend: SearchGateBackend) => {
 };
 
 /** One storefront request recorded as a whole, and each of its hops on its own. */
-const storefront = Effect.gen(function* storefrontRequest() {
-  const evidenceBackend = yield* searchGateBackend(
-    (statement) => openerAnswer(SHARED_RUNTIME, statement) ?? SEARCH_GATE_NO_ROWS,
-  );
-  const whole = yield* recordSearchCost(
-    Effect.andThen(
-      Effect.forEach(STOREFRONT_HOPS, ownerHop, { concurrency: 1, discard: true }),
-      storefrontEvidence(evidenceBackend),
-    ),
-  );
-  const hops = yield* Effect.forEach(STOREFRONT_HOPS, (hop) => recordSearchCost(ownerHop(hop)), { concurrency: 1 });
-  return { hops, whole };
-}).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
+const storefront = (hops: StorefrontHops) =>
+  Effect.gen(function* storefrontRequest() {
+    const evidenceBackend = yield* searchGateBackend(
+      (statement) => openerAnswer(SHARED_RUNTIME, statement) ?? SEARCH_GATE_NO_ROWS,
+    );
+    const whole = yield* recordSearchCost(
+      Effect.andThen(
+        Effect.forEach(hops, ownerHop, { concurrency: 1, discard: true }),
+        storefrontEvidence(evidenceBackend, hops),
+      ),
+    );
+    const each = yield* Effect.forEach(hops, (hop) => recordSearchCost(ownerHop(hop)), { concurrency: 1 });
+    return { each, whole };
+  }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
 
 /** What a path's ledger must be: exact governed counts, and at most the measured statements and round trips. */
 interface PathBudget {
@@ -407,45 +417,45 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
   }),
 );
 
-it.effect('a storefront request pays at most the per-hop allocation for each of its three serial owner hops', () =>
-  Effect.gen(function* storefrontGate() {
-    const { hops, whole } = yield* storefront;
-    expect(whole.exit).toEqual(Exit.void);
-    for (const [index, hop] of hops.entries()) {
-      expect(Exit.isSuccess(hop.exit)).toBe(true);
-      expect(hop.ledger.roundTrips).toBeLessThanOrEqual(HOP_ROUND_TRIPS);
-      expect(hop.ledger.commits).toBeLessThanOrEqual(HOP_COMMITS);
-      expectWithin(hop.ledger, {
-        causalDepth: 1,
-        commits: 1,
-        evidenceRows: 0,
-        mints: 1,
-        ownerCallTargets: [{ count: 1, key: STOREFRONT_HOPS[index] ?? '' }],
-        redemptions: 1,
-        roundTrips: CALLEE_STATEMENTS + CONTROLS_PER_TRANSACTION,
-        statements: CALLEE_STATEMENTS,
-        transactions: 1,
-      });
-    }
-    const statements = STOREFRONT_HOPS.length * CALLEE_STATEMENTS + EVIDENCE_STATEMENTS;
-    const transactions = STOREFRONT_HOPS.length + 1;
-    expectWithin(whole.ledger, {
-      causalDepth: STOREFRONT_HOPS.length,
-      commits: transactions,
-      evidenceRows: STOREFRONT_HOPS.length + 1,
-      mints: STOREFRONT_HOPS.length,
-      ownerCallTargets: [
-        { count: 1, key: 'coverage' },
-        { count: 1, key: 'currentness' },
-        { count: 1, key: 'guest' },
-      ],
-      redemptions: STOREFRONT_HOPS.length,
-      roundTrips: statements + transactions * CONTROLS_PER_TRANSACTION,
-      statements,
-      transactions,
-    });
-  }),
-);
+for (const [path, hops] of Object.entries(STOREFRONT_PATHS)) {
+  it.effect(
+    `a storefront request (${path}) pays the per-hop allocation for each of its ${String(hops.length)} owner hops`,
+    () =>
+      Effect.gen(function* storefrontGate() {
+        const { each, whole } = yield* storefront(hops);
+        expect(whole.exit).toEqual(Exit.void);
+        for (const [index, hop] of each.entries()) {
+          expect(Exit.isSuccess(hop.exit)).toBe(true);
+          expect(hop.ledger.roundTrips).toBeLessThanOrEqual(HOP_ROUND_TRIPS);
+          expect(hop.ledger.commits).toBeLessThanOrEqual(HOP_COMMITS);
+          expectWithin(hop.ledger, {
+            causalDepth: 1,
+            commits: 1,
+            evidenceRows: 0,
+            mints: 1,
+            ownerCallTargets: [{ count: 1, key: hops[index] ?? '' }],
+            redemptions: 1,
+            roundTrips: CALLEE_STATEMENTS + CONTROLS_PER_TRANSACTION,
+            statements: CALLEE_STATEMENTS,
+            transactions: 1,
+          });
+        }
+        const statements = hops.length * CALLEE_STATEMENTS + EVIDENCE_STATEMENTS;
+        const transactions = hops.length + 1;
+        expectWithin(whole.ledger, {
+          causalDepth: hops.length,
+          commits: transactions,
+          evidenceRows: hops.length + 1,
+          mints: hops.length,
+          ownerCallTargets: hops.toSorted((left, right) => left.localeCompare(right)).map((key) => ({ count: 1, key })),
+          redemptions: hops.length,
+          roundTrips: statements + transactions * CONTROLS_PER_TRANSACTION,
+          statements,
+          transactions,
+        });
+      }),
+  );
+}
 
 /* The plan judge of the integration gates -------------------------------------------------------- */
 
