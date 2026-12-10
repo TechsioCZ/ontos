@@ -125,20 +125,21 @@ it.live(
           path: string,
           body: string,
           idempotencyKey?: string,
+          claimed: typeof principal = principal,
         ) {
           const issuedAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
           const jti = yield* nextId;
           const token = yield* Effect.promise(() =>
             new SignJWT({
               compositionRevision: composition.composition.revision,
-              principal,
+              principal: claimed,
               targetBuildMarker: ultramodernApiMarker.buildMarker,
               ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
             })
               .setProtectedHeader({ alg: 'EdDSA', kid: publicJwk.kid, typ: 'JWT' })
               .setIssuer(issuer)
               .setAudience('privacy')
-              .setSubject(principal.principalId)
+              .setSubject(claimed.principalId)
               .setIssuedAt(issuedAt)
               .setExpirationTime(issuedAt + GATEWAY_ASSERTION_TTL_SECONDS)
               .setJti(jti)
@@ -191,6 +192,25 @@ it.live(
         expect(read.status).toBe(503);
         // The Read's own problem, so an unrelated infrastructure 503 cannot pass.
         expect(read.body).toContain('ProcessingEligibilityUnavailableProblem');
+
+        // A validly signed assertion for another Tenant, Legal Entity or Principal is refused before any invocation.
+        const strangers = {
+          legalEntity: { ...principal, legalEntityId: yield* nextId },
+          principal: { ...principal, principalId: yield* nextId },
+          tenant: { ...principal, tenantId: yield* nextId },
+        };
+        const refusals: Record<string, number> = {};
+        for (const [kind, claimed] of Object.entries(strangers)) {
+          const claim = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(claimed);
+          const action = yield* post(
+            '/privacy/actions/evaluate-processing-eligibility',
+            actionBody,
+            yield* nextId,
+            claim,
+          );
+          refusals[kind] = action.status;
+        }
+        expect(refusals).toEqual({ legalEntity: 403, principal: 403, tenant: 403 });
 
         const rows = yield* fixture
           .prepareOwner((transaction) => transaction.select().from(eligibilityEvidence), 'required')
