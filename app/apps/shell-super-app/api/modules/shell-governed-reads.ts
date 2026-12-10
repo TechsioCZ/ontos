@@ -22,8 +22,9 @@ import { Context, Effect, Layer, Schema, Struct } from 'effect';
 
 import { ResourceRefSchema, ShellCompositionSchema, ShellResourceResponseSchema } from '../../shared/browser-api.ts';
 import type {
+  OntosSearchGovernedResult,
   OntosSearchReadInput,
-  OntosSearchResponse,
+  OntosSearchSuggestionsReadInput,
   ResourceRef,
   ResolvedModuleTarget,
   ShellComposition,
@@ -76,7 +77,11 @@ export interface ShellGovernedReadsService {
   ) => Effect.Effect<ShellResourceResponse, ReadCoreError>;
   readonly search: (
     input: ShellReadRequest & OntosSearchReadInput,
-  ) => Effect.Effect<OntosSearchResponse, ReadCoreError | OntosSearchRequestRejected>;
+  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
+  /** The typeahead form of the same governed search read. */
+  readonly suggestions: (
+    input: ShellReadRequest & OntosSearchSuggestionsReadInput,
+  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
 }
 
 export class ShellGovernedReads extends Context.Service<ShellGovernedReads, ShellGovernedReadsService>()(
@@ -460,6 +465,13 @@ export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRe
             },
           }),
         search: (request) =>
+          runtime.runRead({
+            input: Struct.omit(request, ['correlationId', 'principal']),
+            principal: request.principal,
+            registration: registrations.search,
+            transport: { correlationId: request.correlationId },
+          }),
+        suggestions: (request) =>
           runtime.runRead({
             input: Struct.omit(request, ['correlationId', 'principal']),
             principal: request.principal,

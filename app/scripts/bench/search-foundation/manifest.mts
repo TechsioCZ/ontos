@@ -120,13 +120,26 @@ export type StaffRef = typeof StaffRefSchema.Type;
  * What a staff discovery page must show. `forbiddenRefs` are records outside the caller's units: an answer that names
  * one is a wrong answer however fast it was, and so is a `partial` flag other than the one the seeding recorded.
  */
-const StaffExpectationSchema = Schema.Struct({
+const StaffRefExpectationSchema = Schema.Struct({
   forbiddenRefs: Schema.optionalKey(Schema.Array(StaffRefSchema)),
-  partial: Schema.optionalKey(Schema.Boolean),
   requiredRefs: Schema.optionalKey(Schema.Array(StaffRefSchema)),
+});
+export type StaffRefExpectation = typeof StaffRefExpectationSchema.Type;
+const StaffExpectationSchema = Schema.Struct({
+  ...StaffRefExpectationSchema.fields,
+  partial: Schema.optionalKey(Schema.Boolean),
   total: Schema.optionalKey(TotalExpectationSchema),
 });
 export type StaffExpectation = typeof StaffExpectationSchema.Type;
+/**
+ * What a typeahead answer must show: its refs, and how many suggestions it returns. A typeahead answer has no total, so
+ * `returned` is required: without it an empty answer would satisfy a question that names no required record.
+ */
+const StaffSuggestionsExpectationSchema = Schema.Struct({
+  ...StaffRefExpectationSchema.fields,
+  returned: TotalExpectationSchema,
+});
+export type StaffSuggestionsExpectation = typeof StaffSuggestionsExpectationSchema.Type;
 
 const questionFields = { cohort: CapacityCohortSchema, id: questionId } as const;
 
@@ -150,20 +163,23 @@ const StorefrontSuggestionsQuestionSchema = Schema.Struct({
 });
 
 /** A staff question carries no composition revision: the job adds the one the caller's session currently has. */
-const staffQuestionFields = {
-  ...questionFields,
-  account: accountKey,
+const staffQuestionFields = { ...questionFields, account: accountKey } as const;
+const StaffFullQuestionSchema = Schema.Struct({
+  ...staffQuestionFields,
+  class: Schema.Literal('staff.full'),
   expect: StaffExpectationSchema,
   request: OntosSearchRequestSchema,
-} as const;
-const StaffFullQuestionSchema = Schema.Struct({ ...staffQuestionFields, class: Schema.Literal('staff.full') });
+});
 /**
- * Staff suggestions are the as-you-type discovery pages of the same Shell entry (`POST /shell/search` with the prefix
- * typed so far): OntOS Search has one discovery read, and the 300 ms budget applies to those short-prefix questions.
+ * Staff suggestions are the typeahead answers of the Shell search bar (`POST /shell/search-suggestions` with the prefix
+ * typed so far), the same governed search read without total or continuation; the 300 ms budget applies to them. Their
+ * oracle checks the refs and the number of suggestions returned: a typeahead answer has no `partial` flag or total.
  */
 const StaffSuggestionsQuestionSchema = Schema.Struct({
   ...staffQuestionFields,
   class: Schema.Literal('staff.suggestions'),
+  expect: StaffSuggestionsExpectationSchema,
+  request: Schema.Struct({ query: OntosSearchRequestSchema.fields.query }),
 });
 
 /**

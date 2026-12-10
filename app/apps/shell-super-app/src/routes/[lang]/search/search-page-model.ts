@@ -1,7 +1,7 @@
 import { Effect, Match, Option, Schema } from 'effect';
 import { Url, UrlParams } from 'effect/http';
 
-import type { OntosSearchResponse } from '../../../../shared/browser-api.ts';
+import type { OntosSearchResponse, OntosSearchResult } from '../../../../shared/browser-api.ts';
 import { searchResources } from '../../../api/auth-client.ts';
 import { browserRuntime } from '../../../runtime/browser-effect-runtime.ts';
 import { shellAuthenticationClientOptionsFromRequest } from '../../shell-authentication-client-options.ts';
@@ -24,6 +24,30 @@ export type SearchPageModel =
       readonly shell: HomePageModel;
       readonly state: 'ready';
     };
+
+/** The hits of one module on the search page, under the module's navigation label. */
+export interface SearchResultGroup {
+  readonly label: string;
+  readonly moduleId: string;
+  readonly results: readonly OntosSearchResult[];
+}
+
+/**
+ * The page's hits grouped by module, the groups in the order their first hit ranks and each
+ * group's hits in rank order. A module the navigation does not name is labelled by its id.
+ */
+export const groupSearchResults = (
+  results: readonly OntosSearchResult[],
+  navigation: readonly { readonly label: string; readonly moduleId: string }[],
+): readonly SearchResultGroup[] => {
+  const labels = new Map(navigation.map(({ label, moduleId }) => [moduleId, label]));
+  const moduleIds = [...new Set(results.map(({ ref }) => ref.moduleId))];
+  return moduleIds.map((moduleId) => ({
+    label: labels.get(moduleId) ?? moduleId,
+    moduleId,
+    results: results.filter(({ ref }) => ref.moduleId === moduleId),
+  }));
+};
 
 const SearchRouteSearch = Schema.Struct({
   q: Schema.optionalKey(Schema.String),

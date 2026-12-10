@@ -433,6 +433,23 @@ const staffSearch = (
     Effect.map(([session, body]) => staffSearchExchange(session, target, body)),
   );
 
+/** One typeahead question of the Shell search bar: the query typed so far, under the session's composition. */
+const staffSuggestions = (clients: CapacityClients, target: CapacityTarget, account: string, query: string) =>
+  sessionOf(clients, account).pipe(
+    Effect.map((session) =>
+      exchange(
+        session.client,
+        HttpClientRequest.post(urlOf(target, `${shellApi}/shell/search-suggestions`)).pipe(
+          HttpClientRequest.bodyJsonUnsafe({
+            compositionRevision: session.compositionRevision,
+            purpose: 'suggestions',
+            query,
+          }),
+        ),
+      ),
+    ),
+  );
+
 const storefrontSend = (
   clients: CapacityClients,
   target: CapacityTarget,
@@ -458,7 +475,7 @@ const prepareSend = (
           Effect.flatMap((session) => operatorSend(session, target, attempt, operation)),
         ),
       'staff.full': ({ account, request }) => staffSearch(clients, target, account, request),
-      'staff.suggestions': ({ account, request }) => staffSearch(clients, target, account, request),
+      'staff.suggestions': ({ account, request }) => staffSuggestions(clients, target, account, request.query),
       'storefront.full': ({ request }) =>
         storefrontSend(clients, target, 'storefront.full', encoded(StorefrontSearchRequestSchema, request)),
       'storefront.listing': ({ request }) =>

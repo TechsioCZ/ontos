@@ -148,6 +148,8 @@ import type {
   ShellResourceResponse,
   OntosSearchReadInput,
   OntosSearchResponse,
+  OntosSearchSuggestionsReadInput,
+  OntosSearchSuggestionsResponse,
 } from '../../shared/browser-api.ts';
 
 export { issueGatewayContext } from '@app/shared-contracts';
@@ -225,6 +227,7 @@ export type ShellSearchClientError =
   | ShellSearchRestartRequiredProblem
   | ShellSelectionRequiredProblem
   | ShellTargetForbiddenProblem;
+export type ShellSearchSuggestionsClientError = Exclude<ShellSearchClientError, ShellSearchRestartRequiredProblem>;
 export type ShellResourceClientError = ShellTargetClientError;
 
 export type IdentityClientError = IdentityProblem | HttpClientError.HttpClientError | Schema.SchemaError;
@@ -347,6 +350,13 @@ export const searchResources = (
   options: ShellAuthenticationClientOptions = {},
 ): Effect.Effect<OntosSearchResponse, ShellSearchClientError> =>
   invokeShellAuthenticationClient(options, (client) => client.resources.search({ payload }));
+
+/** The typeahead suggestions of the Shell search bar: the same governed search read, without total or continuation. */
+export const suggestResources = (
+  payload: OntosSearchSuggestionsReadInput,
+  options: ShellAuthenticationClientOptions = {},
+): Effect.Effect<OntosSearchSuggestionsResponse, ShellSearchSuggestionsClientError> =>
+  invokeShellAuthenticationClient(options, (client) => client.resources.suggestions({ payload }));
 
 export const resourceDetail = (
   payload: ShellResourceRequest,

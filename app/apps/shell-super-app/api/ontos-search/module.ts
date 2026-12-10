@@ -1,11 +1,21 @@
 import { defineRead, defineSystemModuleEntrypoint, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Effect } from 'effect';
+import { Effect, Schema, Struct } from 'effect';
 
-import { OntosSearchReadInputSchema, OntosSearchResponseSchema } from '../../shared/browser-api.ts';
-import type { OntosSearchReadInput } from '../../shared/browser-api.ts';
-import { ONTOS_SEARCH_EVIDENCE_POLICY, OntosSearchRequestRejected, ontosSearchReadResult } from './contracts.ts';
+import {
+  OntosSearchGovernedInputSchema,
+  OntosSearchGovernedResultSchema,
+  OntosSearchSuggestionsReadInputSchema,
+} from '../../shared/browser-api.ts';
+import type { OntosSearchGovernedInput } from '../../shared/browser-api.ts';
+import {
+  ONTOS_SEARCH_EVIDENCE_POLICY,
+  OntosSearchRequestRejected,
+  ontosSearchReadResult,
+  ontosSearchSuggestionsReadResult,
+} from './contracts.ts';
+import { ontosSearchSuggestions } from './discovery.ts';
 import type { OntosSearchAdmissionService, OntosSearchPages } from './service.ts';
 
 /*
@@ -47,22 +57,29 @@ const searchUnavailable = () =>
     reason: 'OntOS Search is temporarily unavailable',
   });
 
+/** A typeahead request of the search bar; any other input of the read is a discovery request. */
+const isTypeaheadInput = Schema.is(OntosSearchSuggestionsReadInputSchema);
+
 type OntosSearchRunContext = Pick<
   ReadRunContext<OntosSearchReadServices, NoReadCalls, NoAccessQuestions>,
   'execution' | 'scope' | 'transaction'
 >;
 
 /**
- * One discovery: the admission in one governed transaction, then, after it ended, at most one Core
- * page. The admission is bound to the request and the execution: the composition the caller asked
- * under, the one the admission classified the units under and the execution's own must be one
- * revision. Any other admission is unconfirmable and answers unavailable, never a short answer or
- * a page.
+ * One discovery or typeahead request: the admission in one governed transaction, then, after it
+ * ended, at most one Core page. Both purposes take the same admission (the same module states, the
+ * same batched access decision, the same authorized population); a typeahead request asks only its
+ * query and answers the first suggestions without a total, a continuation or coverage reports. The
+ * admission is bound to the request and the execution: the composition the caller asked under, the
+ * one the admission classified the units under and the execution's own must be one revision. Any
+ * other admission is unconfirmable and answers unavailable, never a short answer or a page.
  */
 export const runOntosSearch = (pages: OntosSearchPages) =>
   Effect.fn('OntosSearch.run')(
-    function* run(input: OntosSearchReadInput, context: OntosSearchRunContext) {
-      const { compositionRevision, ...request } = input;
+    function* run(input: OntosSearchGovernedInput, context: OntosSearchRunContext) {
+      const typeahead = isTypeaheadInput(input);
+      const { compositionRevision } = input;
+      const request = typeahead ? { query: input.query } : Struct.omit(input, ['compositionRevision']);
       const admission = yield* context.transaction((services) =>
         services.admission.prepare({ now: services.now, scope: context.scope }, request),
       );
@@ -71,6 +88,13 @@ export const runOntosSearch = (pages: OntosSearchPages) =>
         admission.compositionRevision !== context.execution.compositionRevision
       ) {
         return yield* searchUnavailable();
+      }
+      if (typeahead) {
+        const suggestions =
+          admission.kind === 'answered'
+            ? yield* ontosSearchSuggestions(admission.response.results)
+            : yield* pages.suggest(admission);
+        return ontosSearchSuggestionsReadResult(suggestions);
       }
       const response = admission.kind === 'answered' ? admission.response : yield* pages.page(admission);
       return ontosSearchReadResult(response);
@@ -103,12 +127,12 @@ export const defineOntosSearchRead = (...[serviceFactory, pages]: OntosSearchRea
       domainErrorSchema: OntosSearchRequestRejected,
       entrypoint: ontosSearchEntrypoint,
       evidencePolicy: ONTOS_SEARCH_EVIDENCE_POLICY,
-      inputSchema: OntosSearchReadInputSchema,
+      inputSchema: OntosSearchGovernedInputSchema,
       legalEntityScope: 'optional',
       owningModuleKey: 'core.shell',
       policies: [],
       readKey: 'core.shell.search',
-      resultSchema: OntosSearchResponseSchema,
+      resultSchema: OntosSearchGovernedResultSchema,
       schemaVersion: '2',
     },
     { run: runOntosSearch(pages) },

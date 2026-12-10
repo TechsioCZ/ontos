@@ -1,4 +1,4 @@
-import { cleanup, screen } from '@testing-library/react';
+import { cleanup, screen, within } from '@testing-library/react';
 import { Effect, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 
@@ -155,6 +155,47 @@ it.effect('resource path segments stay percent-encoded per segment', () =>
     expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe(
       '/en/resources/inventory.stock/stock%20item/unit%20%231%2F2',
     );
+  }),
+);
+
+it.effect('hits are grouped by module under its navigation label, each with its record type', () =>
+  Effect.gen(function* groupedResults() {
+    const crmModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('crm.contacts');
+    const hit = (moduleId: typeof inventoryModuleId, resourceType: string, id: string, title: string) => ({
+      kind: 'resource' as const,
+      ref: { moduleId, resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(id), resourceType },
+      title,
+    });
+    yield* renderSearch({
+      query: 'unit',
+      response: {
+        partial: false,
+        reports: [],
+        results: [
+          hit(inventoryModuleId, 'stock-item', 'unit-1', 'Unit 1'),
+          hit(crmModuleId, 'contact', 'contact-1', 'Unit contact'),
+          hit(inventoryModuleId, 'warehouse', 'unit-2', 'Unit warehouse'),
+        ],
+        total: 3,
+      },
+      shell: authenticatedShell(),
+      state: 'ready',
+    });
+
+    const groups = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
+    expect(groups).toEqual(['Inventory', 'crm.contacts']);
+    const inventory = screen.getByRole('region', { name: 'Inventory' });
+    expect(
+      within(inventory)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['Unit 1', 'Unit warehouse']);
+    expect(within(inventory).getByText('warehouse')).toBeTruthy();
+    const crm = screen.getByRole('region', { name: 'crm.contacts' });
+    expect(within(crm).getByRole('link', { name: 'Unit contact' }).getAttribute('href')).toBe(
+      '/en/resources/crm.contacts/contact/contact-1',
+    );
+    expect(within(crm).getByText('contact')).toBeTruthy();
   }),
 );
 

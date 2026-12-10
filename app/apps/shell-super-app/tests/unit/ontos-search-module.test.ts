@@ -20,7 +20,11 @@ import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
 import { FOREIGN_UNIT, NO_LIST_READ, NO_REGISTRATION, ontosSearchAdoption } from '../../api/ontos-search/adoption.ts';
-import { OntosSearchRequestRejected, ontosSearchReadResult } from '../../api/ontos-search/contracts.ts';
+import {
+  OntosSearchRequestRejected,
+  ontosSearchReadResult,
+  ontosSearchSuggestionsReadResult,
+} from '../../api/ontos-search/contracts.ts';
 import { NARROWER_FIELD_REASON } from '../../api/ontos-search/discovery.ts';
 import type { OntosSearchAdmissionDependencies, OntosSearchOperation } from '../../api/ontos-search/discovery.ts';
 import { runOntosSearch } from '../../api/ontos-search/module.ts';
@@ -28,7 +32,7 @@ import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-c
 import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
-import type { OntosSearchRequest, OntosSearchResponse } from '../../shared/browser-api.ts';
+import type { OntosSearchGovernedResult, OntosSearchRequest, OntosSearchResponse } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { shellTestScope } from '../support/access-decision-double.ts';
 
@@ -463,12 +467,23 @@ const recordingWorld = (
             admitted.kind === 'answered' ? Effect.succeed(admitted.response) : pages.page(admitted),
           ),
         ),
+    suggest: (operation: OntosSearchOperation, query: string) =>
+      admission
+        .prepare(operation, { query })
+        .pipe(
+          Effect.flatMap((admitted) =>
+            admitted.kind === 'answered' ? Effect.succeed({ suggestions: [] }) : pages.suggest(admitted),
+          ),
+        ),
   };
   return { admission, counts, gate, pages, search };
 };
 
 const hitIds = (results: readonly { readonly ref: { readonly resourceId: string } }[]) =>
   results.map(({ ref }) => ref.resourceId).toSorted(compareCoreSearchText);
+
+/** The hits of a governed answer, a discovery page or a typeahead answer. */
+const resultsOf = (result: OntosSearchGovernedResult) => ('results' in result ? result.results : result.suggestions);
 
 /** The governed read's trusted operation time. */
 const now = new Date('2026-12-01T10:00:00.000Z');
@@ -1114,13 +1129,15 @@ const ADMITTED_REVISION = 'a'.repeat(64);
 const runWorld = (store: InMemoryCoreSearchStaffCorpus, executionRevision: string | undefined) => {
   const state = { open: false, pages: 0, pagesInsideTransaction: 0, transactions: 0 };
   const base = recordingWorld(store, allowedLists);
+  const counted = <A, E>(read: Effect.Effect<A, E>) =>
+    Effect.suspend(() => {
+      state.pages += 1;
+      state.pagesInsideTransaction += state.open ? 1 : 0;
+      return read;
+    });
   const pages = {
-    page: (admitted: Parameters<typeof base.pages.page>[0]) =>
-      Effect.suspend(() => {
-        state.pages += 1;
-        state.pagesInsideTransaction += state.open ? 1 : 0;
-        return base.pages.page(admitted);
-      }),
+    page: (admitted: Parameters<typeof base.pages.page>[0]) => counted(base.pages.page(admitted)),
+    suggest: (admitted: Parameters<typeof base.pages.suggest>[0]) => counted(base.pages.suggest(admitted)),
   };
   const context = {
     execution: {
@@ -1162,7 +1179,8 @@ it.effect('the governed read admits in one transaction and reads its one page on
     const { revision } = catalog.composition;
     const { context, pages, state } = runWorld(store, revision);
     const answer = yield* runOntosSearch(pages)({ compositionRevision: revision, query: QUERY }, context);
-    expect(hitIds(answer.result.results)).toEqual(['party-mine', 'product-visible']);
+    expect(hitIds(resultsOf(answer.result))).toEqual(['party-mine', 'product-visible']);
+    expect('total' in answer.result && answer.result.total).toBe(2);
     expect(answer.evidence).toEqual({ resultCount: 2 });
     expect(state).toEqual({ open: false, pages: 1, pagesInsideTransaction: 0, transactions: 1 });
   }),
@@ -1194,5 +1212,73 @@ it.effect('a request under another composition than the admitted one is unavaila
     expect(Schema.is(ReadHandlerUnavailable)(staleBlank)).toBe(true);
     expect(state.pages).toBe(0);
     expect(revision).not.toBe(ADMITTED_REVISION);
+  }),
+);
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Typeahead suggestions: the same admission and population, a short page without total             */
+/* ------------------------------------------------------------------------------------------------ */
+
+it.effect('a typeahead prefix suggests only caller-visible hits in one decision and one page', () =>
+  Effect.gen(function* prefixSuggestions() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, allowedLists);
+    const answer = yield* world.search.suggest({ now, scope }, 'kanc');
+
+    expect(hitIds(answer.suggestions)).toEqual(['party-mine', 'product-visible']);
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    expect(ontosSearchSuggestionsReadResult(answer).evidence).toEqual({ resultCount: 2 });
+  }),
+);
+
+it.effect('a typeahead typo is corrected over the caller-visible population', () =>
+  Effect.gen(function* typoSuggestions() {
+    const store = yield* staffCorpus;
+    const world = recordingWorld(store, allowedLists);
+    const answer = yield* world.search.suggest({ now, scope }, 'kanceler novak');
+
+    expect(hitIds(answer.suggestions)).toEqual(['party-mine']);
+  }),
+);
+
+it.effect('strong hidden matches change no typeahead answer', () =>
+  Effect.gen(function* hiddenMatchesInferNothing() {
+    const hidden: readonly EntrySpec[] = Array.from({ length: 12 }, (_entry, index) => ({
+      assigned: colleague,
+      resourceId: `party-hidden-${index}`,
+      title: 'Kanc',
+      unit: partyUnit,
+    }));
+    const plain = recordingWorld(yield* staffCorpus, allowedLists);
+    const crowded = recordingWorld(
+      yield* corpusOf(
+        contentSlots,
+        [partyUnit, productUnit, contentUnit],
+        [...entries, ...hidden],
+        [{ write: tenantContent, writer: CONTENT }],
+      ),
+      allowedLists,
+    );
+    const before = yield* plain.search.suggest({ now, scope }, 'kanc');
+    const after = yield* crowded.search.suggest({ now, scope }, 'kanc');
+
+    expect(after).toEqual(before);
+  }),
+);
+
+it.effect('the governed typeahead read admits like discovery and answers a blank query without a page', () =>
+  Effect.gen(function* governedSuggestions() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const { context, pages, state } = runWorld(store, revision);
+    const read = runOntosSearch(pages);
+    const answer = yield* read({ compositionRevision: revision, purpose: 'suggestions', query: 'kanc' }, context);
+    expect(hitIds(resultsOf(answer.result))).toEqual(['party-mine', 'product-visible']);
+    expect('total' in answer.result).toBe(false);
+    expect(state).toEqual({ open: false, pages: 1, pagesInsideTransaction: 0, transactions: 1 });
+
+    const blank = yield* read({ compositionRevision: revision, purpose: 'suggestions', query: ' ' }, context);
+    expect(blank.result).toEqual({ suggestions: [] });
+    expect(state.pages).toBe(1);
   }),
 );
