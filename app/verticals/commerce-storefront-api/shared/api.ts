@@ -18,6 +18,9 @@ import { InvitationAcceptanceChannelApi } from '@app/commerce-storefront-api-con
 import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent-change';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
+import { MarketsChannelApi } from '@app/commerce-storefront-api-contracts/markets';
+import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
+import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 // </generated-governed-http-api-imports>
 import { StorefrontDocumentationApi } from '@app/commerce-storefront-api-contracts/openapi';
 
@@ -69,6 +72,9 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(RetailPaymentTermPreferenceChannelApi)
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailConsentChangeChannelApi)
+  .addHttpApi(MarketsChannelApi)
+  .addHttpApi(CustomerEnrollmentsChannelApi)
+  .addHttpApi(CustomerEnrollmentDetailChannelApi)
   // </generated-governed-http-api-additions>
   // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
   .addHttpApi(StorefrontDocumentationApi)

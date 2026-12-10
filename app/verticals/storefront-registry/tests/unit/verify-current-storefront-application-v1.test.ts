@@ -57,6 +57,7 @@ const otherStorefrontRequest = Schema.decodeSync(CurrentStorefrontApplicationReq
 });
 const active = {
   allowedChannels: ['B2C', 'B2B'],
+  allowedOrigins: [],
   effectiveFrom: '2026-09-01T00:00:00.000Z',
   effectiveTo: '2026-10-01T00:00:00.000Z',
   generation: 7,
@@ -95,6 +96,7 @@ const missingContext = missingOption.pipe(persistence, context);
 const currentProof = Schema.decodeSync(CurrentStorefrontApplicationCurrentSchema)({
   ...originalRequest,
   allowedChannels: ['B2C', 'B2B'],
+  allowedOrigins: [],
   effectiveInterval: {
     effectiveFrom: active.effectiveFrom,
     effectiveTo: active.effectiveTo,

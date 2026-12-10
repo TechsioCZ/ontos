@@ -9,7 +9,7 @@ import type { HttpApi, HttpApiGroup } from 'effect/http-api';
  * What every route of the edge is handled with: the adapter form, the mandatory Channels and the owner capabilities one
  * request may call. The HttpApi definition states all three once (ADR-0037, decision 1); the table below is read from it.
  */
-const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicRead']);
+const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicAction', 'publicRead']);
 export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
 
 interface ChannelRouteDeclaration {
@@ -38,7 +38,7 @@ type Operation = OperationsOf<StorefrontGroups>;
 /** `<group>.<endpoint>` of every operation the Storefront API defines, which the compiler reads from its definition. */
 export type ChannelRouteKey = Operation['id'];
 
-/** The operations that change something: every one that is not a `GET`. They are handled as `customerAction`. */
+/** The operations that change something: every one that is not a `GET`, handled as `customerAction` or `publicAction`. */
 export type ChangeRouteKey = Extract<Operation, { readonly method: 'DELETE' | 'PATCH' | 'POST' | 'PUT' }>['id'];
 
 /** The operations that read: handled as `publicRead` or `customerRead`, as the definition's actors say. */
@@ -69,6 +69,9 @@ export const CONTENT_VISIBILITY_BATCH_BUDGET = 2;
  */
 const contentOwnerAttempts = (ownerCalls: number) => ownerCalls - 1 + CONTENT_VISIBILITY_BATCH_BUDGET;
 
+/** The most Markets one Market list answers: Customer Context decides the display currency of each in its own call. */
+export const STOREFRONT_MARKETS_BUDGET = 10;
+
 /**
  * The routes that make more owner attempts than they declare owner calls, or fewer. The number is a budget of the edge,
  * not a fact of the definition, so it stays here; a route without an entry makes one attempt per declared owner call.
@@ -79,6 +82,8 @@ const ownerAttemptsOf = {
   'contents.product-read': contentOwnerAttempts,
   'contents.read': contentOwnerAttempts,
   'contents.variant-read': contentOwnerAttempts,
+  /** The Market list asks for one display currency per Market, the last declared owner call. */
+  'markets.list': (ownerCalls: number) => ownerCalls - 1 + STOREFRONT_MARKETS_BUDGET,
   /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
   'me.read': () => 2,
   'products.list': () => 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
@@ -87,15 +92,18 @@ const ownerAttemptsOf = {
 const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf)));
 
 /**
- * The form of a route follows from who calls it and its method: a guest reads publicly; a customer reads or, with any
- * other method than `GET`, changes.
+ * The form of a route follows from who calls it and its method: a guest reads or, with any other method than `GET`,
+ * changes with the storefront's own credential; a customer reads or changes with a proven session.
  */
 const formOf = ({ annotations, method }: StorefrontEndpoint): ChannelRouteForm => {
   if (annotations.audience.actors.includes('guest')) {
-    return 'publicRead';
+    return method === 'GET' ? 'publicRead' : 'publicAction';
   }
   return method === 'GET' ? 'customerRead' : 'customerAction';
 };
+
+/** Whether a route of this form changes something: it states an Idempotency-Key and is forwarded once. */
+export const isChangeForm = (form: ChannelRouteForm): boolean => form === 'customerAction' || form === 'publicAction';
 
 const declarationOf = (endpoint: StorefrontEndpoint): ChannelRouteDeclaration => {
   const { audience, ownerOperations } = endpoint.annotations;
@@ -150,7 +158,10 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'counterparty-profile.address.list': declared('counterparty-profile.address.list'),
       'counterparty-profile.address.read': declared('counterparty-profile.address.read'),
       'counterparty-profile.read': declared('counterparty-profile.read'),
+      'customer-enrollment-detail.read': declared('customer-enrollment-detail.read'),
+      'customer-enrollments.start': declared('customer-enrollments.start'),
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
+      'markets.list': declared('markets.list'),
       'me.read': declared('me.read'),
       'products.availability': declared('products.availability'),
       'products.detail': declared('products.detail'),

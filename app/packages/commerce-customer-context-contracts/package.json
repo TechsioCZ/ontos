@@ -16,6 +16,8 @@
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
     "./portal-access-subjects": "./src/portal-access-subjects.ts",
     "./portal-counterparty-subjects": "./src/portal-counterparty-subjects.ts",
+    "./portal-enrollment": "./src/portal-enrollment.ts",
+    "./portal-enrollment/client": "./src/portal-enrollment-client.ts",
     "./portal-session": "./src/portal-session.ts",
     "./portal-session/client": "./src/portal-session-client.ts",
     "./purchasing-context": "./src/purchasing-context.ts",

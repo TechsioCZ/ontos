@@ -184,6 +184,7 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
     return json(200, {
       ...asked,
       allowedChannels: ['B2C', 'B2B'],
+      allowedOrigins: [],
       effectiveInterval: { effectiveFrom: '2020-01-01T00:00:00.000Z' },
       lifecycle: 'ACTIVE',
       observedAt: asked.effectiveAt,

@@ -57,6 +57,7 @@ export const ContextChannelApi = HttpApi.make('ContextChannelApi').add(
             'AUTHORIZATION_UNAVAILABLE',
             'INTERNAL_ERROR',
             'MARKET_UNAVAILABLE_FOR_SELECTION',
+            'ORIGIN_NOT_ALLOWED',
             'OWNER_SERVICE_TIMEOUT',
             'REQUEST_INVALID',
             'REQUEST_LIMIT_EXCEEDED',

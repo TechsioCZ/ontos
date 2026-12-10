@@ -152,6 +152,13 @@ export const storefrontVersionedReadSuccess = <Body extends Schema.Top>(body: Bo
 export const storefrontCreatedSuccess = <Body extends Schema.Top>(body: Body) =>
   HttpApiSchema.WithHeaders(body.pipe(HttpApiSchema.status(201)), StorefrontCreatedResponseHeadersSchema);
 
+/**
+ * A `200` of a create that created nothing because the resource already existed: its `Location` and, where the answer
+ * repeats an earlier send under the same Idempotency-Key, `Idempotent-Replayed`.
+ */
+export const storefrontExistingSuccess = <Body extends Schema.Top>(body: Body) =>
+  HttpApiSchema.WithHeaders(body, StorefrontCreatedResponseHeadersSchema);
+
 /** A `200` PATCH or PUT: the changed resource and, where it has one, its new revision. */
 export const storefrontChangedSuccess = <Body extends Schema.Top>(body: Body) =>
   HttpApiSchema.WithHeaders(body, StorefrontChangedResponseHeadersSchema);

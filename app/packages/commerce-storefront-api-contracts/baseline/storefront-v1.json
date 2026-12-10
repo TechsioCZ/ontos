@@ -3180,6 +3180,193 @@
         }
       }
     },
+    "customer-enrollment-detail.read": {
+      "method": "GET",
+      "path": "/storefront/v1/customer-enrollments/{attemptId}",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "path.attemptId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.attemptId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.state": {
+          "enum": [
+            "COMPLETE",
+            "IN_PROGRESS",
+            "RECONCILIATION_REQUIRED",
+            "TERMINATED",
+            "VERIFICATION_REQUIRED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "customer-enrollments.start": {
+      "method": "POST",
+      "path": "/storefront/v1/customer-enrollments",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.displayName": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.email": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.journey": {
+          "enum": [
+            "EXISTING_ACCOUNT",
+            "RETAIL_SELF_ENROLLMENT"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "body.password": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "201": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.attemptId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "EXISTING"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.state": {
+          "enum": [
+            "COMPLETE",
+            "IN_PROGRESS",
+            "RECONCILIATION_REQUIRED",
+            "TERMINATED",
+            "VERIFICATION_REQUIRED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.attemptId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "201.outcome": {
+          "enum": [
+            "CREATED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "201.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "201.state": {
+          "enum": [
+            "COMPLETE",
+            "IN_PROGRESS",
+            "RECONCILIATION_REQUIRED",
+            "TERMINATED",
+            "VERIFICATION_REQUIRED"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "invitation-acceptance.accept": {
       "method": "PUT",
       "path": "/storefront/v1/invitations/{invitationId}/acceptance",
@@ -3281,6 +3468,119 @@
             "STOREFRONT"
           ],
           "required": true,
+          "type": "string"
+        }
+      }
+    },
+    "markets.list": {
+      "method": "GET",
+      "path": "/storefront/v1/markets",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.markets[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.markets[].currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.markets[].locales": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.markets[].locales.primary": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets[].locales.supported": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.markets[].locales.supported[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets[].marketCode": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets[].marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets[].sellingLegalEntityId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets[].state": {
+          "enum": [
+            "ACTIVE",
+            "RETIRED",
+            "SUSPENDED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets[].validity": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.markets[].validity.from": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.markets[].validity.until": {
+          "enum": [],
+          "required": false,
           "type": "string"
         }
       }

@@ -2771,6 +2771,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       'REGISTER_STOREFRONT',
       {
         allowedChannels: ['B2B'],
+        allowedOrigins: [],
         effectiveInterval: { effectiveFrom: at },
         lifecycle: 'ACTIVE',
         reason: 'Native actual Storefront',

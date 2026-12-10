@@ -7,6 +7,7 @@ import { customerAction, customerRead, publicRead } from '../../api/ingress/chan
 import {
   CONTENT_VISIBILITY_BATCH_BUDGET,
   PRODUCT_SCAN_PAGE_BUDGET,
+  STOREFRONT_MARKETS_BUDGET,
   channelRouteKeys,
   channelRouteOwnerAttempts,
   channelRoutes,
@@ -36,7 +37,7 @@ const keysOfForm = (form: string) =>
 describe('the route table the edge reads from the definition', () => {
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(48);
+    expect(endpoints).toHaveLength(51);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -56,6 +57,8 @@ describe('the route table the edge reads from the definition', () => {
       'contents.read',
       'contents.variant-read',
       'context.read',
+      'customer-enrollment-detail.read',
+      'markets.list',
       'products.availability',
       'products.detail',
       'products.list',
@@ -63,8 +66,9 @@ describe('the route table the edge reads from the definition', () => {
     ]);
     for (const { method, operationId } of endpoints) {
       const { form } = routeOf(operationId);
-      expect(method === 'GET', operationId).toBe(form !== 'customerAction');
+      expect(method === 'GET', operationId).toBe(form !== 'customerAction' && form !== 'publicAction');
     }
+    expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start']);
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(15);
   });
@@ -76,6 +80,7 @@ describe('the route table the edge reads from the definition', () => {
       ['contents.product-read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.read', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.variant-read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],
+      ['markets.list', 2 + STOREFRONT_MARKETS_BUDGET],
       ['me.read', 2],
       ['products.list', 1 + PRODUCT_SCAN_PAGE_BUDGET * 12],
     ]);

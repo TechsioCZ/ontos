@@ -210,6 +210,14 @@ export interface CustomerProfileSourcePartiesReadServices {
   ) => Effect.Effect<CustomerProfileSourcePartiesResponse, ReadHandlerUnavailable | ReadPermissionDenied>;
 }
 
+/**
+ * Each page item is admitted by its own Party proof and Privacy decision, and Privacy reads back into this owner and
+ * Party: about half a second per item. In sequence a 50-item page reached the 30 s inter-unit deadline and a 100-item
+ * page could never answer. Items are independent; the page transaction holds one connection and each in-flight item
+ * briefly uses one more for Privacy's read back, which stays inside the default pool of 10.
+ */
+const PAGE_ITEM_CONCURRENCY = 8;
+
 const readPeers = Effect.all(
   { privacy: CommerceSourceProcessingEligibility, proof: CommerceSourceProfileOwnerProof },
   { concurrency: 2 },
@@ -621,7 +629,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       const items =
         page.items.length === 0
           ? yield* requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
-          : yield* Effect.forEach(page.items, projectPageItem, { concurrency: 1 });
+          : yield* Effect.forEach(page.items, projectPageItem, { concurrency: PAGE_ITEM_CONCURRENCY });
       return { ...page, items };
     }),
     readParties: Effect.fn('CustomerProfileSourceRead.readParties')(function* readParties(
@@ -685,7 +693,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           PAGE: (value) =>
             (value.items.length === 0
               ? requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
-              : Effect.forEach(value.items, projectPageItem, { concurrency: 1 })
+              : Effect.forEach(value.items, projectPageItem, { concurrency: PAGE_ITEM_CONCURRENCY })
             ).pipe(Effect.map((items) => ({ ...value, items }))),
           RECEIPT: Effect.fn('CustomerProfileSourceRead.recover')(function* checkReceipt({
             current,
