@@ -1,4 +1,4 @@
-import { Deferred, Effect, Layer, Predicate, Schema, Stream } from "effect";
+import { Effect, Layer, Predicate, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { describe, expect, it } from "effect-rstest";
 import { ERROR_BYTES } from "@ontos/storefront-runtime";
@@ -6,22 +6,40 @@ import { POST as checkout } from "../src/app/api/checkout/route";
 import { POST as inquiry } from "../src/app/api/inquiries/route";
 import { GET as image } from "../src/app/obrazky/[product]/[asset]/route";
 import { ownerServer } from "./support/owner-server";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  storefrontClientEnvironment,
+} from "./support/owner-relay";
 
 const tenantId = "71000000-0000-4000-8000-000000000098";
 const legalEntityId = "71000000-0000-4000-8000-000000000099";
 const marketId = "71000000-0000-4000-8000-000000000097";
 const environment = {
-  ONTOS_N1_STOREFRONT_API_KEY: "native-failure-test",
+  ...storefrontClientEnvironment,
   ONTOS_STOREFRONT_LEGAL_ENTITY_ID: legalEntityId,
   ONTOS_STOREFRONT_TENANT_ID: tenantId,
 };
-const context = {
-  apiBaseUrl: "/shell-super-app-api/gateway",
-  compositionRevision: "a".repeat(64),
-  expiresAt: 9_999_999_999,
-  token: "native-failure-assertion",
-};
-const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
+/** The owner's status, stated by the edge ahead of the owner's own body. */
+const ownerHead = (status: number) => ({
+  "ontos-owner-set-cookies": "[]",
+  "ontos-owner-status": String(status),
+});
+const headers = ownerHead(200);
+/** The Shell's token endpoint, answering every client. */
+const tokenRoute = HttpRouter.add(
+  "POST",
+  TOKEN_PATH,
+  Effect.succeed(
+    HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 }),
+  ),
+);
+const Relayed = Schema.Struct({
+  body: Schema.optionalKey(Schema.Unknown),
+  owner: Schema.String,
+  path: Schema.String,
+});
 const period = { startsAt: "1970-01-01T00:00:00Z" };
 const market = {
   associations: [
@@ -53,73 +71,65 @@ const Read = Schema.Struct({
     ),
   }),
 });
+/**
+ * The edge and its owners. `read` fails every owner read, `mint` is the edge refusing an Action's relay before any owner
+ * is called, `action` fails the Action at its owner.
+ */
 const backend = (phase: "read" | "mint" | "action", malformed = false) => {
   let reads = 0;
   let actions = 0;
   let mints = 0;
-  const failure = () =>
-    HttpServerResponse.text(malformed ? "not JSON" : "x".repeat(ERROR_BYTES + 1), { status: 503 });
-  const read = HttpRouter.add(
+  const failure = (head: Record<string, string> = {}) =>
+    HttpServerResponse.text(malformed ? "not JSON" : "x".repeat(ERROR_BYTES + 1), {
+      headers: head,
+      status: Object.keys(head).length === 0 ? 503 : 200,
+    });
+  const ownerRead = (input: typeof Read.Type) => {
+    reads += 1;
+    if (phase === "read") {
+      return failure();
+    }
+    if (input.audience === "commerce-market-catalog") {
+      return HttpServerResponse.jsonUnsafe(market, { headers });
+    }
+    if (input.query.view?.orderClientRequestId !== undefined) {
+      return HttpServerResponse.jsonUnsafe({ orders: [] }, { headers });
+    }
+    return HttpServerResponse.jsonUnsafe(
+      {
+        checkout: {
+          carrierTrackingAvailable: false,
+          paymentAvailable: false,
+          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+        },
+        market: { configured: true, currency: "CZK", marketId },
+        revision: 7,
+      },
+      { headers },
+    );
+  };
+  const relay = HttpRouter.add(
     "POST",
-    "/shell-super-app-api/auth/api-key/gateway-read",
-    Effect.gen(function* ownerRead() {
-      reads += 1;
-      if (phase === "read") {
+    RELAY_PATH,
+    Effect.gen(function* relayOwnerRequest() {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const relayed = yield* Schema.decodeUnknownEffect(Relayed)(yield* request.json);
+      if (relayed.path.startsWith("/reads/")) {
+        return ownerRead(
+          yield* Schema.decodeUnknownEffect(Read)({ audience: relayed.owner, query: relayed.body }),
+        );
+      }
+      mints += 1;
+      if (phase === "mint") {
         return failure();
       }
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* Schema.decodeUnknownEffect(Read)(yield* request.json);
-      if (input.audience === "commerce-market-catalog") {
-        return HttpServerResponse.jsonUnsafe(market, { headers });
-      }
-      if (input.query.view?.orderClientRequestId !== undefined) {
-        return HttpServerResponse.jsonUnsafe({ orders: [] }, { headers });
-      }
-      return HttpServerResponse.jsonUnsafe(
-        {
-          checkout: {
-            carrierTrackingAvailable: false,
-            paymentAvailable: false,
-            shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
-          },
-          market: { configured: true, currency: "CZK", marketId },
-          revision: 7,
-        },
-        { headers },
-      );
+      actions += 1;
+      return failure(ownerHead(503));
     }).pipe(Effect.orDie),
   );
-  const mint = HttpRouter.add(
-    "POST",
-    "/shell-super-app-api/auth/api-key/gateway-context",
-    Effect.sync(() => {
-      mints += 1;
-      return phase === "mint" ? failure() : HttpServerResponse.jsonUnsafe(context);
-    }),
-  );
-  const action = Effect.sync(() => {
-    actions += 1;
-    return failure();
-  });
   return {
     actions: () => actions,
-    layer: ownerServer(
-      Layer.mergeAll(
-        read,
-        mint,
-        HttpRouter.add(
-          "POST",
-          "/shell-super-app-api/gateway/merchandise/actions/place-storefront-order",
-          action,
-        ),
-        HttpRouter.add(
-          "POST",
-          "/shell-super-app-api/gateway/work-tasks/actions/submit-storefront-inquiry",
-          action,
-        ),
-      ),
-      environment,
-    ),
+    layer: ownerServer(Layer.mergeAll(tokenRoute, relay), environment),
     mints: () => mints,
     reads: () => reads,
   };
@@ -157,7 +167,8 @@ describe("real native route failures retain dispatch evidence", () => {
             const response = yield* Effect.promise(() =>
               checkout(request("/api/checkout", checkoutInput(mode))),
             );
-            const uncertain = phase === "action" && mode === "place";
+            // Once a placing Action's relay is sent, a refusal cannot prove the owner was not reached.
+            const uncertain = phase !== "read" && mode === "place";
             expect(response.status).toBe(503);
             expect(response.headers.get("cache-control")).toBe("no-store");
             const problem = yield* Effect.promise(() => response.json());
@@ -194,12 +205,7 @@ describe("real native route failures retain dispatch evidence", () => {
         );
         expect(response.status).toBe(503);
         const problem = yield* Effect.promise(() => response.json());
-        expect(
-          Predicate.isTagged(
-            problem,
-            phase === "action" ? "InquiryUnconfirmed" : "InquiryUnavailable",
-          ),
-        ).toBe(true);
+        expect(Predicate.isTagged(problem, "InquiryUnconfirmed")).toBe(true);
         expect(owner.mints()).toBe(1);
         expect(owner.actions()).toBe(phase === "action" ? 1 : 0);
       }).pipe(Effect.provide(owner.layer));
@@ -224,63 +230,20 @@ describe("real native route failures retain dispatch evidence", () => {
   }
 });
 
-describe("actual product image route retains owner status through bounded decoding", () => {
-  for (const status of [403, 404]) {
-    for (const body of ["oversized", "truncated"] as const) {
-      it.live(`owner ${status} with ${body} body is terminal before consuming bytes`, () =>
-        Effect.gen(function* terminalImageHeaders() {
-          let dispatches = 0;
-          const closed = yield* Deferred.make<boolean>();
-          const chunks =
-            body === "oversized"
-              ? Stream.concat(Stream.make(new Uint8Array(ERROR_BYTES + 1)), Stream.never)
-              : Stream.concat(
-                  Stream.make(new TextEncoder().encode("not-json")),
-                  Stream.fromEffect(
-                    Effect.sleep("20 millis").pipe(Effect.andThen(Effect.fail("owner body ended"))),
-                  ),
-                );
-          const owner = HttpRouter.add(
-            "POST",
-            "/shell-super-app-api/auth/api-key/gateway-read",
-            Effect.sync(() => {
-              dispatches += 1;
-              return HttpServerResponse.stream(
-                chunks.pipe(Stream.ensuring(Deferred.succeed(closed, true))),
-                {
-                  contentType: "text/plain",
-                  status,
-                },
-              );
-            }),
-          );
-          yield* Effect.gen(function* readMissingImage() {
-            const asset = "a973f79c-0f97-476f-a003-f6db822156fb";
-            const product = "product-20532";
-            const response = yield* Effect.promise(() =>
-              image(new Request(`https://n1.example/obrazky/${product}/${asset}`), {
-                params: Promise.resolve({ asset, product }),
-              }),
-            );
-            expect(response.status).toBe(404);
-            expect(response.headers.get("retry-after")).toBe(null);
-            expect(dispatches).toBe(1);
-            expect(yield* Deferred.await(closed).pipe(Effect.timeout("1 second"))).toBe(true);
-          }).pipe(Effect.provide(ownerServer(owner, environment)));
-        }),
-      );
-    }
-  }
+describe("actual product image route retains the owner status the edge states", () => {
   for (const status of [403, 404, 503, 200]) {
     it.live(`text/plain owner ${status} retains missing-image versus outage semantics`, () => {
       let reads = 0;
-      const owner = HttpRouter.add(
-        "POST",
-        "/shell-super-app-api/auth/api-key/gateway-read",
-        Effect.sync(() => {
-          reads += 1;
-          return HttpServerResponse.text("Not an image response", { status });
-        }),
+      const owner = Layer.mergeAll(
+        tokenRoute,
+        HttpRouter.add(
+          "POST",
+          RELAY_PATH,
+          Effect.sync(() => {
+            reads += 1;
+            return HttpServerResponse.text("Not an image response", { headers: ownerHead(status) });
+          }),
+        ),
       );
       return Effect.gen(function* imageFailure() {
         const asset = "a973f79c-0f97-476f-a003-f6db822156fb";

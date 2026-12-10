@@ -1,9 +1,5 @@
 import { createOperation } from "@ontos/storefront-runtime";
-import {
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "@modern-js/bff-effect/effect-edge";
+import { HttpServerResponse } from "@modern-js/bff-effect/effect-edge";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "effect-rstest";
 import type { getCatalog } from "../src/ontos/catalog";
@@ -13,6 +9,7 @@ import { readSearchSuggestions } from "../src/ontos/search-suggestions";
 import { SearchSuggestionsResponse } from "../src/ontos/search-contract";
 import { GET } from "../src/app/api/search-suggestions/route";
 import { ownerServer } from "./support/owner-server";
+import { ownerHead, ownerReadRoutes, storefrontClientEnvironment } from "./support/owner-relay";
 
 const tenantId = "70000000-0000-4000-8000-000000000099";
 const legalEntityId = "71000000-0000-4000-8000-000000000099";
@@ -62,7 +59,6 @@ const marketCatalog = {
 };
 const OwnerRequest = Schema.Struct({
   audience: Schema.String,
-  legalEntityId: Schema.String,
   query: Schema.Unknown,
   readName: Schema.String,
 });
@@ -70,30 +66,20 @@ const OwnerRequest = Schema.Struct({
 const getPreview = (url: string) =>
   Effect.gen(function* previewRequest() {
     const requests: (typeof OwnerRequest.Type)[] = [];
-    const owner = HttpRouter.add(
-      "POST",
-      "/shell-super-app-api/auth/api-key/gateway-read",
+    const owner = ownerReadRoutes((relayedRead) =>
       Effect.gen(function* receiveOwnerRead() {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const body = yield* Schema.decodeUnknownEffect(OwnerRequest)(yield* request.json);
+        const body = yield* Schema.decodeUnknownEffect(OwnerRequest)(relayedRead);
         requests.push(body);
         return HttpServerResponse.jsonUnsafe(
           body.readName === "current-market-catalog" ? marketCatalog : ownerCatalog,
           {
-            headers: {
-              "x-ontos-gateway-context": JSON.stringify({
-                apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-                compositionRevision: "a".repeat(64),
-                expiresAt: 9_999_999_999,
-                token: "search-suggestions-read-assertion",
-              }),
-            },
+            headers: ownerHead(),
           },
         );
       }).pipe(Effect.orDie),
     );
     const environment = {
-      ONTOS_N1_STOREFRONT_API_KEY: "search-suggestions-service-key",
+      ...storefrontClientEnvironment,
       ONTOS_STOREFRONT_LEGAL_ENTITY_ID: legalEntityId,
       ONTOS_STOREFRONT_TENANT_ID: tenantId,
     };
@@ -187,7 +173,6 @@ describe("search suggestions read boundary", () => {
         // The company's catalogue revision head: equal answers of one revision are shared across shoppers.
         {
           audience: "merchandise",
-          legalEntityId,
           query: {
             view: {
               storefront: true,
@@ -198,13 +183,11 @@ describe("search suggestions read boundary", () => {
         },
         {
           audience: "commerce-market-catalog",
-          legalEntityId,
           query: { at: expect.any(String) },
           readName: "current-market-catalog",
         },
         {
           audience: "merchandise",
-          legalEntityId,
           query: {
             view: {
               storefront: true,

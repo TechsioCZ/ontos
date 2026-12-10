@@ -5,6 +5,13 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SubmitStorefrontInquiryPayloadSchema } from "@app/work-tasks/contracts/submit-storefront-inquiry";
 import { POST } from "../src/app/api/inquiries/route";
 import { ownerServer } from "./support/owner-server";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  ownerHead,
+  storefrontClientEnvironment,
+} from "./support/owner-relay";
 
 const inquiry = {
   email: "shopper@example.test",
@@ -20,42 +27,47 @@ const inquiryOwner = () => {
   const writes: (typeof SubmitStorefrontInquiryPayloadSchema.Type)[] = [];
   const mint = HttpRouter.add(
     "POST",
-    "/shell-super-app-api/auth/api-key/gateway-context",
+    TOKEN_PATH,
     Effect.sync(() => {
       mints += 1;
-      return HttpServerResponse.jsonUnsafe({
-        apiBaseUrl: "/shell-super-app-api/gateway",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 9_999_999_999,
-        token: "inquiry-test-assertion",
-      });
+      return HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 });
     }),
   );
+  const Relayed = Schema.Struct({
+    body: Schema.Unknown,
+    idempotencyKey: Schema.String,
+    owner: Schema.Literal("work-tasks"),
+    path: Schema.Literal("/work-tasks/actions/submit-storefront-inquiry"),
+  });
   const action = HttpRouter.add(
     "POST",
-    "/shell-super-app-api/gateway/work-tasks/actions/submit-storefront-inquiry",
+    RELAY_PATH,
     Effect.gen(function* submitNativeInquiry() {
       const request = yield* HttpServerRequest.HttpServerRequest;
+      const relayed = yield* Schema.decodeUnknownEffect(Relayed)(yield* request.json);
       const payload = yield* Schema.decodeUnknownEffect(SubmitStorefrontInquiryPayloadSchema)(
-        yield* request.json,
+        relayed.body,
       );
       writes.push(payload);
-      expect(request.headers.authorization).toBe("Bearer inquiry-test-assertion");
-      expect(request.headers["idempotency-key"]).toBe(`n1-inquiry-${inquiry.requestId}`);
-      return HttpServerResponse.jsonUnsafe({
-        requestId: payload.storefrontInquiry.requestId,
-        taskRef: {
-          moduleId: "work.tasks",
-          resourceId: "saved-task",
-          resourceType: "work.tasks.task",
-          tenantId,
+      expect(request.headers.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+      expect(relayed.idempotencyKey).toBe(`n1-inquiry-${inquiry.requestId}`);
+      return HttpServerResponse.jsonUnsafe(
+        {
+          requestId: payload.storefrontInquiry.requestId,
+          taskRef: {
+            moduleId: "work.tasks",
+            resourceId: "saved-task",
+            resourceType: "work.tasks.task",
+            tenantId,
+          },
         },
-      });
+        { headers: ownerHead() },
+      );
     }).pipe(Effect.orDie),
   );
   return {
     layer: ownerServer(Layer.merge(mint, action), {
-      ONTOS_N1_STOREFRONT_API_KEY: "inquiry-test-key",
+      ...storefrontClientEnvironment,
       ONTOS_STOREFRONT_LEGAL_ENTITY_ID: "71000000-0000-4000-8000-000000000099",
       ONTOS_STOREFRONT_TENANT_ID: tenantId,
     }),

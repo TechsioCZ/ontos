@@ -6,9 +6,16 @@ import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { it } from "effect-rstest";
 import { readOwner } from "../src/ontos/gateway";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  ownerCalls,
+  relayFetch,
+  storefrontClient,
+} from "./support/owner-relay";
 
 const config = {
-  apiKey: "test-only-service-credential",
+  ...storefrontClient,
   appId: "n1-storefront",
   legalEntityId: "71000000-0000-4000-8000-000000000099",
   shellUrl: "https://shell.example",
@@ -24,10 +31,8 @@ const scenario = (
   }: { operation?: Operation; problem?: unknown; validContract?: boolean } = {},
 ) => {
   const calls: Request[] = [];
-  const fetch: typeof globalThis.fetch = (url, init) => {
-    const request = new Request(url, init);
-    const index = calls.length;
-    calls.push(request);
+  const fetch = relayFetch(() => {
+    const index = calls.length - 1;
     const status = statuses[index] ?? statuses.at(-1) ?? 503;
     const unavailable =
       status === 503
@@ -37,27 +42,17 @@ const scenario = (
       status === 409
         ? { reloadRequired: true, type: "https://ontos.dev/problems/gateway-reload-required" }
         : unavailable;
-    return Promise.resolve(
-      Response.json(
-        status === 200 && validContract ? { message: "real owner result" } : (problem ?? refusal),
-        {
-          headers:
-            status === 200
-              ? {
-                  "server-timing": `gateway;dur=${String(index + 1)}, owner;dur=7`,
-                  "x-ontos-gateway-context": JSON.stringify({
-                    apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-                    compositionRevision: "a".repeat(64),
-                    expiresAt: 9_999_999_999,
-                    token: `test-redeemed-context-${index}`,
-                  }),
-                }
-              : { "server-timing": "gateway;dur=2" },
-          status,
+    return Response.json(
+      status === 200 && validContract ? { message: "real owner result" } : (problem ?? refusal),
+      {
+        headers: {
+          "server-timing":
+            status === 200 ? `gateway;dur=${String(index + 1)}, owner;dur=7` : "gateway;dur=2",
         },
-      ),
+        status,
+      },
     );
-  };
+  }, calls);
   const program = readOwner(
     config,
     "commerce-market-catalog",
@@ -86,12 +81,16 @@ describe("governed read recovery", () => {
           2,
         );
         for (const call of owner.calls) {
-          expect(call.url).toBe(
-            "https://shell.example/shell-super-app-api/auth/api-key/gateway-read",
-          );
-          expect(call.headers.get("authorization")).toBeNull();
-          expect(call.headers.get("x-api-key")).toBe(config.apiKey);
+          expect(call.url).toBe(`https://shell.example${RELAY_PATH}`);
+          expect(call.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+          expect(call.headers.get("x-api-key")).toBeNull();
         }
+        const [read] = yield* Effect.promise(() => ownerCalls(owner.calls));
+        expect(read).toMatchObject({
+          owner: "commerce-market-catalog",
+          query: { at: "2026-11-03T00:00:00Z" },
+          readName: "current-market-catalog",
+        });
       }),
   );
 
@@ -220,7 +219,7 @@ describe("governed read timing log", () => {
         );
         const text = JSON.stringify(logs);
         for (const value of [
-          config.apiKey,
+          config.clientSecret,
           config.legalEntityId,
           "2026-11-03T00:00:00Z",
           "real owner result",
