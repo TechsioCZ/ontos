@@ -36,6 +36,9 @@
       "path": "../../packages/commerce-search-contracts"
     },
     {
+      "path": "../../packages/content-contracts"
+    },
+    {
       "path": "../../packages/core-runtime"
     },
     {

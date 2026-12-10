@@ -665,9 +665,7 @@ describe('Search acceptance evidence runner', () => {
           expect(row).toMatchObject({
             status: blocked,
           });
-          expect(row.status === blocked ? row.dependencyOwner : undefined).toMatch(
-            /Catalog \/ Category.*D23 Content.*storefront\.route/u,
-          );
+          expect(row.status === blocked ? row.dependencyOwner : undefined).toMatch(/Catalog \/ Category.*D23 Content/u);
           expect(row.status === blocked ? row.unblocksWhen : undefined).toContain(
             'real Full Search and suggestions relays under unmodified defaults',
           );

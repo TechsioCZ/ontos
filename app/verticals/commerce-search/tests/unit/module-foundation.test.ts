@@ -72,7 +72,11 @@ import {
   runStorefrontSearchSuggestions,
   storefrontSearchSuggestionsRead,
 } from '../../src/api/storefront-search-suggestions.read.ts';
-import { discoveryQueryCalls, discoveryQueryRequirements } from '../../src/requirements/query-calls.ts';
+import {
+  discoveryGroupCalls,
+  discoveryGroupRequirements,
+  discoveryQueryRequirements,
+} from '../../src/requirements/query-calls.ts';
 import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
@@ -86,6 +90,8 @@ import {
   GuestCoverageBuildResponseSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { PublicCategorySearchResponseSchema } from '@app/catalog-selection-contracts/public-category-search';
+import { PublishedContentSearchResponseSchema } from '@app/content-contracts/published-content-search';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import {
   GuestStorefrontDiscoveryContextSchema,
@@ -346,7 +352,9 @@ describe('native Commerce Search consumer module', () => {
     const manifestKeys = operations.map(({ key }) => key);
     for (const { entrypointKey, read } of storefrontReads) {
       expect(operations.filter((requirement) => requirement.entrypointKey === entrypointKey)).toEqual(
-        discoveryQueryRequirements(entrypointKey),
+        entrypointKey === 'commerce.search.api.storefront-product-search'
+          ? discoveryQueryRequirements(entrypointKey)
+          : discoveryGroupRequirements(entrypointKey),
       );
       for (const { operation, requirementKey } of Object.values(getReadCalls(read))) {
         expect(manifestKeys.filter((key) => key === requirementKey)).toEqual([requirementKey]);
@@ -597,7 +605,6 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
     'catalog.search-source': installed,
     'content.publication': installed,
     'pricing.listing-price': installed,
-    'storefront.route': installed,
   };
   const attestations = yield* Effect.forEach(
     [storefrontAppId, otherStorefront],
@@ -990,6 +997,27 @@ const pipelineFamily = { digest: 'c'.repeat(64), state: 'PRESENT' };
 const pipelineEmpty = { ...pipelineFamily, state: 'ESTABLISHED_EMPTY' };
 const pipelineSection = { layers: [], schemaVersion: 1 } as const;
 
+const pipelineCategoryAnswer = Schema.decodeUnknownSync(PublicCategorySearchResponseSchema)({
+  hits: [{ categoryRef: pipelineCategories[0], title: 'Tables' }],
+});
+const pipelineContentAnswer = Schema.decodeUnknownSync(PublishedContentSearchResponseSchema)({
+  hits: [
+    {
+      contentRef: {
+        moduleId: 'commerce.content',
+        resourceId: pipelineId('7'),
+        resourceType: 'commerce.content.content',
+        tenantId: pipelineTenant,
+      },
+      language: pipelineLanguage,
+      revisionId: pipelineId('8'),
+      title: 'Table care',
+      useKey: 'table-care',
+      variantId: pipelineId('9'),
+    },
+  ],
+});
+
 const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   entrypointKey: (typeof storefrontReads)[number]['entrypointKey'],
   {
@@ -1203,10 +1231,17 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     sourceEpoch: '2',
     tenantId: pipelineTenant,
   });
-  const standIn = makeExecutionStandIn<DiscoveryQueryServices, ReturnType<typeof discoveryQueryCalls>>(
-    discoveryQueryCalls(entrypointKey),
+  // The listing makes only the Guest and coverage calls of this set; Full Search and suggestions make all four.
+  const standIn = makeExecutionStandIn<DiscoveryQueryServices, ReturnType<typeof discoveryGroupCalls>>(
+    discoveryGroupCalls(
+      entrypointKey === 'commerce.search.api.storefront-product-search'
+        ? 'commerce.search.api.storefront-search'
+        : entrypointKey,
+    ),
     {
       answers: {
+        categories: () => Effect.succeed({ _tag: 'Ok', value: pipelineCategoryAnswer }),
+        content: () => Effect.succeed({ _tag: 'Ok', value: pipelineContentAnswer }),
         coverage: () =>
           Effect.succeed({
             _tag: 'Ok',
@@ -1384,11 +1419,50 @@ describe('storefront reads on the discovery pipeline', () => {
     }),
   );
 
-  it.effect('fails default Full Search as unavailable while Category and Content owners are absent', () =>
+  it.effect('answers default Full Search with Products, Categories and Content from their owners', () =>
     Effect.gen(function* defaultFullSearch() {
       const pipeline = yield* storefrontPipeline(fullSearchKey);
-      const failure = yield* Effect.flip(pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context)));
-      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+      const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
+      expect(result).toMatchObject({
+        categories: {
+          hits: [{ identity: { categoryRef: pipelineCategories[0], kind: 'category' }, title: 'Tables' }],
+          state: 'ready',
+        },
+        content: {
+          hits: [
+            {
+              identity: {
+                kind: 'content',
+                language: pipelineLanguage,
+                pageUse: 'table-care',
+                publicationRevision: pipelineId('8'),
+                representationId: pipelineId('9'),
+              },
+              title: 'Table care',
+            },
+          ],
+          state: 'ready',
+        },
+        products: { state: 'ready' },
+        state: 'results',
+      });
+      expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
+      expect(pipeline.calls()).toEqual(['guest', 'categories', 'content', 'coverage']);
+    }),
+  );
+
+  it.effect('answers default suggestions with every group in the configured order', () =>
+    Effect.gen(function* defaultSuggestions() {
+      const pipeline = yield* storefrontPipeline(suggestionsKey);
+      const { result } = yield* pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context));
+      expect(result).toMatchObject({
+        groups: [
+          expect.objectContaining({ group: 'PRODUCTS' }),
+          { group: 'CATEGORIES', hits: [expect.objectContaining({ title: 'Tables' })] },
+          { group: 'CONTENT', hits: [expect.objectContaining({ title: 'Table care' })] },
+        ],
+      });
+      expect(pipeline.calls()).toEqual(['guest', 'categories', 'content', 'coverage']);
     }),
   );
 

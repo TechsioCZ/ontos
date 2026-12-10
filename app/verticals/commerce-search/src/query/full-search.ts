@@ -85,9 +85,7 @@ export const readOptionalGroup = <Group extends OptionalGroup, E, R>(
 ): Effect.Effect<readonly OptionalHit[Group][], Unavailable, R> => {
   const { languageTag, tenantId } = binding.discovery.guest;
   const reader: GroupRead<OptionalHit[Group], E, R> | undefined = readers[group];
-  return reader === undefined ||
-    states[capability[group]].kind !== 'installed' ||
-    states['storefront.route'].kind !== 'installed'
+  return reader === undefined || states[capability[group]].kind !== 'installed'
     ? Effect.fail(unavailableCoreQuery())
     : Effect.suspend(() => reader(copyAdapterValue(intent), copyAdapterBinding(binding), limit)).pipe(
         Effect.mapError(unavailableCoreQuery),

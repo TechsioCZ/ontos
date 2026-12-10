@@ -745,6 +745,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'promote-package-definition-recovery': 'hidden',
+    'public-category-search': 'hidden',
     'publish-product-configuration-recovery': 'hidden',
     'quantity-basis-compatibility': 'hidden',
     'quantity-preparation': 'hidden',

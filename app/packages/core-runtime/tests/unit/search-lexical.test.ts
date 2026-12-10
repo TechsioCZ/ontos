@@ -24,6 +24,7 @@ import { matchLexicalQuery } from '../../src/search/lexical/match.ts';
 import { prepareLexicalQuery } from '../../src/search/lexical/prepare.ts';
 import {
   boundedLexicalEditDistance,
+  lexicalPrefixMatchRank,
   normalizeLexicalText,
   tokenizeLexicalText,
 } from '../../src/search/lexical/text.ts';
@@ -720,3 +721,11 @@ it.effect('preserves typed dictionary adapter failures and their original causes
     }
   }),
 );
+
+it('ranks an owner text by folded token prefixes: exact, leading, anywhere, or no answer', () => {
+  expect(lexicalPrefixMatchRank('Židle', 'židle')).toBe(0);
+  expect(lexicalPrefixMatchRank('kancelářské ži', 'Kancelářské židle')).toBe(1);
+  expect(lexicalPrefixMatchRank('zid', 'Kancelářské židle')).toBe(2);
+  expect(lexicalPrefixMatchRank('stůl', 'Kancelářské židle')).toBeUndefined();
+  expect(lexicalPrefixMatchRank(' ', 'Kancelářské židle')).toBeUndefined();
+});

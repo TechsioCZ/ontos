@@ -55,7 +55,6 @@ const fixture = Effect.fn('test.assessmentFixture')(function* fixture() {
       'catalog.search-source': installed,
       'content.publication': installed,
       'pricing.listing-price': installed,
-      'storefront.route': installed,
     },
     lexiconBounds: { maxAlternatives: 4, maxDirections: 10, maxPhraseTokens: 4, maxRules: 20 },
     lexiconSection: { layers: [], schemaVersion: 1 },

@@ -29,6 +29,8 @@ import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
 import { PublishedContentApi } from '@app/content-contracts/published-content';
 import { publishedContentRead } from './src/api/published-content.read.ts';
+import { PublishedContentSearchApi } from '@app/content-contracts/published-content-search';
+import { publishedContentSearchRead } from './src/api/published-content-search.read.ts';
 import { PublishedContentSetApi } from '@app/content-contracts/published-content-set';
 import { publishedContentSetRead } from './src/api/published-content-set.read.ts';
 import { PublishedWordingApi } from '@app/content-contracts/published-wording';
@@ -97,6 +99,7 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
       'content-revision-preview': ContentRevisionPreviewApi,
       'content-selection-list': ContentSelectionListApi,
       'published-content': PublishedContentApi,
+      'published-content-search': PublishedContentSearchApi,
       'published-content-set': PublishedContentSetApi,
       'published-wording': PublishedWordingApi,
       // </generated-module-manifest-apis>
@@ -139,6 +142,11 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
         apiKey: 'content-selection-list',
         operationKey: 'contentSelectionList.execute',
         registration: contentSelectionListRead,
+      },
+      {
+        apiKey: 'published-content-search',
+        operationKey: 'publishedContentSearch.execute',
+        registration: publishedContentSearchRead,
       },
       {
         apiKey: 'published-content-set',

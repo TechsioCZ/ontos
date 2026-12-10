@@ -2316,6 +2316,9 @@ importers:
       '@app/commerce-search-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-search-contracts
+      '@app/content-contracts':
+        specifier: workspace:*
+        version: link:../../packages/content-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime

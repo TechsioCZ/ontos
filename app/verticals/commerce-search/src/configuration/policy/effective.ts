@@ -205,7 +205,6 @@ const categoryPublic = 'catalog.category-public';
 const contentPublication = 'content.publication';
 const listingPrice = 'pricing.listing-price';
 const listingAvailability = 'availability.listing-availability';
-const storefrontRoute = 'storefront.route';
 const requirement = (
   capability: CapabilityRequirement['capability'],
   ...path: [string, ...string[]]
@@ -298,13 +297,10 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       activeGroups.push(searchGroup);
     }
     if (search) {
-      requirements.push(requirement(capability, FULL_SEARCH, group), requirement(storefrontRoute, FULL_SEARCH, group));
+      requirements.push(requirement(capability, FULL_SEARCH, group));
     }
     if (suggestions) {
-      requirements.push(
-        requirement(capability, AUTOCOMPLETE_LIMITS, group),
-        requirement(storefrontRoute, AUTOCOMPLETE_LIMITS, group),
-      );
+      requirements.push(requirement(capability, AUTOCOMPLETE_LIMITS, group));
     }
   }
   for (const { enabled, key } of options.fields) {

@@ -1,4 +1,6 @@
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
+import { publicCategorySearchOperation } from '@app/catalog-selection-contracts/public-category-search';
+import { publishedContentSearchOperation } from '@app/content-contracts/published-content-search';
 import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 
@@ -20,7 +22,6 @@ export const commerceSearchCapabilityKeys = [
   'catalog.search-source',
   'catalog.category-public',
   'content.publication',
-  'storefront.route',
   'pricing.listing-price',
   'availability.listing-availability',
   'customer.retail-discovery',
@@ -88,7 +89,6 @@ export const CommerceSearchCapabilityStatesSchema = Schema.Struct({
   'representation.text': CapabilityStateSchema,
   'semantic.rerank': CapabilityStateSchema,
   'semantic.text-embedding': CapabilityStateSchema,
-  'storefront.route': CapabilityStateSchema,
   'visual.image-embedding': CapabilityStateSchema,
 }) satisfies Schema.Codec<Record<CapabilityKey, CapabilityState>>;
 export type CommerceSearchCapabilityStates = typeof CommerceSearchCapabilityStatesSchema.Type;
@@ -105,12 +105,25 @@ const csMorphology: DataCapabilityState = {
   kind: installedKind,
 };
 
-const catalogSource = catalogSearchSourceOperation.provider;
-const catalogSearchSourceRevision = `${catalogSource.entrypointKey}.v${catalogSource.schemaVersion}`;
+const revisionOf = ({ entrypointKey, schemaVersion }: typeof catalogSearchSourceOperation.provider) =>
+  `${entrypointKey}.v${schemaVersion}`;
+const catalogSearchSourceRevision = revisionOf(catalogSearchSourceOperation.provider);
 
 /** This host builds every lane from Catalog's search source, so that source is installed. */
 const catalogSearchSourceInstalled: CapabilityState = {
   adapterRevision: catalogSearchSourceRevision,
+  kind: installedKind,
+};
+
+/** Full Search and suggestions read Categories from Catalog's public Category search. */
+const categoryPublicInstalled: CapabilityState = {
+  adapterRevision: revisionOf(publicCategorySearchOperation.provider),
+  kind: installedKind,
+};
+
+/** Full Search and suggestions read Content from Content's published page search. */
+const contentPublicationInstalled: CapabilityState = {
+  adapterRevision: revisionOf(publishedContentSearchOperation.provider),
   kind: installedKind,
 };
 
@@ -138,9 +151,9 @@ export const catalogSearchSourceAttestation: CatalogEvidence = {
  */
 export const commerceSearchCapabilityStates: CommerceSearchCapabilityStates = {
   'availability.listing-availability': notInstalled,
-  'catalog.category-public': notInstalled,
+  'catalog.category-public': categoryPublicInstalled,
   'catalog.search-source': catalogSearchSourceInstalled,
-  'content.publication': notInstalled,
+  'content.publication': contentPublicationInstalled,
   'cursor.keyring': notInstalled,
   'customer.b2b-discovery': notInstalled,
   'customer.retail-discovery': notInstalled,
@@ -150,7 +163,6 @@ export const commerceSearchCapabilityStates: CommerceSearchCapabilityStates = {
   'representation.text': notInstalled,
   'semantic.rerank': notInstalled,
   'semantic.text-embedding': notInstalled,
-  'storefront.route': notInstalled,
   'visual.image-embedding': notInstalled,
 };
 

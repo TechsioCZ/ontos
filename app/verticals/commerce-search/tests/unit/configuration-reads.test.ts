@@ -519,10 +519,12 @@ describe('configuration reads', () => {
       const catalogInstalled: CommerceSearchCapabilityStates = {
         ...commerceSearchCapabilityStates,
         'catalog.search-source': { adapterRevision: 'catalog-source-v1', kind: 'installed' },
+        'content.publication': { kind: 'not_installed' },
       };
       const catalogUninstalled: CommerceSearchCapabilityStates = {
         ...commerceSearchCapabilityStates,
         'catalog.search-source': { kind: 'not_installed' },
+        'content.publication': { kind: 'not_installed' },
       };
       const marketId = 'cz-retail';
       const request = { languageTag, marketId, target: summerTarget };
