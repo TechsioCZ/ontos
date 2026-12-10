@@ -1,4 +1,4 @@
-import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema } from 'effect';
+import { Context, Deferred, Effect, Fiber, Layer, Ref, Schema, Struct } from 'effect';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
@@ -153,11 +153,12 @@ const charlie = ({ product }: StructuredFixture, version: string) => product(cha
 const delta = ({ product }: StructuredFixture) => product(deltaId, 'Delta');
 const echo = ({ product }: StructuredFixture, version: string) => product(echoId, 'Echo', {}, version);
 
-// Scope IDs are allocated by each store, so only their local identity can be compared.
-const comparable = ({ basis, next, ...page }: CoreSearchStructuredPage) => ({
+// Scope IDs and row handles are allocated by each store, so only their local identity can be compared.
+const comparable = ({ basis, hits, next, ...page }: CoreSearchStructuredPage) => ({
   ...page,
   basis: { ...basis, scopeId: 'local' },
-  next: next === undefined ? undefined : { ...next, scopeId: 'local' },
+  hits: hits.map((hit) => Struct.omit(hit, ['key'])),
+  next: next === undefined ? undefined : { ...Struct.omit(next, ['key']), scopeId: 'local' },
 });
 type ComparablePage = ReturnType<typeof comparable>;
 const pageOf = (fixture: StructuredFixture) => (store: Store) =>

@@ -716,6 +716,7 @@ const staffKeysRoutine = defineScopedRoutine({
     TEXT_PARAMETER,
     TEXT_PARAMETER,
     TEXT_PARAMETER,
+    TEXT_PARAMETER,
     { source: 'input', type: 'jsonb' },
   ] as const,
   resultSchema: Schema.Struct({ key_id: Schema.Number, key_ordinal: Schema.Number }),
@@ -989,12 +990,12 @@ const writeUnit = (write: CoreSearchStaffEntryWrite): StaffUnit =>
 
 /**
  * The company a write attributes its resource to (`p_legal_entity_id`; null: the tenant), sent to
- * the preparation and the write alike: the upsert's legal entity. The tombstone schema carries no
- * attribution, so a tombstone attributes its resource to the tenant. The routines check it against
- * the stored owner of every target before any version.
+ * the preparation and the write alike: the upsert's legal entity, or the stored owner a tombstone
+ * names (absent: the tenant). The routines check it against the stored owner of every target before
+ * any version.
  */
 const writeAttribution = (write: CoreSearchStaffEntryWrite): string | undefined =>
-  write.kind === 'upsert' ? write.columns.legalEntityId : undefined;
+  write.kind === 'upsert' ? write.columns.legalEntityId : write.legalEntityId;
 
 /** The replay fingerprint of an upsert: the digest of the whole logical write without `rebuildEpoch`. */
 const upsertFingerprint = (write: StaffUpsert): string => coreSearchStableDigest(Struct.omit(write, ['rebuildEpoch']));
@@ -1049,6 +1050,7 @@ const staffWriter = (
   const upsertEntry = Effect.fn('CoreSearchStaffWriter.upsertEntry')(function* upsertEntry(
     write: StaffUpsert,
     fingerprint: string,
+    registrationFingerprint: string,
   ) {
     const document = yield* Effect.fromResult(
       staffProjectionDocument(write, executor.scope.tenantId).pipe(
@@ -1070,6 +1072,7 @@ const staffWriter = (
             unit.moduleId,
             unit.resourceType,
             unit.writerModuleKey,
+            registrationFingerprint,
             requests.keys,
           ]);
     const idOf = new Map(allocated.map(({ key_id: keyId, key_ordinal: ordinal }) => [ordinal, keyId]));
@@ -1139,7 +1142,10 @@ const staffWriter = (
         const skipped: CoreSearchStaffWriteResult = { applied: false };
         return skipped;
       }
-      const entry = upsert === undefined || fingerprint === null ? null : yield* upsertEntry(upsert, fingerprint);
+      const entry =
+        upsert === undefined || fingerprint === null
+          ? null
+          : yield* upsertEntry(upsert, fingerprint, registrationFingerprint);
       const results = yield* invoke(unit, staffWriteRoutine, [
         scopeId,
         unit.moduleId,

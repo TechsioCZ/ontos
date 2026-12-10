@@ -681,6 +681,7 @@ export {
   LiveOperationFixtureBootstrapResponseSchema,
 } from './live-operations.ts';
 export type { LiveOperationFixtureRuntimeHandoff, LiveOperationFixtureBootstrapRequest } from './live-operations.ts';
+export { provisionFixtureStaffSearch, reconcileFixtureStaffSearch } from './staff-search-provisioning.ts';
 
 /** Test-owned access to the original registration, without publishing private storage in production. */
 export { createActionCollector } from '../actions/collector.ts';

@@ -45,6 +45,8 @@ import { purgeFixtureRows } from '../support/fixture-cleanup.ts';
 
 const MessageKeySchema = Schema.String.pipe(Schema.brand('MessageKey'));
 const payloadSchema = Schema.Struct({ messageKey: MessageKeySchema });
+/** The job a wake-primitive message names; the wake matches it by payload equality. */
+const WakeJobIdSchema = Schema.String.pipe(Schema.brand('OutboxWakeJobId'));
 const dateAt = (instant: string): Date => DateTime.toDateUtc(DateTime.makeUnsafe(instant));
 const advanceDate = (date: Date, milliseconds: number): Date =>
   DateTime.makeUnsafe(date).pipe(DateTime.add({ milliseconds }), DateTime.toDateUtc);
@@ -1404,6 +1406,8 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           {
             ...makeWorker('consumer.fixture.wake-primitive', { maxAttempts: 1 }).descriptor,
             maxDeferralMs: 86_400_000,
+            // The message names its job, and a payload is decoded without unknown members.
+            payloadSchema: Schema.Struct({ jobId: WakeJobIdSchema, messageKey: MessageKeySchema }),
           },
           () => Effect.fail(new OutboxWorkerDeferred({ wakeAtMs: dueAt.getTime() })),
         );

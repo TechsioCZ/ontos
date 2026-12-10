@@ -26,7 +26,11 @@ import {
   ReadPrincipalBindingPayloadSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture, makeLiveOperationFixtureRuntime } from '@app/core-runtime/testing/actions';
+import {
+  makeLiveOperationFixture,
+  makeLiveOperationFixtureRuntime,
+  provisionFixtureStaffSearch,
+} from '@app/core-runtime/testing/actions';
 import { privacyRegistration } from '../../vertical.registration.ts';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -1441,6 +1445,14 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
     }),
     (value) => value.close().pipe(Effect.orDie),
   );
+  // The native Party owner writes its staff entries, so the tenant's staff corpus is provisioned as an
+  // activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+    principalId: fixture.manager.principalId,
+    snapshot: initialSnapshot,
+    tenantId: fixture.tenantId,
+  });
   // Commerce decides with the production gate, so the manager owns the Tenant's v2 access.
   const accessTarget = {
     adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),

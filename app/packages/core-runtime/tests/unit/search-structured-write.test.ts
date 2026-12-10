@@ -1101,7 +1101,9 @@ describe('the staff writer', () => {
     Effect.gen(function* revokeInOwnerTransaction() {
       const statements: Statement[] = [];
       const results = yield* withWriter(statements, {}, (writer) =>
-        Effect.all([writer.write(upsert, scope), writer.write(tombstone, scope)], { concurrency: 1 }),
+        Effect.all([writer.write(upsert, scope), writer.write({ ...tombstone, legalEntityId }, scope)], {
+          concurrency: 1,
+        }),
       );
       expect(results).toEqual([{ applied: true }, { applied: true }]);
       // The writer reads no Core table: only the routines of the bound scope.
@@ -1135,7 +1137,7 @@ describe('the staff writer', () => {
           'party-1',
           '2',
           null,
-          null,
+          legalEntityId,
         ],
       ]);
       const writes = routineCalls(statements, STAFF_WRITE);
@@ -1163,7 +1165,7 @@ describe('the staff writer', () => {
           null,
           'party-1',
           '2',
-          null,
+          legalEntityId,
         ],
       ]);
       // The preflight comes first: nothing is allocated or written before it judged the write.

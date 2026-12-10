@@ -6,6 +6,7 @@ import { executeEnsureRetailCustomerProfileWithAuthorization } from '@app/commer
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
 import { enrollCustomerProfileSourceReaderNativeFixture } from '@app/commerce-customer-context/testing/customer-profile-source-reader';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { CreatePartyResultSchema } from '@app/party-registry/api';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { CustomerProfileSourceResponseSchema } from '@app/commerce-customer-context/api/customer-profile-source';
@@ -509,6 +510,13 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
     }
+    // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      principalId: systemId,
+      snapshot,
+      tenantId,
+    });
     const accessScope = yield* uuid;
     yield* admin`insert into core.access_scopes(scope_id,tenant_id,tenant_context_id) values(${accessScope},${tenantId},${tenantId})`;
     yield* admin`insert into core.access_scope_fences(scope_id,tenant_id,state,revision) values(${accessScope},${tenantId},'Ready',1)`;

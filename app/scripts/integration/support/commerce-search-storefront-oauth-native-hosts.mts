@@ -6,6 +6,7 @@ import {
   applicationCompositionContentRevision,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -121,6 +122,13 @@ export const makeNativeSearchIngress = Effect.fn('CommerceSearchStorefrontOAuth.
         values (${tenantId}, ${principalId}, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth',
           ${subjectType}, ${providerSubjectId}, 'active')`;
     const staff = yield* actor('human');
+    // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      principalId: staff.principalId,
+      snapshot,
+      tenantId,
+    });
     yield* bind('user', shell.providerUserId, staff.principalId);
     const integration = yield* actor('integration');
     const legacy = yield* shell.issueFixtureProviderKey({ ...integration, issuerPrincipalId: staff.principalId });

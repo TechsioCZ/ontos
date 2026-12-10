@@ -2570,9 +2570,9 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           { fingerprint: 'k2', live: true, unitEpoch: served, version: '2' },
         ]);
 
-        // A changed mapping is a new incarnation: Core replaces the unit, and every operation of a
-        // writer still deployed with the old registration is refused, delayed backfills and flips of
-        // the old incarnation's open build included.
+        // A changed mapping is a new incarnation: Core replaces the unit, and for a writer still
+        // deployed with the old registration it is not provisioned: every operation is refused,
+        // delayed backfills and flips of the old incarnation's open build included.
         const abandoned = (yield* changeEpoch(runtime, current, 'begin').pipe(session))?.buildingEpoch ?? '';
         expect(
           yield* runtime
@@ -2608,7 +2608,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           // A stale deployment allocates no dictionary key against the replacement unit.
           sqlState(staffKeys(runtime, current, [termKey('category', 'books')]).pipe(session)),
         ];
-        expect(yield* Effect.all(stale)).toEqual(stale.map(() => STATE));
+        expect(yield* Effect.all(stale)).toEqual(stale.map(() => NOT_PROVISIONED));
 
         // The replacement starts unserved: a live write takes nothing until its own rebuild, whose
         // epoch is fresh, never one of the old incarnation.

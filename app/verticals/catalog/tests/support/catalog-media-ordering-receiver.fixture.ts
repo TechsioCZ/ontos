@@ -85,6 +85,7 @@ import {
   searchSourceImpacts,
 } from '../../src/database/schema.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
+import { UnrecordedStaffWritersLive } from './recording-staff-writers.ts';
 
 export const mediaOrderingProtocol = 'ontos.catalog.media-ordering.fixture.v1' as const;
 export const MediaOrderingDescriptionSchema = Schema.Struct({
@@ -509,7 +510,18 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
     reorderCatalogMediaRecoveryReadApiLive,
   ).pipe(
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(composition))),
-    Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
+    // The receiver proves Catalog media facts, not OntOS Search: its staff entries are recorded nowhere.
+    Layer.provide(
+      Layer.mergeAll(
+        actions,
+        reads,
+        namespace,
+        redemption,
+        source,
+        RequestSchemaProblemLive,
+        UnrecordedStaffWritersLive,
+      ),
+    ),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>

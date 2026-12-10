@@ -58,6 +58,7 @@ import {
 } from '@app/party-registry/api/client';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import {
   grantTestTenantOwnerAccess,
   liveFixtureSpiceDb,
@@ -3619,6 +3620,14 @@ it.live(
             expect(authority?.revision).toBe(current.composition.revision);
             expect(authority?.phase).toBe('active');
             expect(authority?.durableWorkAdmission).toBe('open');
+            // Party writes its Manufacturer staff entries, so the tenant's staff corpus is provisioned for the
+            // published Composition as an activation leaves it.
+            yield* provisionFixtureStaffSearch({
+              adminConnectionString: Redacted.make(connections.admin.connectionString),
+              principalId: fixture.core.manager.principalId,
+              snapshot: approved,
+              tenantId: fixture.core.tenantId,
+            });
 
             yield* grantNativeIdentityAdministration(fixture.core);
             const crypto = yield* SecureRandom.SecureRandom;

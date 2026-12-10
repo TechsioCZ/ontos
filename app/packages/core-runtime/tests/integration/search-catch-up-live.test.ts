@@ -1,5 +1,5 @@
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
-import { Context, DateTime, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   CoreSearchCatchUpStore,
@@ -96,11 +96,12 @@ const fifthKey = Schema.decodeUnknownSync(CoreSearchChangeKeySchema)('catch-up:f
 const sixthKey = Schema.decodeUnknownSync(CoreSearchChangeKeySchema)('catch-up:sixth');
 const coverage = { basis: 'owner-current' };
 const laterCoverage = { basis: 'owner-later' };
-// Scope IDs are allocated by each store, so only their local identity can be compared.
-const comparable = ({ basis, next, ...page }: CoreSearchStructuredPage) => ({
+// Scope IDs and row handles are allocated by each store, so only their local identity can be compared.
+const comparable = ({ basis, hits, next, ...page }: CoreSearchStructuredPage) => ({
   ...page,
   basis: { ...basis, scopeId: 'local' },
-  next: next === undefined ? undefined : { ...next, scopeId: 'local' },
+  hits: hits.map((hit) => Struct.omit(hit, ['key'])),
+  next: next === undefined ? undefined : { ...Struct.omit(next, ['key']), scopeId: 'local' },
 });
 
 const exerciseChanges = Effect.fn('CatchUpIntegration.changes')(function* exerciseChanges(

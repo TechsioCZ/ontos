@@ -58,6 +58,7 @@ import { quantityBasisCompatibilityReadApiLive } from '../../api/quantity-basis-
 import { quantityPreparationReadApiLive } from '../../api/quantity-preparation-read-server.ts';
 import { selectionEvidenceReadApiLive } from '../../api/selection-evidence-read-server.ts';
 import { createProductAction } from '../../src/actions/create-product.action.ts';
+import { UnrecordedStaffWritersLive } from './recording-staff-writers.ts';
 import { createAttributeDefinitionAction } from '../../src/actions/create-attribute-definition.action.ts';
 import { createProductTypeAction } from '../../src/actions/create-product-type.action.ts';
 import { setProductTypeAction } from '../../src/actions/set-product-type.action.ts';
@@ -279,7 +280,8 @@ const wholeCandidateCatalogRuntime = (bootstrap: Omit<typeof WholeCandidateCatal
     Layer.provide(NodeCrypto.layer),
     Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
   );
-  return Layer.mergeAll(actions, reads, namespace);
+  // The fixture proves Catalog facts, not OntOS Search: its staff entries are recorded nowhere.
+  return Layer.mergeAll(actions, reads, namespace, UnrecordedStaffWritersLive);
 };
 
 const runOwnerAction = <

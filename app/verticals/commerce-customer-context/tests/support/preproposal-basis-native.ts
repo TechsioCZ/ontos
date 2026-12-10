@@ -49,7 +49,7 @@ import {
   executeReviseCartDraftWithAuthorization,
 } from '@app/commerce-cart/api/client';
 import { executePreapprovalCartObservationWithAuthorization } from '@app/commerce-cart-contracts/preapproval-cart-observation/client';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantOwnerAccess } from '@app/core-runtime/testing/tenant-access';
@@ -2070,6 +2070,14 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       }),
       (resource) => resource.close().pipe(Effect.orDie),
     );
+    // The native owners write OntOS Search staff entries, so the tenant's staff corpus is provisioned as an
+    // activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(owned.connections.admin.connectionString),
+      principalId: core.manager.principalId,
+      snapshot,
+      tenantId: core.tenantId,
+    });
     yield* Effect.logInfo('Preproposal native: Core operation fixture ready');
     yield* requireProtocol(
       matchesAllocatedPermissionEnvironment(allocatedPermissionEnvironment, core.permissionEnvironment),

@@ -953,7 +953,8 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         );
         expect(idsOf(answer).at(10_000)).toBe('lantern-10000');
       }),
-    120_000,
+    // Staging 10,001 entries and reading all of them took 115 s of the earlier 120 s on CI.
+    300_000,
   );
   suite.effect('H5-R09: invalidated coverage is unavailable, not zero hits', () =>
     Effect.gen(function* coverageLost() {

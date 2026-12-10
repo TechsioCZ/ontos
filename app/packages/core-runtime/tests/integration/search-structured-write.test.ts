@@ -253,14 +253,11 @@ const small = (text: string): CoreSearchStructuredDocumentInput => ({
   members: [],
   metrics: [],
 });
-const tombstoneOf = (
-  resourceId: string,
-  version: string,
-  unit: StaffUnit = partyUnit,
-): CoreSearchStaffEntryWriteInput => ({
+const tombstoneOf = (resourceId: string, version: string, legalEntityId = entityA): CoreSearchStaffEntryWriteInput => ({
   kind: 'tombstone',
+  legalEntityId,
   resourceId,
-  unit,
+  unit: partyUnit,
   version,
 });
 
@@ -1237,14 +1234,16 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         const failures = [
           // A company-A tombstone and replacement on a tenant-wide transaction.
           yield* Effect.flip(
-            inOwnerTransaction({ binding, scopeId }, (writer) => writer.write(tombstoneOf('of-b', '2'), companyA)),
+            inOwnerTransaction({ binding, scopeId }, (writer) =>
+              writer.write(tombstoneOf('of-b', '2', entityB), companyA),
+            ),
           ),
           yield* Effect.flip(inOwnerTransaction({ binding, scopeId }, (writer) => writer.write(replacement, companyA))),
           // A tenant-wide tombstone and replacement on a company-A transaction.
           yield* Effect.flip(
             inOwnerTransaction(
               { binding, scopeId },
-              (writer) => writer.write(tombstoneOf('of-b', '2'), tenantWide),
+              (writer) => writer.write(tombstoneOf('of-b', '2', entityB), tenantWide),
               onCompany,
             ),
           ),
@@ -1524,13 +1523,15 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
 
     suite.effect('the owner writers resolve their scope through a definer routine, refused before provisioning', () =>
       Effect.gen(function* definerScope() {
-        const { binding: neutral } = yield* ontosSearchCorpusDeployment(tenantA);
+        const { binding: neutral, generationKey } = yield* ontosSearchCorpusDeployment(tenantA);
         const entry = withoutCompanyOf(partyUnit, 'party-neutral', 'Strana');
         // No unit of the Party writer under the neutral profile yet: the tenant has no writer.
         expect(isNotProvisioned(yield* Effect.flip(throughWriters(entry)))).toBe(true);
-        const scopeId = yield* createStaffScope(neutral, [
-          { building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit },
-        ]);
+        const scopeId = yield* createStaffScope(
+          neutral,
+          [{ building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit }],
+          generationKey,
+        );
         expect(yield* throughWriters(entry)).toEqual({ applied: true });
         expect(yield* liveEntries(scopeId, 'party-neutral')).toEqual([
           expect.objectContaining({ legalEntityId: null, unitEpoch: '1' }),
@@ -1646,10 +1647,13 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
               .writer(PARTY)
               .changeEpoch({ kind: 'begin', unit }, tenantWide)
               .pipe(
-                Effect.andThen(
+                Effect.flatMap(({ buildingEpoch }) =>
                   oracle
                     .writer(PARTY)
-                    .changeEpoch({ expectedEpoch: '0', kind: 'flip', nextEpoch: '1', unit }, tenantWide),
+                    .changeEpoch(
+                      { expectedEpoch: '0', kind: 'flip', nextEpoch: buildingEpoch ?? '1', unit },
+                      tenantWide,
+                    ),
                 ),
               ),
           { concurrency: 1, discard: true },

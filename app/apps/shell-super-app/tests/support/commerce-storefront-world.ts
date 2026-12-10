@@ -15,7 +15,7 @@ import {
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
-import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
+import { makeGatewayScopeGrantRegistrar, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import {
@@ -704,6 +704,22 @@ const publish = Effect.fn(function* publishRelease(
   );
 });
 
+/** Both Tenants' modules are active, so their staff corpora are provisioned as an activation leaves them. */
+const provisionStaffSearch = Effect.fn(function* provisionStaffSearch(
+  accessCase: AccessAdminCase,
+  snapshot: ActiveApplicationCompositionSnapshot,
+  holders: readonly { readonly principalId: string; readonly tenantId: string }[],
+) {
+  for (const { principalId, tenantId } of holders) {
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
+      principalId,
+      snapshot,
+      tenantId,
+    });
+  }
+});
+
 /** Real managed API keys, hashed and stored by the same provider the Shell verifies them with. */
 const makePrincipals = Effect.fn(function* makePrincipals(
   accessCase: AccessAdminCase,
@@ -1032,6 +1048,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   ]);
   const verificationWorkloads = [...customerWorkloads, ...delegation.verifiers];
   yield* publish(accessCase, snapshot);
+  yield* provisionStaffSearch(accessCase, snapshot, [storefront, foreignStorefront]);
   const { revision } = snapshot.composition;
   const markerOf = (appId: string) =>
     snapshot.composition.modules.find((module) => module.deployment.appId === appId)?.deployment.buildMarker ?? '';

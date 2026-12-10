@@ -66,13 +66,8 @@ import type { ActiveApplicationCompositionServiceContract } from '../modules/act
 import { OntosDeploymentIdentitySchema } from '../modules/manifest.ts';
 import { extractVerticalRuntimeSafeDescriptors } from '../modules/runtime-registration.ts';
 import type { VerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
-import {
-  makeTenantModuleStateService,
-  reconcileTenantStaffSearch,
-  TenantModuleStateSchema,
-} from '../modules/tenant-module-state-service.ts';
+import { makeTenantModuleStateService, TenantModuleStateSchema } from '../modules/tenant-module-state-service.ts';
 import { loadInstalledModuleCatalogForRevision } from '../modules/active-application-composition.ts';
-import { staffFirstBuildScope } from '../search/foundation/staff-first-build.ts';
 import { makeOperationalScopeRepository, makeOperationalScopeResolver } from '../operations/context.ts';
 import { loadSpiceDbConfig } from '../permissions/config.ts';
 import {
@@ -91,6 +86,7 @@ import { openSpiceDbGrpcRpc } from '../permissions/spicedb-grpc-rpc.ts';
 import type { SpiceDbRpc, SpiceDbRpcError } from '../permissions/spicedb-rpc.ts';
 import { makeScriptedBoundAccessGate, makeTestOperationalScopeAccess, TEST_ACCESS_OUTCOMES } from './access-gate.ts';
 import { withFixtureStaffWriters } from './staff-writers.ts';
+import { reconcileFixtureStaffSearch } from './staff-search-provisioning.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
 import type { ReadRuntimeOptions } from '../reads/runtime.ts';
 
@@ -1578,23 +1574,15 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
         if (applicationComposition !== undefined) {
           // The fixture activated its modules, so the tenant's OntOS Search staff corpus becomes exactly the
           // installed Composition's admitted units, as an activation leaves it.
-          const { catalog, scope } = yield* Effect.all(
-            {
-              catalog: loadInstalledModuleCatalogForRevision(
-                applicationComposition,
-                configuration.compositionRevision,
-              ).pipe(Effect.mapError((cause) => fixtureFailure('Unable to load the fixture Composition', cause))),
-              scope: staffFirstBuildScope('core', manager.principalId, tenantId),
-            },
-            { concurrency: 1 },
-          );
-          yield* admin.executor
-            .transaction((transaction) =>
-              installOperationalScope(transaction, scope).pipe(
-                Effect.flatMap((scoped) => reconcileTenantStaffSearch(scoped, { composition: catalog, tenantId })),
-              ),
-            )
-            .pipe(Effect.mapError((cause) => fixtureFailure('Unable to provision the fixture staff search', cause)));
+          const catalog = yield* loadInstalledModuleCatalogForRevision(
+            applicationComposition,
+            configuration.compositionRevision,
+          ).pipe(Effect.mapError((cause) => fixtureFailure('Unable to load the fixture Composition', cause)));
+          yield* reconcileFixtureStaffSearch(admin.executor, {
+            composition: catalog,
+            principalId: manager.principalId,
+            tenantId,
+          }).pipe(Effect.mapError((cause) => fixtureFailure('Unable to provision the fixture staff search', cause)));
         }
       }),
     ).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? closeResources : Effect.void)));

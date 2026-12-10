@@ -1,5 +1,5 @@
 import type { StructuredFixture } from '../support/structured-fixtures.ts';
-import { Effect } from 'effect';
+import { Effect, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
@@ -37,11 +37,12 @@ import {
 } from '../support/structured-fixtures.ts';
 
 const ids = ({ hits }: CoreSearchStructuredPage) => hits.map(({ document }) => document.ref.resourceId);
-// Scope IDs are allocated by each store, so only their local identity can be compared.
-const comparable = ({ basis, next, ...page }: CoreSearchStructuredPage) => ({
+// Scope IDs and row handles are allocated by each store, so only their local identity can be compared.
+const comparable = ({ basis, hits, next, ...page }: CoreSearchStructuredPage) => ({
   ...page,
   basis: { ...basis, scopeId: 'local' },
-  next: next === undefined ? undefined : { ...next, scopeId: 'local' },
+  hits: hits.map((hit) => Struct.omit(hit, ['key'])),
+  next: next === undefined ? undefined : { ...Struct.omit(next, ['key']), scopeId: 'local' },
 });
 
 const seedStores = (fixture: StructuredFixture, documents: ReturnType<typeof behaviorCorpus>) =>

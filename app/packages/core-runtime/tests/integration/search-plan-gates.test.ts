@@ -872,35 +872,41 @@ const sliceScope = Effect.gen(function* sliceScopeId() {
 it.layer(planStorageLayer, { excludeTestServices: true, timeout: '900 seconds' })(
   'Core Search plan gates on the worst-case fixture',
   (suite) => {
-    suite.effect('every governed read stays within its plan, row-work, heap-fetch and spill bounds', () =>
-      Effect.gen(function* planGates() {
-        const { admin } = yield* PlanStorage;
-        expect(yield* seedSlice).toBe(corpus.products.length);
-        const staff = yield* seedStaff;
-        yield* admin.unsafe('vacuum (analyze)');
-        const deployments: Deployments = { slice: yield* sliceScope, staff };
-        const large = yield* largeRelations;
-        // The fixture makes the member and evidence tables large: the gate is meaningful only then.
-        expect([MEMBERS, OCCURRENCES].every((relation) => large.has(relation))).toBe(true);
-        expect(large.has(ENTRIES)).toBe(false);
-        const results = yield* Effect.forEach(
-          [...sliceCases, ...staffCases],
-          (planCase) =>
-            judgeCase(planCase, deployments, large).pipe(Effect.map((result) => ({ name: planCase.name, ...result }))),
-          { concurrency: 1 },
-        );
-        // Every read reached the index, and the coherent listing found nothing: colour and size
-        // occur on every anti-correlated Product but never on one member of it.
-        expect(results.map(({ name, statements }) => [name, statements > 0])).toEqual(
-          results.map(({ name }) => [name, true]),
-        );
-        const totals = new Map(results.map(({ name, page }) => [name, page.total]));
-        expect(totals.get(sliceCases[1]?.name ?? '')).toBe(0);
-        expect(totals.get(sliceCases[3]?.name ?? '')).toBe(1);
-        expect(results.map(({ name, violations }) => ({ name, violations }))).toEqual(
-          results.map(({ name }) => ({ name, violations: [] })),
-        );
-      }),
+    suite.effect(
+      'every governed read stays within its plan, row-work, heap-fetch and spill bounds',
+      () =>
+        Effect.gen(function* planGates() {
+          const { admin } = yield* PlanStorage;
+          expect(yield* seedSlice).toBe(corpus.products.length);
+          const staff = yield* seedStaff;
+          yield* admin.unsafe('vacuum (analyze)');
+          const deployments: Deployments = { slice: yield* sliceScope, staff };
+          const large = yield* largeRelations;
+          // The fixture makes the member and evidence tables large: the gate is meaningful only then.
+          expect([MEMBERS, OCCURRENCES].every((relation) => large.has(relation))).toBe(true);
+          expect(large.has(ENTRIES)).toBe(false);
+          const results = yield* Effect.forEach(
+            [...sliceCases, ...staffCases],
+            (planCase) =>
+              judgeCase(planCase, deployments, large).pipe(
+                Effect.map((result) => ({ name: planCase.name, ...result })),
+              ),
+            { concurrency: 1 },
+          );
+          // Every read reached the index, and the coherent listing found nothing: colour and size
+          // occur on every anti-correlated Product but never on one member of it.
+          expect(results.map(({ name, statements }) => [name, statements > 0])).toEqual(
+            results.map(({ name }) => [name, true]),
+          );
+          const totals = new Map(results.map(({ name, page }) => [name, page.total]));
+          expect(totals.get(sliceCases[1]?.name ?? '')).toBe(0);
+          expect(totals.get(sliceCases[3]?.name ?? '')).toBe(1);
+          expect(results.map(({ name, violations }) => ({ name, violations }))).toEqual(
+            results.map(({ name }) => ({ name, violations: [] })),
+          );
+        }),
+      // Seeding the worst-case fixture, analyzing it and explaining every read is the whole gate.
+      600_000,
     );
   },
 );

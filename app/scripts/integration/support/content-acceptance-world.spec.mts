@@ -33,6 +33,7 @@ import {
   DATABASE_POOLS,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   makeModuleContractFixture,
@@ -324,6 +325,10 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const session = yield* shell.fixtureHumanSession();
   const outsider = yield* seedPrincipal(outsideTenantId, 'human');
   yield* bindProvider(outsider, 'user', shell.providerUserId);
+  // Both Tenants' modules are active, so their staff corpora are provisioned as an activation leaves them.
+  for (const principal of [editor, outsider]) {
+    yield* provisionFixtureStaffSearch({ adminConnectionString: adminUrl, snapshot, ...principal });
+  }
 
   const spiceConfig = yield* Config.all({
     SPICEDB_CA_CERT: Config.String('SPICEDB_CA_CERT'),
