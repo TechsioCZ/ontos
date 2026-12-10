@@ -765,7 +765,7 @@ describe("owner-backed customer account transport", () => {
       new Response(
         new ReadableStream<Uint8Array>({
           start(body) {
-            body.enqueue(new TextEncoder().encode('{"status":200,"body":{"outcome":'));
+            body.enqueue(new TextEncoder().encode('{"outcome":'));
             void release.promise.then(() => body.close());
           },
         }),

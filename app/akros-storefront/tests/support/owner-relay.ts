@@ -57,7 +57,7 @@ export const relayedRequest = async (request: Request): Promise<RelayedRequest> 
   };
 };
 
-/** The owner's answer as the edge relays it: the status and cookies ahead of the body, and in it. */
+/** The owner's answer as the edge relays it: its own body, its status and cookies stated ahead of it. */
 export const ownerAnswer = (
   body: Schema.Json | undefined,
   {
@@ -65,9 +65,10 @@ export const ownerAnswer = (
     status = 200,
   }: { readonly setCookies?: readonly string[]; readonly status?: number } = {},
 ) =>
-  Response.json(body === undefined ? { status } : { body, status }, {
+  new Response(body === undefined ? "" : JSON.stringify(body), {
     headers: {
       "cache-control": "no-store",
+      "content-type": "application/json",
       "ontos-owner-set-cookies": JSON.stringify(setCookies),
       "ontos-owner-status": String(status),
     },
