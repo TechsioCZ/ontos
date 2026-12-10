@@ -146,9 +146,19 @@ export const StorefrontFullSearchResultsSchema = Schema.Struct({
   state: Schema.Literal('results'),
 });
 
+/**
+ * The facet groups a listing asked for. `unavailable` when Search has no source for their counts: the Products are
+ * still answered, and an unknown count is never stated as zero.
+ */
+export const StorefrontListingFacetsSchema = Schema.Union([
+  Schema.Struct({ groups: FacetGroupsSchema, state: Schema.Literal(readyState) }),
+  Schema.Struct({ state: Schema.Literal('unavailable') }),
+]);
+export type StorefrontListingFacets = typeof StorefrontListingFacetsSchema.Type;
+
 export const StorefrontListingResultsSchema = Schema.Struct({
   appliedSort: StorefrontSortKeySchema,
-  facets: Schema.optionalKey(FacetGroupsSchema),
+  facets: Schema.optionalKey(StorefrontListingFacetsSchema),
   products: StorefrontSearchProductPageSchema,
   state: StorefrontFullSearchResultsSchema.fields.state,
 });

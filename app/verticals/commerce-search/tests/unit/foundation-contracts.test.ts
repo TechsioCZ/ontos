@@ -78,13 +78,16 @@ const unavailableBody = { code: 'commerce_search_unavailable', retryable: true, 
 const invalidBody = { code: 'commerce_search_invalid', reason: 'invalid_query', state: 'invalid' };
 const listingPage = {
   appliedSort: 'RELEVANCE',
-  facets: [
-    {
-      key: { kind: 'category' },
-      kind: 'values',
-      values: [{ count: 1, value: { categoryRef, kind: 'category' } }],
-    },
-  ],
+  facets: {
+    groups: [
+      {
+        key: { kind: 'category' },
+        kind: 'values',
+        values: [{ count: 1, value: { categoryRef, kind: 'category' } }],
+      },
+    ],
+    state: 'ready',
+  },
   products: { hits: [publicHit], next: 'opaque-cursor', total: { kind: 'exact', value: 1 } },
   state: 'results',
 };
@@ -362,6 +365,7 @@ describe('truthful public outcomes', () => {
 
   it('decodes a page of the right shape', () => {
     expect(Option.isSome(responses.listing(listingPage))).toBe(true);
+    expect(Option.isSome(responses.listing({ ...listingPage, facets: { state: 'unavailable' } }))).toBe(true);
     expect(Option.isSome(responses.fullSearch(fullPage))).toBe(true);
     const disabled = { ...safeZero, categories: { state: 'disabled' }, content: { state: 'disabled' } };
     expect(Option.isSome(responses.fullSearch(disabled))).toBe(true);

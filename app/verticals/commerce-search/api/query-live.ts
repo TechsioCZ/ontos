@@ -10,6 +10,7 @@ import { makeQueryConfigurationReads } from '../src/query/configuration.ts';
 import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../src/query/configuration.ts';
 import type { DiscoveryContext } from '../src/query/context.ts';
 import type { DiscoveryFilter } from '../src/facets/model.ts';
+import { unavailableCounts } from '../src/query/core-query.ts';
 import type { DiscoveryListingTerms } from '../src/query/core-query.ts';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import type { DiscoveryResponse, QueryInvalid } from '../src/query/outcome.ts';
@@ -48,17 +49,18 @@ const resolveScopeTerms = Effect.fnUntraced(function* resolveScopeTerms(
 /**
  * Category and Brand predicates are the request's own refs; Core still checks them against the
  * enabled facet selections and the Tenant. Attribute predicates and the counts of enabled facets need
- * the lane's authorized facet dictionary or a metric source, which no installed source provides yet,
- * so they fail closed. With every facet disabled, `facets: 'include'` requests no count at all.
+ * the lane's authorized facet dictionary or a metric source, which no installed source provides yet.
+ * An Attribute predicate therefore fails closed; the counts are `unavailable`, and the listing still
+ * answers its Products. With every facet disabled, `facets: 'include'` requests no count at all.
  */
 const compileListingTerms = (request: StorefrontListingRequest, configuration: EffectiveSearchConfiguration) =>
   Effect.suspend(() => {
     const { attributes = [], brands = [], categories = [] } = request.filters ?? {};
-    const countsRequested =
-      request.facets === 'include' && configuration.options.facetSelections.some(({ enabled }) => enabled);
-    if (attributes.length > 0 || countsRequested) {
+    if (attributes.length > 0) {
       return Effect.fail(unavailable());
     }
+    const countsRequested =
+      request.facets === 'include' && configuration.options.facetSelections.some(({ enabled }) => enabled);
     const brandFilter: DiscoveryFilter = {
       key: { kind: 'brand' },
       kind: terms,
@@ -70,7 +72,7 @@ const compileListingTerms = (request: StorefrontListingRequest, configuration: E
       values: categories.map((categoryRef) => ({ categoryRef, kind: 'category' })),
     };
     const listingTerms: DiscoveryListingTerms = {
-      counts: [],
+      counts: countsRequested ? unavailableCounts : [],
       filters: [brandFilter, categoryFilter].filter(({ values }) => values.length > 0),
       metricFilters: [],
     };

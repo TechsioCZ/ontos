@@ -169,8 +169,8 @@ const hasFilter = (filters: StorefrontSearchFilters | undefined) =>
   (filters?.attributes?.length ?? 0) + (filters?.brandIds?.length ?? 0) + (filters?.categoryIds?.length ?? 0) > 0;
 
 /**
- * A Product search: a query, a browse of at least one filter, or both. `facets` asks for the facet groups of the
- * answer; `limit` is at most 24.
+ * A Product search: a query, a browse of at least one filter, or both. `facets: true` asks for the facet groups of the
+ * answer; left out, the answer has none. `limit` is at most 24.
  */
 export const StorefrontProductSearchRequestSchema = Schema.Struct({
   cursor: Schema.optionalKey(pageCursor),
@@ -292,6 +292,16 @@ export const StorefrontSearchFacetSchema = Schema.Union([
 ]);
 export type StorefrontSearchFacet = typeof StorefrontSearchFacetSchema.Type;
 
+/**
+ * The facet groups a Product search asked for. `unavailable` when Search cannot count them yet: the Products are still
+ * answered, and an unknown count is never stated as zero.
+ */
+export const StorefrontSearchFacetsSchema = Schema.Union([
+  Schema.Struct({ items: Schema.Array(StorefrontSearchFacetSchema), state: Schema.Literal('ready') }),
+  Schema.Struct({ state: Schema.Literal('unavailable') }),
+]);
+export type StorefrontSearchFacets = typeof StorefrontSearchFacetsSchema.Type;
+
 /** A question without searchable text answers no result; it is not a refusal. */
 export const StorefrontSearchEmptyQuerySchema = Schema.Struct({ state: Schema.Literal('empty_query') });
 /** Only an explicit Tenant or Storefront setting turns a group off; readiness never does. */
@@ -299,7 +309,7 @@ export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Lite
 
 export const StorefrontProductSearchResultsSchema = Schema.Struct({
   ...productPageFields,
-  facets: Schema.optionalKey(Schema.Array(StorefrontSearchFacetSchema)),
+  facets: Schema.optionalKey(StorefrontSearchFacetsSchema),
   sort: StorefrontSearchSortSchema,
   state: Schema.Literal('results'),
 });

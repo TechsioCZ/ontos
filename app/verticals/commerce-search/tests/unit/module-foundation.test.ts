@@ -1397,19 +1397,35 @@ describe('storefront reads on the discovery pipeline', () => {
         runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context),
       );
       expect(isListingResponse(result)).toBe(true);
-      expect(result).toMatchObject({ facets: [], state: 'results' });
+      expect(result).toMatchObject({ facets: { groups: [], state: 'ready' }, state: 'results' });
       expect(evidence).toEqual({ resultCount: 2 });
       expect(pipeline.calls()).toEqual(pipelineCalls);
     }),
   );
 
-  it.effect('fails a listing that includes the counts of enabled facets without a facet dictionary', () =>
+  it.effect('answers the Products of a listing whose enabled facets have no facet dictionary, facets unavailable', () =>
     Effect.gen(function* enabledFacetCounts() {
       const pipeline = yield* storefrontPipeline(listingKey);
-      const failure = yield* Effect.flip(
-        pipeline.provide(runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context)),
+      const { evidence, result } = yield* pipeline.provide(
+        runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context),
       );
-      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+      expect(isListingResponse(result)).toBe(true);
+      expect(result).toMatchObject({
+        facets: { state: 'unavailable' },
+        products: { total: { value: 2 } },
+        state: 'results',
+      });
+      expect(evidence).toEqual({ resultCount: 2 });
+      expect(pipeline.calls()).toEqual(pipelineCalls);
+    }),
+  );
+
+  it.effect('answers a listing that leaves facets out without any facets', () =>
+    Effect.gen(function* facetsLeftOut() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const { result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
+      expect(result).toMatchObject({ products: { total: { value: 2 } }, state: 'results' });
+      expect(result).not.toHaveProperty('facets');
     }),
   );
 

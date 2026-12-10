@@ -6492,24 +6492,29 @@
         "200.facets": {
           "enum": [],
           "required": false,
+          "type": "object"
+        },
+        "200.facets.items": {
+          "enum": [],
+          "required": false,
           "type": "array"
         },
-        "200.facets[]": {
+        "200.facets.items[]": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.facets[].key": {
+        "200.facets.items[].key": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.facets[].key.attributeId": {
+        "200.facets.items[].key.attributeId": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].key.kind": {
+        "200.facets.items[].key.kind": {
           "enum": [
             "attribute",
             "brand",
@@ -6518,7 +6523,7 @@
           "required": false,
           "type": "string"
         },
-        "200.facets[].kind": {
+        "200.facets.items[].kind": {
           "enum": [
             "range",
             "values"
@@ -6526,57 +6531,57 @@
           "required": false,
           "type": "string"
         },
-        "200.facets[].max": {
+        "200.facets.items[].max": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].min": {
+        "200.facets.items[].min": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].unitId": {
+        "200.facets.items[].unitId": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].values": {
+        "200.facets.items[].values": {
           "enum": [],
           "required": false,
           "type": "array"
         },
-        "200.facets[].values[]": {
+        "200.facets.items[].values[]": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.facets[].values[].count": {
+        "200.facets.items[].values[].count": {
           "enum": [],
           "required": false,
           "type": "integer"
         },
-        "200.facets[].values[].value": {
+        "200.facets.items[].values[].value": {
           "enum": [],
           "required": false,
           "type": "object"
         },
-        "200.facets[].values[].value.amount": {
+        "200.facets.items[].values[].value.amount": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].values[].value.brandId": {
+        "200.facets.items[].values[].value.brandId": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].values[].value.categoryId": {
+        "200.facets.items[].values[].value.categoryId": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].values[].value.kind": {
+        "200.facets.items[].values[].value.kind": {
           "enum": [
             "brand",
             "category",
@@ -6588,7 +6593,7 @@
           "required": false,
           "type": "string"
         },
-        "200.facets[].values[].value.state": {
+        "200.facets.items[].values[].value.state": {
           "enum": [
             "NONE",
             "NOT_APPLICABLE",
@@ -6597,18 +6602,26 @@
           "required": false,
           "type": "string"
         },
-        "200.facets[].values[].value.text": {
+        "200.facets.items[].values[].value.text": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].values[].value.unitId": {
+        "200.facets.items[].values[].value.unitId": {
           "enum": [],
           "required": false,
           "type": "string"
         },
-        "200.facets[].values[].value.valueId": {
+        "200.facets.items[].values[].value.valueId": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.facets.state": {
+          "enum": [
+            "ready",
+            "unavailable"
+          ],
           "required": false,
           "type": "string"
         },

@@ -903,12 +903,15 @@ describe('commerce discovery groups', () => {
       expect(Schema.is(DiscoveryResponseSchema)(response)).toBe(true);
       expect(response).toMatchObject({
         appliedSort: 'TITLE_ASC',
-        facets: [
-          {
-            key: { kind: categoryKind },
-            kind: 'values',
-          },
-        ],
+        facets: {
+          groups: [
+            {
+              key: { kind: categoryKind },
+              kind: 'values',
+            },
+          ],
+          state: 'ready',
+        },
         products: {
           hits: [
             {
@@ -922,7 +925,8 @@ describe('commerce discovery groups', () => {
         },
         state: 'results',
       });
-      const buckets = response.state === 'results' && 'facets' in response ? response.facets?.[0] : undefined;
+      const facets = response.state === 'results' && 'facets' in response ? response.facets : undefined;
+      const buckets = facets?.state === 'ready' ? facets.groups[0] : undefined;
       const values = buckets?.kind === 'values' ? buckets.values : undefined;
       expect(values).toHaveLength(2);
       expect(values).toEqual(

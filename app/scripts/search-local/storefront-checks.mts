@@ -117,8 +117,8 @@ const searchRefused =
 const listing = (caller: SearchCaller, step: string, query: string) =>
   Effect.gen(function* list() {
     const payload = yield* decodePayload(PHASE, step, SEARCH, StorefrontProductSearchRequestSchema, {
-      // No facet dictionary source is installed, so Search refuses facet counts; the listing asks for none.
-      facets: 'omit',
+      // No facet dictionary source is installed yet: Search answers the Products with facets unavailable.
+      facets: 'include',
       languageTag: caller.languageTag,
       pageSize: 24,
       query,
