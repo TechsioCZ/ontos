@@ -43,6 +43,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { ConfigurationPersistenceUnavailable } from '../../src/configuration/lifecycle/errors.ts';
 import { configurationCommandsForContext } from '../../src/configuration/lifecycle/operations.ts';
 import type { ConfigurationCommandContext } from '../../src/configuration/lifecycle/operations.ts';
@@ -1025,11 +1026,13 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     coverage = 'CURRENT',
     lane = 'SERVING',
     patch,
+    states = commerceSearchCapabilityStates,
   }: {
     readonly admission?: 'ADMITTED' | 'DENIED' | 'UNAVAILABLE';
     readonly coverage?: 'CURRENT' | 'STALE';
     readonly lane?: 'SERVING' | 'VERIFIED' | 'missing';
     readonly patch?: SearchOptionsPatch;
+    readonly states?: CommerceSearchCapabilityStates;
   } = {},
 ) {
   yield* TestClock.setTime(1_800_000_000_000);
@@ -1322,11 +1325,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     },
   );
   // The production host's capabilities: Catalog's search source attests every storefront scope.
-  const capabilities = commerceSearchCapabilitiesLayer(
-    commerceSearchCapabilityStates,
-    [],
-    catalogSearchSourceAttestation,
-  );
+  const capabilities = commerceSearchCapabilitiesLayer(states, [], catalogSearchSourceAttestation);
   return {
     calls: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
     context: { call: standIn.call, scope: pipelineScope, transaction: standIn.transaction },
@@ -1470,7 +1469,7 @@ describe('storefront reads on the discovery pipeline', () => {
         state: 'results',
       });
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
-      expect(pipeline.calls()).toEqual(['guest', 'categories', 'content', 'coverage']);
+      expect(pipeline.calls()).toEqual(['categories', 'content', 'coverage']);
     }),
   );
 
@@ -1484,7 +1483,7 @@ describe('storefront reads on the discovery pipeline', () => {
         const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
         expect(pipeline.inputs('categories')).toEqual([expect.objectContaining({ query: 'table', wordPrefix: false })]);
         expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
-        expect(pipeline.calls()).toEqual(['guest', 'categories', 'coverage']);
+        expect(pipeline.calls()).toEqual(['categories', 'coverage']);
       }),
   );
 
@@ -1499,7 +1498,7 @@ describe('storefront reads on the discovery pipeline', () => {
           { group: 'CONTENT', hits: [expect.objectContaining({ title: 'Table care' })] },
         ],
       });
-      expect(pipeline.calls()).toEqual(['guest', 'categories', 'content', 'coverage']);
+      expect(pipeline.calls()).toEqual(['categories', 'content', 'coverage']);
     }),
   );
 
@@ -1606,6 +1605,7 @@ describe('storefront reads on the discovery pipeline', () => {
       calls: ['guest'],
       entrypointKey: fullSearchKey,
       name: 'missing adapter',
+      options: { states: { ...commerceSearchCapabilityStates, 'catalog.category-public': { kind: 'not_installed' } } },
       outcome: unavailableOutcome,
       read: (pipeline) => publicOutcome(pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context))),
     },
