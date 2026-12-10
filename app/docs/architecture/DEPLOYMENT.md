@@ -327,11 +327,25 @@ deployment runs on their defaults until they are set on the edge service:
 `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`, both per
 client and per instance; see the Storefront Client runbook.
 
+Privacy code reads one more value, `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` (not secret; a JSON array
+of at most 1024 policies, the shape is `PreVerificationBindingPolicy`). Its values are the Privacy owner's and are
+never defaulted or invented by an engineer. Exactly these mean **no policy**, so Privacy binds no invitee and no
+invitation message to a not yet verified e-mail is released: the variable unset, empty or only whitespace, and a
+`${...}` reference the platform left unresolved (the case the platform wiring needs). Any other set value is decoded as the
+policy array; one that does not decode (malformed JSON, another shape) makes the two operations that read it, the bind
+Action and the eligibility Read, answer `operation_context_unavailable`: it is never read as no policy, and no other
+Privacy operation reads the variable. `zerops.yaml` passes it as
+`${migrator_ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES}` to every service that runs Privacy code (`privacy`,
+`privacy-worker` and `outbox-worker-host`, generated from `scripts/ops/owner-runtime-configuration.mts`), and
+`.env.example` documents it with no value.
+
 A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
-it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The uncertain change resolution routes add
-`retail-change-resolution.resolve`, `counterparty-change-resolution.profile` and
-`counterparty-change-resolution.access`
-([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#uncertain-change-resolution)).
+it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The
+REST release adds the Variant price and availability, Content, invitation revoke and payment term preference clear
+keys and drops the three change-resolution keys. The invitation delivery release adds
+`counterparty-invitation-detail.read` (at least 2 owner attempts) and raises `counterparty-invitation.create` and
+`counterparty-invitation.deliver` to at least 3, because each now reads the owner's delivery record after the change
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
@@ -1175,10 +1189,12 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
   `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "displayName": "<approved name>" }]`. Exactly one entry
   per company. The legal name and Party display names are never used instead.
 - `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (not secret):
-  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…#{proof}" }]`,
+  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…/{invitationId}#reference={proofReference}&proof={proof}" }]`,
   one entry per company and Storefront; omit `storefrontId` for Counterparty-wide invitations. `{proof}` stands
-  exactly once, after the `#`; `{invitationId}` and `{proofReference}` are optional. **No claim page exists yet**
-  (D24/D25), so do not set a template before one does.
+  exactly once, after the `#`; `{invitationId}` and `{proofReference}` stand exactly once each, because a signed-in
+  customer accepts with all three (`PUT /storefront/v1/invitations/{invitationId}/acceptance`). A template without
+  them releases nothing. **No storefront claim page exists yet**: the acceptance route is published, but no
+  storefront has a page that opens the link and calls it, so do not set a template until the storefront has one.
 - Both variables are read by the `commerce-customer-context` request service; a value that is unset, unreadable
   or an unresolved `${...}` reference counts as not set.
 - Create and Resend accept every delivery binding #326 publishes, as before D22 (AD-2), including
@@ -1211,7 +1227,11 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
 - A Current Privacy policy in `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` for the tenant, the company,
   source purpose `commerce.customer-context.counterparty-access-invitation` and resource type
   `commerce.customer-context.counterparty-invitation-recipient`. Its values are the Privacy owner's.
-- Approved CS/EN wording: it is still `PENDING-APPROVER` and never activates itself.
+- CS/EN wording: version 1 of the Counterparty invitation e-mail copy was approved by the product owner, who is also
+  the invitation owner, on 9 December 2026 (word for word as in the catalog, digests pinned by a unit test; a change of
+  any word is a new version and needs a new approval). The approval never activates it: a Tenant administrator still
+  has to prepare and activate that revision per tenant, or nothing is sent. The inviting company's display name is
+  operator configuration and was not approved with the wording. The Portal Auth copy stays `PENDING-APPROVER`.
 
 Until the secret is set, both Actions answer unavailable and create nothing, as production did before:
 it composed no proof delivery. A value shorter than 32 characters, and a reference that nothing resolved

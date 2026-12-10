@@ -26,8 +26,6 @@ const visibility = Schema.Literal(STOREFRONT_OWNER_CAPABILITIES.visibility);
 
 /** `product` holds the Product and Variant facts, `visibility` that the Product is shown publicly. */
 export const StorefrontProductProvenanceSchema = Schema.Struct({
-  availability: Schema.optionalKey(Schema.Literal(STOREFRONT_OWNER_CAPABILITIES.availability)),
-  price: Schema.optionalKey(priceSupplier),
   product: Schema.Literal(STOREFRONT_OWNER_CAPABILITIES.product),
   visibility,
 });
@@ -38,3 +36,10 @@ export const StorefrontPriceProvenanceSchema = Schema.Struct({
   visibility,
 });
 export type StorefrontPriceProvenance = typeof StorefrontPriceProvenanceSchema.Type;
+
+/** `availability` is Availability's own conclusion; it is absent when the availability was not verified. */
+export const StorefrontAvailabilityProvenanceSchema = Schema.Struct({
+  availability: Schema.optionalKey(Schema.Literal(STOREFRONT_OWNER_CAPABILITIES.availability)),
+  visibility,
+});
+export type StorefrontAvailabilityProvenance = typeof StorefrontAvailabilityProvenanceSchema.Type;

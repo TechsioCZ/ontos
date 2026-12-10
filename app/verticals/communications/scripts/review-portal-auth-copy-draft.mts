@@ -9,9 +9,9 @@ import { portalAuthCopyPreparePayloads, portalAuthCopyReview } from '../src/doma
 
 /**
  * `copy:portal-auth:review` — read-only. Prints the Portal Auth e-mail SEED copy, with its placeholders visible and the
- * content digest every message that uses it records. Every text is marked `PENDING-APPROVER`: neither the product
- * owner nor the Auth owner has confirmed the wording, and no seed text is ever used unless an administrator prepares and
- * activates it as an own revision. With both `--scope` and `--reason` it also prints the six payloads of the governed
+ * content digest every message that uses it records. Every Portal Auth text is marked `PENDING-APPROVER`: neither the
+ * product owner nor the Auth owner has confirmed the wording. The Counterparty invitation text below it shows its own
+ * approval. No seed text is ever used unless an administrator prepares and activates it as an own revision, approved or not. With both `--scope` and `--reason` it also prints the six payloads of the governed
  * `prepare-template-revision` Action, for a Tenant that stores this wording as its own revision. It writes nothing and
  * calls no Action: the operator submits the payloads under their own authenticated session, which supplies the Tenant and
  * the principal, and the Tenant's authorised user activates a revision.

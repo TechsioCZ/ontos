@@ -3,7 +3,10 @@ import { Effect, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AvailabilityConsumerResponseSchema } from '../../../../packages/availability-contracts/src/domain/current-availability.ts';
-import { StorefrontProductsDetailResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/products.ts';
+import {
+  StorefrontProductVariantAvailabilityResponseSchema,
+  StorefrontProductsDetailResponseSchema,
+} from '../../../../packages/commerce-storefront-api-contracts/src/products.ts';
 import { issueDelegatedGatewayContext } from '../../../../packages/shared-contracts/src/gateway-context-api-key.ts';
 import { sealGuestPurchasingContext } from '../../../../verticals/commerce-customer-context/tests/support/storefront-purchasing-context.fixture.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
@@ -50,6 +53,7 @@ const composed = {
 const { apiPrefix } = shellAuthenticationApiContract;
 const AnswerSchema = Schema.fromJsonString(Schema.toCodecJson(AvailabilityConsumerResponseSchema));
 const DetailSchema = Schema.fromJsonString(StorefrontProductsDetailResponseSchema);
+const StorefrontAvailabilitySchema = Schema.fromJsonString(StorefrontProductVariantAvailabilityResponseSchema);
 
 interface Subject {
   readonly productId: string;
@@ -303,27 +307,40 @@ const decidesFromInventoryFacts = withAccessAdminCase((accessCase) =>
       // Through the storefront no context can be issued here, so a requested availability is never claimed (RD-03).
       const requests = productRequests(world, yield* world.accessToken(world.storefront));
       const storefront = Effect.fn(function* storefront(subject: Subject, quantity: string) {
-        const answer = yield* requests.detail(
+        const answer = yield* requests.availability(
           subject.productId,
-          `locale=en&variantId=${subject.variantId}&quantity=${quantity}&unitId=${unitId}`,
+          subject.variantId,
+          `locale=en&quantity=${quantity}&unitId=${unitId}`,
         );
         const log = answer.status === 200 ? '' : yield* diagnostics(world);
         expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
-        const body = Schema.decodeUnknownSync(DetailSchema)(answer.text);
-        expect(body.name).toBe('Observed sample');
-        return body;
+        return Schema.decodeUnknownSync(StorefrontAvailabilitySchema)(answer.text);
       });
-      const uncertain = {
-        availability: { authority: 'INFORMATIONAL_ONLY', outcome: 'INDETERMINATE' },
-        notices: [{ code: 'AVAILABILITY_INDETERMINATE' }, { code: 'PRICE_TEMPORARILY_UNAVAILABLE' }],
-        price: { authority: 'DISPLAY_ONLY', outcome: 'INDETERMINATE' },
-      };
-      expect(yield* storefront(stocked, '10')).toMatchObject(uncertain);
+      expect(yield* storefront(stocked, '10')).toStrictEqual({
+        availability: {
+          authority: 'INFORMATIONAL_ONLY',
+          outcome: 'INDETERMINATE',
+          quantity: '10',
+          reservationProof: 'NOT_PROVIDED',
+          unitId,
+          variantId: stocked.variantId,
+        },
+        channel: 'B2C',
+        notices: [expect.objectContaining({ code: 'AVAILABILITY_INDETERMINATE' })],
+        productId: stocked.productId,
+        // No owner concluded the availability, so none is named as its supplier.
+        provenance: { visibility: 'commerce.assortment.api.storefront-product-visibility' },
+        visibilityContext: 'PUBLIC',
+      });
+      // The Product detail answers its own facts and asks no availability at all.
       const unasked = yield* requests.detail(stocked.productId, 'locale=en');
+      expect(Schema.decodeUnknownSync(DetailSchema)(unasked.text).name).toBe('Observed sample');
       expect(unasked.text).not.toContain('availability');
-      const unrecorded = yield* requests.detail(
+      // A Variant the visible Product does not list is an invalid request, neither confirmed nor denied.
+      const unrecorded = yield* requests.availability(
         stocked.productId,
-        `locale=en&variantId=${unbound.variantId}&quantity=1&unitId=${unitId}`,
+        unbound.variantId,
+        `locale=en&quantity=1&unitId=${unitId}`,
       );
       expect(unrecorded.status).toBe(400);
 

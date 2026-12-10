@@ -5,16 +5,18 @@ What a storefront backend (D25) needs to call the edge. Mechanics and their limi
 
 ## Contract
 
-| Part                                                                          | Source in `packages/commerce-storefront-api-contracts`                                                        |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Routes: purpose, actor, Channel, permission, owner operations, fields, errors | [`src/route-inventory.ts`](../../packages/commerce-storefront-api-contracts/src/route-inventory.ts)           |
-| Request and response schemas                                                  | one HttpApi module per route group in `src/`                                                                  |
-| Error and notice codes, `messageKey`, cs-CZ text, status, recovery            | [`src/error-catalogue.ts`](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts)           |
-| Request, success and refusal examples of every route, and the token exchange  | [`examples/storefront-v1.json`](../../packages/commerce-storefront-api-contracts/examples/storefront-v1.json) |
+| Part                                                                                                                         | Source in `packages/commerce-storefront-api-contracts`                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Routes: method, path, fields, and as annotations purpose, actor, Channel, permission, owner operations, errors, state, tests | the HttpApi group modules in `src/`, annotated with [`src/annotations.ts`](../../packages/commerce-storefront-api-contracts/src/annotations.ts)                                                                                                |
+| OpenAPI 3.1 of every route, with the annotations as `x-ontos-*` extensions                                                   | [`openapi/storefront-v1.json`](../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json), served at `/commerce-storefront-api-api/storefront/v1/openapi.json`; Swagger at `/commerce-storefront-api-api/storefront/v1/docs` |
+| Request and response schemas                                                                                                 | one HttpApi module per route group in `src/`                                                                                                                                                                                                   |
+| Error and notice codes, `messageKey`, cs-CZ text, status, recovery                                                           | [`src/error-catalogue.ts`](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts)                                                                                                                                            |
+| Request, success and refusal examples of every route, and the token exchange                                                 | [`examples/storefront-v1.json`](../../packages/commerce-storefront-api-contracts/examples/storefront-v1.json)                                                                                                                                  |
 
-The route inventory is the authorization matrix: `actors`, `channels`, `permission`,
-`ownerOperations` and `responseFields` (the safe fields) of each route. Unit tests compare the
-inventory with the mounted routes and the examples with the schemas, the inventory and the catalogue.
+The HttpApi definition is the only statement of the API (ADR-0037). The annotations of each endpoint are
+the authorization matrix: `actors`, `channels`, `permission` and `ownerOperations`; its success schema
+holds the safe fields. Unit tests compare the definition with the mounted routes, the committed OpenAPI
+document with the definition, and the examples with the schemas, the annotations and the catalogue.
 The examples are fictional and are not evidence that a route works in a deployment.
 
 ## Calling
@@ -25,17 +27,154 @@ The examples are fictional and are not evidence that a route works in a deployme
    It names one Selling Legal Entity and lasts 300 s.
 3. Call `/commerce-storefront-api-api/storefront/v1/...` with `Authorization: Bearer <token>` and
    `Ontos-Channel`. Customer routes also need `Ontos-Customer-Session`
-   ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes refuse it.
-4. A change also needs `Idempotency-Key`, a JSON body and `Content-Length`. Keep the key for the same
-   intent.
-5. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
+   ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes ignore it.
+4. Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (1 to 200 characters, no control
+   characters); a `GET` takes none. Keep the key for the same intent. Only `POST`, `PUT` and `PATCH` carry a
+   JSON body, with `Content-Length`, and a new invitation delivery carries none.
+5. A `PATCH`, `PUT` or `DELETE` of a versioned resource (a saved address, the default addresses), the set and
+   clear of the payment term preference, the change of a Consent, and a new delivery or the revoke of an invitation
+   need `If-Match` with the `ETag` the read or the change of that resource answered, for example `"3"`; for the
+   payment term preference that is the `ETag` of the payment terms read, and for a Consent the `revision` of its item
+   in the Consent list, which has no `ETag`
+   ([REST conventions](./COMMERCE_STOREFRONT_API.md#rest-conventions),
+   [what the OpenAPI document does not tell you](#what-the-openapi-document-does-not-tell-you)).
+6. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
    reporting a request.
+
+The OpenAPI 3.1 document of the API is served at `/commerce-storefront-api-api/storefront/v1/openapi.json` and a
+Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same document is committed as
+[`storefront-v1.json`](../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json).
+
+### Headers and answers
+
+| Request header           | When                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------ |
+| `Authorization`          | always, `Bearer <access token>`                                                      |
+| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                              |
+| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                  |
+| `Idempotency-Key`        | every change method; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it              |
+| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it        |
+| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent |
+| `traceparent`            | optional, W3C Trace Context version 00                                               |
+
+| Answer                           | Meaning                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `200` with `ETag`                | a read of a versioned resource, or a `PUT` or `PATCH` that changed one: its revision for the next `If-Match`             |
+| `201` with `Location`            | created; `Location` is the path to read it at, and a created saved address also answers its first `ETag`                 |
+| `204`, no body                   | removed or cleared, also when it was already gone                                                                        |
+| `Idempotent-Replayed: true`      | a repeat the owner had already recorded, on some change routes only: nothing more changed ([which](#repeating-a-change)) |
+| `412` `ACTION_REVISION_CONFLICT` | the resource changed since the `ETag` sent; read it again before deciding                                                |
+
+### Repeating a change
+
+A change that got no answer, or `503` `ACTION_COMMIT_UNCONFIRMED`, is sent again unchanged with the same
+`Idempotency-Key` ([mechanics](./COMMERCE_STOREFRONT_API.md#repeating-a-change)). It is never applied twice. On the
+16 saved address and access routes a change the owner recorded answers as the first send did, with
+`Idempotent-Replayed: true`; one it never recorded is applied once; one still running is waited for. The same key with
+another body is `422` `ACTION_IDEMPOTENCY_CONFLICT` where the owner Action answers it.
+
+**Do not rely on `Idempotent-Replayed` alone.** Seven of the 23 change routes are not on that list, and the header
+means something different on each (the table is under
+[what the OpenAPI document does not tell you](#idempotent-replayed-on-each-change-route)):
+
+- The repeat of an invitation create, a new delivery, a revoke, a preference clear or a Consent change is answered by
+  the owner from its own idempotency and carries no `Idempotent-Replayed`, although the definition declares the
+  header on the Consent change.
+- The repeat of an invitation acceptance carries it only when the owner says it replayed the claim.
+- The repeat of a preference set that committed is the owner's saved reply and carries it; the repeat of a refused one
+  is the same refusal.
+- Where the header is sent it is set before the change is forwarded, so an answer that ends in `429`, `503` or `504`
+  can carry it although nothing was replayed in that answer. A recorded reply that Core no longer keeps answers `409`
+  `ACTION_ALREADY_COMMITTED`, not the original outcome.
+- The key is scoped to one owner Action: the same key on a route of another Action is a new change, not a conflict.
+- A stale `If-Match` is `412` on the first send, and its repeat is `409` `ACTION_REVISION_CONFLICT` when the owner
+  recorded the first as refused.
+- A `504` `ACTION_SERVICE_UNAVAILABLE` for a deadline before the change was sent carries no `retryable`; repeat it with
+  the same key anyway.
+
+A new intent takes a new key.
+
+An invitation create answers `200`, not `201`, with `outcome` `ALREADY_PENDING` when the Counterparty already has a
+pending invitation to the same Contact Point revision: nothing is created, and `Location` and `ETag` name that
+invitation (the `Location` carries no `scope`, which the invitation read requires). It is matched by the contact alone, so its `permissions`, `scope` and `expiresAt` can differ from the
+request's and it can have been made through another storefront; send its own `scope` to resend or revoke it. An
+invitation lives at most 7 days: an `expiresAt` that is not in the future, or that is more than 7 days from now, is
+`422` `ACTION_INVALID_INPUT`. A resend keeps the invitation's expiry.
+
+An invitation's `delivery` (in a create, a new delivery and `GET /counterparties/{counterpartyId}/invitations/{invitationId}?scope=`)
+is `{ "state", "observedAt" }`: what the owner recorded for the invitation's newest message, and nothing more.
+`NOT_OBSERVED` has no `observedAt`; `PROVIDER_ACCEPTED` is the provider taking the message over, never a delivery;
+`NOT_SENT`, `FAILED` and `UNCERTAIN` say the message did not leave or its fate is unknown; `UNKNOWN` says only that the
+record could not be read just after the change, so read the invitation again. A new delivery starts `NOT_OBSERVED`
+again. No answer ever carries the recipient, the secret or the reason behind a state, and the
+`INVITATION_DELIVERY_UNCONFIRMED` notice stays on every answer.
+
+## What the OpenAPI document does not tell you
+
+The document states the request headers (`Ontos-Channel` and the correlation headers on all 48 operations,
+`Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 23 changes, `If-Match` on 17 of them),
+one Bearer scheme, and the `x-ontos-*` facts of each route. Six changes read an `If-Match` they never use, and a
+malformed one is `400`, without declaring it
+([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). This is what the document still leaves out.
+The interface is as shipped and is frozen
+([ADR-0037, As built](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#as-built)); a
+difference below is a fact of the shipped routes, not an agreement to change them.
+
+**Which statuses a route can answer.** All 48 operations declare the same 13 error statuses (`400`, `401`, `403`,
+`404`, `409`, `412`, `413`, `422`, `428`, `429`, `500`, `503`, `504`) as `application/problem+json`, the public reads
+included. Read the operation's `x-ontos-error-codes` instead: it lists the codes the route can answer, and the
+[catalogue](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) gives each code its status.
+The 25 reads list none of the `ACTION_*` revision, idempotency or commit codes. The 23 change operations all list the
+idempotency, commit and `ACTION_REVISION_CONFLICT` codes, and 17 of them `ACTION_REVISION_REQUIRED` (the saved address
+and default address changes, a new delivery and a revoke of an invitation, the payment term preference set and
+clear, and the Consent change). A path or method the API does not publish is answered by the framework with an empty
+`404`, no body and no `Content-Type`, which is no Problem Details and in no operation.
+
+**Headers an answer carries that no response declares.** The document declares no header on any error response.
+
+| Header                              | On                                                                                                                        |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `x-correlation-id`, `Cache-Control` | every answer of a published route; `Cache-Control` is `no-store`                                                          |
+| `WWW-Authenticate`                  | every `401` problem: `Bearer`, or `OntosCustomerSession` for a customer session code and `ACTION_AUTHENTICATION_REQUIRED` |
+| `Retry-After`                       | a client over its request-rate or in-flight limit (`429`), and another answer only when it is retryable and a delay known |
+| `Idempotent-Replayed`               | a problem answer too: `409` `ACTION_ALREADY_COMMITTED` and a restated refusal ([repeating a change](#repeating-a-change)) |
+
+**Which `Location` can be read.** A `Location` is the path of a resource, not always one the storefront can `GET`:
+
+| Route                                          | `Location`                                                                                                            |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Saved address add (Retail and Counterparty)    | readable, and also answered when the owner reused an address (`201` for `REUSED`)                                     |
+| `POST …/access-grants`                         | `201` for every outcome, `ALREADY_ACTIVE` and `CONFLICT` too; the `Location` has only a `DELETE`, no read             |
+| `POST …/invitations`                           | the invitation, without the `scope` its read requires: followed as it is, the read is refused `400` `REQUEST_INVALID` |
+| `POST …/invitations/{invitationId}/deliveries` | the invitation, not the delivery (a delivery has no address), also without `scope`                                    |
+| Every other route                              | none                                                                                                                  |
+
+Add `?scope=` of the invitation to read it. The `Location` of an invitation answered `200` `ALREADY_PENDING` is the
+existing invitation's, with the same gap.
+
+**Where an `If-Match` value comes from.** A Consent has no read of one and its list carries no `ETag`: send the `revision`
+of the list item as `If-Match`; the answer's `ETag` is that revision plus one. The payment term preference has no read
+of its own: send the `ETag` of `GET …/payment-terms`, which is another URL's validator.
+
+### `Idempotent-Replayed` on each change route
+
+The definition declares `Idempotent-Replayed` on 19 of the 23 change routes; it can be sent on 18 of them.
+
+| Change routes                                                                                            | Looked up first | `Idempotent-Replayed: true` is sent                                                     |
+| -------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------------------------- |
+| The 16 saved address and access routes (Retail 7, Counterparty 9)                                        | yes             | when the owner's record is `COMMITTED` or `REJECTED`                                    |
+| `PUT invitations/{invitationId}/acceptance`                                                              | no              | only when the owner answers that it replayed the claim                                  |
+| `PUT retail-profiles/{profileId}/payment-term-preference`                                                | no              | when the owner reports a change whose revision the edge's read just before already held |
+| Invitation create, new delivery and revoke; `DELETE retail-profiles/{profileId}/payment-term-preference` | no              | never; the definition declares none                                                     |
+| `PUT retail-profiles/{profileId}/consents/{consentId}`                                                   | no              | never, although the definition declares it                                              |
 
 ## Versions and compatibility
 
-The path carries the major version (`/storefront/v1`). The route inventory has `version` and the
+The path carries the major version (`/storefront/v1`). The OpenAPI document has `info.version` and the
 error catalogue `STOREFRONT_ERROR_CATALOGUE_VERSION`. A change to a published route changes its
-inventory entry in the same change. A change must not break the meaning a client already relies on;
+definition, and with it the committed OpenAPI document, in the same change; the document is regenerated with
+`UPDATE_STOREFRONT_OPENAPI=true pnpm exec rstest --project unit tests/unit/storefront-openapi.test.ts` in
+`verticals/commerce-storefront-api`. A change must not break the meaning a client already relies on;
 an incompatible change needs a new path version, decided on its own (#1413).
 
 The released request and response fields of every route are committed as a
@@ -51,23 +190,24 @@ or format (#1415).
 
 ## What is published
 
-| Customer function                                       | State                                                        |
-| ------------------------------------------------------- | ------------------------------------------------------------ |
-| Business context (Seller, Channel, Market)              | Published                                                    |
-| Product list and detail                                 | Published for anonymous `B2C` visitors only                  |
-| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                |
-| Display price (before Tax, no Quotation)                | Routes published, `B2C` only; owner gate #895 open; no `B2B` |
-| Guest Quotation                                         | Not published                                                |
-| Availability                                            | On Product detail, on request; production is `INDETERMINATE` |
-| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)  |
-| The signed-in customer's subjects (`/me`)               | Published                                                    |
-| Retail profile and saved addresses                      | Published, including the seven address changes               |
-| Retail Consent                                          | Not published; blocked on the Privacy owner Action (#332)    |
-| Payment terms                                           | Read published for `B2C` and `B2B`                           |
-| Counterparty profile, address book and access           | Published, including access grant and revocation             |
-| What happened to an unconfirmed change                  | Published for every published change                         |
-| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)             |
-| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps            |
+| Customer function                                      | State                                                                                                                                                |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Business context (Seller, Channel, Market)             | Published                                                                                                                                            |
+| Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                          |
+| Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                        |
+| Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                         |
+| Guest Quotation                                        | Not published                                                                                                                                        |
+| Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`         |
+| Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                  |
+| The signed-in customer's subjects (`/me`)              | Published                                                                                                                                            |
+| Retail profile and saved addresses                     | Published, including the seven address changes                                                                                                       |
+| Retail Consent                                         | The customer's own marketing Consent: list and change published (`B2C`); Privacy owns both                                                           |
+| Payment terms                                          | Read published for `B2C` and `B2B`; Retail preference set and clear published (`B2C`); no Retail profile can hold a term yet, so a set answers `422` |
+| Counterparty profile, address book and access          | Published, including access grant and revocation                                                                                                     |
+| What happened to an unconfirmed change                 | No route: repeat the change with the same `Idempotency-Key` (ADR-0037 removed the `change-resolutions` routes)                                       |
+| Counterparty invitations: create, resend, read, revoke | Published; the owner's recorded delivery is shown, never a confirmed delivery (notice)                                                               |
+| Counterparty invitation acceptance (claim)             | Published (`B2B`); the signed-in customer the invitation was sent to                                                                                 |
+| Cart, Checkout, Order, Approval, history, Search       | Not part of this API version; later roadmap steps (some owner capabilities exist: [see below](#owner-capability-exists-not-routed))                  |
 
 Published does not mean released. Publication decision (AD-11): all routes stay mounted; per-Tenant
 module activation (inactive by default) is the publication gate; approved by the user on 2026-12-02
@@ -76,71 +216,102 @@ module activation (inactive by default) is the publication gate; approved by the
 ## Availability of each route
 
 Every route is called at the mount prefix plus its path: `/commerce-storefront-api-api/storefront/v1/...`.
-The state is stated by the route inventory, not here: `Available` routes have no open owner issue;
+The state is stated by the endpoint annotations, not here: `Available` routes have no open owner issue;
 `Blocked on owner` routes are mounted and tested but wait on the open issue named in the table, and a
 storefront must not treat them as accepted. An available route may still answer a notice for an optional
 component that waits on an owner (Product price, availability). A test path names the composed test
-and the #1427 acceptance rows it asserts; the last entry of each route is its negative test. Operations
-without a route are listed with their state and the same gates.
+and the #1427 acceptance rows it asserts; the last entry of each route is its negative test.
 
-<!-- storefront-route-tables:start (generated from route-inventory.ts) -->
+<!-- storefront-route-tables:start (generated from the Storefront API definition) -->
 
-| Route                                              | Call                                                                                                                                   | Channels | State            | Waits on                               | Composed tests (acceptance rows)                                                                                                                                                                                                     |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `context.read`                                     | GET `/commerce-storefront-api-api/storefront/v1/context`                                                                               | B2C, B2B | Available        | none                                   | `commerce-storefront-api-context.test.ts` (ID-09); `commerce-storefront-identity.test.ts` (ID-02, ID-03); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                      |
-| `products.list`                                    | GET `/commerce-storefront-api-api/storefront/v1/products`                                                                              | B2C      | Available        | none                                   | `commerce-storefront-api-context.test.ts` (ID-05, RD-01, RD-02); `commerce-storefront-identity.test.ts` (ID-02); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                               |
-| `products.detail`                                  | GET `/commerce-storefront-api-api/storefront/v1/products/:productId`                                                                   | B2C      | Available        | none (availability: #874; price: #895) | `commerce-storefront-api-context.test.ts` (ID-05, RD-01, RD-02); `commerce-storefront-availability.test.ts` (RD-05); `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)       |
-| `me.read`                                          | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                                    | B2C, B2B | Blocked on owner | #325, #328                             | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08) |
-| `retail-profile.read`                              | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId`                                                            | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
-| `retail-profile.address.list`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                                  | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
-| `retail-profile.address.read`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                       | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
-| `retail-profile.address-defaults.read`             | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults`                                           | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
-| `retail-address-book.add`                          | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                                 | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
-| `retail-address-book.update`                       | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                       | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
-| `retail-address-book.remove`                       | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId/removal`                              | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
-| `retail-address-book.set-default-billing`          | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/billing`                                   | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
-| `retail-address-book.set-default-delivery`         | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/delivery`                                  | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
-| `retail-address-book.clear-default-billing`        | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/billing/removal`                          | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
-| `retail-address-book.clear-default-delivery`       | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/address-defaults/delivery/removal`                         | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
-| `counterparty-profile.read`                        | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId`                                    | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
-| `counterparty-profile.address.list`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses`                          | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
-| `counterparty-profile.address.read`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`               | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
-| `counterparty-profile.address-defaults.read`       | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults`                   | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
-| `counterparty-address-book.add`                    | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses`                         | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-address-book.update`                 | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`               | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-address-book.remove`                 | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId/removal`      | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-address-book.set-default-billing`    | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/billing`           | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-address-book.set-default-delivery`   | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/delivery`          | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-address-book.clear-default-billing`  | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/billing/removal`  | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-address-book.clear-default-delivery` | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/address-defaults/delivery/removal` | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-access.list`                         | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access`                                                 | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
-| `counterparty-access-change.grant`                 | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access`                                                | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ACT-03, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `counterparty-access-change.revoke`                | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access/:grantId/removal`                               | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ACT-03, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                            |
-| `retail-payment-terms.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-terms`                                              | B2C      | Blocked on owner | #325, #327, #332                       | `commerce-storefront-payment-terms.test.ts` (RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
-| `retail-product-price.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/products/:productId/price`                                  | B2C      | Blocked on owner | #325, #332, #895                       | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
-| `counterparty-payment-terms.read`                  | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/payment-terms`                      | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-payment-terms.test.ts` (RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
-| `retail-change-resolution.resolve`                 | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/change-resolutions`                                        | B2C      | Blocked on owner | #325, #332                             | `commerce-storefront-actions.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                         |
-| `counterparty-change-resolution.profile`           | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/change-resolutions`                | B2B      | Blocked on owner | #327, #328                             | `commerce-storefront-counterparty.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
-| `counterparty-change-resolution.access`            | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access/change-resolutions`                             | B2B      | Blocked on owner | #328                                   | `commerce-storefront-counterparty.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
-
-| Not published                    | State            | Waits on     | Why                                                                                                       |
-| -------------------------------- | ---------------- | ------------ | --------------------------------------------------------------------------------------------------------- |
-| `counterparty-invitation.create` | Blocked on owner | #326, #1405  | The Counterparty invitation owner contract is a draft; the only way to add a new person is not delivered. |
-| `counterparty-invitation.resend` | Blocked on owner | #326, #1405  | As the invitation create.                                                                                 |
-| `counterparty-invitation.revoke` | Blocked on owner | #326, #1405  | As the invitation create.                                                                                 |
-| `counterparty-invitation.claim`  | Blocked on owner | #326, #1405  | As the invitation create.                                                                                 |
-| `retail-consent.list`            | Blocked on owner | #332         | The Privacy owner’s Consent Self-Service Action is not delivered; the copy built in this API was removed. |
-| `retail-consent.change`          | Blocked on owner | #332         | As the consent list; consent withdrawal and granting both wait for the owner’s Action.                    |
-| `product-content.read`           | Deferred         | #1460, #1462 | No Content read contract is consumed; Product answers carry no content or media.                          |
-| `signed-in-products.read`        | Deferred         | none         | Product visibility for a signed-in or B2B customer is undecided; only the anonymous B2C read exists.      |
-| `b2b-product-price.read`         | Deferred         | #895         | No B2B price is published; a customer with an assigned price group has no amount.                         |
-| `guest-quotation.read`           | Deferred         | none         | No Guest Quotation or standalone price route exists in this API version.                                  |
+| Route                                              | Call                                                                                                                              | Channels | State            | Waits on                  | Composed tests (acceptance rows)                                                                                                                                                                                                     |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `contents.changes`                                 | GET `/commerce-storefront-api-api/storefront/v1/content-changes`                                                                  | B2C      | Available        | none                      | `commerce-storefront-detail-components.test.ts` (RD-07); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                       |
+| `contents.list`                                    | GET `/commerce-storefront-api-api/storefront/v1/contents`                                                                         | B2C      | Available        | none                      | `commerce-storefront-detail-components.test.ts` (RD-07); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                       |
+| `contents.product-read`                            | GET `/commerce-storefront-api-api/storefront/v1/products/:productId/contents/:useKey`                                             | B2C      | Available        | none                      | `commerce-storefront-detail-components.test.ts` (RD-07); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                       |
+| `contents.read`                                    | GET `/commerce-storefront-api-api/storefront/v1/contents/:useKey`                                                                 | B2C      | Available        | none                      | `commerce-storefront-detail-components.test.ts` (RD-07); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                       |
+| `contents.variant-read`                            | GET `/commerce-storefront-api-api/storefront/v1/products/:productId/variants/:variantId/contents/:useKey`                         | B2C      | Available        | none                      | `commerce-storefront-detail-components.test.ts` (RD-07); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                       |
+| `context.read`                                     | GET `/commerce-storefront-api-api/storefront/v1/context`                                                                          | B2C, B2B | Available        | none                      | `commerce-storefront-api-context.test.ts` (ID-09); `commerce-storefront-identity.test.ts` (ID-02, ID-03); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                      |
+| `counterparty-access-change.grant`                 | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access-grants`                                    | B2B      | Blocked on owner | #328                      | `commerce-storefront-counterparty.test.ts` (ACT-03, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-access-change.revoke`                | DELETE `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access-grants/:grantId`                         | B2B      | Blocked on owner | #328                      | `commerce-storefront-counterparty.test.ts` (ACT-03, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-access.list`                         | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/access-grants`                                     | B2B      | Blocked on owner | #328                      | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-address-book.add`                    | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses`                    | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-address-book.clear-default-billing`  | DELETE `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/billing`  | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-address-book.clear-default-delivery` | DELETE `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/delivery` | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-address-book.remove`                 | DELETE `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`       | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-address-book.set-default-billing`    | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/billing`     | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-address-book.set-default-delivery`   | PUT `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses/delivery`    | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-address-book.update`                 | PATCH `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`        | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                    |
+| `counterparty-invitation-detail.read`              | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId`                         | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitations.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
+| `counterparty-invitation.create`                   | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/invitations`                                      | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitations.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
+| `counterparty-invitation.deliver`                  | POST `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId/deliveries`             | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitations.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
+| `counterparty-invitation.revoke`                   | DELETE `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/invitations/:invitationId`                      | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitations.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
+| `counterparty-payment-terms.read`                  | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/payment-terms`                 | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-payment-terms.test.ts` (RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
+| `counterparty-profile.address-defaults.read`       | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/default-addresses`             | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-profile.address.list`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses`                     | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-profile.address.read`                | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId/addresses/:addressId`          | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `counterparty-profile.read`                        | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId`                               | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                              |
+| `invitation-acceptance.accept`                     | PUT `/commerce-storefront-api-api/storefront/v1/invitations/:invitationId/acceptance`                                             | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitation-acceptance.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                           |
+| `me.read`                                          | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                               | B2C, B2B | Blocked on owner | #325, #328                | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08) |
+| `products.availability`                            | GET `/commerce-storefront-api-api/storefront/v1/products/:productId/variants/:variantId/availability`                             | B2C      | Available        | none (availability: #874) | `commerce-storefront-availability.test.ts` (RD-05); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
+| `products.detail`                                  | GET `/commerce-storefront-api-api/storefront/v1/products/:productId`                                                              | B2C      | Available        | none                      | `commerce-storefront-api-context.test.ts` (ID-05, RD-01, RD-02); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                               |
+| `products.list`                                    | GET `/commerce-storefront-api-api/storefront/v1/products`                                                                         | B2C      | Available        | none                      | `commerce-storefront-api-context.test.ts` (ID-05, RD-01, RD-02); `commerce-storefront-identity.test.ts` (ID-02); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                               |
+| `products.price`                                   | GET `/commerce-storefront-api-api/storefront/v1/products/:productId/variants/:variantId/price`                                    | B2C      | Available        | none (price: #895)        | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                            |
+| `retail-address-book.add`                          | POST `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                            | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.clear-default-billing`        | DELETE `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/default-addresses/billing`                          | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.clear-default-delivery`       | DELETE `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/default-addresses/delivery`                         | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.remove`                       | DELETE `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                               | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.set-default-billing`          | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/default-addresses/billing`                             | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.set-default-delivery`         | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/default-addresses/delivery`                            | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-address-book.update`                       | PATCH `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-actions.test.ts` (ACT-01, ACT-04, ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                         |
+| `retail-consent-change.change`                     | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/consents/:consentId`                                   | B2C      | Blocked on owner | #325, #332                | `commerce-storefront-consent.test.ts` (ACT-02); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                         |
+| `retail-consents.list`                             | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/consents`                                              | B2C      | Blocked on owner | #325, #332                | `commerce-storefront-consent.test.ts` (ACT-02); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                         |
+| `retail-payment-term-preference.clear`             | DELETE `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-term-preference`                            | B2C      | Blocked on owner | #325, #332                | `commerce-storefront-payment-terms.test.ts` (ACT-01); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                   |
+| `retail-payment-term-preference.set`               | PUT `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-term-preference`                               | B2C      | Blocked on owner | #325, #332                | `commerce-storefront-payment-terms.test.ts` (ACT-01, ACT-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                           |
+| `retail-payment-terms.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/payment-terms`                                         | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-payment-terms.test.ts` (RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                    |
+| `retail-product-price.read`                        | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/products/:productId/variants/:variantId/price`         | B2C      | Blocked on owner | #325, #332, #895          | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                     |
+| `retail-profile.address-defaults.read`             | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/default-addresses`                                     | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `retail-profile.address.list`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses`                                             | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `retail-profile.address.read`                      | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId/addresses/:addressId`                                  | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
+| `retail-profile.read`                              | GET `/commerce-storefront-api-api/storefront/v1/retail-profiles/:profileId`                                                       | B2C      | Blocked on owner | #325, #327, #332          | `commerce-storefront-api-context.test.ts` (RD-06); `commerce-storefront-diagnostics.test.ts` (RD-06); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)         |
 
 <!-- storefront-route-tables:end -->
 
-To change a state, an owner gate or a test path, edit the inventory and regenerate this table with
-`UPDATE_STOREFRONT_CONTRACT=true pnpm exec rstest --project unit tests/unit/route-inventory.test.ts` in
+To change a state, an owner gate or a test path, change the endpoint's facts in its group's `storefrontEndpoints`
+annotation and regenerate this table with
+`UPDATE_STOREFRONT_CONTRACT=true pnpm exec rstest --project unit tests/unit/storefront-definition.test.ts` in
 `verticals/commerce-storefront-api`, then format the document with `pnpm exec oxfmt`.
+
+Operations a storefront may need that have no route, and what each waits on:
+
+- A payment term for a Retail profile: waits on Customer Context. No owner Action grants one
+  (`change-customer-payment-terms` takes Counterparty purchasing profiles only) and no staff path does. Until one
+  exists, the Retail payment terms read lists no term and every preference set
+  (`PUT retail-profiles/{profileId}/payment-term-preference`) answers `422` `ACTION_INVALID_INPUT`, which makes that
+  route's only production outcome a refusal; the clear answers `204`.
+- The Contact Point ids an invitation names: wait on Party Registry, which owns the Contact Points. No route publishes
+  them, so a storefront that invites a person gets them from outside this API.
+- Product visibility for a signed-in or B2B customer: waits on a product-owner decision; Assortment decides visibility
+  and only the anonymous B2C read exists.
+- A B2B price: waits on that decision and on #895; a customer with an assigned price group has no amount (a second
+  hop ADR-0035 refuses).
+- A Guest Quotation or standalone price: deferred; no owner is named for it in the sources of this API, and no route
+  in this API version.
+
+### Owner capability exists, not routed
+
+These operations are declared in the authorization catalogue
+([`topology/authorization-catalog.json`](../../topology/authorization-catalog.json)) and no Storefront route calls
+them. They are not an owner wait: no route exists because this API version publishes none. Whether #1412's scope
+excludes them is not decided here, and the product owner decides later whether they are in scope. Customer Context:
+Retail and Counterparty order history (`retail-order-history.*`, `counterparty-order-history.*`), the repeat-order
+Actions (`repeat-retail-order`, `repeat-counterparty-order`) and the `repeat-order-preparation` read, purchase
+approvals (`submit-`, `decide-` and `reroute-purchase-approval-request`) and purchase limits
+(`change-counterparty-purchase-limit`, `purchase-limit-policy.read`), and the
+`counterparty-commerce-access.read-detail` read (the grant list is routed, its detail is not). Cart: `create-cart-draft`,
+`revise-cart-draft`, `close-cart-draft` and `finalize-cart-candidate`. Order: `prepare-order-commitment`, `commit-order`,
+`cancel-order-commitment` and the other order commitment Actions. Whether a customer Principal may call each one, and
+what a storefront route for it would state, was not examined.
 
 ## Context of each route
 
@@ -149,17 +320,17 @@ Channel from `Ontos-Channel`; Storefront Registry confirms the application and C
 request. Every owner decides from its Current facts at the time of the request. A client identifier
 is a selector the owner checks, never proof.
 
-| Routes                                                   | Acting person      | Subject and Market selectors                | Deciding owners                                |
-| -------------------------------------------------------- | ------------------ | ------------------------------------------- | ---------------------------------------------- |
-| `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId` | Customer Context, Market Catalog               |
-| `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`  | Assortment (with Market Catalog), Catalog      |
-| `products.detail` availability                           | None (Guest)       | optional `variantId`, `quantity`, `unitId`  | Availability (with Inventory)                  |
-| `products.detail` price                                  | None (Guest)       | the same                                    | Customer Context, Catalog, Pricing             |
-| `retail-product-price.read`                              | Customer Principal | `profileId`, `productId`, the same          | Assortment, Catalog, Customer Context, Pricing |
-| `me.read`                                                | Customer Principal | none                                        | Customer Context                               |
-| `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                    | Customer Context                               |
-| `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`  | Customer Context                               |
-| `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`               | Customer Context, then Payment Term Catalog    |
+| Routes                                                   | Acting person      | Subject and Market selectors                                                  | Deciding owners                                |
+| -------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------- |
+| `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId`                                   | Customer Context, Market Catalog               |
+| `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`                                    | Assortment (with Market Catalog), Catalog      |
+| `products.availability`                                  | None (Guest)       | `productId`, `variantId`; `locale`, `quantity`, `unitId`; optional `marketId` | Availability (with Inventory)                  |
+| `products.price`                                         | None (Guest)       | the same                                                                      | Customer Context, Catalog, Pricing             |
+| `retail-product-price.read`                              | Customer Principal | `profileId`, `productId`, `variantId`, the same                               | Assortment, Catalog, Customer Context, Pricing |
+| `me.read`                                                | Customer Principal | none                                                                          | Customer Context                               |
+| `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                                                      | Customer Context                               |
+| `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`                                    | Customer Context                               |
+| `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`                                                 | Customer Context, then Payment Term Catalog    |
 
 A Market is chosen only on the context and Product routes. No route takes a Cart, Order or Guest
 session reference.
@@ -183,30 +354,29 @@ the response:
 | `RETRY_AFTER_DELAY`              | Wait (`Retry-After` where answered); repeat only when the answer says `retryable`. |
 | `FOLLOW_OWNER_RECOVERY`          | Repeat only with `retryable: true`, with the same `Idempotency-Key`.               |
 | `REFRESH_GOVERNED_READS`         | Read the Current state before any new change.                                      |
-| `RESOLVE_COMMIT`                 | The commit is unknown. Resolve the change; never send it again as a new intent.    |
 | `OWNER_RECONCILIATION`           | An operator or owner must resolve it; show the message.                            |
 | `NONE`                           | Do not repeat.                                                                     |
 
-To resolve a change, `POST` the same change with its `Idempotency-Key` to the profile's or
-Counterparty's `change-resolutions`
-([resolving an uncertain change](./COMMERCE_STOREFRONT_API.md#resolving-an-uncertain-change)). Send it
-again only after `OPEN`, unchanged and with the same key. After `COMMITTED`, `REJECTED` or 404, read
-the Current state instead; 404 does not prove that nothing happened.
+A commit the owner could not confirm (`ACTION_COMMIT_UNCONFIRMED`) is `RETRY_READ`: send the same request again
+with the same `Idempotency-Key` ([repeating a change](#repeating-a-change)), or read the Current state. Never send
+it as a new intent with a new key.
 
 A partial notice accompanies a successful answer
-only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a requested
-[availability](./COMMERCE_STOREFRONT_API.md#availability-on-product-detail)
-`AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`, and for a requested
-[price](./COMMERCE_STOREFRONT_API.md#price) the `PRICE_*` codes. Show `INDETERMINATE` as unknown,
-never as sold out, and a missing price as no price, never as zero. Content and invitation codes are in
-the catalogue for operations that are not published.
+only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a Variant's
+[availability](./COMMERCE_STOREFRONT_API.md#availability-of-a-variant)
+`AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`, and for a Variant's
+[price](./COMMERCE_STOREFRONT_API.md#price) the `PRICE_*` codes, and for an invitation's create, new delivery and read
+`INVITATION_DELIVERY_UNCONFIRMED`. Show `INDETERMINATE` as unknown, never as sold out, a missing price as no price,
+never as zero, and an invitation as sent but not known to be delivered, whatever its `delivery.state`.
 
-Product detail and the Retail price answer carry `provenance`: which owner operation supplied the Product
-facts, the visibility, a stated availability and a stated price. A component that was not verified has no
+Product detail, the Variant price and availability and the Retail price answer carry `provenance`: which owner
+operation supplied the Product facts, the visibility, a stated availability and a stated price. A component that was not verified has no
 entry; do not read an absent entry as a failure of the answer.
 
 To ask availability or a price, take `variantId` and its `unitId` from the Variants of the Product
-detail and send them with an exact `quantity`.
+detail and call `products/{productId}/variants/{variantId}/availability` or `.../price` (signed in:
+`retail-profiles/{profileId}/products/{productId}/variants/{variantId}/price`) with `locale`, that `unitId` and an
+exact `quantity`; none of the three is optional, and Product detail takes only `locale` and `marketId`.
 
 ## Caching
 
@@ -221,8 +391,9 @@ The edge shares no cache and offers none: every answer of a published route is
 | Product list cursor                                                                           | Not kept: the client holds it, sealed to its exact request context, with a position and a Market only | 30 minutes                                                   |
 
 A withdrawn grant, suspended application or revoked credential therefore applies to the next request.
-One exception comes from idempotency, not from a cache: repeating the key of an already committed
-change can still answer its original reply, and changes nothing. Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a
+One exception comes from idempotency, not from a cache: repeating the key of an already recorded
+change answers its original reply and changes nothing; on the routes that mark it, with `Idempotent-Replayed: true`
+([repeating a change](#repeating-a-change)). Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a
 Permission, a visibility decision or a price.
 
 ## Diagnostic records

@@ -1,8 +1,18 @@
 ---
-status: accepted
+status: partially superseded
+superseded_by: ADR-0037
 ---
 
 # ADR-0034: Commerce Storefront API is a stateless channel ingress
+
+Status: Partially superseded by [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md): its
+rule that a dedicated channel-ingress generator is the only way to add a public route. Routes are defined only
+in Effect HttpApi as standard REST; the rest of this ADR stays current.
+
+Amended on 9 December 2026 to state what the branch ships, with no change to any behaviour: see
+[Amendment, 9 December 2026](#amendment-9-december-2026-as-built-with-the-rest-interface-frozen) and
+[Owner capabilities added by the rework](#owner-capabilities-added-by-the-rework). Amendment accepted by the product
+owner, 2026-12-09.
 
 Accepted on 2 December 2026 by the user as Product Owner (source: chat instruction in the implementing
 session; nothing is posted on GitHub) for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
@@ -28,7 +38,9 @@ of deployment or generator for an external channel.
 - **One headless deployment, no data of its own.** `commerce-storefront-api` is an api-only
   MicroVertical with a module contract and no tables, Actions, Reads, outbox or workflow. It has a
   Core database connection only for the module-state server gate that Module Entrypoints requires;
-  no rule is excepted. A dedicated channel-ingress generator is the only way to add a public route;
+  no rule is excepted. A dedicated channel-ingress generator is the only way to add a public route
+  *(superseded by [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md): routes are defined only in
+  Effect HttpApi and the generator is removed; amendment accepted by the product owner, 2026-12-09)*;
   there is no generic operation or Action proxy.
 - **Native contracts only.** The public surface is versioned OntOS REST/JSON. The product owner
   excluded MedusaJS, Medusa Store compatibility routes and a compatibility facade
@@ -57,10 +69,128 @@ of deployment or generator for an external channel.
   acting through the edge. Protected operations reach owners as the customer Principal, under that
   customer's own grants. An application identity never stands in for a customer.
 - **A session reference is not proof.** A Commerce-namespace assertion is issued, to any caller,
-  only after the Commerce authentication owner verifies possession of the session credential. A
-  presented session that fails is refused; the request never continues as a Guest.
+  only after the Commerce authentication owner verifies possession of the session credential, except the
+  [ADR-0035](0035-delegation-for-signed-in-shop-customers.md) delegation relays, which ask the authentication owner by
+  reference. A public route ignores a presented customer session; a customer route refuses a missing or failing one;
+  the request never continues as a Guest. *Amendment accepted by the product owner, 2026-12-09: both changes are
+  explained in [the amendment below](#amendment-9-december-2026-as-built-with-the-rest-interface-frozen). The text
+  read: "...to any caller, only after the Commerce authentication owner verifies possession of the session
+  credential. A presented session that fails is refused; the request never continues as a Guest."*
 - **Missing owners stay missing.** A route is published when its owner capability is real. The edge
   does not compute, cache or substitute owner facts, and it holds no authorization cache.
+
+## Amendment, 8 December 2026: a customer with no portal role may accept an invitation
+
+Product owner decision of 8 December 2026 (chat instruction to the implementing session, lane srest-09 of
+[ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md)): a signed-in Commerce Portal customer who holds
+no portal role in the selling company yet may accept a Counterparty access invitation. Before it, Shell issued a
+customer assertion for the token's company only to a person who may select that company, so such a person was
+refused (`403`) before Customer Context was asked.
+
+- **One owner operation.** The edge may ask Shell for a customer context restricted to
+  `commerce.customer-context.accept-counterparty-access-invitation`. Shell accepts that request only through a
+  storefront channel client, for the `commerce-customer-context` audience, for a Commerce Portal session of a user
+  subject. Everything else naming an operation is refused as invalid.
+- **What is not asked.** For that request alone, Shell checks only that the company is an active one of the Tenant,
+  not that the person may select it. The session, the binding, the storefront client and the trusted Storefront are
+  verified exactly as before. Impersonation is never restricted this way.
+- **Signed and narrow.** The version 2 assertion carries `operation`. It requires a session principal with a company
+  and a trusted Storefront, no route scope and no storefront token use, and no other issuance path can set it.
+- **Refused everywhere else.** Every receiving verifier refuses an assertion with `operation`, before it is trusted
+  or redeemed, unless the route names that operation. Only Customer Context's acceptance route does. Shell never
+  takes it as a delegation subject ([ADR-0035](0035-delegation-for-signed-in-shop-customers.md)).
+- **The owner still decides.** The invitation secret and the match of the customer's verified email with the
+  invited address decide the acceptance. Only after it is the customer admitted as the invitee and claims the
+  invitation, which gives the company access as it does for an enrolling invitee.
+
+Residual risk: a person with no role in the company can now make Customer Context redeem a secret for them. The
+redemption is throttled per customer and invitation, an invitation id Customer Context does not know answers the
+neutral `404` and never `429`, and every invitation the secret does not open is one neutral `404`. *Amendment accepted
+by the product owner, 2026-12-09: this replaces "throttled per customer (five wrong secrets end in `429`)"; the
+[amendment below](#amendment-9-december-2026-as-built-with-the-rest-interface-frozen) gives the code.*
+**Security sign-off:** signed off by the Product Owner on 8 December 2026 (chat approval
+in the implementing session: "ok, I approve"). This is a Product Owner sign-off, not an independent security audit;
+the lane's change was reviewed by agents.
+
+## Amendment, 9 December 2026: as built, with the REST interface frozen
+
+Amendment accepted by the product owner, 2026-12-09 (the product owner's answer in the planning session of the
+Storefront REST audit remediation; nothing is posted on GitHub). It states what the branch ships and takes no further
+decision.
+
+**Why the ADR moves.** The Storefront REST interface is frozen: no path, method, field, status, header or problem
+code changes. Where this ADR and the code disagree, the code is the interface and the ADR changes. Nothing below
+changes behaviour.
+
+1. **A public route ignores a presented customer session; a customer route refuses a missing or failing one.** This
+   replaces "A presented session that fails is refused; the request never continues as a Guest" in the Decision and
+   "A public route refuses a presented customer session" in open decision 1.
+   - Code: a public read gets an empty customer context and the session is "neither verified nor refused"
+     (`app/verticals/commerce-storefront-api/api/ingress/channel-gateway.ts:707`); a customer route refuses a missing
+     session (`:596`, `CUSTOMER_SESSION_REQUIRED`, or `ACTION_AUTHENTICATION_REQUIRED` for a change) and a session
+     that fails verification (`CustomerSessionRefused`, `:583-600`), and never continues as a Guest.
+   - The behaviour was already on `main`: `origin/main` carries the same comment and branch at
+     `channel-gateway.ts:659`. The branch edited this ADR twice and left the sentence untouched.
+   - The mechanics and consumer documents already say it
+     (`app/docs/architecture/COMMERCE_STOREFRONT_API.md:314,800`, `COMMERCE_STOREFRONT_API_CONSUMER.md:30`), and a
+     composed test proves that a forged session on the public context route answers as no session does
+     (`app/apps/shell-super-app/tests/integration/commerce-storefront-api-context.test.ts:87-92`). No customer data is
+     answered by a public route.
+2. **The delegation relays are the exception to "to any caller, only after the authentication owner verifies
+   possession of the session credential".** The direct route still requires the credential and fails unless the
+   owner states that possession was verified (`app/apps/shell-super-app/api/auth/external-identity/commerce-admission-observation.ts:163-191,266`).
+   A relay over a reviewed [ADR-0035](0035-delegation-for-signed-in-shop-customers.md) pair asks the authentication
+   owner whether the session is live by reference (`sessionRef`), with no credential
+   (`app/apps/shell-super-app/api/auth/gateway-delegation-external-session.ts:336-346`). The branch added three such
+   pairs, each by its own ADR-0035 amendment with the product owner's sign-off; the ADR-0034 sentence was not
+   amended with them. The ADR-0035 text is the authority for the relays.
+3. **The generator rule is superseded.** "A dedicated channel-ingress generator is the only way to add a public
+   route" (Decision, first bullet) no longer holds; [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md)
+   decision 1 removed the generator. The status line at the top of this ADR already says so; the bullet now carries
+   the marker too.
+4. **The acceptance throttle, as built.** The 8 December amendment says the redemption "is throttled per customer
+   (five wrong secrets end in `429`)". As built:
+   - The attempt count is kept per Tenant, Legal Entity, invitation and claimant
+     (`counterparty_invitation_claim_attempts`, unique key `ccc_invitation_claim_attempts_claimant_uk`,
+     `app/verticals/commerce-customer-context/drizzle/20260909134514_add-profile-observation-owner-outcome-and-invitation-proof-evidence/migration.sql`),
+     so the budget is per customer and invitation, not per customer alone.
+   - The redeem routine `redeem_invitation_claim_secret` (same migration) returns before it records any attempt when
+     the invitation is not found in the company, so an unknown invitation id answers the neutral `404` and never
+     `429`. The mechanics document calls this an accepted leftover
+     (`app/docs/architecture/COMMERCE_STOREFRONT_API.md`, "Counterparty invitations").
+   - The acceptance route reaches this routine through the redemption of
+     `app/verticals/commerce-customer-context/src/invitation-acceptance/accept-invitation.ts:167-183`.
+   - Verified (`drizzle/20260909134514_…/migration.sql:474`): the fifth wrong secret for one existing invitation still
+     answers the neutral `404`; the sixth within 15 minutes answers `429`. The 8 December text said "five wrong secrets
+     end in `429`"; read it as five failed attempts, then the block. The budget is per (Tenant, company, invitation,
+     claimant), so a customer can try five secrets on every invitation it can name (T3-15).
+
+## Owner capabilities added by the rework
+
+Amendment accepted by the product owner, 2026-12-09. The Storefront REST rework (branch `feat/storefront-rest-api`,
+ADR-0037) built or changed the owner capabilities and edge behaviours below. No ADR named them. This section records
+them, one row each, with the date and the source that carries the decision, so that the ADRs and the code agree. It
+changes no owner behaviour. If the owner wants a row removed, that is the owner's decision and a change of the owner's
+code, not of this record. A row's decision source is the one the code or the evidence names; where it names none, the
+row says so.
+
+Paths are relative to the repository root. `app/docs/evidence/1412/` is the evidence folder of D24 / #1412.
+
+| # | What was added or changed | Date and decision source | Code and migration |
+| --- | --- | --- | --- |
+| 1 | **Invitation lifetime of at most 7 days.** Customer Context's Create Counterparty access invitation Action, and the routine behind it, refuse an expiry in the past or more than 7 days ahead as invalid input. It binds every caller of the Action, not only the storefront. `expiresAt` stays a required field. | Product owner, 2026-12-08 (stated in the code comment and the migration header). Evidence: `app/docs/evidence/1412/run-output/2026-12-08-invitation-lifetime.md`. Glossary: `docs/contexts/commerce/CONTEXT.md:591`. | `app/verticals/commerce-customer-context/src/actions/invitation-action-support.ts:11,20`; migration `20261208125031_counterparty-invitation-lifetime` (recreates `create_access_invitation`, interval `7 days`). |
+| 2 | **Bulk backfill of Privacy's consent portal role.** Action `commerce.customer-context.assign-consent-portal-roles` (access key `commerce.customer-context.consent-portal-roles.assign`; `kind: admin`, `risk: critical`, idempotency required) assigns `privacy.core.consent-subject` to the Active Retail bindings of one Tenant and Legal Entity, in pages of 1 to 100, and refuses with `CONSENT_ROLE_UNRELEASED` until Privacy's release declares the role. Operator-gated; the runbook names the rollout. **Pricing has no such backfill**: the runbook says a binding activated before the Pricing role "gets no signed-in price until the binding is activated again; no operator backfill exists" (`docs/runbooks/commerce-storefront-client-credentials.md:604`). No source records why Pricing has none. | Commit `e4283afef0` of 2026-12-08; its message cites no product-owner decision. Rollout: `docs/runbooks/commerce-storefront-client-credentials.md` ("Own Consent: Privacy to Customer Context") and `app/docs/architecture/COMMERCE_STOREFRONT_API.md#own-marketing-consent`. | `app/verticals/commerce-customer-context/src/actions/assign-consent-portal-roles.action.ts:28`; migration `20261208122454_privacy-consent-role-backfill` (`list_active_retail_portal_bindings`); `topology/authorization-catalog.json`. |
+| 3 | **Invitation delivery-state read.** Customer Context's `counterparty-access-invitation-read` answers a required `delivery`: what the owner recorded about the message of the invitation's newest proof. The storefront route is `GET …/counterparties/{counterpartyId}/invitations/{invitationId}`. This changes the answer of an existing owner Read for every consumer. | Product owner, 2026-12-09 ("do whatever you need to unblock it", lane srest-12), recorded at `app/docs/evidence/1412/acceptance.md:84`. Evidence: `app/docs/evidence/1412/run-output/2026-12-09-delivery-state.md`. | `app/verticals/commerce-customer-context/shared/apis/counterparty-access-invitation-read.ts:20`; migration `20261209084334_counterparty-invitation-delivery-state` (`read_invitation_delivery_state`). |
+| 4 | **Deployment wiring of `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES`.** The Privacy owner's policy array is passed to the three services that run Privacy code: `privacy`, `privacy-worker` and `outbox-worker-host`. Unset, empty and an unresolved `${…}` reference mean no policy; any other value that does not decode as the array fails the two operations that read it (`operation_context_unavailable`). Before this commit unset and empty already meant no policy and every other non-decoding value, whitespace-only and an unresolved `${…}` reference included, failed the same two operations; the commit makes whitespace-only and an unresolved `${…}` mean no policy, and its message ("instead of falling back to no policy") describes no earlier behaviour (T4-4). | Commit `7e1d09d2a8` of 2026-12-09; its message names no product-owner decision. | `app/zerops.yaml:797,1616,1912`; `app/scripts/ops/owner-runtime-configuration.mts:300-307`; `app/verticals/privacy/src/services/pre-verification-binding.service.ts:53-61`. |
+| 5 | **Invitation e-mail copy v1, Czech and English, state `APPROVED`.** Seed copy that a Tenant administrator still has to prepare and activate; the approval is about the wording only. The shared seed-copy approval type was widened for it. | Product owner (also the invitation owner), 2026-12-09, as quoted in the code comment. | `app/verticals/communications/src/domain/catalog/invitation-copy-draft.ts:23` (`INVITATION_COPY_APPROVAL`); `app/verticals/communications/shared/template-revision.ts:210` (`SeedCopyApprovalSchema`). |
+| 6 | **A Read handler's refusal of its input answers Core's invalid-input answer (400), not a generic execution failure (500), for every Read of every module.** It exposes no owner reason. | Commit `af0e085c24` of 2026-12-08, found by a composed test; no product-owner decision recorded. | `app/packages/core-runtime/src/reads/run-form.ts:81`. |
+| 7 | **`committedInvocationOfKey`, a Core commit lookup by Idempotency-Key**, used only by invitation acceptance, to answer a repeat as the first acceptance. | Commit `b3be1197b3` of 2026-12-08 (acceptance and its repeats, [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) decision 4 deviation). | `app/packages/core-runtime/src/actions/commit-lookup.ts:59,168`; `app/verticals/commerce-customer-context/api/accept-counterparty-access-invitation-server.ts:141`. |
+| 8 | **`settlePreferenceChange`**: an omitted instant of a payment-term preference change becomes the owner's commit instant, and setting the term that already is the open-ended preference keeps that preference. | Commit `8003e8b54b` of 2026-12-08 (a repeat must state the same content); the second rule has no recorded decision. | `app/verticals/commerce-customer-context/shared/domain/payment-terms.ts:114`. |
+| 9 | **Design of the customer's own Consent.** The ADR names only list, give and withdraw. As built: only an offered scope that is not given can be given, citing the current Marketing Consent Notice; an own scope of another Purpose, or of more than a channel, is listed without a channel, only to withdraw; a scope whose decisions contradict each other is `UNRESOLVED`; a refused scope is shown as never decided; the Consent id is a digest of the scope reference with no deployment secret (the evidence says it "can be recomputed by someone who knows a scope name"); the revision is the number of retained decisions and is checked again under an advisory lock before an append. | Product owner's order of 2026-12-08 to build own Consent (open decision 2); the design details are recorded in the Privacy glossary and evidence only. | `docs/contexts/privacy/CONTEXT.md:205-210,288-315`; `app/verticals/privacy/src/services/own-consent.service.ts:356`; `app/verticals/privacy/src/persistence/privacy-operation-postgres-repository.ts:1199`; `app/docs/evidence/1412/run-output/2026-12-08-own-consents.md:136-138`. |
+| 10 | **In-memory concurrency and rate limits of the edge.** A token bucket (default 300 requests per 5 seconds, `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT`) and an in-flight counter (default 32, `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`), each kept per Tenant and Storefront Application, in the memory of one instance. They are not an authorization cache. | The mechanics document records that the product owner chose to limit requests in flight in the edge, per instance, rather than in deployment ingress (#1412); it records no decision for the rate bucket. | `app/verticals/commerce-storefront-api/api/ingress/channel-concurrency.ts:8,20,54`; `app/docs/architecture/COMMERCE_STOREFRONT_API.md`, "Requests in flight per client". |
+| 11 | **Edge-only constants.** Product listing answers `listing: 'NOT_EXHAUSTIVE'` and `visibilityContext: 'PUBLIC'`; the request header `Ontos-Channel` selects the Channel; the boundary adds `Cache-Control: no-store` and `X-Correlation-Id` to its answers; a `401` carries `WWW-Authenticate`. | No ADR clause names these constants. For the listing fields, the "Settled by the product owner" section below requires that the list publishes no number of omitted Products ([#1422](https://github.com/TechsioCZ/ontos/issues/1422)). | `app/packages/commerce-storefront-api-contracts/src/products.ts:95`; `…/src/request-headers.ts:9`; `app/verticals/commerce-storefront-api/api/ingress/channel-gateway.ts:553,654-655`. |
+| 12 | **A second OpenAPI document of the whole edge.** Besides the committed document that ADR-0037 decision 1 names (served at `/storefront/v1/openapi.json`), the platform serves its own generated document at the configured path `/openapi.json` under the mount prefix `/commerce-storefront-api-api`, listing the readiness route and every `/storefront/v1` route. Verified in the readiness harness: `GET /openapi.json` on this mount answers 200 without any token (also with an invalid one); it lists the 48 operations of the committed document plus readiness, with title `Api` and no security scheme; it is a plain router add outside HttpApi, so no edge authentication runs. Whether the deployment's ingress exposes the path publicly is not decidable from the repository (T4-8). | No ADR; pre-existing on `main`. | `app/verticals/commerce-storefront-api/modern.config.ts:20`; `app/topology/reference-topology.json:7376`; `app/verticals/commerce-storefront-api/tests/unit/storefront-openapi.test.ts:159`. |
+| 13 | **`GET /storefront/v1/contents` and `GET /storefront/v1/content-changes`** are published, with the three Content read routes. ADR-0037 decision 7 says "Every route a storefront needs whose owner capability exists on `main` is defined, including published Content, …"; it names neither the list nor the change feed, and the general clause covers both, because the Content handoff makes the feed part of the consumer's recovery (`CONTENT_HANDOFF.md:52-54`) (T4-9). | Routes of D23 Content; no further decision recorded. | The route table names the owner calls `contentChanges` and `publishedContentSet`: `app/verticals/commerce-storefront-api/api/ingress/channel-routes.ts:209-210`. |
 
 ## Settled by the product owner
 
@@ -77,13 +207,20 @@ the implementation of that decision, not a further one by the product owner.
 The routes that depend on these stay unmounted, or keep the stated limitation, until the owner
 decides.
 
-1. **Customer-specific visibility.** A public route refuses a presented customer session; whether and
-   how a signed-in customer browses is not decided.
-2. **Customer consent across modules.** The routes to view and change a customer's own Consent are
-   not published. They wait for the owner's Consent Self-Service Action
-   ([#332](https://github.com/TechsioCZ/ontos/issues/332)), which Privacy owns; this edge neither
-   implements nor copies it. The earlier Action built in this branch is kept on the local branch
-   `d24/privacy-own-consent`.
+1. **Customer-specific visibility.** A public route ignores a presented customer session; whether and
+   how a signed-in customer browses is not decided. *Amendment accepted by the product owner, 2026-12-09: the text
+   read "refuses"; the code on `main` already ignores it, and the REST interface is frozen, so the ADR moves (see the
+   [amendment below](#amendment-9-december-2026-as-built-with-the-rest-interface-frozen)).*
+2. **Customer consent across modules (implemented, decided 8 December 2026).** On 3 December 2026 the Product
+   Owner put the customer's own Consent out of D24's scope. On 8 December 2026 the Product Owner ordered it
+   built. The routes `GET /storefront/v1/retail-profiles/{profileId}/consents` and
+   `PUT /storefront/v1/retail-profiles/{profileId}/consents/{consentId}` are published, and Privacy owns both
+   ([#332](https://github.com/TechsioCZ/ontos/issues/332), `retail.consent.manage`). The list is Privacy's
+   own-Consent Read. A give or withdrawal is Privacy's Consent Self-Service Action, in its own-profile form, against
+   the revision in `If-Match`. The edge forwards, projects only allowlisted fields and implements no Consent rule.
+   Privacy asks Customer Context about the customer's binding through the Shell pair of the
+   [ADR-0035 amendment](0035-delegation-for-signed-in-shop-customers.md#amendment-8-december-2026-privacy-to-customer-context).
+   Mechanics: [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md).
 3. **Anonymous list page filling (implemented, settled by default).** The implementer's design, changed on
    2 December 2026 by decision AD-5 (a default of the remediation, not asked of the Product Owner): a page lists
    up to `limit` visible Products and is complete, or the whole request is a declared retryable 503

@@ -8,7 +8,7 @@ domain terms are in [the Communications context](../../../docs/contexts/communic
 **No production Communications message reaches a provider today.** The production worker composes the
 [Messaging Adapter](#the-messaging-adapter-1638-1641-1643-1649-1650) and
 [declares its owner calls](#composition-and-workload-authority-1618-1619-1622), but no deployment has
-provider values, the relays' workload bindings, a confirmed Privacy value or approved copy. A
+provider values, the relays' workload bindings, a confirmed Privacy value or an activated Template Revision (the Counterparty invitation wording is approved, but no Tenant administrator has activated it; the Portal Auth copy is still unapproved). A
 [provider callback route](#provider-callbacks-1651-1652-1653-1655) exists, but a deployment mounts it
 only when a flag is on (off by default); no endpoint is registered at Resend and no deployment has a
 route entry. Nothing here is evidence of provider delivery. What was run, and what was not, per
