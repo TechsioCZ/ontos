@@ -8,6 +8,7 @@ import { issueGatewayContext } from '@app/shared-contracts';
 import type { SessionGatewayContextRequest } from '@app/shared-contracts';
 import { executeRecordOwnerExecutionEvidenceWithAuthorization } from '@app/communications/api/client';
 import { scopePartRefs } from '@app/communications/privacy-owner/inventory';
+import { executeTemplateRevisionListWithAuthorization } from '../../verticals/communications/src/api/template-revision-list-client.ts';
 import { executeDispatchPrivacyMeasureWithAuthorization } from '@app/privacy/api/client';
 import { PrivacyMeasureHandoffSchema } from '@app/privacy/domain/privacy-measure-handoff';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
@@ -47,6 +48,8 @@ const RECORD_OUTCOME = 'privacy.core.owner-execution-outcome.record';
 const RECEIPT_READ = 'communications.core.privacy-owner-execution-outcome.read';
 const EVIDENCE_RECORD = 'communications.core.owner-execution-evidence.record';
 const EVIDENCE_ACTION = 'communications.core.record-owner-execution-evidence';
+/** The permission of an `optional`-scope Read of the same audience, which the marked assertion must not open. */
+const TEMPLATE_READ = 'communications.core.template-revision.read';
 const RECEIVE_WORKER = 'communications.core.receive-privacy-measure';
 const CONTINUATION_WORKER = 'communications.core.report-privacy-owner-outcome';
 const FIRST_EVIDENCE = 'FICTIONAL-evidence-1';
@@ -168,6 +171,7 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
   // Communications decides both of these Tenant-wide; each starts ungranted so the refusal is observable.
   const receiptRole = yield* roles.capabilityRole([RECEIPT_READ]);
   const evidenceRole = yield* roles.capabilityRole([EVIDENCE_RECORD]);
+  const templateReadRole = yield* roles.capabilityRole([TEMPLATE_READ]);
 
   if (shell.relaySourceProviderUserId === undefined) {
     return yield* new OwnerOutcomeNativeFailure({ reason: 'The Communications module issuer was not provisioned' });
@@ -291,6 +295,21 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
       { baseUrl: `${shell.baseUrl}/shell-super-app-api`, cookie: Redacted.value(session.cookie) },
     );
   });
+  /** The Shell's company-free assertion of the person, with what it says about them. */
+  const tenantAssertion = Effect.gen(function* companyFreeAssertion() {
+    const issued = yield* signedInGateway({ audience: communicationsApp, tenantActionKey: EVIDENCE_ACTION });
+    const claims = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(
+        Schema.Struct({
+          principal: Schema.Struct({
+            legalEntityId: Schema.optionalKey(Schema.Unknown),
+            tenantContextOnly: Schema.optionalKey(Schema.Boolean),
+          }),
+        }),
+      ),
+    )(Buffer.from(issued.token.split('.')[1] ?? '', 'base64url').toString());
+    return { principal: claims.principal, token: issued.token };
+  });
   /** A second company of the person, so a new look at the session finds several and none selected. */
   const addSecondCompany = Effect.gen(function* secondCompany() {
     const second = randomUUID();
@@ -349,10 +368,7 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
       where tenant_id=${tenantId} and idempotency_key=${handoff.idempotencyKey}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(handoffRows)),
       );
-    const issued = yield* signedInGateway({
-      audience: communicationsApp,
-      tenantActionKey: EVIDENCE_ACTION,
-    });
+    const issued = yield* tenantAssertion;
     const result = yield* executeRecordOwnerExecutionEvidenceWithAuthorization(
       {
         evidenceRef,
@@ -383,6 +399,13 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
       shell: yield* shell.gatewayDiagnostics(),
     });
   });
+  const readTemplates = (token: string) =>
+    executeTemplateRevisionListWithAuthorization(
+      {},
+      `Bearer ${token}`,
+      'INTERNAL_OWNER_OUTCOME:templates',
+      optionsFor(communicationsOrigin, '/communications-api', 'INTERNAL-templates'),
+    );
   return {
     addSecondCompany,
     confirm,
@@ -393,10 +416,13 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
     handoffOf,
     legalEntityId,
     outcomes,
+    readTemplates,
     receiptRelay,
     receiptRole,
     reportRelay,
     signedInGateway,
+    templateReadRole,
+    tenantAssertion,
   };
 });
 
@@ -445,6 +471,12 @@ it.live(
           yield* Effect.flip(fixture.confirm(first, FIRST_EVIDENCE, 'INTERNAL-evidence-1-ungranted')),
         ).toMatchObject({ status: 403 });
         yield* fixture.evidenceRole.grant();
+
+        // ONLY COMPANY-FREE: the person holds the Read, and the marked assertion still does not run it.
+        yield* fixture.templateReadRole.grant();
+        const assertion = yield* fixture.tenantAssertion;
+        expect(assertion.principal).toEqual({ tenantContextOnly: true });
+        expect(yield* Effect.flip(fixture.readTemplates(assertion.token))).toMatchObject({ status: 403 });
 
         // COMPANY-FREE ONLY: the Shell asserts no company for any Action that does not refuse one, or with one named.
         const refusedRequests = [

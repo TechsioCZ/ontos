@@ -2436,6 +2436,10 @@ const selectedCompanyPrincipal = Effect.fn('ShellGateway.selectedCompanyPrincipa
  * The session person in the Tenant context, for an Action the audience's own release declares company-free. The
  * declared scope decides, never the caller: any other Action is refused here, and the receiving Core runs only
  * company-free operations under the resulting assertion. Who may run the Action stays the owner's decision.
+ *
+ * Accepted: the assertion is not bound to the named Action. It runs any company-free operation of this audience, each
+ * still decided on its own Tenant-context permission. A support impersonation session may request it too and, as in its
+ * company assertions, it carries `support_impersonation` and the impersonator.
  */
 const tenantActionPrincipal = Effect.fn('ShellGateway.tenantActionPrincipal')(function* tenantAction(
   authentication: AuthenticationService['Service'],
