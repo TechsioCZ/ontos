@@ -18,6 +18,12 @@ where delivery.status = 'dead'
 order by delivery.updated_at desc
 limit 100;
 
+-- A newly active Assortment tenant has no owner facts yet; report whether coverage can lock its policy fence.
+select tenant.slug, fence.tenant_id is not null as has_assortment_policy_fence
+from core.tenants tenant
+left join assortment.assortment_decision_set_fences fence using (tenant_id)
+where tenant.slug = 'ontos-demo';
+
 select attempt.tenant_id, attempt.portal_enrollment_attempt_id, attempt.journey, attempt.subject_type, attempt.state,
   attempt.revision, left(attempt.composition_revision, 12) as composition,
   left(attempt.continuation_composition_revision, 12) as continuation,
