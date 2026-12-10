@@ -1615,7 +1615,7 @@ const STRUCTURED_INDEXES = [
     unique: true,
   },
   {
-    columns: TENANT_SCOPE_ENTRY_COLUMNS,
+    columns: [...TENANT_SCOPE_ENTRY_COLUMNS, 'value_level', 'member_ordinal', 'value_kind', 'facet_key'],
     method: BTREE,
     name: 'core_search_structured_value_segments_scope_idx',
     predicate: null,
