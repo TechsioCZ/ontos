@@ -8,7 +8,10 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { PromotionEvaluationRequestSchema, PromotionProofHandleSchema } from './preview-promotions.ts';
+import {
+  PromotionEvaluationRequestSchema,
+  PromotionProofHandleSchema,
+} from '../domain/promotion-evaluation-request.ts';
 import { VerifyPromotionProofDomainConflictProblemSchema } from './verify-promotion-proof-domain-conflict-problem.ts';
 import { VerifyPromotionProofDomainPolicyProblemSchema } from './verify-promotion-proof-domain-policy-problem.ts';
 import { VerifyPromotionProofDomainUnavailableProblemSchema } from './verify-promotion-proof-domain-unavailable-problem.ts';

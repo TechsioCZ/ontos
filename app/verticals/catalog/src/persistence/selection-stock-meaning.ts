@@ -6,7 +6,7 @@ import type { SecureRandom } from 'effect/crypto';
 import type {
   SelectionStockMeaningRequest,
   SelectionStockMeaningResponse,
-} from '../../shared/apis/selection-stock-meaning.ts';
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { catalogQuantityPreparationForScope } from './catalog-quantity-preparation.ts';
 import type { CatalogQuantityPreparation } from './catalog-quantity-preparation.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';

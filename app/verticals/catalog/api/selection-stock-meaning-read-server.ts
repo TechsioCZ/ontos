@@ -12,7 +12,7 @@ import {
   SelectionStockMeaningPolicyConflictProblemSchema,
   SelectionStockMeaningPolicyProblemSchema,
   SelectionStockMeaningUnavailableProblemSchema,
-} from '../shared/apis/selection-stock-meaning.ts';
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { selectionStockMeaningRead } from '../src/api/selection-stock-meaning.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

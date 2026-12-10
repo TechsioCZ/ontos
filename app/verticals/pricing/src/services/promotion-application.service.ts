@@ -47,24 +47,25 @@ export interface PricingPromotionIssuedProof {
   readonly purchaseRef: string;
 }
 
-export interface PricingPromotionOwnerPort {
-  /**
-   * Hands out the proof issued for this candidate. Issue is a Promotion Action, so a Pricing Read
-   * cannot perform it: a deployment without a governed issuer answers unavailable.
-   */
-  readonly obtainProof: (
-    candidate: PricingPromotionCandidate,
-  ) => Effect.Effect<PricingPromotionIssuedProof, PricingPromotionFailure>;
-  /** Replays the proof at the owner against current state. It creates nothing. */
-  readonly replay: (
-    replay: PricingPromotionReplay,
-    decision: PricingDecision,
-  ) => Effect.Effect<VerifiedPromotionApplicationSet, PricingPromotionReplayFailure>;
-}
+class PricingPromotionOwner extends Context.Service<
+  PricingPromotionOwner,
+  {
+    /**
+     * Hands out the proof issued for this candidate. Issue is a Promotion Action, so a Pricing Read
+     * cannot perform it: a deployment without a governed issuer answers unavailable.
+     */
+    readonly obtainProof: (
+      candidate: PricingPromotionCandidate,
+    ) => Effect.Effect<PricingPromotionIssuedProof, PricingPromotionFailure>;
+    /** Replays the proof at the owner against current state. It creates nothing. */
+    readonly replay: (
+      replay: PricingPromotionReplay,
+      decision: PricingDecision,
+    ) => Effect.Effect<VerifiedPromotionApplicationSet, PricingPromotionReplayFailure>;
+  }
+>()('@app/pricing/services/promotion-application.service/PricingPromotionOwner') {}
 
-export class PricingPromotionOwner extends Context.Service<PricingPromotionOwner, PricingPromotionOwnerPort>()(
-  '@app/pricing/services/promotion-application.service/PricingPromotionOwner',
-) {}
+export type PricingPromotionOwnerPort = PricingPromotionOwner['Service'];
 
 export const PRICING_PROMOTION_ISSUER_UNAVAILABLE =
   'Promotion is installed, but no governed Pricing writer issues the Promotion proof a price read could replay';

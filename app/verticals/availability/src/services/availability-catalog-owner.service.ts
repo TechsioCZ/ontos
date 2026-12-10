@@ -1,4 +1,4 @@
-import { selectionStockMeaningOperation } from '@app/catalog/api/selection-stock-meaning';
+import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { CatalogToStockBindingResolutionRequestSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { Effect, Match, Schema } from 'effect';

@@ -29,7 +29,7 @@ import { executeProvisionVoucherWithAuthorization } from '../../src/api/provisio
 import { executePublishPromotionWithAuthorization } from '../../src/api/publish-promotion-action-client.ts';
 import { executeSetBasisPolicyWithAuthorization } from '../../src/api/set-basis-policy-action-client.ts';
 import { executeSetCartRankingWithAuthorization } from '../../src/api/set-cart-ranking-action-client.ts';
-import { executeVerifyPromotionProofWithAuthorization } from '../../src/api/verify-promotion-proof-client.ts';
+import { executeVerifyPromotionProofWithAuthorization } from '@app/promotion-contracts/verify-promotion-proof/client';
 import { PromotionEvaluationFailure, promotionSubjectBinding } from '../../src/services/evaluation.service.ts';
 import { unownedBasisPartyFacts } from '../../src/services/external-facts.service.ts';
 import type { PromotionBasisPartyFactPort } from '../../src/services/external-facts.service.ts';

@@ -8,9 +8,9 @@ import { PricingCommercialScopeSchema } from '@app/pricing-contracts/pricing-dec
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
 import type { VerifiedPromotionApplicationSet } from '@app/pricing-contracts/domain/promotion-application-set';
 import type { PricingPromotionReplay } from '@app/pricing-contracts/domain/promotion-composition';
-import { VerifyPromotionProofRequestSchema } from '@app/promotion/api/verify-promotion-proof';
-import type { VerifyPromotionProofRequest } from '@app/promotion/api/verify-promotion-proof';
-import { executeVerifyPromotionProofWithAuthorization } from '@app/promotion/api/verify-promotion-proof/client';
+import { VerifyPromotionProofRequestSchema } from '@app/promotion-contracts/verify-promotion-proof';
+import type { VerifyPromotionProofRequest } from '@app/promotion-contracts/verify-promotion-proof';
+import { executeVerifyPromotionProofWithAuthorization } from '@app/promotion-contracts/verify-promotion-proof/client';
 import { Effect, Predicate, Redacted, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 

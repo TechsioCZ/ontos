@@ -32,7 +32,6 @@ export * from './correct-product-action-client.ts';
 export * from './correct-sku-action-client.ts';
 export * from './create-attribute-definition-action-client.ts';
 export * from './create-brand-action-client.ts';
-export { createBrandApprovalFields } from '../../shared/actions/brand-mutations.ts';
 export * from './create-configuration-unit-action-client.ts';
 export * from './create-controlled-attribute-value-action-client.ts';
 export * from './create-package-definition-action-client.ts';

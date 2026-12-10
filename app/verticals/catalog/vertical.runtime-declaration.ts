@@ -231,7 +231,7 @@ import { reviseSetCompositionAction } from './src/actions/revise-set-composition
 import { ReviseSetCompositionRecoveryApi } from './shared/apis/revise-set-composition-recovery.ts';
 import { SelectionEvidenceApi } from './shared/apis/selection-evidence.ts';
 import { selectionEvidenceRead } from './src/api/selection-evidence.read.ts';
-import { SelectionStockMeaningApi } from './shared/apis/selection-stock-meaning.ts';
+import { SelectionStockMeaningApi } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { selectionStockMeaningRead } from './src/api/selection-stock-meaning.read.ts';
 import { SetCompositionCurrentApi } from './shared/apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './shared/apis/set-composition-history.ts';

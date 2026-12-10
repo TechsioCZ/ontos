@@ -194,7 +194,7 @@ import { ReviseProductUnitRecoveryApi } from './apis/revise-product-unit-recover
 import { ReviseSetCompositionActionApi } from './apis/revise-set-composition-action.ts';
 import { ReviseSetCompositionRecoveryApi } from './apis/revise-set-composition-recovery.ts';
 import { SelectionEvidenceApi } from './apis/selection-evidence.ts';
-import { SelectionStockMeaningApi } from './apis/selection-stock-meaning.ts';
+import { SelectionStockMeaningApi } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { SetCompositionCurrentApi } from './apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './apis/set-composition-history.ts';
 import { SetProductAttributeValuesActionApi } from './apis/set-product-attribute-values-action.ts';

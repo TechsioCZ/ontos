@@ -7,8 +7,6 @@
     "./api/client": "./src/api/promotion-client.ts",
     "./api/issue-promotion-proof-action": "./shared/apis/issue-promotion-proof-action.ts",
     "./api/issue-promotion-proof-action/client": "./src/api/issue-promotion-proof-action-client.ts",
-    "./api/verify-promotion-proof": "./shared/apis/verify-promotion-proof.ts",
-    "./api/verify-promotion-proof/client": "./src/api/verify-promotion-proof-client.ts",
     "./resources/promotion": "./shared/resources/promotion.ts",
     "./resources/voucher": "./shared/resources/voucher.ts"
   },
@@ -33,6 +31,7 @@
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
+    "@app/promotion-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
     "@effect/platform-node": "4.1.4",

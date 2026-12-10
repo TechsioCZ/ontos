@@ -5,8 +5,8 @@ import { Effect, Option, Schema } from 'effect';
 import {
   VerifyPromotionProofRequestSchema,
   VerifyPromotionProofResponseSchema,
-} from '../../shared/apis/verify-promotion-proof.ts';
-import type { VerifyPromotionProofRequest } from '../../shared/apis/verify-promotion-proof.ts';
+} from '@app/promotion-contracts/verify-promotion-proof';
+import type { VerifyPromotionProofRequest } from '@app/promotion-contracts/verify-promotion-proof';
 import { verifiedPromotionApplicationSet } from '../services/application-set.service.ts';
 import { PromotionEvaluationFailure, promotionEvaluationFactory } from '../services/evaluation.service.ts';
 import type { PromotionExternalFactSource } from '../services/evaluation.service.ts';

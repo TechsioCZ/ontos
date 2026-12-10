@@ -4,11 +4,7 @@ import { DateTime, Schema } from 'effect';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import {
-  PricingPurchasingContextSchema,
-  PricingPurchaseDemandOccurrenceIdSchema,
-} from '@app/pricing-contracts/pricing-decision';
-import { PricingCommercialScopeSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
+import { PricingPurchaseDemandOccurrenceIdSchema } from '@app/pricing-contracts/pricing-decision';
 import {
   PricingExactDecimalSchema,
   PricingExactNonNegativeDecimalSchema,
@@ -17,6 +13,13 @@ import {
   PromotionBasisSourceSchema,
   PromotionMonetaryBasisModeSchema,
 } from '@app/pricing-contracts/domain/promotion-application-set';
+import {
+  PromotionEvaluationRequestSchema,
+  PromotionProofIdSchema,
+  PromotionPurchaseRefSchema,
+  PromotionPurchaseSchema,
+  PromotionTenantIdSchema,
+} from '@app/promotion-contracts/domain/promotion-evaluation-request';
 import {
   PromotionRecordSchema,
   PromotionInstantSchema,
@@ -36,52 +39,27 @@ import { PreviewPromotionsDomainUnavailableProblemSchema } from './preview-promo
 export { PreviewPromotionsDomainConflictProblemSchema } from './preview-promotions-domain-conflict-problem.ts';
 export { PreviewPromotionsDomainPolicyProblemSchema } from './preview-promotions-domain-policy-problem.ts';
 export { PreviewPromotionsDomainUnavailableProblemSchema } from './preview-promotions-domain-unavailable-problem.ts';
+export {
+  PromotionEvaluationRequestSchema,
+  PromotionProofHandleSchema,
+  PromotionProofIdSchema,
+  PromotionPurchaseSchema,
+} from '@app/promotion-contracts/domain/promotion-evaluation-request';
+export type {
+  PromotionEvaluationRequest,
+  PromotionProofHandle,
+  PromotionPurchase,
+} from '@app/promotion-contracts/domain/promotion-evaluation-request';
 
 const nonEmptyText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
-const TenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(
-  Schema.brand('PromotionTenantId'),
-  Schema.decodeTo(Schema.String),
-);
 
 const activationMode = Schema.Literals(['VOUCHER', 'AUTOMATIC']);
 const applicationOutcome = Schema.Literals(['APPLIED', 'PROVEN_NONE']);
-const purchaseRef = nonEmptyText.pipe(Schema.brand('PromotionPurchaseRef'), Schema.decodeTo(Schema.String));
-export const PromotionPurchaseSchema = Schema.Struct({
-  commercialScope: PricingCommercialScopeSchema,
-  currencyCode: Schema.Literal('CZK'),
-  occurrences: Schema.Array(PromotionOccurrenceSchema).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(500),
-    Schema.makeFilter((lines) =>
-      new Set(lines.map((line) => line.occurrenceId)).size === lines.length
-        ? undefined
-        : 'Original occurrence identities must be distinct',
-    ),
-  ),
-  purchaseRef,
-  purchasingContext: PricingPurchasingContextSchema,
-  tenantId: TenantIdSchema,
-}).check(
-  Schema.makeFilter((purchase) =>
-    purchase.occurrences.every((line) => line.selection.productRef.tenantId === purchase.tenantId) &&
-    (purchase.purchasingContext.subject.kind !== 'PROFILE' ||
-      purchase.purchasingContext.subject.profileRef.tenantId === purchase.tenantId) &&
-    purchase.purchasingContext.currencyResolution.currencyCode === purchase.currencyCode
-      ? undefined
-      : 'Purchase references and resolved currency must agree with the exact purchase scope',
-  ),
-);
-export type PromotionPurchase = typeof PromotionPurchaseSchema.Type;
-export const PromotionEvaluationRequestSchema = Schema.Struct({
-  purchase: PromotionPurchaseSchema,
-  voucherChoices: VoucherChoicesSchema,
-});
-export type PromotionEvaluationRequest = typeof PromotionEvaluationRequestSchema.Type;
 export const PromotionResolvedBasisSchema = Schema.Struct({
   currencyCode: Schema.Literal('CZK'),
   evidenceRef: nonEmptyText,
   mode: PromotionMonetaryBasisModeSchema,
-  purchaseRef,
+  purchaseRef: PromotionPurchaseRefSchema,
   source: PromotionBasisSourceSchema,
 });
 const allocation = Schema.Struct({
@@ -151,7 +129,6 @@ export const PromotionMerchandiseResultSchema = Schema.Struct({
 );
 
 const proofUuid = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
-export const PromotionProofIdSchema = proofUuid.pipe(Schema.brand('PromotionProofId'), Schema.decodeTo(proofUuid));
 const { applicationId } = PromotionApplicationSchema.fields;
 const proofPrincipalId = proofUuid.pipe(Schema.brand('PromotionProofPrincipalId'), Schema.decodeTo(proofUuid));
 const proofInvocationId = proofUuid.pipe(Schema.brand('PromotionProofInvocationId'), Schema.decodeTo(proofUuid));
@@ -161,8 +138,8 @@ const factBinding = {
   evidenceRef: nonEmptyText,
   ownerRevision: nonEmptyText,
   purchase: PromotionPurchaseSchema,
-  purchaseRef,
-  tenantId: TenantIdSchema,
+  purchaseRef: PromotionPurchaseRefSchema,
+  tenantId: PromotionTenantIdSchema,
 };
 const validFactPeriod = ({
   observedAt,
@@ -267,16 +244,13 @@ const issuance = {
   monetaryRanking: PromotionRankingEvidenceSchema,
   proofId: PromotionProofIdSchema,
   request: PromotionEvaluationRequestSchema,
-  tenantId: TenantIdSchema,
+  tenantId: PromotionTenantIdSchema,
 };
 export const PromotionIssuedProofSchema = Schema.Union([
   Schema.Struct({ ...issuance, stage: Schema.Literal('MERCHANDISE') }),
   Schema.Struct({ ...issuance, shipping: PromotionShippingResultSchema, stage: Schema.Literal('SHIPPING') }),
 ]).annotate({ parseOptions: { onExcessProperty: 'error' } });
 export type PromotionIssuedProof = typeof PromotionIssuedProofSchema.Type;
-export const PromotionProofHandleSchema = Schema.Struct({ proofId: PromotionProofIdSchema, tenantId: TenantIdSchema });
-export type PromotionProofHandle = typeof PromotionProofHandleSchema.Type;
-
 export const PreviewPromotionsRequestSchema = Schema.Struct({
   ...PromotionEvaluationRequestSchema.fields,
   draftPreview: Schema.optionalKey(

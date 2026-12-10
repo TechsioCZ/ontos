@@ -49,7 +49,7 @@ export const promotionRegistration = defineVerticalRuntimeRegistration({
       'read-promotion-policies': () => import('./src/api/read-promotion-policies-client.ts'),
       'read-promotions': () => import('./src/api/read-promotions-client.ts'),
       'read-vouchers': () => import('./src/api/read-vouchers-client.ts'),
-      'verify-promotion-proof': () => import('./src/api/verify-promotion-proof-client.ts'),
+      'verify-promotion-proof': () => import('@app/promotion-contracts/verify-promotion-proof/client'),
       // </generated-module-registration-apis>
     },
     components: {

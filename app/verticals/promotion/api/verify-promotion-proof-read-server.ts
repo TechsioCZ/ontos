@@ -16,7 +16,7 @@ import {
   VerifyPromotionProofPolicyConflictProblemSchema,
   VerifyPromotionProofPolicyProblemSchema,
   VerifyPromotionProofUnavailableProblemSchema,
-} from '../shared/apis/verify-promotion-proof.ts';
+} from '@app/promotion-contracts/verify-promotion-proof';
 import { PromotionPersistenceUnavailable, verifyPromotionProofRead } from '../src/api/verify-promotion-proof.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

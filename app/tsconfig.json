@@ -59,6 +59,9 @@
       "path": "packages/price-group-catalog-contracts"
     },
     {
+      "path": "packages/promotion-contracts"
+    },
+    {
       "path": "verticals/price-group-catalog"
     },
     {

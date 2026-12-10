@@ -26,7 +26,7 @@ import { retirePromotionAction } from './src/actions/retire-promotion.action.ts'
 import { setBasisPolicyAction } from './src/actions/set-basis-policy.action.ts';
 import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
 import { setShippingRankingAction } from './src/actions/set-shipping-ranking.action.ts';
-import { VerifyPromotionProofApi } from './shared/apis/verify-promotion-proof.ts';
+import { VerifyPromotionProofApi } from '@app/promotion-contracts/verify-promotion-proof';
 import { verifyPromotionProofRead } from './src/api/verify-promotion-proof.read.ts';
 import { voucherResourceDescriptor } from './shared/resources/voucher.ts';
 // </generated-module-manifest-imports>

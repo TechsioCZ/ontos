@@ -1,4 +1,4 @@
-import { Option, Schema } from 'effect';
+import { Schema } from 'effect';
 
 import { BrandRefSchema } from '../resources/brand.ts';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
@@ -20,17 +20,6 @@ export const CreateBrandPayloadSchema = Schema.Struct({
   reason: ReasonSchema,
 });
 export type CreateBrandPayload = typeof CreateBrandPayloadSchema.Type;
-
-const decodeCreateBrandPayload = Schema.decodeUnknownOption(CreateBrandPayloadSchema);
-
-/** What an approver may see of a frozen create-brand command; every other field stays redacted. */
-export const createBrandApprovalFields = (payload: Schema.Json) =>
-  decodeCreateBrandPayload(payload).pipe(
-    Option.map(({ brandRef, name }) => [
-      { label: 'Brand name', value: name },
-      { label: 'Brand ID', value: brandRef.resourceId },
-    ]),
-  );
 
 export const RenameBrandPayloadSchema = Schema.Struct({
   brandRef: BrandRefSchema,

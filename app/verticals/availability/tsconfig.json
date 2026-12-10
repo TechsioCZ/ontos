@@ -36,7 +36,7 @@
       "path": "../commerce-customer-context"
     },
     {
-      "path": "../catalog"
+      "path": "../../packages/catalog-customer-product-contracts"
     },
     {
       "path": "../inventory"

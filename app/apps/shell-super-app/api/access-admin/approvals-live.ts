@@ -1,4 +1,4 @@
-import { createBrandApprovalFields } from '@app/catalog/api/client';
+import { CreateBrandPayloadSchema } from '@app/catalog/api/create-brand-action';
 import type { OperationalScope } from '@app/core-runtime';
 import { frozenCommandAmount } from '@app/core-runtime/access/approvals/governed-amount';
 import type { GovernedAmountDescriptor } from '@app/core-runtime/access/approvals/governed-amount';
@@ -172,8 +172,24 @@ const boundOf = (witness: ApprovalWitness): BoundWitness => ({
 /** A frozen payload's top-level fields; each one is counted as redacted on the screen. */
 const decodePayloadFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json));
 
-/** The owner's declaration per executable Action; an Action without one shows no payload field. */
-const approvalFieldsOf = new Map([['commerce.catalog.create-brand', createBrandApprovalFields]]);
+const decodeCreateBrandPayload = Schema.decodeUnknownOption(CreateBrandPayloadSchema);
+
+/**
+ * What an approver may see of a frozen command, read through the owner's published payload contract. An Action
+ * without an entry shows no payload field, and every field not named here stays redacted.
+ */
+const approvalFieldsOf = new Map([
+  [
+    'commerce.catalog.create-brand',
+    (payload: Schema.Json) =>
+      decodeCreateBrandPayload(payload).pipe(
+        Option.map(({ brandRef, name }) => [
+          { label: 'Brand name', value: name },
+          { label: 'Brand ID', value: brandRef.resourceId },
+        ]),
+      ),
+  ],
+]);
 
 /* ------------------------------------------------------------------------------------------------
  * The two live ports

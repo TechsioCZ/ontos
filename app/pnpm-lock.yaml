@@ -1279,6 +1279,25 @@ importers:
         specifier: ^26.6.6
         version: 26.6.6
 
+  packages/promotion-contracts:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../pricing-contracts
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.6
+
   packages/shared-contracts:
     dependencies:
       '@app/core-runtime':
@@ -1491,9 +1510,9 @@ importers:
       '@app/availability-contracts':
         specifier: workspace:*
         version: link:../../packages/availability-contracts
-      '@app/catalog':
+      '@app/catalog-customer-product-contracts':
         specifier: workspace:*
-        version: link:../catalog
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts
@@ -3122,9 +3141,9 @@ importers:
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts
-      '@app/promotion':
+      '@app/promotion-contracts':
         specifier: workspace:*
-        version: link:../promotion
+        version: link:../../packages/promotion-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
@@ -3494,6 +3513,9 @@ importers:
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts
+      '@app/promotion-contracts':
+        specifier: workspace:*
+        version: link:../../packages/promotion-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

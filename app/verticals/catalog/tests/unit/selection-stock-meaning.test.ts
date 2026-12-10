@@ -9,8 +9,8 @@ import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { SelectionStockMeaningRequestSchema } from '../../shared/apis/selection-stock-meaning.ts';
-import type { SelectionStockMeaningRequest } from '../../shared/apis/selection-stock-meaning.ts';
+import { SelectionStockMeaningRequestSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type { SelectionStockMeaningRequest } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { readSelectionStockMeaning } from '../../src/api/selection-stock-meaning.read.ts';
 import type { CatalogQuantityPreparation } from '../../src/persistence/catalog-quantity-preparation.ts';
 import type { CatalogSelectionEvidenceServiceResult } from '../../src/persistence/catalog-selection-evidence-service.ts';

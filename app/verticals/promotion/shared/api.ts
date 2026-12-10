@@ -25,7 +25,7 @@ import { RetirePromotionActionApi } from './apis/retire-promotion-action.ts';
 import { SetBasisPolicyActionApi } from './apis/set-basis-policy-action.ts';
 import { SetCartRankingActionApi } from './apis/set-cart-ranking-action.ts';
 import { SetShippingRankingActionApi } from './apis/set-shipping-ranking-action.ts';
-import { VerifyPromotionProofApi } from './apis/verify-promotion-proof.ts';
+import { VerifyPromotionProofApi } from '@app/promotion-contracts/verify-promotion-proof';
 // </generated-governed-http-api-imports>
 
 export type OperationContext = MicroVerticalOperationContext;

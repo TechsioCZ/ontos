@@ -8067,6 +8067,12 @@
       "description": "Commerce Customer Context-owned consumer view of the Market bootstrap Read and its client."
     },
     {
+      "id": "promotion-contracts",
+      "package": "@app/promotion-contracts",
+      "path": "packages/promotion-contracts",
+      "description": "Promotion-owned public merchandise proof verification contract and generated Effect client."
+    },
+    {
       "id": "storefront-registry-contracts",
       "package": "@app/storefront-registry-contracts",
       "path": "packages/storefront-registry-contracts",

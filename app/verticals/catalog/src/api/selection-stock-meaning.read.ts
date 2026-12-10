@@ -11,8 +11,8 @@ import { Effect } from 'effect';
 import {
   SelectionStockMeaningRequestSchema,
   SelectionStockMeaningResponseSchema,
-} from '../../shared/apis/selection-stock-meaning.ts';
-import type { SelectionStockMeaningRequest } from '../../shared/apis/selection-stock-meaning.ts';
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type { SelectionStockMeaningRequest } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import {
   readSelectionStockMeaningWith,
   selectionStockMeaningSourceForScope,
