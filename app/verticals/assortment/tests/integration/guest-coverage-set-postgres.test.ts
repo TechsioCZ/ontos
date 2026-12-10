@@ -75,7 +75,8 @@ import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../suppor
 const audience = 'assortment';
 const searchWorkload = 'commerce.search.discovery-projection';
 const searchJob = 'commerce.search.run-search-projection-work';
-const slice = { channel: 'B2C', languageTag: 'cs-CZ', marketId: 'market-cz', storefrontAppId: 'shop-cz' } as const;
+/** Market Catalog names a Market by its UUID; Assortment compares a Market reference only in that canonical form. */
+const slice = { channel: 'B2C', languageTag: 'cs-CZ', marketId: randomUUID(), storefrontAppId: 'shop-cz' } as const;
 const classificationBasis = 'assignments:3;hierarchy:2';
 const basisKey = `v1:${'a'.repeat(64)}`;
 /** The Registry UUID of the active Storefront Application the Customer Context material names; the slice keeps the slug. */

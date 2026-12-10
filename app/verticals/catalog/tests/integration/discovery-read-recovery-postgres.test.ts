@@ -5,6 +5,7 @@ import {
   TrustedPrincipalContextSchema,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
+import type { BoundAccessGate } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   RegisteredGatewayWorkloadSchema,
@@ -19,6 +20,7 @@ import { Deferred, Effect, Fiber, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
+import { sealSelectedWorkloadDecision } from '../../../../packages/core-runtime/src/access/enforcement/workload-admission.ts';
 import {
   coreRelations,
   dataAccessEvents,
@@ -195,13 +197,31 @@ it.live(
           { appId, buildMarker: 'fixture-build', principalId: clientId },
         );
       };
+      // The live gate seals the enrolled `commerce.storefront-client` branch on the storefront client's allowed
+      // decisions; the scripted gate does the same for this client and for nobody else.
+      const scriptedGate = makeScriptedBoundAccessGate('allowed').bound;
+      const storefrontClientGate: BoundAccessGate = {
+        ...scriptedGate,
+        decide: (input, transaction, operationAt) =>
+          scriptedGate
+            .decide(input, transaction, operationAt)
+            .pipe(
+              Effect.map((answer) =>
+                input.scope.principalId === clientId
+                  ? sealSelectedWorkloadDecision(answer, { carrier: input.carrier, scope: input.scope }, [
+                      'commerce.storefront-client',
+                    ])
+                  : answer,
+              ),
+            ),
+      };
       const runtime = makeReadRuntime(
         { executor },
         openModuleEntrypointGateway,
         testOperationalScopeResolver,
         allowTenantPermissions,
         {
-          accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+          accessDecision: storefrontClientGate,
           applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
           expectedDeployment,
           ownerAuthorizationOverlay: { authorize: () => Effect.succeed('allowed') },

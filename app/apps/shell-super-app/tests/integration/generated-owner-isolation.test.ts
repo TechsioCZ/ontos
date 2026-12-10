@@ -1445,7 +1445,8 @@ it.live(
       `select evidence_policy_key, outcome, query_hash from core.data_access_events where tenant_id in ($1, $2) and outcome = 'allowed' order by evidence_policy_key`,
       [tenantA, tenantB],
     );
-    expect(allowedEvidence.length).toBeGreaterThanOrEqual(10);
+    // Shell search calls no owner read, so only the governed owner reads and Actions leave allowed evidence.
+    expect(allowedEvidence.length).toBeGreaterThanOrEqual(9);
     expect(allowedEvidence.every(({ outcome }) => outcome === 'allowed')).toBe(true);
     expect(allowedEvidence.every(({ query_hash }) => query_hash === null)).toBe(true);
     const unscopedEntityRows = yield* runtimeClient.unsafe(`select * from ${schemaName}.entity_records`);

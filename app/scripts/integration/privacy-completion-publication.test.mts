@@ -211,7 +211,12 @@ const makeFixture = Effect.fn('OperatorPublicationTest.makeFixture')(function* m
   // Restore only immutable Core migration receipts before exercising the real
   // operator expansion gateway; otherwise it would reapply already-present DDL.
   yield* owned.restoreCoreMigrationJournal();
-  const database = yield* makeCoreDatabase(owned.connections.admin, DATABASE_POOLS.operator);
+  // The operator's own pool, plus the commit-barrier session a test reserves from it and that test's
+  // observer of the parked COMMIT: neither may take a connection the publication needs.
+  const database = yield* makeCoreDatabase(owned.connections.admin, {
+    ...DATABASE_POOLS.operator,
+    maxConnections: DATABASE_POOLS.operator.maxConnections + 2,
+  });
   const [identity] = yield* database.executor.execute<{
     readonly databaseOid: string;
     readonly systemIdentifier: string;

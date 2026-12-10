@@ -55,7 +55,6 @@ import {
   DefineSourceProvisioningPolicyActionInvalidProblemSchema,
 } from '../../shared/apis/define-source-provisioning-policy-action.ts';
 import {
-  ProvisionSourceStockItemActionForbiddenProblemSchema,
   ProvisionSourceStockItemActionConflictProblemSchema,
   ProvisionSourceStockItemActionIneligibleProblemSchema,
   ProvisionSourceStockItemActionInvalidProblemSchema,
@@ -704,15 +703,19 @@ it.live('provisions one ERP item once, adopts it on every repeat, and resolves i
       },
       policyRef: { ...input.policyRef, tenantId: otherTenant },
     });
-    const legalEntityRejection = yield* run(
-      executeProvisionSourceStockItemWithAuthorization(
-        input,
-        yield* authorization(true),
-        yield* nextId,
-        yield* options(),
+    // The tenant-scoped Action runs in the tenant context whatever company the caller selected: it adopts.
+    const legalEntitySelected = yield* run(
+      requireExecutionResult(
+        ProvisionSourceStockItemResultSchema,
+        executeProvisionSourceStockItemWithAuthorization(
+          input,
+          yield* authorization(true),
+          yield* nextId,
+          yield* options(),
+        ),
       ),
-    ).pipe(Effect.flip);
-    assert(Schema.is(ProvisionSourceStockItemActionForbiddenProblemSchema)(legalEntityRejection));
+    );
+    expect(legalEntitySelected.stockItem).toEqual({ disposition: 'ADOPTED', ref: first.stockItem.ref });
     const tenantRejection = yield* provision(crossTenant).pipe(Effect.flip);
     assert(Schema.is(ProvisionSourceStockItemActionIneligibleProblemSchema)(tenantRejection));
     expect(tenantRejection.reason).toBe('TENANT_SCOPE_MISMATCH');
