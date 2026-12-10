@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 
 import { GatewayAssertionRedemptionService, makeActiveApplicationCompositionService } from '@app/core-runtime';
+import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -62,8 +63,69 @@ import { inventoryBackendConfigurationPersistenceForScope } from '../../src/pers
 import { makeDrizzleStockItemRepository } from '../../src/persistence/stock-item-repository.ts';
 import { stockLocationPersistenceForScope } from '../../src/persistence/stock-location-repository.ts';
 import { stockPositionPersistenceForScope } from '../../src/persistence/stock-position-repository.ts';
+import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '@app/core-runtime/access/bootstrap';
+import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
+import {
+  makeAccessProjectionCompiler,
+  makeAccessProjectionTransport,
+} from '@app/core-runtime/access/compiler/spice-db-compiler';
+import { AccessCatalogSnapshotWriterLive } from '@app/core-runtime/access/intent/catalog-snapshot-writer';
+import { AccessMembershipStoreLive } from '@app/core-runtime/access/intent/memberships';
+import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projection-compiler';
+import { AccessProjectionWriterLive } from '@app/core-runtime/access/intent/projection-writer';
+import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
+import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
+import { AccessDecisionLive, AccessEnforcementPortsLive } from '@app/core-runtime/actions/runtime-wiring';
+import { CoreDatabase } from '@app/core-runtime/db/client';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { bindLiveAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
+import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permissions/config.ts';
+import {
+  makeTestDatabaseFromClient,
+  makeTestPgClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { sourceImportCompositionFixture } from '../support/source-import-composition.fixture.ts';
+
+const accessLayers = Effect.fn('InventoryTest.accessLayers')(function* accessLayers(connectionString: string) {
+  const database = yield* makeTestDatabaseFromClient(yield* makeTestPgClient(connectionString), coreRelations);
+  const configuration = yield* loadSpiceDbConfig();
+  const platform = Layer.mergeAll(
+    Layer.succeed(CoreDatabase, { executor: database }),
+    Layer.succeed(AccessProjectionCompiler, makeAccessProjectionCompiler(makeAccessProjectionTransport(configuration))),
+  );
+  const stores = Layer.mergeAll(
+    TenantIntentLoaderLive,
+    AccessWriteJournalStoreLive,
+    AccessChangesStoreLive,
+    AccessMembershipStoreLive,
+  ).pipe(Layer.provideMerge(platform));
+  const writers = Layer.mergeAll(AccessCatalogSnapshotWriterLive, AccessProjectionWriterLive).pipe(
+    Layer.provideMerge(stores),
+  );
+  return yield* Layer.build(
+    Layer.mergeAll(
+      TenantAccessBootstrapLive,
+      AccessDecisionLive.pipe(Layer.provideMerge(AccessEnforcementPortsLive)),
+    ).pipe(Layer.provideMerge(writers)),
+  );
+});
+
+/**
+ * The production Core access layers over the case's own database and the integration SpiceDB: the gate decides
+ * with the runtime role, and the tenant is bootstrapped with the administrative one.
+ */
+const realAccessGate = Effect.fn('InventoryTest.realAccessGate')(function* realAccessGate(connections: {
+  readonly admin: { readonly connectionString: string };
+  readonly runtime: { readonly connectionString: string };
+}) {
+  const runtime = yield* accessLayers(connections.runtime.connectionString);
+  const admin = yield* accessLayers(connections.admin.connectionString);
+  return {
+    accessDecision: yield* bindLiveAccessGate.pipe(Effect.provideContext(runtime)),
+    bootstrap: Context.get(admin, TenantAccessBootstrap),
+  };
+});
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -97,15 +159,18 @@ it.live(
         purpose: 'implementation-1134-inventory-source-import-receipt',
       });
       const now = Math.floor(DateTime.toEpochMillis(composition.observedAt) / 1000);
+      const access = yield* realAccessGate(connections);
+      const actions = [
+        correctExternalStockCorrelationAction,
+        endExternalStockCorrelationAction,
+        importSourceAssertionAction,
+        selectInventoryBackendAction,
+      ];
       const fixture = yield* Effect.acquireRelease(
         makeLiveOperationFixture({
-          access: 'allowed',
-          actionKeys: [
-            correctExternalStockCorrelationAction,
-            endExternalStockCorrelationAction,
-            importSourceAssertionAction,
-            selectInventoryBackendAction,
-          ].map((action) => action.descriptor.actionKey),
+          // The real gate decides from the manager's assignments; no answer is scripted.
+          accessDecision: access.accessDecision,
+          actionKeys: actions.map((action) => action.descriptor.actionKey),
           adminConnectionString: Redacted.make(connections.admin.connectionString),
           allowedAudiences: ['inventory'],
           applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(composition)),
@@ -126,6 +191,11 @@ it.live(
       const admin = yield* testCoreDatabase.pipe(Effect.provide(adminServices));
       const ownerRuntimeLayer = fixture.layer.pipe(Layer.provide(importSourceAssertionOwnerAuthorizationOverlayLive));
       const { tenantId } = fixture;
+      yield* access.bootstrap.bootstrapTenantAccess({
+        legalEntityIds: [LegalEntityIdSchema.make(fixture.legalEntityId)],
+        modules: [{ descriptors: actions.map((action) => action.descriptor), moduleId: 'commerce.inventory' }],
+        scope: { ...fixture.manager, correlationId: 'source-import-access-bootstrap' },
+      });
       const [configurationId, itemId, locationId, otherLocationId, positionId, unitId] = yield* Effect.all(
         Array.from({ length: 6 }, () => nextId),
         { concurrency: 1 },
@@ -637,6 +707,17 @@ it.live(
       const revokedReplay = yield* importItems([original], { key: originalKey }).pipe(Effect.flip);
       expect(revokedReplay).toMatchObject({ status: 403 });
       yield* setPrincipalStatus('active');
+
+      // 10. A revoked grant stops the same Principal: no new effect and no saved reply of its own original.
+      expect((yield* importItems([original], { key: originalKey })).items).toMatchObject([{ status: 'ACCEPTED' }]);
+      yield* admin.execute(
+        sql`update core.access_assignments set status = 'revoked' where principal_id = ${fixture.manager.principalId}`,
+      );
+      expect(yield* importItems([probe]).pipe(Effect.flip)).toMatchObject({ status: 403 });
+      // The replay learns only that the original committed; the saved reply is not returned.
+      const replayAfterRevocation = yield* importItems([original], { key: originalKey }).pipe(Effect.flip);
+      expect(replayAfterRevocation).toMatchObject({ code: 'action_already_committed', status: 409 });
+      expect(replayAfterRevocation).not.toHaveProperty('items');
       const final = yield* observe();
       expect(final).toEqual(beforeRefusals);
       // Imports are source evidence: the never-measured Position stays UNKNOWN, not zero.
