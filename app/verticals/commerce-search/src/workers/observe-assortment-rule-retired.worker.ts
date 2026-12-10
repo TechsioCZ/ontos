@@ -8,7 +8,7 @@ import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/assortment/outbox/commerce-assortment-rule-retired-v1';
+} from '@app/assortment-contracts/outbox/commerce-assortment-rule-retired-v1';
 
 import { discoveryNoticeWorker } from './discovery-notice.ts';
 

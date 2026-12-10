@@ -8,7 +8,7 @@ import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/catalog/outbox/commerce-catalog-brand-descriptive-changed-v1';
+} from '@app/catalog-selection-contracts/outbox/commerce-catalog-brand-descriptive-changed-v1';
 
 import { discoveryNoticeWorker } from './discovery-notice.ts';
 

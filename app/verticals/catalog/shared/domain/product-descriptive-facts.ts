@@ -1,3 +1,4 @@
+import type { CatalogLocaleSchema } from '@app/catalog-selection-contracts/notice-event-fields';
 import { Schema } from 'effect';
 
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
@@ -7,16 +8,6 @@ import type { StoredCatalogLocale } from '@app/catalog-selection-contracts/produ
 export { StoredCatalogLocaleSchema } from '@app/catalog-selection-contracts/product-current';
 export type { StoredCatalogLocale } from '@app/catalog-selection-contracts/product-current';
 
-/** New external locale input must use canonical spelling before any owner write. */
-export const CatalogLocaleSchema = StoredCatalogLocaleSchema.check(
-  Schema.makeFilter((locale) => {
-    try {
-      return Intl.getCanonicalLocales(locale)[0] === locale || 'A Catalog locale must be a canonical locale tag';
-    } catch {
-      return 'A Catalog locale must be a canonical locale tag';
-    }
-  }),
-);
 export type CatalogLocale = typeof CatalogLocaleSchema.Type;
 
 const FactualDescriptionSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(4000));
@@ -56,3 +47,5 @@ export const lookupProductLocalizedFacts = (
   const found = facts.localized.find(({ locale }) => locale === requestedLocale);
   return found === undefined ? { kind: 'MISSING_TRANSLATION', requestedLocale } : { facts: found, kind: 'PRESENT' };
 };
+
+export { CatalogLocaleSchema } from '@app/catalog-selection-contracts/notice-event-fields';

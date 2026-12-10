@@ -8,7 +8,7 @@ import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/commerce-customer-context/outbox/commerce-customer-context-market-bootstrap-policy-changed';
+} from '@app/commerce-customer-context-contracts/outbox/commerce-customer-context-market-bootstrap-policy-changed';
 
 import { discoveryNoticeWorker } from './discovery-notice.ts';
 
