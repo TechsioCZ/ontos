@@ -2,6 +2,7 @@ import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
 import "server-only";
 import { readRecords } from "./gateway";
+import { portalCookie, requestPortal } from "./account";
 import type { CustomerAccount } from "./account";
 import { orderStatuses } from "./order-model";
 import type { CustomerOrder } from "./order-model";
@@ -83,7 +84,10 @@ interface CustomerOrderLookup {
   orderId?: string;
 }
 
-/** Identity is obtained from the admitted portal session by the caller, never request search/body. */
+/**
+ * Identity is obtained from the admitted portal session by the caller, never request search/body; the session travels
+ * along, so the edge admits exactly that customer.
+ */
 export const readCustomerOrders = async (
   account: CustomerAccount,
   orderId?: string,
@@ -97,6 +101,7 @@ export const readCustomerOrders = async (
   if (orderId !== undefined && orderId.length > 0) {
     lookup.orderId = orderId;
   }
+  const { cookie, origin } = await requestPortal();
   const body = await readRecords(
     "merchandise",
     "records",
@@ -106,7 +111,7 @@ export const readCustomerOrders = async (
         storefrontCustomerOrders: lookup,
       },
     },
-    options,
+    { ...options, shopper: { cookie: portalCookie(cookie), origin } },
   );
   if (!isCustomerOrders(body)) {
     throw new Error("OntOS customer order response is malformed");

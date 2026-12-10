@@ -2,6 +2,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { proxy } from "@/proxy";
 import { serveHttp } from "../support/http";
+import {
+  TEST_ACCESS_TOKEN,
+  ownerDouble,
+  relayedCalls,
+  stubStorefrontClient,
+} from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
@@ -10,15 +16,12 @@ const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 beforeAll(async () => {
-  network = await serveHttp((request) => {
-    if (
-      request.method !== "POST" ||
-      new URL(request.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read"
-    ) {
-      return Response.json({ error: "Unexpected request" }, { status: 404 });
-    }
-    return Response.json(
-      {
+  network = await serveHttp(
+    ownerDouble((owner) => {
+      if (owner.method !== "POST" || owner.path !== "/reads/current-market-catalog") {
+        return Response.json({ error: "Unexpected request" }, { status: 404 });
+      }
+      return Response.json({
         associations: [
           {
             channel: "B2C",
@@ -38,21 +41,11 @@ beforeAll(async () => {
             supportedLocales: ["cs-CZ"],
           },
         ],
-      },
-      {
-        headers: {
-          "x-ontos-gateway-context": JSON.stringify({
-            apiBaseUrl: "/shell-super-app-api/commerce-market-catalog",
-            compositionRevision: "a".repeat(64),
-            expiresAt: Date.now() + 60_000,
-            token: "credential-url-market-read",
-          }),
-        },
-      },
-    );
-  });
+      });
+    }),
+  );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "credential-url-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
@@ -120,22 +113,16 @@ describe("credential query guard", () => {
     await network.idle();
     // Both navigations resolve their market from one directory read the process shares for 60 s (400f19cd47); the
     // read carries the storefront key and its own correlation, never a shopper's credential.
-    expect(network.requests).toHaveLength(1);
-    const reads = await Promise.all(
-      network.requests.map(async (read) => ({ body: await read.json(), read })),
-    );
-    for (const { body, read } of reads) {
-      expect(read.headers.get("x-api-key")).toBe("credential-url-test-key");
-      expect(read.headers.get("x-correlation-id")).toEqual(expect.any(String));
-      expect(body).toEqual({
-        audience: "commerce-market-catalog",
-        legalEntityId,
+    const reads = await relayedCalls(network.requests);
+    expect(reads).toHaveLength(1);
+    for (const read of reads) {
+      expect(read.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+      expect(read.cookie).toBeNull();
+      expect(read).toMatchObject({
+        owner: "commerce-market-catalog",
         query: { at: expect.any(String) },
         readName: "current-market-catalog",
       });
     }
-    expect(new Set(network.requests.map((read) => read.headers.get("x-correlation-id"))).size).toBe(
-      1,
-    );
   });
 });

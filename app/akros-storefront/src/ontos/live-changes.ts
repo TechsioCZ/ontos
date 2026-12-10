@@ -1,6 +1,7 @@
 import "server-only";
 import { Console, Effect, Predicate } from "effect";
 import { getConfig } from "./config";
+import { forgetToken, storefrontAccessToken } from "./gateway";
 import { storefrontRuntime } from "./runtime";
 import { shellFetch } from "./shell-fetch";
 
@@ -143,7 +144,8 @@ const pause = async (ms: number) => {
 
 /** One stream until it ends: resolves when the hub closes it, rejects when it cannot be opened or goes silent. */
 export const followLiveChanges = async (owners: readonly string[]) => {
-  const { apiKey, legalEntityId, shellUrl } = getConfig();
+  const { legalEntityId, shellUrl } = getConfig();
+  const token = await storefrontAccessToken();
   const abort = new AbortController();
   let silence = setTimeout(() => abort.abort(), SILENCE_MS);
   try {
@@ -151,7 +153,7 @@ export const followLiveChanges = async (owners: readonly string[]) => {
       cache: "no-store",
       headers: {
         accept: "text/event-stream",
-        "x-api-key": apiKey ?? "",
+        authorization: `Bearer ${token}`,
         "x-ontos-legal-entity-id": legalEntityId,
         "x-ontos-live-audiences": owners.join(","),
       },
@@ -160,6 +162,9 @@ export const followLiveChanges = async (owners: readonly string[]) => {
     });
     if (response.status !== 200 || response.body === null) {
       await response.body?.cancel();
+      if (response.status === 401) {
+        forgetToken(token);
+      }
       throw new Error(`HTTP ${response.status}`);
     }
     storefrontRuntime.runSync(
@@ -186,13 +191,13 @@ export const followLiveChanges = async (owners: readonly string[]) => {
   }
 };
 
-/** Opens the process's stream once (Next server only; a storefront without its API key has none). */
+/** Opens the process's stream once (Next server only; a storefront without its client credentials has none). */
 export const startLiveChanges = () => {
   if (
     feed.running ||
     process.env.NEXT_RUNTIME !== "nodejs" ||
     process.env.NEXT_PHASE === "phase-production-build" ||
-    getConfig().apiKey === undefined
+    getConfig().clientId === undefined
   ) {
     return;
   }

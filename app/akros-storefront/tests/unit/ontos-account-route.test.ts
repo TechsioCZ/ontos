@@ -11,24 +11,29 @@ import { GET, POST } from "@/app/api/ontos/account/route";
 import { GET as verifyEmail } from "@/app/commerce-customer-context-api/api/portal-auth/verify-email/route";
 import { portalCookie, registrationInput } from "@/ontos/account";
 import { nextRequest } from "../support/next-request";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  relayedAnswer,
+  relayedRequest,
+  stubStorefrontClient,
+  tokenAnswer,
+} from "../support/owner-relay";
 
 const origin = "http://localhost:3070";
 const sellingLegalEntityId = "71000000-0000-4000-8000-000000000024";
-const ownerBase = "/shell-super-app-api/module-api/commerce-customer-context";
+/** Where the owner requests below are shown: the realm's own paths, under a stand-in base. */
+const ownerBase = "/commerce-customer-context";
 const disconnect = Symbol("disconnect after receiving credentials");
 let ownerAnswer: (
   request: Request,
 ) => Response | typeof disconnect | Promise<Response | typeof disconnect>;
 let ownerRequests: Request[];
+/** An edge answer whose head arrives before its body, which the test releases. */
+let streamedRelay: (() => Response) | null;
 let issuerRequests: Request[];
 let network: Awaited<ReturnType<typeof createNetwork>>;
-const issued = new Set<string>();
-const gatewayInput = Schema.is(
-  Schema.Struct({
-    audience: Schema.Literal("commerce-customer-context"),
-    legalEntityId: Schema.Literal(sellingLegalEntityId),
-  }),
-);
 const decodeJsonObject = Schema.decodeUnknownResult(Schema.JsonObject);
 const testPassword = randomBytes(24).toString("hex");
 const requestAt = (requests: readonly Request[], index = 0) => {
@@ -39,34 +44,50 @@ const requestAt = (requests: readonly Request[], index = 0) => {
   return request;
 };
 
+/** The request the portal realm receives for one relayed owner request, as the edge sends it. */
+const ownerRequestOf = async (request: Request) => {
+  const relayed = await relayedRequest(request.clone());
+  const headers = new Headers({ "content-type": "application/json" });
+  if (relayed.cookie !== null) {
+    headers.set("cookie", relayed.cookie);
+  }
+  if (relayed.origin !== null) {
+    headers.set("origin", relayed.origin);
+  }
+  if (relayed.idempotencyKey !== undefined) {
+    headers.set("idempotency-key", relayed.idempotencyKey);
+  }
+  const init: RequestInit = { headers, method: relayed.method };
+  if (relayed.body !== undefined) {
+    init.body = JSON.stringify(relayed.body);
+  }
+  return {
+    owner: relayed,
+    request: new Request(`http://owner.test${ownerBase}${relayed.path}`, init),
+  };
+};
+
 const answerRequest = async (request: Request) => {
   const path = new URL(request.url).pathname;
-  if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
-    issuerRequests.push(request.clone());
-    const input = await request.json();
-    if (
-      request.method !== "POST" ||
-      request.headers.get("x-api-key") !== "account-route-test-key" ||
-      !gatewayInput(input)
-    ) {
-      return Response.json({ code: "invalid_gateway_request" }, { status: 403 });
-    }
-    const token = `account-request-${issuerRequests.length}`;
-    issued.add(`Bearer ${token}`);
-    return Response.json({
-      apiBaseUrl: ownerBase,
-      compositionRevision: "a".repeat(64),
-      expiresAt: Math.floor(Date.now() / 1000) + 300,
-      token,
-    });
+  if (path === TOKEN_PATH) {
+    return tokenAnswer();
   }
-  if (path.startsWith(`${ownerBase}/api/`)) {
-    ownerRequests.push(request.clone());
-    const authorization = request.headers.get("authorization") ?? "";
-    return !issued.delete(authorization) ||
-      request.headers.get("x-ontos-composition-revision") !== "a".repeat(64)
-      ? Response.json({ code: "invalid_gateway_context" }, { status: 401 })
-      : await ownerAnswer(request);
+  if (path === RELAY_PATH) {
+    issuerRequests.push(request.clone());
+    const { owner, request: sent } = await ownerRequestOf(request);
+    if (
+      request.headers.get("authorization") !== `Bearer ${TEST_ACCESS_TOKEN}` ||
+      owner.owner !== "commerce-customer-context" ||
+      !owner.path.startsWith("/api/")
+    ) {
+      return Response.json({ code: "STOREFRONT_AUTHENTICATION_FAILED" }, { status: 403 });
+    }
+    ownerRequests.push(sent.clone());
+    if (streamedRelay !== null) {
+      return streamedRelay();
+    }
+    const answer = await ownerAnswer(sent);
+    return answer === disconnect ? disconnect : await relayedAnswer(answer);
   }
   return Response.json({ code: "unexpected_path" }, { status: 404 });
 };
@@ -96,12 +117,12 @@ const createNetwork = async () => {
 
 beforeEach(async () => {
   ownerRequests = [];
+  streamedRelay = null;
   issuerRequests = [];
-  issued.clear();
   ownerAnswer = () => Response.json({ code: "unexpected_owner_request" }, { status: 500 });
   network = await createNetwork();
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "account-route-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", sellingLegalEntityId);
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
 });
@@ -289,7 +310,7 @@ describe("owner-backed customer account transport", () => {
     const issuedBody = Result.getOrThrow(
       decodeJsonObject(await requestAt(issuerRequests, 0).json()),
     );
-    expect(issuedBody.audience).toBe("commerce-customer-context");
+    expect(issuedBody.owner).toBe("commerce-customer-context");
     expect(new URL(sent.url).pathname).toBe(`${ownerBase}/api/portal-auth/enrollment/start`);
     expect(await sent.json()).toEqual({
       displayName: "Real Customer",
@@ -729,7 +750,7 @@ describe("owner-backed customer account transport", () => {
     const events = channel("undici:request:headers");
     const logoutHeaders = Schema.is(
       Schema.Struct({
-        request: Schema.Struct({ path: Schema.Literal(`${ownerBase}/api/portal-auth/sign-out`) }),
+        request: Schema.Struct({ path: Schema.Literal(RELAY_PATH) }),
       }),
     );
     const observe = (
@@ -740,18 +761,21 @@ describe("owner-backed customer account transport", () => {
       }
     };
     events.subscribe(observe);
-    ownerAnswer = () =>
+    streamedRelay = () =>
       new Response(
         new ReadableStream<Uint8Array>({
           start(body) {
-            body.enqueue(new TextEncoder().encode('{"outcome":'));
+            body.enqueue(new TextEncoder().encode('{"status":200,"body":{"outcome":'));
             void release.promise.then(() => body.close());
           },
         }),
         {
           headers: {
             "content-type": "application/json",
-            "set-cookie": "commerce-portal.session_token=; Max-Age=0; HttpOnly",
+            "ontos-owner-set-cookies": JSON.stringify([
+              "commerce-portal.session_token=; Max-Age=0; HttpOnly",
+            ]),
+            "ontos-owner-status": "200",
           },
         },
       );
@@ -823,12 +847,12 @@ describe("verification resend transport", () => {
       const issuedBody = Result.getOrThrow(
         decodeJsonObject(await requestAt(issuerRequests, 0).json()),
       );
-      expect(issuedBody.audience).toBe("commerce-customer-context");
+      expect(issuedBody.owner).toBe("commerce-customer-context");
       expect(new URL(sent.url).pathname).toBe(
         `${ownerBase}/api/portal-auth/send-verification-email`,
       );
       expect(await sent.json()).toEqual({ email });
-      expect(sent.headers.get("cookie")).toBe("");
+      expect(sent.headers.get("cookie")).toBeNull();
     },
   );
   it.each<Schema.JsonObject>([

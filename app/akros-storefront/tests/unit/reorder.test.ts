@@ -13,6 +13,7 @@ import type { CustomerOrder } from "@/ontos/order-model";
 import { resolveReorder } from "@/ontos/reorder";
 
 import { serveHttp } from "../support/http";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const baseVariantRecord = (id: string) => ({
@@ -215,12 +216,33 @@ describe("POST /api/ontos/account/reorder", () => {
     totalVatMinor: 344,
     updatedAt: "2026-11-19T10:00:00.000Z",
   };
-  const context = {
-    apiBaseUrl: "/shell-super-app-api/commerce-customer-context",
-    compositionRevision: "a".repeat(64),
-    expiresAt: 4_102_444_800_000,
-    token: "reorder-session-assertion",
-  };
+  /** The customer's portal realm and merchandise, as the edge relays them. */
+  const owners = ownerDouble((owner) => {
+    if (owner.path === "/api/portal-auth/customer-account") {
+      return owner.cookie === "commerce-portal.session=admitted"
+        ? Response.json({ account, state: "authenticated" })
+        : Response.json({ state: "anonymous" }, { status: 401 });
+    }
+    if (owner.readName !== undefined) {
+      const payload = decodeGatewayRead({ audience: owner.owner, query: owner.query });
+      if (payload.audience === "commerce-market-catalog") {
+        return Response.json({ associations: [], markets: [] });
+      }
+      if (payload.audience === "merchandise") {
+        const view = payload.query?.view;
+        const selection = view?.storefrontCustomerOrders;
+        if (selection !== undefined) {
+          const found =
+            selection.customerAccountId === account.id && selection.orderId === order.id;
+          return Response.json({ orders: found ? [order] : [], totalOrders: found ? 1 : 0 });
+        }
+        if (view?.storefrontCatalog !== undefined) {
+          return Response.json(catalogRecords(variantRecord("a")));
+        }
+      }
+    }
+    return Response.json({ message: `Unexpected request: ${owner.path}` }, { status: 404 });
+  });
   let network: Awaited<ReturnType<typeof serveHttp>>;
   const request = (
     body: { customerAccountId?: string; orderId?: string },
@@ -253,40 +275,10 @@ describe("POST /api/ontos/account/reorder", () => {
           await requestContext.close();
         }
       }
-      if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
-        return Response.json(context);
-      }
-      if (path === `${context.apiBaseUrl}/api/portal-auth/customer-account`) {
-        return incoming.headers.get("cookie") === "commerce-portal.session=admitted"
-          ? Response.json({ account, state: "authenticated" })
-          : Response.json({ state: "anonymous" }, { status: 401 });
-      }
-      if (path === "/shell-super-app-api/auth/api-key/gateway-read") {
-        const payload = decodeGatewayRead(await incoming.json());
-        const headers = { "x-ontos-gateway-context": JSON.stringify(context) };
-        if (payload.audience === "commerce-market-catalog") {
-          return Response.json({ associations: [], markets: [] }, { headers });
-        }
-        if (payload.audience === "merchandise") {
-          const view = payload.query?.view;
-          const selection = view?.storefrontCustomerOrders;
-          if (selection !== undefined) {
-            const found =
-              selection.customerAccountId === account.id && selection.orderId === order.id;
-            return Response.json(
-              { orders: found ? [order] : [], totalOrders: found ? 1 : 0 },
-              { headers },
-            );
-          }
-          if (view?.storefrontCatalog !== undefined) {
-            return Response.json(catalogRecords(variantRecord("a")), { headers });
-          }
-        }
-      }
-      return Response.json({ message: `Unexpected request: ${path}` }, { status: 404 });
+      return await owners(incoming);
     });
     vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-    vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "reorder-test-key");
+    stubStorefrontClient();
   });
 
   afterEach(async () => {
@@ -302,19 +294,18 @@ describe("POST /api/ontos/account/reorder", () => {
     expect(response.status).toBe(200);
     const body = parseReorderResolution(await response.json());
     await network.idle();
-    const accountRequests = network.requests.filter((entry) =>
-      new URL(entry.url).pathname.endsWith("/api/portal-auth/customer-account"),
+    const calls = await relayedCalls(network.requests);
+    const accountRequests = calls.filter(
+      (owner) => owner.path === "/api/portal-auth/customer-account",
     );
     expect(accountRequests).toHaveLength(1);
-    expect(accountRequests[0].headers.get("cookie")).toBe("commerce-portal.session=admitted");
-    const reads = await Promise.all(
-      network.requests
-        .filter((entry) => new URL(entry.url).pathname.endsWith("/auth/api-key/gateway-read"))
-        .map(async (entry) => {
-          const rawBody: unknown = await entry.json();
-          return { rawBody, read: decodeGatewayRead(rawBody) };
-        }),
-    );
+    expect(accountRequests[0]?.cookie).toBe("commerce-portal.session=admitted");
+    const reads = calls
+      .filter((owner) => owner.readName !== undefined)
+      .map((owner) => {
+        const rawBody = { audience: owner.owner, query: owner.query, readName: owner.readName };
+        return { rawBody, read: decodeGatewayRead(rawBody) };
+      });
     const orderReads = reads
       .filter(({ read }) => read.query?.view?.storefrontCustomerOrders !== undefined)
       .map(({ rawBody }) => rawBody);

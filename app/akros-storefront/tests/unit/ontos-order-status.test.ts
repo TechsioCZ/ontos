@@ -3,17 +3,22 @@ import type { Json } from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/ontos/order-status/route";
 import { serveHttp } from "../support/http";
+import {
+  TEST_ACCESS_TOKEN,
+  ownerDouble,
+  relayedCalls,
+  stubStorefrontClient,
+} from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const orderId = "e12a77c6-c624-46bf-88fe-13d8c386e099";
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
-const gatewayReadPath = "/shell-super-app-api/auth/api-key/gateway-read";
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let ownerAnswer: Json;
 
-const gatewayRequests = () =>
-  network.requests.filter((request) => new URL(request.url).pathname === gatewayReadPath);
+const gatewayRequests = async () => await relayedCalls(network.requests);
+const merchandise = ownerDouble(() => Response.json(ownerAnswer));
 
 const ask = async (body: Json, origin = network.origin) => {
   const response = await fetch(`${network.origin}/api/ontos/order-status`, {
@@ -37,18 +42,6 @@ beforeEach(async () => {
   };
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
-    if (path === gatewayReadPath) {
-      return Response.json(ownerAnswer, {
-        headers: {
-          "x-ontos-gateway-context": JSON.stringify({
-            apiBaseUrl: "/shell-super-app-api/merchandise",
-            compositionRevision: "a".repeat(64),
-            expiresAt: Date.now() + 60_000,
-            token: "order-status-test-assertion",
-          }),
-        },
-      });
-    }
     if (path === "/api/ontos/order-status") {
       const context = nextRequest(request.url, {
         body: await request.text(),
@@ -61,10 +54,10 @@ beforeEach(async () => {
         await context.close();
       }
     }
-    return new Response("Unexpected endpoint", { status: 404 });
+    return await merchandise(request);
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "order-status-test-api-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
 
@@ -90,18 +83,12 @@ describe("live order status BFF", () => {
       statusLabel: "Připravená k předání",
       updatedAt: "2026-10-20T21:40:00.000Z",
     });
-    expect(network.requests.map((request) => new URL(request.url).pathname)).toEqual([
-      "/api/ontos/order-status",
-      gatewayReadPath,
-    ]);
-    const reads = gatewayRequests();
+    const reads = await gatewayRequests();
     expect(reads).toHaveLength(1);
-    const [request] = reads;
-    expect(request.method).toBe("POST");
-    expect(request.headers.get("x-api-key")).toBe("order-status-test-api-key");
-    expect(await request.json()).toEqual({
-      audience: "merchandise",
-      legalEntityId,
+    expect(reads[0]).toMatchObject({
+      authorization: `Bearer ${TEST_ACCESS_TOKEN}`,
+      method: "POST",
+      owner: "merchandise",
       query: {
         view: { storefront: true, storefrontOrderStatus: { clientRequestId, orderId } },
       },
@@ -130,7 +117,7 @@ describe("live order status BFF", () => {
   ])("rejects invalid input %j without reading OntOS", async (body) => {
     const response = await ask(body);
     expect(response.status).toBe(400);
-    expect(gatewayRequests()).toEqual([]);
+    expect(await gatewayRequests()).toEqual([]);
   });
   it.each([
     { orderStatus: null },
@@ -149,6 +136,6 @@ describe("live order status BFF", () => {
   it("refuses cross-origin calls", async () => {
     const response = await ask({ clientRequestId, orderId }, "https://foreign.example");
     expect(response.status).toBe(403);
-    expect(gatewayRequests()).toEqual([]);
+    expect(await gatewayRequests()).toEqual([]);
   });
 });

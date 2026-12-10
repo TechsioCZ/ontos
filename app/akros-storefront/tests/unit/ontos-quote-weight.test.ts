@@ -4,6 +4,7 @@ import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { quoteCart } from "@/ontos/quote";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const variant = (id: string, sku: string) => ({
   active: true,
@@ -66,43 +67,31 @@ const line = (
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let context: ReturnType<typeof nextRequest>;
-const actionPath = "/shell-super-app-api/merchandise/merchandise/actions/place-storefront-order";
+const actionPath = "/merchandise/actions/place-storefront-order";
 
 beforeEach(async () => {
-  network = await serveHttp(async (request) => {
-    const path = new URL(request.url).pathname;
-    const gatewayContext = {
-      apiBaseUrl: "/shell-super-app-api/merchandise",
-      compositionRevision: "a".repeat(64),
-      expiresAt: Date.now() + 60_000,
-      token: "quote-weight-assertion",
-    };
-    if (request.method === "POST" && path === "/shell-super-app-api/auth/api-key/gateway-read") {
-      const body = await request.json();
-      const headers = { "x-ontos-gateway-context": JSON.stringify(gatewayContext) };
+  network = await serveHttp(
+    ownerDouble((owner) => {
       if (
-        body.audience === "commerce-market-catalog" &&
-        body.readName === "current-market-catalog"
+        owner.owner === "commerce-market-catalog" &&
+        owner.readName === "current-market-catalog"
       ) {
-        return Response.json({ associations: [], markets: [] }, { headers });
+        return Response.json({ associations: [], markets: [] });
       }
-      if (body.audience === "merchandise" && body.readName === "records") {
-        return Response.json({ products: [group, solo], revision: 1 }, { headers });
+      if (owner.owner === "merchandise" && owner.readName === "records") {
+        return Response.json({ products: [group, solo], revision: 1 });
       }
-    }
-    if (request.method === "POST" && path === "/shell-super-app-api/auth/api-key/gateway-context") {
-      return Response.json(gatewayContext);
-    }
-    if (request.method === "POST" && path === actionPath) {
-      return Response.json({
-        storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 726, totalVatMinor: 126 },
-      });
-    }
-    return Response.json({ code: "unexpected_request" }, { status: 404 });
-  });
+      if (owner.owner === "merchandise" && owner.path === actionPath) {
+        return Response.json({
+          storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 726, totalVatMinor: 126 },
+        });
+      }
+      return Response.json({ code: "unexpected_request" }, { status: 404 });
+    }),
+  );
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "quote-weight-test-key");
+  stubStorefrontClient();
   context = nextRequest(`${network.origin}/api/ontos/cart`, {
     headers: { [MARKET_LOCALE_HEADER]: "cs" },
   });
@@ -133,12 +122,10 @@ describe("server cart quote weights", () => {
     expect(quote.cart.lines.map((l) => l.unitWeightKg)).toEqual([0.0034, undefined, 0.494]);
     // Weight never reaches the OntOS order command.
     await network.idle();
-    const actions = network.requests.filter(
-      (request) => new URL(request.url).pathname === actionPath,
-    );
+    const actionsSource = await relayedCalls(network.requests);
+    const actions = actionsSource.filter((owner) => owner.path === actionPath);
     expect(actions).toHaveLength(1);
-    const [action] = actions;
-    expect(await action.text()).not.toContain("unitWeightKg");
+    expect(JSON.stringify(actions[0]?.query)).not.toContain("unitWeightKg");
   });
 
   it("is stable: a refreshed cart quotes to the same cart (no revalidation loop)", async () => {
