@@ -24,6 +24,7 @@ import { expect, it } from 'effect-rstest';
 
 import { admitSourceProcessingSubjectAction } from '../../src/actions/admit-source-processing-subject.action.ts';
 import { privacyRegistration } from '../../vertical.registration.ts';
+import { PrivacyApplicabilityPolicySchema } from '../../shared/domain/privacy-applicability.ts';
 import { createSourceProcessingAuthorizationAction } from '../../src/actions/create-source-processing-authorization.action.ts';
 import { endSourceProcessingAuthorizationAction } from '../../src/actions/end-source-processing-authorization.action.ts';
 import { sourceProcessingEligibilityRead } from '../../src/api/source-processing-eligibility.read.ts';
@@ -75,23 +76,25 @@ it.live(
           purpose: 'implementation-1096-registered-workload-gateway',
         });
         const ownerDatabase = yield* makeCoreDatabase(connections.runtime);
-        const fixture = yield* makeLiveOperationFixture({
-          access: 'allowed',
-          actionExecutor: 'manager-only',
-          actionKeys: [
-            createSourceProcessingAuthorizationAction.descriptor.actionKey,
-            endSourceProcessingAuthorizationAction.descriptor.actionKey,
-            admitSourceProcessingSubjectAction.descriptor.actionKey,
-          ],
-          adminConnectionString: Redacted.make(connections.admin.connectionString),
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          authenticationSubjectTypes: ['user', 'api_key'],
-          compositionRevision,
-          managerAuthenticationMethod: 'api_key',
-          moduleKeys: ['privacy.core'],
-          ownerRegistration: privacyRegistration,
-          runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-        });
+        const operationFixture = () =>
+          makeLiveOperationFixture({
+            access: 'allowed',
+            actionExecutor: 'manager-only',
+            actionKeys: [
+              createSourceProcessingAuthorizationAction.descriptor.actionKey,
+              endSourceProcessingAuthorizationAction.descriptor.actionKey,
+              admitSourceProcessingSubjectAction.descriptor.actionKey,
+            ],
+            adminConnectionString: Redacted.make(connections.admin.connectionString),
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+            authenticationSubjectTypes: ['user', 'api_key'],
+            compositionRevision,
+            managerAuthenticationMethod: 'api_key',
+            moduleKeys: ['privacy.core'],
+            ownerRegistration: privacyRegistration,
+            runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+          });
+        const fixture = yield* operationFixture();
         yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
         const context = yield* Layer.build(fixture.layer);
         const reads = Context.get(context, ReadRuntime);
@@ -165,13 +168,16 @@ it.live(
           id: string,
           governed: Pick<typeof facts, 'controller' | 'policy'>,
           assignmentId: string,
+          route?: Pick<typeof facts.authorization, 'source'> & {
+            readonly grants: typeof createSourceProcessingAuthorizationAction.descriptor.payloadSchema.Encoded.grants;
+          },
         ) {
           return yield* runAction({
             payload: {
               applicabilityDecisionId: `fixture:applicability:${id}`,
               authorizationId: id,
               dataCategoryRefs: facts.authorization.scopeTemplate.dataCategoryRefs,
-              grants: [
+              grants: route?.grants ?? [
                 {
                   allowTargetless: true,
                   consumerModuleId: 'integration.symmy',
@@ -193,7 +199,7 @@ it.live(
               purposeRef,
               purposeVersionId: versionId,
               responsibilityAssignmentRefs: [governed.controller.assignmentRef],
-              source: facts.authorization.source,
+              source: route?.source ?? facts.authorization.source,
             },
             principal: integration,
             registration: createSourceProcessingAuthorizationAction,
@@ -331,6 +337,41 @@ it.live(
         }
         expect(yield* contactUse()).toMatchObject(refused);
 
+        // Wrong Tenant: another Tenant's authorized caller can neither end this grant nor admit onto its route.
+        const foreign = yield* operationFixture();
+        yield* Effect.addFinalizer(() => foreign.close().pipe(Effect.orDie));
+        const foreignContext = yield* Layer.build(foreign.layer);
+        const foreignCaller = trustVerifiedGatewayPrincipalContext(
+          {
+            ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+              ...foreign.manager,
+              legalEntityId: foreign.legalEntityId,
+            })),
+            correlationId: `standing-source-actions:${foreign.tenantId}`,
+          },
+          compositionRevision,
+          undefined,
+          { appId: 'symmy-integration', buildMarker: 'fixture', principalId: foreign.manager.principalId },
+        );
+        const beforeForeign = yield* ledger();
+        const foreignEnd = runAction({
+          payload: { authorizationId, expectedRevision: 1, reason: 'fixture:foreign-tenant' },
+          principal: foreignCaller,
+          registration: endSourceProcessingAuthorizationAction,
+          transport: yield* transport(yield* nextId()),
+        }).pipe(Effect.provideContext(foreignContext));
+        // Row-level security leaves the other Tenant nothing to end.
+        expect(yield* Effect.flip(foreignEnd)).toMatchObject({ code: 'privacy_operation_not_found' });
+        const foreignAdmission = runAction({
+          payload: root('client:one'),
+          principal: foreignCaller,
+          registration: admitSourceProcessingSubjectAction,
+          transport: yield* transport(yield* nextId()),
+        }).pipe(Effect.provideContext(foreignContext));
+        expect(yield* Effect.flip(foreignAdmission)).toMatchObject(rejected);
+        expect(yield* ledger()).toEqual(beforeForeign);
+        expect(yield* contactUse(prepared)).toMatchObject({ outcome: 'ALLOWED' });
+
         // A stale expected revision ends nothing.
         expect(yield* Effect.flip(end(yield* nextId(), authorizationId, 2))).toMatchObject(rejected);
         expect(yield* contactUse(prepared)).toMatchObject({ outcome: 'ALLOWED' });
@@ -375,6 +416,87 @@ it.live(
         expect(yield* contactUse(yield* prepare(yield* nextId()))).toMatchObject({ outcome: 'ALLOWED' });
         expect(yield* contactUse()).toMatchObject(refused);
         expect((yield* ledger()).subjects).toEqual(admitted.subjects);
+
+        // Unavailable owner through the governed Read: a route that also carries a Party target allows its targetless
+        // use, but the targeted one needs Party's current proof, and no Party owner is reachable here.
+        const partyRouteId = yield* nextId();
+        const partySource = {
+          ...facts.authorization.source,
+          namespace: 'party-clients',
+          routeRef: 'route:party-target',
+        };
+        const partyRoute = makeStandingSourceFixture({
+          authorizationId: partyRouteId,
+          evaluatedAt: now,
+          legalEntityId,
+          principalId,
+          purposeId: purposeRef.resourceId,
+          responsibilityId: yield* nextId(),
+          tenantId,
+          versionId,
+        });
+        // A route with two recipients needs a policy that names both.
+        const partyPolicy = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityPolicySchema)({
+          ...(yield* Schema.encodeEffect(PrivacyApplicabilityPolicySchema)(partyRoute.policy)),
+          factPredicates: [
+            ...partyRoute.policy.factPredicates,
+            { dimension: 'RECIPIENT', operator: 'ONE_OF', values: ['integration.symmy', 'party.registry'] },
+          ],
+        });
+        yield* ownerLedger((transaction) =>
+          Effect.gen(function* partyRouteFacts() {
+            const repository = yield* privacyOperationRepositoryForScope(transaction, integration);
+            yield* repository.assignResponsibility(tenantId, legalEntityId, yield* nextId(), partyRoute.controller);
+            yield* repository.recordApplicabilityPolicy(tenantId, legalEntityId, yield* nextId(), partyPolicy);
+          }),
+        );
+        yield* create(yield* nextId(), partyRouteId, { ...partyRoute, policy: partyPolicy }, yield* nextId(), {
+          grants: [
+            { allowTargetless: true, consumerModuleId: 'party.registry', operation: 'CREATE', targetKinds: ['PARTY'] },
+            // Admission of the route's records is the intake grant's.
+            {
+              allowTargetless: true,
+              consumerModuleId: 'integration.symmy',
+              operation: 'CUSTOMER_SOURCE_INTAKE',
+              targetKinds: [],
+            },
+          ],
+          source: partySource,
+        });
+        const partyRecord = {
+          ...partyRoute.route,
+          namespace: partySource.namespace,
+          recordId: 'client:one',
+          routeRef: partySource.routeRef,
+        };
+        yield* admit(yield* nextId(), { childSources: [], source: partyRecord });
+
+        const partyCaller = trustVerifiedGatewayPrincipalContext(
+          { ...trusted, correlationId: `standing-source-party:${tenantId}` },
+          compositionRevision,
+          undefined,
+          { appId: 'party-registry', buildMarker: 'fixture', principalId },
+        );
+        const partyUse = (target: { readonly kind: 'PARTY'; readonly resourceId: string } | null) =>
+          Effect.gen(function* checkPartyUse() {
+            return yield* reads
+              .runRead({
+                input: yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
+                  consumerModuleId: 'party.registry',
+                  operation: 'CREATE',
+                  source: { ...partyRecord, occurrenceId: 'occurrence:party' },
+                  target,
+                }),
+                principal: partyCaller,
+                registration: sourceProcessingEligibilityRead,
+                transport: { correlationId: yield* nextId() },
+              })
+              .pipe(Effect.provideContext(context));
+          });
+        expect(yield* partyUse(null)).toMatchObject({ outcome: 'ALLOWED' });
+        expect(yield* Effect.flip(partyUse({ kind: 'PARTY', resourceId: yield* nextId() }))).toMatchObject({
+          code: 'read_handler_unavailable',
+        });
 
         // Stale scope: the pinned purpose version is superseded while the grant stays active.
         const latest = yield* prepare(yield* nextId());
