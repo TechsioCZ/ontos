@@ -152,6 +152,7 @@ const registerApplication = (input: StorefrontSetupInput, storefrontAppId: strin
       audience: REGISTRY,
       candidate: {
         allowedChannels: [CHANNEL],
+        allowedOrigins: [],
         effectiveInterval: { effectiveFrom: yield* nowIso },
         lifecycle: 'ACTIVE',
         reason: reason(input),

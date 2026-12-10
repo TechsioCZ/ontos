@@ -127,7 +127,7 @@ const program = Effect.gen(function* () {
   if (!(yield* applications()).applications.some(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId)) {
     report.push('registered ' + input.storefrontAppId);
     yield* client.call('storefront-registry', '/storefront-registry/actions/register-storefront-application', enc(RegisterStorefrontApplicationPayloadSchema), {
-      allowedChannels: ['B2C'], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: input.reason, storefrontAppId: input.storefrontAppId,
+      allowedChannels: ['B2C'], allowedOrigins: [], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: input.reason, storefrontAppId: input.storefrontAppId,
     }, enc(RegisterStorefrontApplicationResultSchema), true);
   }
   const application = (yield* applications()).applications.find(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId);
