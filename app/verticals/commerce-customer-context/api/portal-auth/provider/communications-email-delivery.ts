@@ -36,7 +36,7 @@ import { CommercePortalAuthRawEmailDeliveryService } from './raw-email-delivery-
 const ISSUANCE_REFERENCE_OPERATION = 'issuance-reference';
 const decodeIssuanceRef = Schema.decodeUnknownEffect(PortalAuthIssuanceRefSchema);
 
-/** A new verification link or code replaces the earlier one of the subject; every unexpired reset link stays valid, as in the provider. */
+/** A new verification link or code replaces the earlier one; reset links stay valid until one of them completes a reset. */
 const supersedesEarlierIssuance = (flow: PortalAuthEmailFlow): boolean => flow !== 'reset-password';
 
 /**

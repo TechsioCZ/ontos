@@ -861,6 +861,46 @@ const signInWith = (fixture: RecoveryFixture, password: string) =>
     }),
   );
 
+it.live('retires the other PostgreSQL reset links of the account once one of them completes a reset', () =>
+  Effect.scoped(
+    Effect.gen(function* postgresResetRetiresOtherLinks() {
+      const { fixture, store, tokenDigest } = yield* makeDispatchFixture('reset-siblings');
+      const recovery = yield* makeScriptedRecovery(fixture.provider, store);
+      expect((yield* fixture.provider.requestPasswordReset({ body: { email: fixture.email } })).status).toBe(true);
+      const [firstToken = '', secondToken = ''] = fixture.resetTokens;
+      const secondDigest = yield* recoveryDigest.hash(secondToken).pipe(Effect.map(bytesToHex));
+      yield* Effect.addFinalizer(() =>
+        fixture.database.executor
+          .delete(recoveryResetLedger)
+          .where(eq(recoveryResetLedger.tokenDigest, secondDigest))
+          .pipe(Effect.orDie),
+      );
+
+      const completed = yield* recovery.resetPassword({
+        newPassword: Redacted.make(REPLACEMENT_PASSWORD),
+        token: Redacted.make(secondToken),
+      });
+      expect(completed).toStrictEqual({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' });
+
+      const refused = yield* Effect.flip(
+        recovery.resetPassword({
+          newPassword: Redacted.make(ORIGINAL_PASSWORD),
+          token: Redacted.make(firstToken),
+        }),
+      );
+      expect(refused).toMatchObject({ code: 'INVALID_TOKEN' });
+      const [retired] = yield* resetLedgerRow(fixture, tokenDigest);
+      expect(retired).toMatchObject({ email: null, providerSubjectId: null, state: 'expired' });
+      const reconciliationRows = yield* fixture.database.executor
+        .select()
+        .from(recoveryReconciliation)
+        .where(eq(recoveryReconciliation.email, fixture.email));
+      expect(reconciliationRows).toHaveLength(0);
+      expect(Result.isSuccess(yield* signInWith(fixture, REPLACEMENT_PASSWORD))).toBe(true);
+    }),
+  ),
+);
+
 it.live(
   'claims the PostgreSQL reset ledger before dispatch, so a provider that commits and loses its answer leaves a dispatched row and an unavailable outcome',
   () =>

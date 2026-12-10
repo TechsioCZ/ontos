@@ -724,10 +724,10 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
 
     /**
      * Read-only issuance-time evidence: never a reason Better Auth's own reset flow succeeds or
-     * fails. One row per live token, keyed by `tokenDigest`: Better Auth keeps every unexpired
-     * token it issued acceptable, so a second request for the same address must not overwrite the
-     * first token's binding — that token would otherwise reach `resetPassword` with no ledger row
-     * and skip reconciliation entirely. Re-registering the *same* token upserts its own row, so a
+     * fails. One row per live token, keyed by `tokenDigest`: until one of them completes a reset,
+     * every unexpired token Better Auth issued stays acceptable, so a second request for the same
+     * address must not overwrite the first token's binding — that token would otherwise reach
+     * `resetPassword` with no ledger row and skip reconciliation entirely. Re-registering the *same* token upserts its own row, so a
      * retried issuance stays idempotent, and a terminal row is revived to `pending` in place.
      */
     const registerPasswordResetToken = Effect.fn('CommercePortalAuthRecoveryStore.registerPasswordResetToken')(
@@ -1008,6 +1008,13 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
      * the audit row in the same transaction the opposite is possible: a password changed behind an
      * audit trail with no row for it. The guard admits `pending` as well as `dispatched` so the
      * happy path is one transition either way.
+     *
+     * The same transaction retires everything else still pending for the account, which Better Auth
+     * does not do itself. Its `verification` rows whose value is the user id are the other reset
+     * links and the pending two-factor sign-in challenges (identifiers are stored hashed, so the
+     * value is the only handle), and both belong to the replaced password. The subject's other
+     * `pending` ledger rows expire with them, so a retired link is a plain invalid token rather than
+     * drift to reconcile.
      */
     const consumePasswordResetLedgerWithAudit = Effect.fn(
       'CommercePortalAuthRecoveryStore.consumePasswordResetLedgerWithAudit',
@@ -1030,6 +1037,19 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
                     inArray(recoveryResetLedger.state, [RESET_LEDGER_STATE_PENDING, RESET_LEDGER_STATE_DISPATCHED]),
                   ),
                 );
+              const { providerSubjectId } = input.audit;
+              if (providerSubjectId !== undefined) {
+                yield* transaction.delete(verification).where(eq(verification.value, providerSubjectId));
+                yield* transaction
+                  .update(recoveryResetLedger)
+                  .set({ email: null, providerSubjectId: null, state: RESET_LEDGER_STATE_EXPIRED, updatedAt: now })
+                  .where(
+                    and(
+                      eq(recoveryResetLedger.providerSubjectId, providerSubjectId),
+                      eq(recoveryResetLedger.state, RESET_LEDGER_STATE_PENDING),
+                    ),
+                  );
+              }
               yield* writeCommercePortalAuthAuditRow(transaction, input.audit);
             },
           ),

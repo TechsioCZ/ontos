@@ -84,13 +84,15 @@ All six use channel `email`. Czech is the language while no trusted recipient lo
 
 ## Facts the texts rely on
 
-Read from the code at `6c5e2eaa7c`; not tested again for this pack. The texts state no number.
+Read from the code at `6c5e2eaa7c`; not tested again for this pack. The texts state no number. The
+`reset-password` row, Q13 and Q17 were updated afterwards for the
+[Portal Auth hardening](portal-auth-hardening.md), which changed no text or digest.
 
-| Flow             | Valid for                                              | Use                                                                                                         | When a newer one is sent                |
-| ---------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `verify-email`   | 15 minutes (`emailVerification.expiresInSeconds` 900)  | Spent by opening the link                                                                                   | Earlier links stop working              |
-| `reset-password` | 15 minutes (`password.resetTokenExpiresInSeconds` 900) | Spent when a new password is submitted with it, not by opening it; a reset also ends the account's sessions | Earlier unexpired links stay valid      |
-| `otp`            | 10 minutes (`otpPeriodMinutes`)                        | Spent when used or after 5 failed attempts                                                                  | The newer code replaces the earlier one |
+| Flow             | Valid for                                              | Use                                                                                                                                           | When a newer one is sent                                               |
+| ---------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `verify-email`   | 15 minutes (`emailVerification.expiresInSeconds` 900)  | Spent by opening the link                                                                                                                     | Earlier links stop working                                             |
+| `reset-password` | 15 minutes (`password.resetTokenExpiresInSeconds` 900) | Spent when a new password is submitted with it, not by opening it; a reset also ends the account's sessions and cancels its other reset links | Earlier unexpired links stay valid until one of them completes a reset |
+| `otp`            | 10 minutes (`otpPeriodMinutes`)                        | Spent when used or after 5 failed attempts                                                                                                    | The newer code replaces the earlier one                                |
 
 How the text reaches the reader: each paragraph below is one paragraph of the e-mail. The renderer
 adds no greeting, signature, footer or service name. The link or code that Auth supplies goes where
@@ -303,7 +305,7 @@ Answer (Auth):
 
 **Q13** (texts: T5, T6; for: Auth)
 
-The texts call it a sign-in code. A person who is **already signed in** can also request it (`/two-factor/send-otp` accepts a signed-in session), and entering the code in that session can turn two-factor sign-in on for the account. "Sign-in code" and "if you did not try to sign in" may then be wrong. Must the texts cover this case?
+The texts call it a sign-in code. A person who is **already signed in** and has two-factor sign-in on can also request it (`/two-factor/send-otp` accepts that session; the code does not turn two-factor sign-in on, and a signed-in account without it is refused). "Sign-in code" and "if you did not try to sign in" may then be wrong. Must the texts cover this case?
 
 Answer (Auth):
 
@@ -327,7 +329,7 @@ Answer (Auth):
 
 **Q17** (texts: T1 to T4; for: Auth, product)
 
-A newer confirmation link cancels the earlier ones; a newer reset link does not. Neither text says so. Is the difference intended, and should the texts mention it?
+A newer confirmation link cancels the earlier ones. A newer reset link does not; earlier ones stop working only when a reset is completed. Neither text says so. Is the difference intended, and should the texts mention it?
 
 Answer (Auth, product):
 

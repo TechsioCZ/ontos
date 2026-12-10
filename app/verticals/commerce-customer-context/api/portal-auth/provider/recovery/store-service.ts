@@ -94,6 +94,9 @@ export interface CommercePortalAuthRecoveryStore {
    * with no completion evidence is a reset nothing records, and a completion row over a still
    * `pending`/`dispatched` row is a spent token the ledger still offers. A refused write leaves the
    * row claimed, which is what lets the caller answer the reconciliation outcome instead.
+   *
+   * The same transaction retires the account's other pending reset links and two-factor sign-in
+   * challenges, found by the subject the audit row names.
    */
   readonly consumePasswordResetLedgerWithAudit: (input: {
     readonly audit: CommercePortalAuthAuditEvent;
