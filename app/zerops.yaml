@@ -83,8 +83,8 @@ zerops:
           path: /robots.txt
       start: sh -c 'test -n "$ONTOS_STOREFRONT_CLIENT_ID" && test -n "$ONTOS_STOREFRONT_CLIENT_SECRET" || { echo "ONTOS_STOREFRONT_CLIENT_ID and ONTOS_STOREFRONT_CLIENT_SECRET are required" >&2; exit 1; }; cd app/.zerops/runtime/akros-storefront && HOSTNAME=0.0.0.0 exec node akros-storefront/server.js'
   # The N1 e-shop (ontos-stage-n1): its own Next storefront, with no AKROS or shop identity, database or provider
-  # credential. Its tenant, seller and image host are declared below; only the storefront key is a service variable
-  # (ONTOS_N1_STOREFRONT_API_KEY, synced from a stage-edge secret). N1 reaches the Shell over the internal origin
+  # credential. Its tenant, seller and image host are declared below; only its Storefront Client credentials are service
+  # variables (ONTOS_STOREFRONT_CLIENT_ID and ONTOS_STOREFRONT_CLIENT_SECRET, stored by the storefront-access job). N1 reaches the Shell over the internal origin
   # http://app:3000, like the AKROS storefront and the shop; its config reader accepts plain http only for loopback
   # and for exactly that origin.
   - setup: n1
@@ -134,7 +134,7 @@ zerops:
         httpGet:
           port: 3071
           path: /robots.txt
-      start: sh -c 'test -n "$ONTOS_N1_STOREFRONT_API_KEY" || { echo "ONTOS_N1_STOREFRONT_API_KEY is required" >&2; exit 1; }; test -n "$ONTOS_STOREFRONT_TENANT_ID" || { echo "ONTOS_STOREFRONT_TENANT_ID is required" >&2; exit 1; }; test -n "$ONTOS_STOREFRONT_LEGAL_ENTITY_ID" || { echo "ONTOS_STOREFRONT_LEGAL_ENTITY_ID is required" >&2; exit 1; }; cd app/.zerops/runtime/n1-storefront && HOSTNAME=0.0.0.0 exec node n1-storefront/server.js'
+      start: sh -c 'test -n "$ONTOS_STOREFRONT_CLIENT_ID" && test -n "$ONTOS_STOREFRONT_CLIENT_SECRET" || { echo "ONTOS_STOREFRONT_CLIENT_ID and ONTOS_STOREFRONT_CLIENT_SECRET are required" >&2; exit 1; }; test -n "$ONTOS_STOREFRONT_TENANT_ID" || { echo "ONTOS_STOREFRONT_TENANT_ID is required" >&2; exit 1; }; test -n "$ONTOS_STOREFRONT_LEGAL_ENTITY_ID" || { echo "ONTOS_STOREFRONT_LEGAL_ENTITY_ID is required" >&2; exit 1; }; cd app/.zerops/runtime/n1-storefront && HOSTNAME=0.0.0.0 exec node n1-storefront/server.js'
   # The whole application in one container: scripts/zerops/app-host.mts serves the Shell, every owner and the Outbox
   # Worker host, runs the owner migrations and publishes the Application Composition. The browser assets of owner
   # <appId> are served under /_m/<appId>/ on the one public origin.

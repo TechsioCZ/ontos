@@ -6,6 +6,7 @@ import {
   withOwnerOperation,
 } from "./owner-operation";
 import "server-only";
+import { edgeOwnerAccess } from "./edge";
 import { randomUUID } from "node:crypto";
 import { cache } from "react";
 import { DateTime, Effect, Match, Predicate, Schema, Struct } from "effect";
@@ -30,12 +31,7 @@ import { readOwner } from "./gateway";
 import { readOrderedProducts } from "./ordered-product-server";
 import { storefrontRuntime } from "./runtime";
 import { createSharedRead } from "./shared-read";
-import {
-  CheckoutFailure,
-  mintCheckoutContext,
-  readCheckoutContext,
-  sameCheckoutScope,
-} from "./checkout-context";
+import { CheckoutFailure, readCheckoutContext, sameCheckoutScope } from "./checkout-context";
 import type { FulfillmentInfo } from "./fulfillment-model";
 import { readPortalIdentityWithConfiguration } from "./portal-server";
 import type { PortalRequestContext, PortalServerIdentity } from "./portal-server";
@@ -373,7 +369,10 @@ export const submitCheckoutWithConfiguration = (
         if (method === undefined || method.priceMinor !== request.expectedShippingPriceMinor) {
           return yield* new CheckoutFailure({ state: "invalid" });
         }
-        const assertion = yield* mintCheckoutContext(config);
+        // A signed-in order names the admitted customer: the edge admits it only for this portal session.
+        const access = yield* edgeOwnerAccess(config, "merchandise", portal).pipe(
+          Effect.mapError(() => new CheckoutFailure({ state: "unavailable" })),
+        );
         const quoteId = `n1-checkout-quote-${randomUUID()}`;
         const command: MutableGuestCommand = {
           _tag: "PlaceStorefrontOrder",
@@ -406,16 +405,15 @@ export const submitCheckoutWithConfiguration = (
         }).pipe(Effect.mapError(() => new CheckoutFailure({ state: "invalid" })));
         const result = yield* executePlaceStorefrontOrderWithAuthorization(
           payload,
-          `Bearer ${assertion.token}`,
+          access.authorization,
           randomUUID(),
           {
-            baseUrl: `${config.shellUrl}${assertion.apiBaseUrl}`,
-            compositionRevision: assertion.compositionRevision,
+            baseUrl: access.baseUrl,
             idempotencyKey:
               request.mode === "place" ? `n1-checkout-place-${request.clientRequestId}` : quoteId,
             transformClient: (client) =>
               boundOwnerClient(
-                client,
+                access.relay(client),
                 request.mode === "place" ? recordActionDispatch : Effect.void,
               ),
           },
