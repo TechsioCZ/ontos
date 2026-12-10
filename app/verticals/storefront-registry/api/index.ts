@@ -1,10 +1,9 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { storefrontApplicationStaffIndexUnit } from '../src/search/storefront-application.staff-index.ts';
 import { StorefrontApplicationStaffFirstBuildLive } from '../src/services/storefront-application-staff-index.service.ts';
-import { storefrontRegistryManifest } from '../vertical.manifest.ts';
+import { storefrontRegistryStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { storefrontRegistryRegistration } from '../vertical.registration.ts';
@@ -185,7 +184,7 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
  * transactions, and the first build fills the unit Core provisioned, each as Storefront Registry's own writer only.
  */
 const storefrontApplicationStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(storefrontRegistryManifest) ?? [],
+  registrations: storefrontRegistryStaffSearchDeployment,
   writerModuleKey: storefrontApplicationStaffIndexUnit.writerModuleKey,
 });
 

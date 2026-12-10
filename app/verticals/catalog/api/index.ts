@@ -1,9 +1,8 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
 import { CatalogStaffFirstBuildLive } from '../src/services/catalog-staff-index.service.ts';
-import { catalogManifest } from '../vertical.manifest.ts';
+import { catalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -401,7 +400,7 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
  * transactions, and the first build fills the units Core provisioned, each as Catalog's own writer only.
  */
 const catalogStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(catalogManifest) ?? [],
+  registrations: catalogStaffSearchDeployment,
   writerModuleKey: productStaffIndexUnit.writerModuleKey,
 });
 

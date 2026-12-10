@@ -84,7 +84,12 @@ export const writePaymentTermStaffEntry = (
             transaction,
             isSearched(paymentTerm)
               ? upsertPaymentTermStaffIndexEntry(paymentTermStaffIndexEntry(paymentTerm), scope)
-              : tombstonePaymentTermStaffIndexEntry(paymentTerm.paymentTermId, paymentTerm.version, scope),
+              : tombstonePaymentTermStaffIndexEntry(
+                  paymentTerm.paymentTermId,
+                  paymentTerm.version,
+                  paymentTerm.legalEntityId,
+                  scope,
+                ),
           ).pipe(
             Effect.asVoid,
             Effect.catchTags({

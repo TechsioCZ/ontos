@@ -359,8 +359,6 @@ export const assortmentManifest = defineOntosModuleManifest({
         true,
         'revision',
       ),
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
     ],
   },
   registeredWorkloadCalls: assortmentRegisteredWorkloadCalls,

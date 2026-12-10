@@ -1,10 +1,9 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { priceGroupCatalogRegistration } from '../vertical.registration.ts';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { priceGroupStaffIndexUnit } from '../src/search/price-group.staff-index.ts';
 import { PriceGroupStaffFirstBuildLive } from '../src/services/price-group-staff-index.service.ts';
-import { priceGroupCatalogManifest } from '../vertical.manifest.ts';
+import { priceGroupCatalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
@@ -277,7 +276,7 @@ const priceGroupCatalogGatewayAssertionRedemptionLive = GovernedGatewayAssertion
  * transactions, and the first build fills the unit Core provisioned, each as Price Group Catalog's own writer only.
  */
 const priceGroupStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(priceGroupCatalogManifest) ?? [],
+  registrations: priceGroupCatalogStaffSearchDeployment,
   writerModuleKey: priceGroupStaffIndexUnit.writerModuleKey,
 });
 

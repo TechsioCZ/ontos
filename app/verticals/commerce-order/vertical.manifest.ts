@@ -204,8 +204,6 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       orderWorkPart(commitmentAttemptResourceDescriptor, 'attempt-id'),
       orderWorkPart(finalizationIntentResourceDescriptor, 'intent-id'),
       orderWorkPart(proofRequestResourceDescriptor, 'proof-request-id'),
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
     ],
   },
 });

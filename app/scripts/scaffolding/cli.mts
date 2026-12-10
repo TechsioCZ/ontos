@@ -1228,8 +1228,9 @@ Options:
     help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>] [--list-read <module>#<export> --field-gates <field>=<gate>+<gate>,...]
 
 Contribute one resource type of an owner MicroVertical to the unified OntOS Search staff corpus: registers the unit in
-the module manifest (publicSurface.staffSearch) and, for a unit Core indexes, generates src/search/<name>.staff-index.ts
-with the typed entry and the Core staff writer operations (upsert, tombstone, backfill, begin and flip of a rebuild epoch).
+src/staff-search.registrations.ts (UI-free; the module manifest spreads it into publicSurface.staffSearch and the API and
+worker hosts read it there) and, for a unit Core indexes, generates src/search/<name>.staff-index.ts with the typed entry
+and the Core staff writer operations (upsert, tombstone, backfill, begin and flip of a rebuild epoch).
 
 Required flags:
   --vertical <vertical>              Existing generated vertical folder (lower-kebab-case)

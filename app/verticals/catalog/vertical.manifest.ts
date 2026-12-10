@@ -7,11 +7,10 @@ import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { attributeDefinitionResourceDescriptor } from './shared/resources/attribute-definition.ts';
 import { brandResourceDescriptor } from './shared/resources/brand.ts';
 import { catalogRootResourceDescriptor } from './shared/resources/catalog-root.ts';
+import { catalogStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { CatalogWidget } from './src/components/catalog-widget.tsx';
 import { configurationUnitResourceDescriptor } from './shared/resources/configuration-unit.ts';
 import { controlledAttributeValueResourceDescriptor } from './shared/resources/controlled-attribute-value.ts';
-import { listProductCategoriesRead } from './src/api/list-product-categories.read.ts';
-import { listProductsRead } from './src/api/list-products.read.ts';
 import { packageDefinitionResourceDescriptor } from './shared/resources/package-definition.ts';
 import { productCategoryResourceDescriptor } from './shared/resources/product-category.ts';
 import { productResourceDescriptor } from './shared/resources/product.ts';
@@ -27,10 +26,6 @@ const catalogModuleId = 'commerce.catalog';
 const recordKeyDimension = 'record-key';
 /** A Catalog record: a Tenant record without a legal entity, listed by its record key. */
 const catalogTenantRecord = [recordKeyDimension] as const;
-/** A Catalog record no governed staff read returns: Core Access declares no staff visibility for it. */
-const catalogUnreadRecord = ['no-governed-staff-read', recordKeyDimension] as const;
-/** A Brand: a Tenant record that every legal entity of the Tenant reads in its own company scope. */
-const catalogCompanyReadTenantRecord = ['every-legal-entity', 'legal-entity', recordKeyDimension] as const;
 
 export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...catalogRuntimeManifest,
@@ -96,52 +91,6 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
      * resource of its own; neither is a searchable record.
      */
     staffSearch: [
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: [...catalogUnreadRecord],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.attribute-definition',
-          writerModuleKey: catalogModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...catalogCompanyReadTenantRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: ['lifecycle-state'], title: 'name' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.brand',
-          writerModuleKey: catalogModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...catalogUnreadRecord],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.controlled-attribute-value',
-          writerModuleKey: catalogModuleId,
-        },
-      },
       {
         declaration: {
           dimensions: [...catalogTenantRecord],
@@ -163,70 +112,6 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
           exactLookup: true,
           fieldGrantsInexpressible: false,
           legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: ['description'], identifiers: [], secondary: [], title: 'name' },
-        listRead: {
-          fieldGates: [
-            { field: 'name', gates: [] },
-            { field: 'description', gates: [] },
-          ],
-          read: listProductsRead,
-        },
-        unit: { moduleId: catalogModuleId, resourceType: 'commerce.catalog.product', writerModuleKey: catalogModuleId },
-      },
-      {
-        declaration: {
-          dimensions: [...catalogTenantRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-        listRead: { fieldGates: [{ field: 'name', gates: [] }], read: listProductCategoriesRead },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.product-category',
-          writerModuleKey: catalogModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...catalogUnreadRecord],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.product-type',
-          writerModuleKey: catalogModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...catalogUnreadRecord],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['unit-code'], secondary: [], title: 'label' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.product-unit',
-          writerModuleKey: catalogModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...catalogTenantRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
           searchable: false,
         },
         fields: { body: [], identifiers: [], secondary: [], title: 'name' },
@@ -236,7 +121,7 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
           writerModuleKey: catalogModuleId,
         },
       },
-      // </generated-module-manifest-staff-search>
+      ...catalogStaffSearchRegistrations,
     ],
   },
 });

@@ -350,12 +350,12 @@ const refreshPartyStaffEntry = Effect.fn('PartyStaffIndex.refresh')(function* re
   const writes: StaffWrite[] = [
     ...(canonicalId === partyId || mergedRevision === undefined
       ? []
-      : [tombstonePartyStaffIndexEntry(partyId, mergedRevision, scope)]),
+      : [tombstonePartyStaffIndexEntry(partyId, mergedRevision, undefined, scope)]),
     ...(source === undefined
       ? []
       : [
           source.archived
-            ? tombstonePartyStaffIndexEntry(source.partyId, source.revision, scope)
+            ? tombstonePartyStaffIndexEntry(source.partyId, source.revision, undefined, scope)
             : upsertPartyStaffIndexEntry(partyStaffIndexEntry(source), scope),
         ]),
   ];

@@ -13,6 +13,7 @@ export const storefrontApplicationStaffIndexUnit = {
 } as const;
 
 type StaffIndexUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
+type StaffIndexTombstone = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'tombstone' }>;
 type StaffIndexStructured = StaffIndexUpsert['structured'];
 
 /**
@@ -144,13 +145,17 @@ export const tombstoneStorefrontApplicationStaffIndexEntry = Effect.fn('Storefro
   function* tombstoneStorefrontApplicationStaffIndexEntry(
     resourceId: string,
     version: string,
+    legalEntityId: string | undefined,
     scope: OperationalScope,
   ) {
     const writer = yield* CoreSearchStaffWriter;
-    return yield* writer.write(
-      { kind: 'tombstone', resourceId, unit: storefrontApplicationStaffIndexUnit, version },
-      scope,
-    );
+    const tombstone: StaffIndexTombstone = {
+      kind: 'tombstone',
+      resourceId,
+      unit: storefrontApplicationStaffIndexUnit,
+      version,
+    };
+    return yield* writer.write(legalEntityId === undefined ? tombstone : { ...tombstone, legalEntityId }, scope);
   },
 );
 

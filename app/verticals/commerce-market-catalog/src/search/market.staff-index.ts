@@ -202,9 +202,17 @@ export const upsertMarketStaffIndexEntry = Effect.fn('MarketStaffIndex.upsert')(
 
 /** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneMarketStaffIndexEntry = Effect.fn('MarketStaffIndex.tombstone')(
-  function* tombstoneMarketStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
+  function* tombstoneMarketStaffIndexEntry(
+    resourceId: string,
+    version: string,
+    legalEntityId: string,
+    scope: OperationalScope,
+  ) {
     const writer = yield* CoreSearchStaffWriter;
-    return yield* writer.write({ kind: 'tombstone', resourceId, unit: marketStaffIndexUnit, version }, scope);
+    return yield* writer.write(
+      { kind: 'tombstone', legalEntityId, resourceId, unit: marketStaffIndexUnit, version },
+      scope,
+    );
   },
 );
 

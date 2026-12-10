@@ -316,8 +316,6 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
           writerModuleKey: syncAdmissionResourceDescriptor.owningModuleId,
         },
       },
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
     ],
   },
   registeredWorkloadCalls: symmyIntegrationRegisteredWorkloadCalls,

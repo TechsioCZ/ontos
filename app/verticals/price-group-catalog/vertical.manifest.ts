@@ -13,6 +13,7 @@ import { listPriceGroupsRead } from './src/api/list-price-groups.read.ts';
 import { PriceGroupCatalogHeadApi } from './shared/apis/price-group-catalog-head.ts';
 import { priceGroupCatalogHeadRead } from './src/api/price-group-catalog-head.read.ts';
 import { priceGroupCatalogRootResourceDescriptor } from './shared/resources/price-group-catalog-root.ts';
+import { priceGroupCatalogStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { PriceGroupDefinitionApi } from '@app/price-group-catalog-contracts/price-group-definition';
 import { priceGroupDefinitionRead } from './src/api/price-group-definition.read.ts';
 import { priceGroupResourceDescriptor } from './shared/resources/price-group.ts';
@@ -181,37 +182,7 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
           writerModuleKey: priceGroupCatalogRootResourceDescriptor.owningModuleId,
         },
       },
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: ['record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: {
-          body: ['description'],
-          identifiers: ['business-code'],
-          secondary: ['classification-purpose'],
-          title: 'display-name',
-        },
-        listRead: {
-          fieldGates: [
-            { field: 'display-name', gates: [] },
-            { field: 'classification-purpose', gates: [] },
-            { field: 'description', gates: [] },
-            { field: 'business-code', gates: [] },
-          ],
-          read: listPriceGroupsRead,
-        },
-        unit: {
-          moduleId: priceGroupCatalogModuleId,
-          resourceType: 'pricing.price-group-catalog.price-group',
-          writerModuleKey: priceGroupCatalogModuleId,
-        },
-      },
-      // </generated-module-manifest-staff-search>
+      ...priceGroupCatalogStaffSearchRegistrations,
     ],
   },
   requirements: {

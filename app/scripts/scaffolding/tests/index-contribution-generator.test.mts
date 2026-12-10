@@ -57,13 +57,14 @@ const { deriveOntosModuleDeploymentContract } = await import(
   '../../generate-ontos-module-contract.mts'
 );
 const {
-  MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
-  MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
   patchStaffSearchRegistration,
   planIndexContributionScaffold,
   STAFF_INDEX_GENERATED_HEADER,
   STAFF_INDEX_LIST_ACCESS_COLUMNS,
   STAFF_INDEX_ROLES,
+  STAFF_SEARCH_REGISTRATION_SLOT_END,
+  STAFF_SEARCH_REGISTRATION_SLOT_START,
+  STAFF_SEARCH_REGISTRATIONS_FILE,
 } = await import(
   /* webpackIgnore: true */
   '../governed-contribution/index-contribution.mts'
@@ -74,17 +75,19 @@ const { getHelpText, runScaffoldEffect } = await import(
 );
 
 /*
- * The staff index contribution generator, planned against the real Party Registry module: the
- * generated writer compiles and loads against the real Core Runtime package, writes its entries
- * through the Core staff writer port (here the in-memory staff corpus, the oracle of the Core
- * routine), and the unit is registered in the module manifest and its deployment contract.
+ * The staff index contribution generator, planned against the real Party Registry module that also declares one new
+ * resource, `nickname`, in a disposable workspace: the generated writer compiles and loads against the real Core
+ * Runtime package, writes its entries through the Core staff writer port (here the in-memory staff corpus, the oracle
+ * of the Core routine), and the unit is registered in the module's UI-free registrations module, which the manifest
+ * spreads into its deployment contract.
  */
 
 const appRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const vertical = 'party-registry';
 const moduleId = 'party.registry';
 const manifestFile = `verticals/${vertical}/vertical.manifest.ts`;
-const contributionFile = `verticals/${vertical}/src/search/party-aliases.staff-index.ts`;
+const registrationsFile = `verticals/${vertical}/${STAFF_SEARCH_REGISTRATIONS_FILE}`;
+const contributionFile = `verticals/${vertical}/src/search/party-nicknames.staff-index.ts`;
 const coreRuntimePackage = path.join(appRoot, 'packages', 'core-runtime');
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -107,21 +110,12 @@ const SECRET_TITLE = 'Klient bez jména';
 const STAFF_CONSUMER = 'ontos-search';
 const MAX_KEY_LENGTH = 200;
 const TITLE_FIELD = 'display-name';
-/** The module id constant the Party Registry manifest declares: its registrations name the module through it. */
-const MODULE_ID_CONSTANT = 'partyRegistryModuleId';
 const IDENTIFIER_FIELD = 'registration-number';
 const TRADE_NAME_FIELD = 'trade-name';
 const LEGAL_ENTITY_DIMENSION = 'legal-entity';
 const RECORD_KEY_DIMENSION = 'record-key';
-/** The property that opens a manifest's staff search registrations. */
-const STAFF_SEARCH_OPENER = 'staffSearch: [';
 /** A resource the fixture module declares only in a disposable workspace; the module registers no unit of it. */
 const NICKNAME = 'nickname';
-const nicknameUnit: CoreSearchStaffUnitInput = {
-  moduleId,
-  resourceType: `${moduleId}.${NICKNAME}`,
-  writerModuleKey: moduleId,
-};
 const resourceFile = (resource: string): string => `verticals/${vertical}/shared/resources/${resource}.ts`;
 
 const config: IndexContributionScaffoldConfig = {
@@ -131,10 +125,10 @@ const config: IndexContributionScaffoldConfig = {
   identifiers: [IDENTIFIER_FIELD],
   legalEntityScope: 'required',
   listAccess: ['team', 'assigned'],
-  name: 'party-aliases',
+  name: 'party-nicknames',
   otherDimensions: [],
   repeated: [],
-  resource: 'party-alias',
+  resource: NICKNAME,
   // `to-string` is a valid field whose property name an ordinary object also inherits.
   secondary: [TRADE_NAME_FIELD, TO_STRING_FACT],
   title: TITLE_FIELD,
@@ -149,12 +143,190 @@ const declaration: CoreSearchStaffUnitDeclaration = {
 };
 const unit: CoreSearchStaffUnitInput = {
   moduleId,
-  resourceType: `${moduleId}.party-alias`,
+  resourceType: `${moduleId}.${NICKNAME}`,
   writerModuleKey: moduleId,
 };
 
+/** The fixture module of the governed staff LIST reads of `resource`, one per company scope (see `listReadSource`). */
+const listReadModule = (resource: string): string => `./src/api/list-${resource}.read.ts`;
+
+/** The configuration bound to the fixture LIST read of its resource and company scope, every mapped field ungated. */
+const withListRead = (unbound: IndexContributionScaffoldConfig): IndexContributionScaffoldConfig => ({
+  ...unbound,
+  listRead: {
+    fieldGates: [unbound.title, ...unbound.identifiers, ...unbound.secondary, ...unbound.body].map((field) => ({
+      field,
+      gates: [],
+    })),
+    module: listReadModule(unbound.resource),
+    read: `${unbound.legalEntityScope}ListRead`,
+  },
+});
+
+/** The normalized staff search registrations of a registrations module. */
+const staffSearchEntries = (registrations: string): readonly string[] =>
+  readGeneratedSlotEntries(registrations, STAFF_SEARCH_REGISTRATION_SLOT_START, STAFF_SEARCH_REGISTRATION_SLOT_END).map(
+    normalizeGeneratedSlotEntry,
+  );
+
+/** The staff search registrations the Party Registry module already holds. */
+const actualRegistrations = Effect.promise(
+  async () => await readFile(path.join(appRoot, registrationsFile), 'utf-8'),
+).pipe(Effect.map(staffSearchEntries));
+
+/**
+ * Mirrors `source` into `target`: every entry links to the original except the given files, which
+ * are written there (with the directories leading to them), so a disposable workspace changes
+ * nothing in the application.
+ */
+const overlayDirectory = (source: string, target: string, files: ReadonlyMap<string, string>): Effect.Effect<void> =>
+  Effect.gen(function* overlayDirectoryProgram() {
+    yield* Effect.promise(async () => await mkdir(target, { recursive: true }));
+    const entries = yield* Effect.promise(async () => await readdir(source));
+    const existing = new Set(entries);
+    const nestedFiles = (name: string): ReadonlyMap<string, string> =>
+      new Map(
+        [...files].flatMap(([file, content]) =>
+          file.startsWith(`${name}/`) ? [[file.slice(name.length + 1), content] as const] : [],
+        ),
+      );
+    const overlayEntry = (name: string): Effect.Effect<void> => {
+      const content = files.get(name);
+      const nested = nestedFiles(name);
+      if (content !== undefined) {
+        return Effect.promise(async () => await writeFile(path.join(target, name), content));
+      }
+      return nested.size > 0
+        ? overlayDirectory(path.join(source, name), path.join(target, name), nested)
+        : Effect.promise(async () => await symlink(path.join(source, name), path.join(target, name)));
+    };
+    const added = [...files]
+      .filter(([file]) => !existing.has(file.split('/')[0] ?? file))
+      .map(([file, content]) =>
+        Effect.promise(async () => {
+          await mkdir(path.dirname(path.join(target, file)), { recursive: true });
+          await writeFile(path.join(target, file), content);
+        }),
+      );
+    yield* Effect.all([...entries.map(overlayEntry), ...added], { concurrency: 'unbounded', discard: true });
+  });
+
+/** A disposable application workspace with the given files changed, removed with its scope. */
+const overlayWorkspace = (files: ReadonlyMap<string, string>) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => await mkdtemp(path.join(tmpdir(), 'ontos-staff-index-app-'))).pipe(
+      Effect.tap((root) => overlayDirectory(appRoot.replace(/\/$/u, ''), root, files)),
+    ),
+    (root) => Effect.promise(async () => await rm(root, { force: true, recursive: true })),
+  );
+
+/** A resource descriptor of the fixture module, as the resource generator declares one. */
+const fixtureDescriptor = (resource: string): string => `// @generated by OntOS Codesmith Resource v1
+// @ontos-resource-owner ${moduleId}
+// @ontos-resource-slug ${resource}
+import type { OntosResourceType } from '@app/core-runtime';
+
+export const ${resource}ResourceDescriptor = {
+  capabilities: { graphVisible: false, linkable: true, mediaAttachable: false, searchable: true, timelineVisible: false },
+  description: 'Fixture resource.',
+  key: '${moduleId}.${resource}',
+  label: 'Fixture',
+  owningModuleId: '${moduleId}',
+} as const satisfies OntosResourceType;
+`;
+
+/**
+ * The governed staff LIST reads of `resource` the fixture module serves, one per company scope: each lists no record
+ * and declares no field read group, so it gates no mapped field.
+ */
+const listReadSource = (
+  resource: string,
+): string => `import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { Effect, Schema } from 'effect';
+
+const listRead = (scope: 'forbidden' | 'optional' | 'required') =>
+  defineRead(
+    {
+      accessDeclaration: {
+        key: \`${moduleId}.${resource}.list-\${scope}\`,
+        kind: 'read',
+        modes: ['run'],
+        placement: { group: 'fixture', level: 'basic' },
+        risk: 'routine',
+        selectors: [],
+      },
+      accessKind: 'list',
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'read',
+        authorization: { kind: 'protected' },
+        entrypointKey: \`${moduleId}.api.list-fixture-\${scope}\`,
+        moduleKey: '${moduleId}',
+        role: 'api',
+      }),
+      evidencePolicy: { captureMode: 'metadata_only', policyKey: \`${moduleId}.api.list-fixture-\${scope}.evidence.v1\` },
+      inputSchema: Schema.Struct({}),
+      legalEntityScope: scope,
+      owningModuleKey: '${moduleId}',
+      policies: [],
+      readKey: \`${moduleId}.api.list-fixture-\${scope}\`,
+      resultSchema: Schema.Struct({}),
+      schemaVersion: '1',
+    },
+    { load: () => Effect.succeed({ evidence: { resultCount: 0 }, result: {} }) },
+    () => Effect.succeed({}),
+  );
+
+export const forbiddenListRead = listRead('forbidden');
+export const optionalListRead = listRead('optional');
+export const requiredListRead = listRead('required');
+`;
+
+/**
+ * The files of a Party Registry module that also declares the given resources and serves their LIST reads; its registrations module is a real
+ * copy, so a generator run in the workspace never writes through to the application.
+ */
+const declaringFiles = (extraResources: readonly string[], registrations?: string) =>
+  Effect.promise(
+    async () =>
+      await Promise.all([
+        readFile(path.join(appRoot, manifestFile), 'utf-8'),
+        readFile(path.join(appRoot, registrationsFile), 'utf-8'),
+      ]),
+  ).pipe(
+    Effect.map(([manifest, current]): ReadonlyMap<string, string> => {
+      const imports = extraResources
+        .map((resource) => `import { ${resource}ResourceDescriptor } from './shared/resources/${resource}.ts';\n`)
+        .join('');
+      const descriptors = extraResources.map((resource) => `\n      ${resource}ResourceDescriptor,`).join('');
+      const declaring = manifest
+        .replace('// <generated-module-manifest-imports>', `${imports}// <generated-module-manifest-imports>`)
+        .replace('// <generated-module-manifest-resources>', `// <generated-module-manifest-resources>${descriptors}`);
+      return new Map([
+        [manifestFile, declaring],
+        [registrationsFile, registrations ?? current],
+        ...extraResources.map((resource) => [resourceFile(resource), fixtureDescriptor(resource)] as const),
+        ...extraResources.map(
+          (resource) =>
+            [`verticals/${vertical}/${listReadModule(resource).slice('./'.length)}`, listReadSource(resource)] as const,
+        ),
+      ]);
+    }),
+  );
+
+/** A disposable workspace whose Party Registry module also declares the given resources. */
+const declaringWorkspace = (extraResources: readonly string[], registrations?: string) =>
+  declaringFiles(extraResources, registrations).pipe(Effect.flatMap(overlayWorkspace));
+
+/**
+ * Plans the declaration in a disposable workspace where the Party Registry module also declares `nickname`, a
+ * genuinely new unit: every unit the real module declares is already registered.
+ */
 const plan = (overrides: Partial<IndexContributionScaffoldConfig> = {}) =>
-  planIndexContributionScaffold(appRoot, { ...config, ...overrides }).pipe(Effect.provide(NodeServices.layer));
+  Effect.scoped(
+    declaringWorkspace([NICKNAME]).pipe(
+      Effect.flatMap((root) => planIndexContributionScaffold(root, withListRead({ ...config, ...overrides }))),
+    ),
+  ).pipe(Effect.provide(NodeServices.layer));
 
 /** Whether planning refuses the declaration; a refused plan has no mutation to apply. */
 const refusal = (overrides: Partial<IndexContributionScaffoldConfig>) =>
@@ -166,70 +338,13 @@ const refusal = (overrides: Partial<IndexContributionScaffoldConfig>) =>
 /** A canonical slug key of exactly `length` characters. */
 const keyOfLength = (length: number): string => `k${'a'.repeat(length - 1)}`;
 
-const written = (mutations: readonly Mutation[], file: string, root = appRoot): string => {
-  const mutation = mutations.find((candidate) => candidate.path === path.join(root, file));
+/** A planned file relative to its workspace root, which is the application root or a disposable copy of it. */
+const workspaceFile = (file: string): string => file.slice(file.lastIndexOf('/verticals/') + 1);
+
+const written = (mutations: readonly Mutation[], file: string): string => {
+  const mutation = mutations.find((candidate) => workspaceFile(candidate.path) === file);
   return mutation === undefined || mutation.kind === 'delete' ? '' : mutation.content;
 };
-
-/** The normalized staff search registrations of a module manifest. */
-const staffSearchEntries = (manifest: string): readonly string[] =>
-  readGeneratedSlotEntries(
-    manifest,
-    MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
-    MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
-  ).map(normalizeGeneratedSlotEntry);
-
-/** The staff search registrations the Party Registry module already holds. */
-const actualRegistrations = Effect.promise(async () => await readFile(path.join(appRoot, manifestFile), 'utf-8')).pipe(
-  Effect.map(staffSearchEntries),
-);
-
-/**
- * Mirrors `source` into `target`: every entry links to the original except the given files, which
- * are written there (with the directories leading to them), so a disposable workspace changes
- * nothing in the application.
- */
-const overlayDirectory = async (source: string, target: string, files: ReadonlyMap<string, string>): Promise<void> => {
-  await mkdir(target, { recursive: true });
-  const entries = await readdir(source);
-  const existing = new Set(entries);
-  const nestedFiles = (name: string): ReadonlyMap<string, string> =>
-    new Map(
-      [...files].flatMap(([file, content]) =>
-        file.startsWith(`${name}/`) ? [[file.slice(name.length + 1), content] as const] : [],
-      ),
-    );
-  await Promise.all([
-    ...entries.map(async (name) => {
-      const content = files.get(name);
-      const nested = nestedFiles(name);
-      if (content !== undefined) {
-        await writeFile(path.join(target, name), content);
-      } else if (nested.size > 0) {
-        await overlayDirectory(path.join(source, name), path.join(target, name), nested);
-      } else {
-        await symlink(path.join(source, name), path.join(target, name));
-      }
-    }),
-    ...[...files]
-      .filter(([file]) => !existing.has(file.split('/')[0] ?? file))
-      .map(async ([file, content]) => {
-        await mkdir(path.dirname(path.join(target, file)), { recursive: true });
-        await writeFile(path.join(target, file), content);
-      }),
-  ]);
-};
-
-/** A disposable application workspace with the given files changed, removed with its scope. */
-const overlayWorkspace = (files: ReadonlyMap<string, string>) =>
-  Effect.acquireRelease(
-    Effect.promise(async () => {
-      const root = await mkdtemp(path.join(tmpdir(), 'ontos-staff-index-app-'));
-      await overlayDirectory(appRoot.replace(/\/$/u, ''), root, files);
-      return root;
-    }),
-    (root) => Effect.promise(async () => await rm(root, { force: true, recursive: true })),
-  );
 
 /* The generated module, loaded from where an owner would import it ---------------------------- */
 
@@ -258,7 +373,7 @@ interface StaffIndexEntryInput {
 }
 /** The generated refusal of a record listing one identifier value with contradictory grants. */
 class ContradictoryGrants extends Schema.TaggedError<ContradictoryGrants>()(
-  'PartyAliasesStaffIndexContradictoryGrants',
+  'PartyNicknamesStaffIndexContradictoryGrants',
   {
     kind: Schema.String,
   },
@@ -271,23 +386,24 @@ type WriterOutcome<Operation extends 'changeEpoch' | 'write'> = Effect.Effect<
 >;
 /** The generated operations as an owner calls them. */
 interface GeneratedStaffIndex {
-  readonly backfillPartyAliasesStaffIndexEntry: (
+  readonly backfillPartyNicknamesStaffIndexEntry: (
     entry: StaffIndexEntryInput,
     rebuildEpoch: string,
     scope: OperationalScope,
   ) => WriterOutcome<'write'>;
-  readonly beginPartyAliasesStaffIndexRebuild: (scope: OperationalScope) => WriterOutcome<'changeEpoch'>;
-  readonly flipPartyAliasesStaffIndexRebuild: (
+  readonly beginPartyNicknamesStaffIndexRebuild: (scope: OperationalScope) => WriterOutcome<'changeEpoch'>;
+  readonly flipPartyNicknamesStaffIndexRebuild: (
     expectedEpoch: string,
     nextEpoch: string,
     scope: OperationalScope,
   ) => WriterOutcome<'changeEpoch'>;
-  readonly tombstonePartyAliasesStaffIndexEntry: (
+  readonly tombstonePartyNicknamesStaffIndexEntry: (
     resourceId: string,
     version: string,
+    legalEntityId: string,
     scope: OperationalScope,
   ) => WriterOutcome<'write'>;
-  readonly upsertPartyAliasesStaffIndexEntry: (
+  readonly upsertPartyNicknamesStaffIndexEntry: (
     entry: StaffIndexEntryInput,
     scope: OperationalScope,
   ) => WriterOutcome<'write'>;
@@ -297,9 +413,9 @@ interface GeneratedStaffIndex {
 type TenantRecordEntryInput = Omit<StaffIndexEntryInput, 'legalEntityId'>;
 /** The generated writer of an `optional` unit as an owner calls it: an entry may name no legal entity. */
 interface GeneratedOptionalStaffIndex {
-  readonly beginPartyAliasesStaffIndexRebuild: GeneratedStaffIndex['beginPartyAliasesStaffIndexRebuild'];
-  readonly flipPartyAliasesStaffIndexRebuild: GeneratedStaffIndex['flipPartyAliasesStaffIndexRebuild'];
-  readonly upsertPartyAliasesStaffIndexEntry: (
+  readonly beginPartyNicknamesStaffIndexRebuild: GeneratedStaffIndex['beginPartyNicknamesStaffIndexRebuild'];
+  readonly flipPartyNicknamesStaffIndexRebuild: GeneratedStaffIndex['flipPartyNicknamesStaffIndexRebuild'];
+  readonly upsertPartyNicknamesStaffIndexEntry: (
     entry: StaffIndexEntryInput | TenantRecordEntryInput,
     scope: OperationalScope,
   ) => WriterOutcome<'write'>;
@@ -308,17 +424,19 @@ interface GeneratedOptionalStaffIndex {
 const generatedOperation = <Operation,>() =>
   Schema.declare<Operation>((value): value is Operation => Predicate.isFunction(value));
 const GeneratedStaffIndexSchema = Schema.Struct({
-  backfillPartyAliasesStaffIndexEntry: generatedOperation<GeneratedStaffIndex['backfillPartyAliasesStaffIndexEntry']>(),
-  beginPartyAliasesStaffIndexRebuild: generatedOperation<GeneratedStaffIndex['beginPartyAliasesStaffIndexRebuild']>(),
-  flipPartyAliasesStaffIndexRebuild: generatedOperation<GeneratedStaffIndex['flipPartyAliasesStaffIndexRebuild']>(),
-  partyAliasesStaffIndexUnit: Schema.Struct({
+  backfillPartyNicknamesStaffIndexEntry:
+    generatedOperation<GeneratedStaffIndex['backfillPartyNicknamesStaffIndexEntry']>(),
+  beginPartyNicknamesStaffIndexRebuild:
+    generatedOperation<GeneratedStaffIndex['beginPartyNicknamesStaffIndexRebuild']>(),
+  flipPartyNicknamesStaffIndexRebuild: generatedOperation<GeneratedStaffIndex['flipPartyNicknamesStaffIndexRebuild']>(),
+  partyNicknamesStaffIndexUnit: Schema.Struct({
     moduleId: Schema.Literal(moduleId),
     resourceType: Schema.Literal(unit.resourceType),
     writerModuleKey: Schema.Literal(moduleId),
   }),
-  tombstonePartyAliasesStaffIndexEntry:
-    generatedOperation<GeneratedStaffIndex['tombstonePartyAliasesStaffIndexEntry']>(),
-  upsertPartyAliasesStaffIndexEntry: generatedOperation<GeneratedStaffIndex['upsertPartyAliasesStaffIndexEntry']>(),
+  tombstonePartyNicknamesStaffIndexEntry:
+    generatedOperation<GeneratedStaffIndex['tombstonePartyNicknamesStaffIndexEntry']>(),
+  upsertPartyNicknamesStaffIndexEntry: generatedOperation<GeneratedStaffIndex['upsertPartyNicknamesStaffIndexEntry']>(),
 });
 
 /** The record of an owner caller without its fields; the caller writes the fields as a literal. */
@@ -344,24 +462,24 @@ const OwnerCallerSchema = Schema.Struct({
  */
 const OWNER_CALLER = `import type { OperationalScope } from '@app/core-runtime/operations/context';
 
-import { upsertPartyAliasesStaffIndexEntry } from './party-aliases.staff-index.ts';
-import type { PartyAliasesStaffIndexEntry, PartyAliasesStaffIndexValue } from './party-aliases.staff-index.ts';
+import { upsertPartyNicknamesStaffIndexEntry } from './party-nicknames.staff-index.ts';
+import type { PartyNicknamesStaffIndexEntry, PartyNicknamesStaffIndexValue } from './party-nicknames.staff-index.ts';
 
-type PartyAliasesRecord = Omit<PartyAliasesStaffIndexEntry, 'fields'>;
+type PartyNicknamesRecord = Omit<PartyNicknamesStaffIndexEntry, 'fields'>;
 
-const displayName = (record: PartyAliasesRecord): PartyAliasesStaffIndexValue => ({
+const displayName = (record: PartyNicknamesRecord): PartyNicknamesStaffIndexValue => ({
   grants: { display: true, match: true },
   value: record.title,
 });
 
-export const upsertOmitting = (record: PartyAliasesRecord, scope: OperationalScope) =>
-  upsertPartyAliasesStaffIndexEntry(
+export const upsertOmitting = (record: PartyNicknamesRecord, scope: OperationalScope) =>
+  upsertPartyNicknamesStaffIndexEntry(
     { ...record, fields: { displayName: displayName(record), registrationNumber: [] } },
     scope,
   );
 
-export const upsertSupplying = (record: PartyAliasesRecord, supplied: PartyAliasesStaffIndexValue, scope: OperationalScope) =>
-  upsertPartyAliasesStaffIndexEntry(
+export const upsertSupplying = (record: PartyNicknamesRecord, supplied: PartyNicknamesStaffIndexValue, scope: OperationalScope) =>
+  upsertPartyNicknamesStaffIndexEntry(
     { ...record, fields: { $toString: supplied, displayName: displayName(record), registrationNumber: [] } },
     scope,
   );
@@ -395,7 +513,7 @@ const generatedWorkspace = (source: string, optional: string, tenantScoped: stri
         );
         await symlink(coreRuntimePackage, path.join(root, 'node_modules', '@app', 'core-runtime'), 'dir');
         await writeFile(path.join(root, 'package.json'), `${coreSearchStableJson({ type: 'module' })}\n`);
-        await writeFile(path.join(root, 'src', 'party-aliases.staff-index.ts'), source);
+        await writeFile(path.join(root, 'src', 'party-nicknames.staff-index.ts'), source);
         await writeFile(path.join(root, 'src', OPTIONAL_FILE), optional);
         await writeFile(path.join(root, 'src', TENANT_SCOPED_FILE), tenantScoped);
         await writeFile(path.join(root, 'src', 'owner-caller.ts'), OWNER_CALLER);
@@ -438,16 +556,16 @@ const loadSource = (root: string, file: string) =>
       ),
   );
 const loadGenerated = (root: string) =>
-  loadSource(root, 'party-aliases.staff-index.ts').pipe(
+  loadSource(root, 'party-nicknames.staff-index.ts').pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(GeneratedStaffIndexSchema)),
   );
 const GeneratedOptionalStaffIndexSchema = Schema.Struct({
-  beginPartyAliasesStaffIndexRebuild:
-    generatedOperation<GeneratedOptionalStaffIndex['beginPartyAliasesStaffIndexRebuild']>(),
-  flipPartyAliasesStaffIndexRebuild:
-    generatedOperation<GeneratedOptionalStaffIndex['flipPartyAliasesStaffIndexRebuild']>(),
-  upsertPartyAliasesStaffIndexEntry:
-    generatedOperation<GeneratedOptionalStaffIndex['upsertPartyAliasesStaffIndexEntry']>(),
+  beginPartyNicknamesStaffIndexRebuild:
+    generatedOperation<GeneratedOptionalStaffIndex['beginPartyNicknamesStaffIndexRebuild']>(),
+  flipPartyNicknamesStaffIndexRebuild:
+    generatedOperation<GeneratedOptionalStaffIndex['flipPartyNicknamesStaffIndexRebuild']>(),
+  upsertPartyNicknamesStaffIndexEntry:
+    generatedOperation<GeneratedOptionalStaffIndex['upsertPartyNicknamesStaffIndexEntry']>(),
 });
 const loadOptional = (root: string) =>
   loadSource(root, OPTIONAL_FILE).pipe(Effect.flatMap(Schema.decodeUnknownEffect(GeneratedOptionalStaffIndexSchema)));
@@ -511,7 +629,7 @@ const fixtureListRead = {
     key: `${moduleId}.staff.list`,
     kind: 'read',
     modes: ['run'],
-    placement: { group: 'party-aliases', level: 'basic' },
+    placement: { group: 'party-nicknames', level: 'basic' },
     risk: 'routine',
     selectors: [],
   }),
@@ -634,7 +752,15 @@ const staffCorpus = Effect.fn('staffCorpus')(function* staffCorpus(
   const read = (overrides: Partial<CoreSearchStructuredPageRequestInput>) =>
     corpus.queryPage(request(overrides), authorization, scope);
   const readAs = (caller: CoreSearchStaffAuthorization) => corpus.queryPage(request({}), caller, scope);
-  return { read, readAs, received, run };
+  /** Opens a rebuild over the serving epoch `0` and answers the building epoch the corpus issued from its sequence. */
+  const begin = (generated: Pick<GeneratedStaffIndex, 'beginPartyNicknamesStaffIndexRebuild'>) =>
+    run(generated.beginPartyNicknamesStaffIndexRebuild(scope)).pipe(
+      Effect.map(({ buildingEpoch, servingEpoch }) => {
+        expect(servingEpoch).toBe('0');
+        return buildingEpoch ?? '';
+      }),
+    );
+  return { begin, read, readAs, received, run };
 });
 
 /** Every field and code value of the upserts the port received, with its grants. */
@@ -656,15 +782,12 @@ const byCode = (code: string) => ({ codes: { compatibility: 'strict', probes: [c
 const writesThroughThePort = Effect.fn('writesThroughThePort')(function* writesThroughThePort(
   generated: GeneratedStaffIndex,
 ) {
-  const { read, run } = yield* staffCorpus();
+  const { begin, read, run } = yield* staffCorpus();
   // A rebuild: the backfill lands in the rebuild epoch, which serves after the flip.
-  expect(yield* run(generated.beginPartyAliasesStaffIndexRebuild(scope))).toStrictEqual({
-    buildingEpoch: '1',
-    servingEpoch: '0',
-  });
-  yield* run(generated.backfillPartyAliasesStaffIndexEntry(entry(NOVAK_ID, '1'), '1', scope));
+  const building = yield* begin(generated);
+  yield* run(generated.backfillPartyNicknamesStaffIndexEntry(entry(NOVAK_ID, '1'), building, scope));
   expect(resources(yield* read({}))).toStrictEqual([]);
-  yield* run(generated.flipPartyAliasesStaffIndexRebuild('0', '1', scope));
+  yield* run(generated.flipPartyNicknamesStaffIndexRebuild('0', building, scope));
 
   const byTitle = { lexical: lexical('novák') };
   const bySecondary = { lexical: lexical('papírnictví') };
@@ -676,13 +799,13 @@ const writesThroughThePort = Effect.fn('writesThroughThePort')(function* writesT
 
   // A live write is visible in the same step; the visibility columns decide who sees it.
   yield* run(
-    generated.upsertPartyAliasesStaffIndexEntry(
+    generated.upsertPartyNicknamesStaffIndexEntry(
       entry(KRATKA_ID, '1', { fields: { displayName: granted(KRATKA), registrationNumber: [] }, title: KRATKA }),
       scope,
     ),
   );
   yield* run(
-    generated.upsertPartyAliasesStaffIndexEntry(
+    generated.upsertPartyNicknamesStaffIndexEntry(
       entry('party-elsewhere', '1', { legalEntityId: otherLegalEntityId }),
       scope,
     ),
@@ -691,14 +814,14 @@ const writesThroughThePort = Effect.fn('writesThroughThePort')(function* writesT
 
   // A reassignment and a tombstone remove the entries from this caller in the same write.
   yield* run(
-    generated.upsertPartyAliasesStaffIndexEntry(
+    generated.upsertPartyNicknamesStaffIndexEntry(
       entry(NOVAK_ID, '2', {
         listAccess: { assigned: { _tag: 'Principal', principalId: colleague }, recordKey: NOVAK_ID, teamIds: [] },
       }),
       scope,
     ),
   );
-  yield* run(generated.tombstonePartyAliasesStaffIndexEntry(KRATKA_ID, '2', scope));
+  yield* run(generated.tombstonePartyNicknamesStaffIndexEntry(KRATKA_ID, '2', legalEntityId, scope));
   expect(resources(yield* read({}))).toStrictEqual([]);
   expect(resources(yield* read(byCode(REGISTRATION)))).toStrictEqual([]);
 });
@@ -711,10 +834,10 @@ const writesThroughThePort = Effect.fn('writesThroughThePort')(function* writesT
 const carriesTheOwnerGrants = Effect.fn('carriesTheOwnerGrants')(function* carriesTheOwnerGrants(
   generated: GeneratedStaffIndex,
 ) {
-  const { read, received, run } = yield* staffCorpus();
-  yield* run(generated.beginPartyAliasesStaffIndexRebuild(scope));
+  const { begin, read, received, run } = yield* staffCorpus();
+  const building = yield* begin(generated);
   yield* run(
-    generated.upsertPartyAliasesStaffIndexEntry(
+    generated.upsertPartyNicknamesStaffIndexEntry(
       entry(NOVAK_ID, '1', {
         fields: { displayName: granted(NOVAK), registrationNumber: [granted(REGISTRATION, matchOnly)] },
       }),
@@ -722,7 +845,7 @@ const carriesTheOwnerGrants = Effect.fn('carriesTheOwnerGrants')(function* carri
     ),
   );
   yield* run(
-    generated.upsertPartyAliasesStaffIndexEntry(
+    generated.upsertPartyNicknamesStaffIndexEntry(
       entry(SECRET_ID, '1', {
         fields: {
           displayName: granted(SECRET_NAME, denied),
@@ -734,7 +857,7 @@ const carriesTheOwnerGrants = Effect.fn('carriesTheOwnerGrants')(function* carri
       scope,
     ),
   );
-  yield* run(generated.flipPartyAliasesStaffIndexRebuild('0', '1', scope));
+  yield* run(generated.flipPartyNicknamesStaffIndexRebuild('0', building, scope));
 
   // The port receives no denied value: every value it is sent is granted MATCH, and the denied
   // name, note and code are absent.
@@ -772,7 +895,7 @@ const carriesTheOwnerGrants = Effect.fn('carriesTheOwnerGrants')(function* carri
 const replaysAnEqualVersion = Effect.fn('replaysAnEqualVersion')(function* replaysAnEqualVersion(
   generated: GeneratedStaffIndex,
 ) {
-  const { read, received, run } = yield* staffCorpus();
+  const { begin, read, received, run } = yield* staffCorpus();
   const codeA = 'CZ00000001';
   const codeB = 'CZ00000002';
   const versioned = (codes: readonly StaffIndexValueInput[], teamIds: readonly string[], version = '7') =>
@@ -780,23 +903,20 @@ const replaysAnEqualVersion = Effect.fn('replaysAnEqualVersion')(function* repla
       fields: { displayName: granted(NOVAK), registrationNumber: codes },
       listAccess: { assigned: { _tag: 'Principal', principalId: me }, recordKey: NOVAK_ID, teamIds },
     });
-  expect(yield* run(generated.beginPartyAliasesStaffIndexRebuild(scope))).toStrictEqual({
-    buildingEpoch: '1',
-    servingEpoch: '0',
-  });
+  const building = yield* begin(generated);
   expect(
     yield* run(
-      generated.upsertPartyAliasesStaffIndexEntry(versioned([granted(codeA), granted(codeB)], [teamA, teamB]), scope),
+      generated.upsertPartyNicknamesStaffIndexEntry(versioned([granted(codeA), granted(codeB)], [teamA, teamB]), scope),
     ),
   ).toStrictEqual({ applied: true });
   const reordered = versioned([granted(codeB), granted(codeA), granted(codeB)], [teamB, teamA, teamB]);
-  expect(yield* run(generated.backfillPartyAliasesStaffIndexEntry(reordered, '1', scope))).toStrictEqual({
+  expect(yield* run(generated.backfillPartyNicknamesStaffIndexEntry(reordered, building, scope))).toStrictEqual({
     applied: false,
   });
-  expect(yield* run(generated.upsertPartyAliasesStaffIndexEntry(reordered, scope))).toStrictEqual({ applied: false });
+  expect(yield* run(generated.upsertPartyNicknamesStaffIndexEntry(reordered, scope))).toStrictEqual({ applied: false });
 
   const refused = (candidate: StaffIndexEntryInput) =>
-    run(generated.backfillPartyAliasesStaffIndexEntry(candidate, '1', scope)).pipe(
+    run(generated.backfillPartyNicknamesStaffIndexEntry(candidate, building, scope)).pipe(
       Effect.exit,
       Effect.map((exit) => Exit.isFailure(exit)),
     );
@@ -812,19 +932,19 @@ const replaysAnEqualVersion = Effect.fn('replaysAnEqualVersion')(function* repla
   ];
   const outcomes = yield* Effect.all(
     contradictions.map((contradictory) =>
-      run(generated.upsertPartyAliasesStaffIndexEntry(contradictory, scope)).pipe(
+      run(generated.upsertPartyNicknamesStaffIndexEntry(contradictory, scope)).pipe(
         Effect.flip,
         Effect.map((failure) => failure._tag),
       ),
     ),
   );
   expect(outcomes).toStrictEqual([
-    'PartyAliasesStaffIndexContradictoryGrants',
-    'PartyAliasesStaffIndexContradictoryGrants',
+    'PartyNicknamesStaffIndexContradictoryGrants',
+    'PartyNicknamesStaffIndexContradictoryGrants',
   ]);
   expect(received.length).toBe(writesBefore);
 
-  yield* run(generated.flipPartyAliasesStaffIndexRebuild('0', '1', scope));
+  yield* run(generated.flipPartyNicknamesStaffIndexRebuild('0', building, scope));
   const pages = yield* Effect.forEach([byCode(codeA), byCode(codeB), byCode('CZ00000003')], read);
   expect(pages.map(resources)).toStrictEqual([[NOVAK_ID], [NOVAK_ID], []]);
   const [hit] = pages[0]?.hits ?? [];
@@ -840,13 +960,14 @@ const replaysAnEqualVersion = Effect.fn('replaysAnEqualVersion')(function* repla
 const namesTheLegalEntityItHas = Effect.fn('namesTheLegalEntityItHas')(function* namesTheLegalEntityItHas(
   generated: GeneratedOptionalStaffIndex,
 ) {
-  const { readAs, run } = yield* staffCorpus({ ...declaration, legalEntityScope: 'optional' });
-  yield* run(generated.beginPartyAliasesStaffIndexRebuild(scope));
-  yield* run(generated.flipPartyAliasesStaffIndexRebuild('0', '1', scope));
-  expect(yield* run(generated.upsertPartyAliasesStaffIndexEntry(entry(NOVAK_ID, '1'), scope))).toStrictEqual({
+  const { begin, readAs, run } = yield* staffCorpus({ ...declaration, legalEntityScope: 'optional' });
+  yield* run(generated.flipPartyNicknamesStaffIndexRebuild('0', yield* begin(generated), scope));
+  expect(yield* run(generated.upsertPartyNicknamesStaffIndexEntry(entry(NOVAK_ID, '1'), scope))).toStrictEqual({
     applied: true,
   });
-  expect(yield* run(generated.upsertPartyAliasesStaffIndexEntry(tenantEntry(KRATKA_ID, KRATKA), scope))).toStrictEqual({
+  expect(
+    yield* run(generated.upsertPartyNicknamesStaffIndexEntry(tenantEntry(KRATKA_ID, KRATKA), scope)),
+  ).toStrictEqual({
     applied: true,
   });
   const optional: CoreSearchStaffUnitDeclaration = { ...declaration, legalEntityScope: 'optional' };
@@ -875,11 +996,10 @@ const writesTheOptionalMember = Effect.fn('writesTheOptionalMember')(function* w
   generated: GeneratedStaffIndex,
   caller: OwnerCaller,
 ) {
-  const { read, received, run } = yield* staffCorpus();
+  const { begin, read, received, run } = yield* staffCorpus();
   const special = 'Zvláštní pole';
   const bySpecial = { lexical: lexical('zvláštní') };
-  yield* run(generated.beginPartyAliasesStaffIndexRebuild(scope));
-  yield* run(generated.flipPartyAliasesStaffIndexRebuild('0', '1', scope));
+  yield* run(generated.flipPartyNicknamesStaffIndexRebuild('0', yield* begin(generated), scope));
 
   expect(yield* run(caller.upsertOmitting(ownerRecord(NOVAK_ID, NOVAK), scope))).toStrictEqual({ applied: true });
   expect(lastFields(received)).toStrictEqual([
@@ -911,56 +1031,15 @@ const writesTheOptionalMember = Effect.fn('writesTheOptionalMember')(function* w
 
 /* The registration in the module and its deployment contract ------------------------------- */
 
-/** A resource descriptor of the fixture module, as the resource generator declares one. */
-const fixtureDescriptor = (resource: string): string => `// @generated by OntOS Codesmith Resource v1
-// @ontos-resource-owner ${moduleId}
-// @ontos-resource-slug ${resource}
-import type { OntosResourceType } from '@app/core-runtime';
-
-export const ${resource}ResourceDescriptor = {
-  capabilities: { graphVisible: false, linkable: true, mediaAttachable: false, searchable: true, timelineVisible: false },
-  description: 'Fixture resource.',
-  key: '${moduleId}.${resource}',
-  label: 'Fixture',
-  owningModuleId: '${moduleId}',
-} as const satisfies OntosResourceType;
-`;
-
 /**
- * A disposable workspace whose Party Registry module also declares the given resources and, before
- * its manifest, the given top-level `declarations`.
+ * The deployment contract of the Party Registry module, which also declares `nickname`, with the given registrations
+ * module, in a disposable workspace.
  */
-const declaringWorkspace = (extraResources: readonly string[], declarations = '') =>
-  Effect.gen(function* declaringWorkspaceProgram() {
-    const manifest = yield* Effect.promise(async () => await readFile(path.join(appRoot, manifestFile), 'utf-8'));
-    const imports = extraResources
-      .map((resource) => `import { ${resource}ResourceDescriptor } from './shared/resources/${resource}.ts';\n`)
-      .join('');
-    const descriptors = extraResources.map((resource) => `\n      ${resource}ResourceDescriptor,`).join('');
-    const declaring = manifest
-      .replace('// <generated-module-manifest-imports>', `${imports}// <generated-module-manifest-imports>`)
-      .replace('// <generated-module-manifest-resources>', `// <generated-module-manifest-resources>${descriptors}`)
-      .replace('export const partyRegistryManifest', `${declarations}export const partyRegistryManifest`);
-    return yield* overlayWorkspace(
-      new Map([
-        [manifestFile, declaring],
-        ...extraResources.map((resource) => [resourceFile(resource), fixtureDescriptor(resource)] as const),
-      ]),
-    );
-  });
-
-/**
- * The deployment contract of the Party Registry module with the given manifest, in a disposable
- * workspace that also holds the fixture resource the manifest may declare.
- */
-const deriveWith = (manifest: string) =>
+const deriveWith = (registrations: string) =>
   Effect.scoped(
-    overlayWorkspace(
-      new Map([
-        [manifestFile, manifest],
-        [resourceFile(NICKNAME), fixtureDescriptor(NICKNAME)],
-      ]),
-    ).pipe(Effect.flatMap((workspaceRoot) => deriveOntosModuleDeploymentContract({ vertical, workspaceRoot }))),
+    declaringWorkspace([NICKNAME], registrations).pipe(
+      Effect.flatMap((workspaceRoot) => deriveOntosModuleDeploymentContract({ vertical, workspaceRoot })),
+    ),
   ).pipe(Effect.provide(NodeServices.layer));
 
 /** The serialized staff search registrations of a module contract. */
@@ -1001,36 +1080,43 @@ const byResourceType = <Registration extends { readonly unit: { readonly resourc
 ): number => left.unit.resourceType.localeCompare(right.unit.resourceType);
 
 describe('staff index contribution generator', () => {
-  it.effect('registers an indexed unit in the module manifest and generates its writer', () =>
+  it.effect('registers an indexed unit in the UI-free registrations module and generates its writer', () =>
     Effect.gen(function* registers() {
       const { mutations, result } = yield* plan();
       expect(result.adoption).toBe('indexed');
-      expect(mutations.map(({ kind, path: file }) => [kind, path.relative(appRoot, file)])).toStrictEqual([
-        ['update', manifestFile],
+      // The manifest already spreads the module's registrations: only the registrations module changes.
+      expect(mutations.map(({ kind, path: file }) => [kind, workspaceFile(file)])).toStrictEqual([
+        ['update', registrationsFile],
         ['create', contributionFile],
       ]);
-      const manifest = written(mutations, manifestFile);
-      expect(manifest).toContain(STAFF_SEARCH_OPENER);
-      // The unit joins the module's actual Party and Counterparty registrations, which stay as they are.
+      const registrations = written(mutations, registrationsFile);
+      // The unit joins the module's actual Party registration, which stays as it is.
       const actual = yield* actualRegistrations;
-      expect(staffSearchEntries(manifest).toSorted()).toStrictEqual(
+      expect(staffSearchEntries(registrations).toSorted()).toStrictEqual(
         [
           ...actual,
           normalizeGeneratedSlotEntry(
-            `{ declaration: { dimensions: ['assigned', 'legal-entity', 'record-key', 'team'], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, unit: { moduleId: ${MODULE_ID_CONSTANT}, resourceType: '${unit.resourceType}', writerModuleKey: ${MODULE_ID_CONSTANT} } },`,
+            `{ declaration: { dimensions: [assignedDimension, legalEntityDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, listRead: { fieldGates: [{ field: '${TITLE_FIELD}', gates: [] }, { field: 'registration-number', gates: [] }, { field: 'trade-name', gates: [] }, { field: 'to-string', gates: [] }, { field: 'note', gates: [] }], read: requiredListRead }, unit: { moduleId, resourceType: '${unit.resourceType}', writerModuleKey: moduleId } },`,
           ),
         ].toSorted(),
       );
-      // The registration is placed after the existing search descriptors, which stay as they are.
-      expect(manifest.indexOf('</generated-module-manifest-search>')).toBeLessThan(
-        manifest.indexOf(STAFF_SEARCH_OPENER),
+      // The hosts import this module instead of the manifest: it imports Core Runtime and the owner's reads, no UI.
+      const imported = [...registrations.matchAll(/^import .* from '(?<specifier>[^']+)';$/gmu)].map(
+        (match) => match.groups?.['specifier'],
       );
+      expect(imported).toStrictEqual([
+        '@app/core-runtime/modules/manifest',
+        '@app/core-runtime/modules/manifest',
+        './search/parties.provider.ts',
+        `./api/list-${NICKNAME}.read.ts`,
+      ]);
+      expect(registrations).toContain("const assignedDimension = 'assigned';");
       expect(admitCoreSearchStaffUnit(declaration)).toStrictEqual({ kind: 'indexed' });
       const contribution = written(mutations, contributionFile);
       expect(contribution.startsWith(`${STAFF_INDEX_GENERATED_HEADER}\n`)).toBe(true);
       expect(contribution).not.toMatch(/Effect\.succeed\(\[\]|TODO|FIXME/u);
       // The optional `to-string` member is `$toString`; the stored fact stays the owner slug.
-      expect(contribution).toContain('readonly $toString?: PartyAliasesStaffIndexValue | undefined;');
+      expect(contribution).toContain('readonly $toString?: PartyNicknamesStaffIndexValue | undefined;');
       expect(contribution).toContain(`['${TO_STRING_FACT}', staffIndexField(fields, '$toString')]`);
       expect(contribution).not.toMatch(/readonly toString\??:/u);
     }),
@@ -1040,9 +1126,9 @@ describe('staff index contribution generator', () => {
     Effect.gen(function* blocked() {
       const { mutations, result } = yield* plan({ exactLookup: true, otherDimensions: ['project-membership'] });
       expect(result.adoption).toBe('exact-lookup-only');
-      expect(mutations.map(({ path: file }) => path.relative(appRoot, file))).toStrictEqual([manifestFile]);
-      expect(written(mutations, manifestFile)).toContain(
-        "dimensions: ['assigned', 'legal-entity', 'project-membership', 'record-key', 'team'], exactLookup: true",
+      expect(mutations.map(({ path: file }) => workspaceFile(file))).toStrictEqual([registrationsFile]);
+      expect(written(mutations, registrationsFile)).toContain(
+        'dimensions: [assignedDimension, legalEntityDimension, projectMembershipDimension, recordKeyDimension, teamDimension], exactLookup: true',
       );
     }),
   );
@@ -1051,11 +1137,11 @@ describe('staff index contribution generator', () => {
     Effect.gen(function* repeats() {
       const { mutations } = yield* plan({ repeated: [TRADE_NAME_FIELD, 'note'] });
       const contribution = written(mutations, contributionFile);
-      expect(contribution).toContain('export interface PartyAliasesStaffIndexOccurrence');
-      expect(contribution).toContain('readonly tradeName?: readonly PartyAliasesStaffIndexOccurrence[] | undefined;');
-      expect(contribution).toContain('readonly note?: readonly PartyAliasesStaffIndexOccurrence[] | undefined;');
+      expect(contribution).toContain('export interface PartyNicknamesStaffIndexOccurrence');
+      expect(contribution).toContain('readonly tradeName?: readonly PartyNicknamesStaffIndexOccurrence[] | undefined;');
+      expect(contribution).toContain('readonly note?: readonly PartyNicknamesStaffIndexOccurrence[] | undefined;');
       // The title and an unrepeated field keep one value.
-      expect(contribution).toContain(`readonly displayName: PartyAliasesStaffIndexValue;`);
+      expect(contribution).toContain(`readonly displayName: PartyNicknamesStaffIndexValue;`);
       // An identifier is a code, not text, an unknown field is not the unit's, and a field repeats once.
       expect(yield* refusal({ repeated: [IDENTIFIER_FIELD] })).toBe(true);
       expect(yield* refusal({ repeated: ['unknown-field'] })).toBe(true);
@@ -1079,15 +1165,16 @@ describe('staff index contribution generator', () => {
     Effect.scoped(
       Effect.gen(function* bounds() {
         // The complete resource type `party.registry.<resource>` is the bounded stable key; both
-        // resources are declared by the fixture module, so only the bound decides.
+        // resources are declared by the fixture module, so only the bound decides. No LIST read key of a
+        // resource that long fits its own bound, so the unit is registered unbound and never indexed.
         const resourceAtBound = keyOfLength(MAX_KEY_LENGTH - moduleId.length - 1);
         const resourceOverBound = keyOfLength(MAX_KEY_LENGTH - moduleId.length);
         const fixture = yield* declaringWorkspace([resourceAtBound, resourceOverBound]);
         const inFixture = (overrides: Partial<IndexContributionScaffoldConfig>) =>
           planIndexContributionScaffold(fixture, { ...config, ...overrides }).pipe(Effect.provide(NodeServices.layer));
         const accepted = yield* inFixture({ resource: resourceAtBound });
-        expect(accepted.result.adoption).toBe('indexed');
-        expect(written(accepted.mutations, manifestFile, fixture)).toContain(
+        expect(accepted.result.adoption).toBe('blocked');
+        expect(written(accepted.mutations, registrationsFile)).toContain(
           `resourceType: '${moduleId}.${resourceAtBound}'`,
         );
         const overBound = yield* inFixture({ resource: resourceOverBound }).pipe(Effect.exit);
@@ -1110,15 +1197,15 @@ describe('staff index contribution generator', () => {
   it.effect('declares the company scope of the unit and names the legal entity of an entry as it admits', () =>
     Effect.gen(function* companyScope() {
       const tenantScoped = yield* plan({ legalEntityScope: 'forbidden' });
-      expect(written(tenantScoped.mutations, manifestFile)).toContain(
-        "dimensions: ['assigned', 'record-key', 'team'], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'forbidden'",
+      expect(written(tenantScoped.mutations, registrationsFile)).toContain(
+        "dimensions: [assignedDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'forbidden'",
       );
       // A tenant-scoped unit's entry names no legal entity: the writer has no such member or column.
       expect(written(tenantScoped.mutations, contributionFile)).not.toContain('legalEntityId');
 
       const optional = yield* plan({ legalEntityScope: 'optional' });
-      expect(written(optional.mutations, manifestFile)).toContain(
-        "dimensions: ['assigned', 'legal-entity', 'record-key', 'team'], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'optional'",
+      expect(written(optional.mutations, registrationsFile)).toContain(
+        "dimensions: [assignedDimension, legalEntityDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'optional'",
       );
       expect(written(optional.mutations, contributionFile)).toContain('readonly legalEntityId?: string | undefined;');
       // An optional member is added only when present, never as a conditional spread of an empty object.
@@ -1129,98 +1216,29 @@ describe('staff index contribution generator', () => {
     }),
   );
 
-  it.live('names the module and the dimension set through the owner constants, so a re-run is no drift', () =>
+  it.live('re-running over the registered unit is no drift, and its dimension constants follow its registrations', () =>
     Effect.scoped(
-      Effect.gen(function* ownerConstants() {
-        const declarations = `const recordKeyDimension = 'record-key';
-const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
-// const commentedModuleId = 'party.registry';
-
-`;
-        const fixture = yield* declaringWorkspace([NICKNAME], declarations);
-        const nicknameConfig: IndexContributionScaffoldConfig = { ...config, listAccess: [], resource: NICKNAME };
-        const first = yield* planIndexContributionScaffold(fixture, nicknameConfig).pipe(
-          Effect.provide(NodeServices.layer),
-        );
-        const manifest = written(first.mutations, manifestFile, fixture);
-        expect(staffSearchEntries(manifest).toSorted()).toStrictEqual(
-          [
-            ...(yield* actualRegistrations),
-            normalizeGeneratedSlotEntry(
-              `{ declaration: { dimensions: [...nicknameVisibility], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, unit: { moduleId: ${MODULE_ID_CONSTANT}, resourceType: '${nicknameUnit.resourceType}', writerModuleKey: ${MODULE_ID_CONSTANT} } },`,
-            ),
-          ].toSorted(),
-        );
-
-        // Re-running over the registered unit changes no manifest: the registration is the generated one.
-        const registered = yield* overlayWorkspace(
-          new Map([
-            [manifestFile, manifest],
-            [resourceFile(NICKNAME), fixtureDescriptor(NICKNAME)],
-          ]),
-        );
+      Effect.gen(function* rerunsWithoutDrift() {
+        const nicknameConfig = withListRead({ ...config, listAccess: [] });
+        const first = yield* plan(nicknameConfig);
+        const registrations = written(first.mutations, registrationsFile);
+        // Re-running over the registered unit changes no registration: the registration is the generated one.
+        const registered = yield* declaringWorkspace([NICKNAME], registrations);
         const rerun = yield* planIndexContributionScaffold(registered, nicknameConfig).pipe(
           Effect.provide(NodeServices.layer),
         );
-        expect(rerun.mutations.map(({ kind, path: file }) => [kind, path.relative(registered, file)])).toStrictEqual([
+        expect(rerun.mutations.map(({ kind, path: file }) => [kind, workspaceFile(file)])).toStrictEqual([
           ['create', contributionFile],
         ]);
-        // Another declaration of the registered unit is still drift.
-        const redeclared = yield* planIndexContributionScaffold(registered, {
-          ...nicknameConfig,
-          listAccess: ['team'],
-        }).pipe(Effect.provide(NodeServices.layer), Effect.exit);
-        expect(Exit.isFailure(redeclared)).toBe(true);
-        // Without a constant of exactly that set, the dimensions are named element by element.
-        const teamPlan = yield* planIndexContributionScaffold(fixture, {
-          ...nicknameConfig,
-          listAccess: ['team'],
-        }).pipe(Effect.provide(NodeServices.layer));
-        expect(written(teamPlan.mutations, manifestFile, fixture)).toContain(
-          "dimensions: ['legal-entity', recordKeyDimension, 'team'], exactLookup: false",
-        );
-      }),
-    ),
-  );
-
-  it.live('never names a constant declared after the manifest initializer: the module still evaluates', () =>
-    Effect.scoped(
-      Effect.gen(function* laterConstants() {
-        const manifest = yield* Effect.promise(async () => await readFile(path.join(appRoot, manifestFile), 'utf-8'));
-        const imported = manifest
-          .replace(
-            '// <generated-module-manifest-imports>',
-            `import { ${NICKNAME}ResourceDescriptor } from './shared/resources/${NICKNAME}.ts';\n// <generated-module-manifest-imports>`,
-          )
-          .replace(
-            '// <generated-module-manifest-resources>',
-            `// <generated-module-manifest-resources>\n      ${NICKNAME}ResourceDescriptor,`,
-          );
-        // Declared after `defineOntosModuleManifest(...)`: still in its temporal dead zone while the manifest initializes.
-        const later = `${imported}\nexport const laterRecordKeyDimension = '${RECORD_KEY_DIMENSION}';\nexport const laterVisibility = ['${LEGAL_ENTITY_DIMENSION}', laterRecordKeyDimension] as const;\n`;
-        const fixture = yield* overlayWorkspace(
-          new Map([
-            [manifestFile, later],
-            [resourceFile(NICKNAME), fixtureDescriptor(NICKNAME)],
-          ]),
-        );
-        const nicknameConfig: IndexContributionScaffoldConfig = { ...config, listAccess: [], resource: NICKNAME };
-        const planned = yield* planIndexContributionScaffold(fixture, nicknameConfig).pipe(
+        // Another declaration of the unit regenerates its own entry in place and declares the dimension it names.
+        const team = yield* planIndexContributionScaffold(registered, { ...nicknameConfig, listAccess: ['team'] }).pipe(
           Effect.provide(NodeServices.layer),
         );
-        const registered = written(planned.mutations, manifestFile, fixture);
-        const nicknameEntry = staffSearchEntries(registered).find((candidate) =>
-          candidate.includes(nicknameUnit.resourceType),
-        );
-        expect(nicknameEntry).toContain(`dimensions: ['${LEGAL_ENTITY_DIMENSION}', '${RECORD_KEY_DIMENSION}']`);
-        expect(nicknameEntry).not.toContain('laterRecordKeyDimension');
-        expect(nicknameEntry).not.toContain('laterVisibility');
-        // The module evaluates with the registration, and its deployment contract carries the literal values.
-        const derived = yield* deriveWith(registered);
-        const nickname = serializedStaffSearch(derived).find(
-          (registration) => registration.unit.resourceType === nicknameUnit.resourceType,
-        );
-        expect(nickname?.declaration.dimensions).toStrictEqual([LEGAL_ENTITY_DIMENSION, RECORD_KEY_DIMENSION]);
+        const withTeam = written(team.mutations, registrationsFile);
+        expect(staffSearchEntries(withTeam)).toHaveLength(staffSearchEntries(registrations).length);
+        expect(withTeam).toContain('dimensions: [legalEntityDimension, recordKeyDimension, teamDimension]');
+        expect(withTeam).toContain("const teamDimension = 'team';");
+        expect(registrations).not.toContain('teamDimension');
       }),
     ),
   );
@@ -1239,20 +1257,17 @@ const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
     () =>
       Effect.scoped(
         Effect.gen(function* roundTrips() {
-          const fixture = yield* declaringWorkspace([NICKNAME]);
-          const declaring = yield* Effect.promise(
-            async () => await readFile(path.join(fixture, manifestFile), 'utf-8'),
+          const current = yield* Effect.promise(
+            async () => await readFile(path.join(appRoot, registrationsFile), 'utf-8'),
           );
-          const { mutations } = yield* planIndexContributionScaffold(fixture, { ...config, resource: NICKNAME }).pipe(
-            Effect.provide(NodeServices.layer),
-          );
-          const manifest = written(mutations, manifestFile, fixture);
+          const { mutations } = yield* plan();
+          const registrations = written(mutations, registrationsFile);
           // The module's actual registrations, the indexed Party among them, round-trip unchanged beside the unit.
-          const actual = serializedStaffSearch(yield* deriveWith(declaring));
+          const actual = serializedStaffSearch(yield* deriveWith(current));
           const actualTypes = actual.map((registered) => registered.unit.resourceType);
           expect(actualTypes).toContain(`${moduleId}.party`);
-          expect(actualTypes).not.toContain(nicknameUnit.resourceType);
-          const contract = yield* deriveWith(manifest);
+          expect(actualTypes).not.toContain(unit.resourceType);
+          const contract = yield* deriveWith(registrations);
           expect(serializedStaffSearch(contract).toSorted(byResourceType)).toStrictEqual(
             [
               ...actual,
@@ -1264,7 +1279,15 @@ const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
                   secondary: ['trade-name', TO_STRING_FACT],
                   title: TITLE_FIELD,
                 },
-                unit: nicknameUnit,
+                listRead: {
+                  fieldGates: [TITLE_FIELD, IDENTIFIER_FIELD, TRADE_NAME_FIELD, TO_STRING_FACT, 'note'].map(
+                    (field) => ({
+                      field,
+                      gates: [],
+                    }),
+                  ),
+                },
+                unit,
               },
             ].toSorted(byResourceType),
           );
@@ -1273,34 +1296,24 @@ const nicknameVisibility = ['legal-entity', recordKeyDimension] as const;
           // legal entity dimension against a tenant company scope are refused when the manifest is loaded.
           const registration =
             readGeneratedSlotEntries(
-              manifest,
-              MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
-              MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
-            ).find((candidate) => candidate.includes(`resourceType: '${nicknameUnit.resourceType}'`)) ?? '';
-          const replaced = (next: string) => manifest.replace(registration, next);
-          const refusedManifests = [
-            replaced(
-              registration.replace(`writerModuleKey: ${MODULE_ID_CONSTANT}`, "writerModuleKey: 'catalog.products'"),
-            ),
-            replaced(
-              registration.replace(
-                `moduleId: ${MODULE_ID_CONSTANT}, resourceType`,
-                "moduleId: 'catalog.products', resourceType",
-              ),
-            ),
+              registrations,
+              STAFF_SEARCH_REGISTRATION_SLOT_START,
+              STAFF_SEARCH_REGISTRATION_SLOT_END,
+            ).find((candidate) => candidate.includes(`resourceType: '${unit.resourceType}'`)) ?? '';
+          const replaced = (next: string) => registrations.replace(registration, next);
+          const refusedRegistrations = [
+            replaced(registration.replace('writerModuleKey: moduleId', "writerModuleKey: 'catalog.products'")),
+            replaced(registration.replace('moduleId, resourceType', "moduleId: 'catalog.products', resourceType")),
             replaced(`${registration}\n${registration}`),
             replaced(
-              registration.replace(
-                `resourceType: '${nicknameUnit.resourceType}'`,
-                `resourceType: '${moduleId}.undeclared'`,
-              ),
+              registration.replace(`resourceType: '${unit.resourceType}'`, `resourceType: '${moduleId}.undeclared'`),
             ),
             replaced(registration.replace("legalEntityScope: 'required'", "legalEntityScope: 'forbidden'")),
           ];
-          expect(new Set(refusedManifests).size).toBe(refusedManifests.length);
-          expect(refusedManifests).not.toContain(manifest);
+          expect(new Set(refusedRegistrations).size).toBe(refusedRegistrations.length);
+          expect(refusedRegistrations).not.toContain(registrations);
           const refused = yield* Effect.all(
-            refusedManifests.map((candidate) =>
+            refusedRegistrations.map((candidate) =>
               deriveWith(candidate).pipe(
                 Effect.exit,
                 Effect.map((exit) => Exit.isFailure(exit)),
@@ -1360,6 +1373,8 @@ const cliFlags = [
   ['--legal-entity-scope', config.legalEntityScope],
   ['--exact-lookup', 'false'],
   ['--field-grants-inexpressible', 'false'],
+  ['--list-read', `${listReadModule(NICKNAME)}#requiredListRead`],
+  ['--field-gates', `${TITLE_FIELD}=,${IDENTIFIER_FIELD}=,${TRADE_NAME_FIELD}=,${TO_STRING_FACT}=,note=`],
 ] as const;
 const cliArguments = (replace: Readonly<Record<string, string>> = {}): readonly string[] =>
   cliFlags.flatMap(([flag, value]) => [flag, replace[flag] ?? value]);
@@ -1370,14 +1385,14 @@ const cliRefusal = (argumentsList: readonly string[]) =>
     Effect.map((exit) => Exit.isFailure(exit)),
   );
 
-/** A module source whose generated staff search slot holds `entries`. */
+/** A registrations module source whose generated staff search slot holds `entries`. */
 const slotSource = (...entries: readonly string[]): string =>
   [
-    `    ${STAFF_SEARCH_OPENER}`,
-    `      ${MODULE_MANIFEST_STAFF_SEARCH_SLOT_START}`,
-    ...entries.map((slotEntry) => `      ${slotEntry}`),
-    `      ${MODULE_MANIFEST_STAFF_SEARCH_SLOT_END}`,
-    '    ],',
+    'export const registrations = [',
+    `  ${STAFF_SEARCH_REGISTRATION_SLOT_START}`,
+    ...entries.map((slotEntry) => `  ${slotEntry}`),
+    `  ${STAFF_SEARCH_REGISTRATION_SLOT_END}`,
+    '];',
     '',
   ].join('\n');
 const unitEntry = (resourceType: string, listRead: string): string =>
@@ -1393,11 +1408,9 @@ describe('staff search registration slot', () => {
     const other = unitEntry('m.x.other', '');
     const patched = patchStaffSearchRegistration(slotSource(other, unbound), bound, true);
     expect(
-      readGeneratedSlotEntries(
-        patched,
-        MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
-        MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
-      ).map(normalizeGeneratedSlotEntry),
+      readGeneratedSlotEntries(patched, STAFF_SEARCH_REGISTRATION_SLOT_START, STAFF_SEARCH_REGISTRATION_SLOT_END).map(
+        normalizeGeneratedSlotEntry,
+      ),
     ).toStrictEqual([normalizeGeneratedSlotEntry(other), normalizeGeneratedSlotEntry(bound)]);
     expect(patchStaffSearchRegistration(patched, bound, true)).toBe(patched);
     // A registration built outside the slot stays the owner's: it is never replaced or shadowed.
@@ -1430,29 +1443,24 @@ describe('staff index scaffold command', () => {
     () =>
       Effect.scoped(
         Effect.gen(function* generates() {
-          const manifest = yield* Effect.promise(async () => await readFile(path.join(appRoot, manifestFile), 'utf-8'));
-          // The generator writes into the disposable workspace: its manifest and search directory are real copies.
-          const root = yield* overlayWorkspace(
-            new Map([
-              [manifestFile, manifest],
-              [`verticals/${vertical}/src/search/.overlay`, ''],
-            ]),
-          );
+          const files = yield* declaringFiles([NICKNAME]);
+          // The generator writes into the disposable workspace: its owner files and search directory are real copies.
+          const root = yield* overlayWorkspace(new Map([...files, [`verticals/${vertical}/src/search/.overlay`, '']]));
           const result = yield* runScaffoldEffect(STAFF_INDEX_COMMAND, cliArguments(), { workspaceRoot: root }).pipe(
             Effect.provide(NodeServices.layer),
           );
           expect(result.kind).toBe('generated');
           const planned = yield* plan();
-          const [cliManifest, cliContribution] = yield* Effect.promise(
+          const [cliRegistrations, cliContribution] = yield* Effect.promise(
             async () =>
               await Promise.all([
-                readFile(path.join(root, manifestFile), 'utf-8'),
+                readFile(path.join(root, registrationsFile), 'utf-8'),
                 readFile(path.join(root, contributionFile), 'utf-8'),
               ]),
           );
           // The command formats what it writes: the same registrations and the same code, whatever its layout.
-          expect(staffSearchEntries(cliManifest)).toStrictEqual(
-            staffSearchEntries(written(planned.mutations, manifestFile)),
+          expect(staffSearchEntries(cliRegistrations)).toStrictEqual(
+            staffSearchEntries(written(planned.mutations, registrationsFile)),
           );
           expect(withoutLayout(cliContribution)).toBe(withoutLayout(written(planned.mutations, contributionFile)));
         }),
@@ -1512,23 +1520,28 @@ const ownerConfig = (owner: string, name: string) =>
       return yield* Effect.fail(`${owner}/${name} writes ${resourceType}, which its manifest does not register`);
     }
     const { declaration: registered, fields, listRead } = registration;
-    const manifest = yield* Effect.promise(
-      async () => await readFile(path.join(appRoot, 'verticals', owner, 'vertical.manifest.ts'), 'utf-8'),
+    const registrations = yield* Effect.promise(
+      async () => await readFile(path.join(appRoot, 'verticals', owner, STAFF_SEARCH_REGISTRATIONS_FILE), 'utf-8'),
     );
     // The bound list read as the owner names it: the Read export its registration names and the module it imports.
     const slotEntry = readGeneratedSlotEntries(
-      manifest,
-      MODULE_MANIFEST_STAFF_SEARCH_SLOT_START,
-      MODULE_MANIFEST_STAFF_SEARCH_SLOT_END,
+      registrations,
+      STAFF_SEARCH_REGISTRATION_SLOT_START,
+      STAFF_SEARCH_REGISTRATION_SLOT_END,
     ).find((candidate) => candidate.includes(`resourceType: '${resourceType}'`));
     const read =
       slotEntry === undefined
         ? undefined
         : /\bread: (?<read>[\w$]+)\}/u.exec(normalizeGeneratedSlotEntry(slotEntry))?.groups?.['read'];
-    const module =
+    // The registrations module lives in `src/`; the configuration names the read's module relative to the vertical.
+    const specifier =
       read === undefined
         ? undefined
-        : new RegExp(`^import \\{ ${read} \\} from '(?<module>[^']+)';$`, 'mu').exec(manifest)?.groups?.['module'];
+        : new RegExp(`^import \\{ ${read} \\} from '(?<module>[^']+)';$`, 'mu').exec(registrations)?.groups?.['module'];
+    const module =
+      specifier === undefined
+        ? undefined
+        : `./${path.posix.join(path.posix.dirname(STAFF_SEARCH_REGISTRATIONS_FILE), specifier)}`;
     const repeated = [fields.title, ...fields.secondary, ...fields.body].filter((field) =>
       new RegExp(`readonly \\$?${toCamelCase(field)}\\??: readonly \\w+Occurrence\\[\\]`, 'u').test(writer),
     );

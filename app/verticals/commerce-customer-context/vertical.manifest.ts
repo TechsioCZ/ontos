@@ -51,6 +51,7 @@ import { claimCounterpartyAccessInvitationAction } from './src/actions/claim-cou
 import { claimPortalEnrollmentTransitionAction } from './src/actions/claim-portal-enrollment-transition.action.ts';
 import { clearDefaultBillingAddressAction } from './src/actions/clear-default-billing-address.action.ts';
 import { clearDefaultDeliveryDestinationAction } from './src/actions/clear-default-delivery-destination.action.ts';
+import { commerceCustomerContextStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { CommerceQuantityPolicyCurrentApi } from './shared/apis/commerce-quantity-policy-current.ts';
 import { CommerceQuantityResolutionApi } from './shared/apis/commerce-quantity-resolution.ts';
 import { commerceQuantityRuleAssignmentResourceDescriptor } from './shared/resources/commerce-quantity-rule-assignment.ts';
@@ -334,12 +335,8 @@ const priceGroupCompatibilityCurrentEvidence =
 const priceGroupCompatibilityEntrypoint = 'pricing.price-group-catalog.api.validate-price-group-compatibility';
 const priceGroupCatalogModuleId = 'pricing.price-group-catalog';
 
-/** The Commerce Customer Context module: its manifest identity and the writer of its staff search units. */
+/** The Commerce Customer Context module: its manifest identity. */
 const customerContextModuleId = 'commerce.customer-context';
-/** The staff visibility every Customer Context record has: its Legal Entity and the record itself. */
-const customerContextOwnRecord = ['legal-entity', 'record-key'] as const;
-/** The staff visibility of a Customer Context record that also depends on the owner's own access facts. */
-const ownerAccessFactsRecord = ['legal-entity', 'owner-access-facts', 'record-key'] as const;
 
 export const commerceCustomerContextManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
@@ -922,75 +919,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       ],
       timelines: [],
     },
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: [...ownerAccessFactsRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: ['postal-address'], title: 'label' },
-        unit: {
-          moduleId: customerContextModuleId,
-          resourceType: 'commerce.customer-context.saved-address',
-          writerModuleKey: customerContextModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...ownerAccessFactsRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'party' },
-        unit: {
-          moduleId: customerContextModuleId,
-          resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
-          writerModuleKey: customerContextModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...ownerAccessFactsRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'party' },
-        unit: {
-          moduleId: customerContextModuleId,
-          resourceType: 'commerce.customer-context.retail-customer-profile',
-          writerModuleKey: customerContextModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...customerContextOwnRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: {
-          body: ['membership-criteria', 'purpose'],
-          identifiers: ['business-code'],
-          secondary: ['description'],
-          title: 'name',
-        },
-        unit: {
-          moduleId: customerContextModuleId,
-          resourceType: 'commerce.customer-context.customer-group',
-          writerModuleKey: customerContextModuleId,
-        },
-      },
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [...commerceCustomerContextStaffSearchRegistrations],
   },
   registeredWorkloadCalls: commerceCustomerContextRegisteredWorkloadCalls,
   requirements: {

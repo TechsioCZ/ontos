@@ -226,10 +226,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     },
     // OntOS Search adoption (F-4): nothing to search. The module declares no resource type; its configuration and
     // projection status are not staff records, and its own search serves storefront discovery only.
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [],
   },
   registeredWorkloadCalls: [...productTitleCatalogWorkloadCalls, ...discoveryBuildWorkloadCalls],
   requirements: {

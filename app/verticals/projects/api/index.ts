@@ -43,11 +43,10 @@ import { PgClient as GovernedPgClient } from '@effect/sql-pg';
 import { Reactivity as GovernedReactivity } from 'effect/reactivity';
 // </generated-governed-http-handler-support-imports>
 import { projectDestinationAuthorityLive } from '../src/access/project-destination-authority.ts';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { projectStaffIndexUnit } from '../src/search/project.staff-index.ts';
 import { ProjectStaffFirstBuildLive } from '../src/services/project-staff-index.service.ts';
-import { projectsManifest } from '../vertical.manifest.ts';
+import { projectsStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
 // <generated-governed-http-handler-imports>
 import { archiveProjectActionApiLive } from './archive-project-action-server.ts';
@@ -151,7 +150,7 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
  * the first build fills the unit Core provisioned, each as Projects' own writer only.
  */
 const projectStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(projectsManifest) ?? [],
+  registrations: projectsStaffSearchDeployment,
   writerModuleKey: projectStaffIndexUnit.writerModuleKey,
 });
 

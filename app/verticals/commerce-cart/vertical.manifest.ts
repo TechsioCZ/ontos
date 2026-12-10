@@ -155,8 +155,6 @@ export const commerceCartManifest = defineOntosModuleManifest({
           writerModuleKey: finalCartCandidateResourceDescriptor.owningModuleId,
         },
       },
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
     ],
   },
 });

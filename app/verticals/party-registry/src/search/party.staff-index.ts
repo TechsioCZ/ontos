@@ -13,6 +13,7 @@ export const partyStaffIndexUnit = {
 } as const;
 
 type StaffIndexUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
+type StaffIndexTombstone = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'tombstone' }>;
 type StaffIndexStructured = StaffIndexUpsert['structured'];
 
 /**
@@ -124,9 +125,15 @@ export const upsertPartyStaffIndexEntry = Effect.fn('PartyStaffIndex.upsert')(fu
 
 /** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstonePartyStaffIndexEntry = Effect.fn('PartyStaffIndex.tombstone')(
-  function* tombstonePartyStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
+  function* tombstonePartyStaffIndexEntry(
+    resourceId: string,
+    version: string,
+    legalEntityId: string | undefined,
+    scope: OperationalScope,
+  ) {
     const writer = yield* CoreSearchStaffWriter;
-    return yield* writer.write({ kind: 'tombstone', resourceId, unit: partyStaffIndexUnit, version }, scope);
+    const tombstone: StaffIndexTombstone = { kind: 'tombstone', resourceId, unit: partyStaffIndexUnit, version };
+    return yield* writer.write(legalEntityId === undefined ? tombstone : { ...tombstone, legalEntityId }, scope);
   },
 );
 

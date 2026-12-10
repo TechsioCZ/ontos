@@ -2371,7 +2371,7 @@ export const stabilizeGovernedHttpApiAdditionSlot = (content: string): string =>
     : `import { identity } from 'effect';\n${withTerminator}`;
 };
 
-const renderGeneratedSlotEntries = (
+export const renderGeneratedSlotEntries = (
   content: string,
   startMarker: string,
   endMarker: string,

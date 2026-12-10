@@ -76,7 +76,7 @@ export const writeMarketStaffEntry = (
           withStaffWriterOf(
             transaction,
             market.lifecycle === 'RETIRED'
-              ? tombstoneMarketStaffIndexEntry(market.marketId, market.version, scope)
+              ? tombstoneMarketStaffIndexEntry(market.marketId, market.version, market.sellingLegalEntityId, scope)
               : upsertMarketStaffIndexEntry(marketStaffIndexEntry(market), scope),
           ).pipe(
             Effect.asVoid,

@@ -1,10 +1,9 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { taxRegistration } from '../vertical.registration.ts';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { taxRuleStaffIndexUnit } from '../src/search/tax-rule.staff-index.ts';
 import { TaxRuleStaffFirstBuildLive } from '../src/services/tax-rule-staff-index.service.ts';
-import { taxManifest } from '../vertical.manifest.ts';
+import { taxStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import {
   ContextAccessLive,
@@ -165,7 +164,7 @@ const gatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemptionDatabas
  * first build fills the unit Core provisioned, each as Tax's own writer only.
  */
 const taxStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(taxManifest) ?? [],
+  registrations: taxStaffSearchDeployment,
   writerModuleKey: taxRuleStaffIndexUnit.writerModuleKey,
 });
 

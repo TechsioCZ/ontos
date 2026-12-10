@@ -185,10 +185,7 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
     },
     // OntOS Search adoption (F-4): nothing a staff hit can name. The module declares no resource type, so messages
     // and template revisions have no resource reference; staff reach them through the governed history reads.
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [],
   },
   registeredWorkloadCalls: communicationsRegisteredWorkloadCalls,
   requirements: {

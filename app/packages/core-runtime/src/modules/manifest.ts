@@ -886,18 +886,16 @@ const resolveStaffSearchListRead = (
 };
 
 /**
- * The deployment form of a module's staff search registrations: each owner registration with its list
- * read resolved against the read's registered descriptor, decoded strictly and checked for ownership,
- * uniqueness, company scope and field gate coverage. The contract generator publishes exactly this;
- * `defineOntosModuleManifest` refuses a manifest it cannot project. Absent when the module declares no
- * staff search participation.
+ * The deployment form of staff search registrations of module `moduleId`, each unit a resource type of `resourceTypes`:
+ * each owner registration with its list read resolved against the read's registered descriptor, decoded strictly and
+ * checked for ownership, uniqueness, company scope and field gate coverage.
  */
-export const projectOntosStaffSearchRegistrations = (manifest: {
-  readonly module: Pick<OntosModuleIdentity, 'id'>;
-  readonly publicSurface: Pick<OntosAuthoredPublicSurface, 'resourceTypes' | 'staffSearch'>;
-}): readonly OntosStaffSearchRegistration[] | undefined => {
-  const moduleId = manifest.module.id;
-  const registrations = manifest.publicSurface.staffSearch?.map((registration) => {
+const projectStaffSearch = (
+  moduleId: string,
+  staffSearch: readonly OntosStaffSearchRegistrationInput[],
+  resourceTypes: ReadonlySet<string>,
+): readonly OntosStaffSearchRegistration[] => {
+  const registrations = staffSearch.map((registration) => {
     assertExactKeys(registration, ['declaration', 'fields', 'listRead', 'unit'], 'staff search registration');
     const { listRead, ...unbound } = registration;
     return exactDecode(
@@ -910,43 +908,67 @@ export const projectOntosStaffSearchRegistrations = (manifest: {
           },
     );
   });
-  const issue = staffSearchRegistrationsIssue(
-    registrations ?? [],
-    moduleId,
-    new Set(manifest.publicSurface.resourceTypes.map(({ key }) => key)),
-  );
+  const issue = staffSearchRegistrationsIssue(registrations, moduleId, resourceTypes);
   if (issue !== undefined) {
     throw invalidManifest(issue);
   }
-  return registrations === undefined
-    ? undefined
-    : Object.freeze(
-        registrations.map(({ declaration, fields, listRead, unit }) =>
-          freezePlain(
-            withOptionalListRead(
-              {
-                declaration: { ...declaration, dimensions: [...declaration.dimensions] },
-                fields: {
-                  ...fields,
-                  body: [...fields.body],
-                  identifiers: [...fields.identifiers],
-                  secondary: [...fields.secondary],
-                },
-                unit: { ...unit },
+  return Object.freeze(
+    registrations.map(({ declaration, fields, listRead, unit }) =>
+      freezePlain(
+        withOptionalListRead(
+          {
+            declaration: { ...declaration, dimensions: [...declaration.dimensions] },
+            fields: {
+              ...fields,
+              body: [...fields.body],
+              identifiers: [...fields.identifiers],
+              secondary: [...fields.secondary],
+            },
+            unit: { ...unit },
+          },
+          listRead === undefined
+            ? undefined
+            : {
+                accessDeclaration: listRead.accessDeclaration,
+                accessFieldGroups: [...listRead.accessFieldGroups],
+                fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
+                readKey: listRead.readKey,
               },
-              listRead === undefined
-                ? undefined
-                : {
-                    accessDeclaration: listRead.accessDeclaration,
-                    accessFieldGroups: [...listRead.accessFieldGroups],
-                    fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
-                    readKey: listRead.readKey,
-                  },
-            ),
-          ),
         ),
-      );
+      ),
+    ),
+  );
 };
+
+/**
+ * The deployment form of a module's staff search registrations: each owner registration with its list
+ * read resolved against the read's registered descriptor, decoded strictly and checked for ownership,
+ * uniqueness, declared resource type, company scope and field gate coverage. The contract generator
+ * publishes exactly this; `defineOntosModuleManifest` refuses a manifest it cannot project. Absent when
+ * the module declares no staff search participation.
+ */
+export const projectOntosStaffSearchRegistrations = (manifest: {
+  readonly module: Pick<OntosModuleIdentity, 'id'>;
+  readonly publicSurface: Pick<OntosAuthoredPublicSurface, 'resourceTypes' | 'staffSearch'>;
+}): readonly OntosStaffSearchRegistration[] | undefined => {
+  const { resourceTypes, staffSearch } = manifest.publicSurface;
+  return staffSearch === undefined
+    ? undefined
+    : projectStaffSearch(manifest.module.id, staffSearch, new Set(resourceTypes.map(({ key }) => key)));
+};
+
+/**
+ * The deployment form of the staff search registrations an owner's API and worker hosts bind their staff writers to,
+ * read from the owner's UI-free registration module (`src/search/staff-search.registrations.ts`), never from its
+ * manifest. It is the projection `projectOntosStaffSearchRegistrations` publishes for these registrations: every check
+ * applies except that each unit is a declared resource type of the module, which `defineOntosModuleManifest` refuses
+ * when the manifest holding these registrations is defined.
+ */
+export const projectOntosStaffSearchHostRegistrations = (
+  moduleId: string,
+  staffSearch: readonly OntosStaffSearchRegistrationInput[],
+): readonly OntosStaffSearchRegistration[] =>
+  projectStaffSearch(moduleId, staffSearch, new Set(staffSearch.map(({ unit }) => unit.resourceType)));
 
 /**
  * Defines the owner-authored contract. Executable values remain direct references in this

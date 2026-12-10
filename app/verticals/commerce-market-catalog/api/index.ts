@@ -83,12 +83,11 @@ import { FetchHttpClient } from 'effect/http';
 import { commerceMarketCatalogApi, commerceMarketCatalogOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceMarketCatalogBackendRegistration } from '../vertical.runtime-declaration.ts';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { marketStaffIndexUnit } from '../src/search/market.staff-index.ts';
 import { MarketStaffFirstBuildLive } from '../src/services/market-staff-index.service.ts';
-import { commerceMarketCatalogManifest } from '../vertical.manifest.ts';
+import { commerceMarketCatalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { ActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { retirementUnavailable, retirementPreflightUnavailable } from './market-retirement-runtime.ts';
 import {
@@ -585,7 +584,7 @@ const productionGatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.
  * and the first build fills the unit Core provisioned, each as Market Catalog's own writer only.
  */
 const marketStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(commerceMarketCatalogManifest) ?? [],
+  registrations: commerceMarketCatalogStaffSearchDeployment,
   writerModuleKey: marketStaffIndexUnit.writerModuleKey,
 });
 

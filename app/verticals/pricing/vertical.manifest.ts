@@ -236,8 +236,6 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
           writerModuleKey: priceResourceDescriptor.owningModuleId,
         },
       },
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
     ],
   },
   registeredWorkloadCalls: pricingRegisteredWorkloadCalls,

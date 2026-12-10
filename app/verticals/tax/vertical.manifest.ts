@@ -30,6 +30,7 @@ import { TaxPrivacyOwnerCoverageApi } from './shared/apis/tax-privacy-owner-cove
 import { TaxRuleHistoryApi } from './shared/apis/tax-rule-history.ts';
 import { taxRuleResourceDescriptor } from './shared/resources/tax-rule.ts';
 import { taxRuleRevisionResourceDescriptor } from './shared/resources/tax-rule-revision.ts';
+import { taxStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 /** The Tax module: its manifest identity and the writer of its staff search units. */
 const taxModuleId = 'commerce.tax';
@@ -138,49 +139,6 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
       ],
       timelines: [],
     },
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'originating-buyer', 'record-key'],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'submission-ref' },
-        unit: {
-          moduleId: taxModuleId,
-          resourceType: 'commerce.tax.order-tax-finalization',
-          writerModuleKey: taxModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: {
-          body: [],
-          identifiers: ['tax-classification-code'],
-          secondary: ['jurisdiction', 'rate-percent'],
-          title: 'stable-code',
-        },
-        listRead: {
-          fieldGates: [
-            { field: 'stable-code', gates: [] },
-            { field: 'jurisdiction', gates: [] },
-            { field: 'rate-percent', gates: [] },
-            { field: 'tax-classification-code', gates: [] },
-          ],
-          read: listTaxRulesRead,
-        },
-        unit: { moduleId: taxModuleId, resourceType: 'commerce.tax.tax-rule', writerModuleKey: taxModuleId },
-      },
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [...taxStaffSearchRegistrations],
   },
 });

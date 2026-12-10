@@ -25,6 +25,7 @@ import { inventoryStockReceiptPermission } from './shared/permissions/inventory-
 import { inventoryStockSharingEligibilityManagePermission } from './shared/permissions/inventory-stock-sharing-eligibility-manage.ts';
 // <generated-module-manifest-imports>
 import { CatalogToStockBindingResolutionApi } from './shared/apis/catalog-to-stock-binding-resolution.ts';
+import { catalogToStockBindingResolutionRead } from './src/api/catalog-to-stock-binding-resolution.read.ts';
 import { catalogToStockBindingResourceDescriptor } from './shared/resources/catalog-to-stock-binding.ts';
 import { changeStockSharingEligibilityAction } from './src/actions/change-stock-sharing-eligibility.action.ts';
 import { commitmentProtectionResourceDescriptor } from './shared/resources/commitment-protection.ts';
@@ -36,7 +37,9 @@ import { correctStockPositionAction } from './src/actions/correct-stock-position
 import { createInventoryReservationAction } from './src/actions/create-inventory-reservation.action.ts';
 import { createStockLocationAction } from './src/actions/create-stock-location.action.ts';
 import { CurrentRelevantStockPositionSetApi } from './shared/apis/current-relevant-stock-position-set.ts';
+import { currentRelevantStockPositionSetRead } from './src/api/current-relevant-stock-position-set.read.ts';
 import { CurrentStockEvidenceForAvailabilityApi } from './shared/apis/current-stock-evidence-for-availability.ts';
+import { currentStockEvidenceForAvailabilityRead } from './src/api/current-stock-evidence-for-availability.read.ts';
 import { defineSourceProvisioningPolicyAction } from './src/actions/define-source-provisioning-policy.action.ts';
 import { endCatalogToStockBindingAction } from './src/actions/end-catalog-to-stock-binding.action.ts';
 import { endExternalStockCorrelationAction } from './src/actions/end-external-stock-correlation.action.ts';
@@ -51,6 +54,7 @@ import { importedCommittedObligationResourceDescriptor } from './shared/resource
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionActionApi } from './shared/apis/import-source-assertion-action.ts';
 import { InventoryBackendConfigurationCurrentApi } from './shared/apis/inventory-backend-configuration-current.ts';
+import { inventoryBackendConfigurationCurrentRead } from './src/api/inventory-backend-configuration-current.read.ts';
 import { inventoryBackendConfigurationResourceDescriptor } from './shared/resources/inventory-backend-configuration.ts';
 import { InventoryEffectOutcomeApi } from './shared/apis/inventory-effect-outcome.ts';
 import { InventoryReconciliationEvidenceApi } from './shared/apis/inventory-reconciliation-evidence.ts';
@@ -60,6 +64,7 @@ import { InventorySourceConflictDetailApi } from './shared/apis/inventory-source
 import { inventorySourceConflictResourceDescriptor } from './shared/resources/inventory-source-conflict.ts';
 import { InventorySourceImportReceiptApi } from './shared/apis/inventory-source-import-receipt.ts';
 import { inventorySourceImportReceiptRead } from './src/api/inventory-source-import-receipt.read.ts';
+import { inventoryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { provisionSourceStockItemAction } from './src/actions/provision-source-stock-item.action.ts';
 import { ProvisionSourceStockItemActionApi } from './shared/apis/provision-source-stock-item-action.ts';
 import { recoverInventoryEffectAction } from './src/actions/recover-inventory-effect.action.ts';
@@ -80,12 +85,8 @@ import { stockLocationResourceDescriptor } from './shared/resources/stock-locati
 import { stockPositionResourceDescriptor } from './shared/resources/stock-position.ts';
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
 import { StockSharingEligibilityResolutionApi } from './shared/apis/stock-sharing-eligibility-resolution.ts';
-import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
-import { catalogToStockBindingResolutionRead } from './src/api/catalog-to-stock-binding-resolution.read.ts';
-import { currentRelevantStockPositionSetRead } from './src/api/current-relevant-stock-position-set.read.ts';
-import { currentStockEvidenceForAvailabilityRead } from './src/api/current-stock-evidence-for-availability.read.ts';
-import { inventoryBackendConfigurationCurrentRead } from './src/api/inventory-backend-configuration-current.read.ts';
 import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-eligibility-resolution.read.ts';
+import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
 // </generated-module-manifest-imports>
 import { inventoryMcpContribution } from './shared/mcp/contribution.ts';
 
@@ -349,63 +350,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       nothingToSearch(stockItemResourceDescriptor, TENANT_RECORD),
       nothingToSearch(stockPositionResourceDescriptor, TENANT_RECORD),
       nothingToSearch(stockSharingEligibilityResourceDescriptor, LEGAL_ENTITY_RECORD),
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: [LEGAL_ENTITY, RECORD_KEY, 'unrecorded-legal-entity'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: {
-          body: [],
-          identifiers: ['source-obligation-id', 'source-order-id'],
-          secondary: [],
-          title: 'accepted-order-id',
-        },
-        unit: {
-          moduleId: INVENTORY_MODULE_ID,
-          resourceType: 'commerce.inventory.inventory-reservation',
-          writerModuleKey: INVENTORY_MODULE_ID,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [RECORD_KEY],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: {
-          body: [],
-          identifiers: ['backend-id', 'customer-configuration-id', 'external-value'],
-          secondary: ['status'],
-          title: 'conflict-type',
-        },
-        unit: {
-          moduleId: INVENTORY_MODULE_ID,
-          resourceType: 'commerce.inventory.inventory-source-conflict',
-          writerModuleKey: INVENTORY_MODULE_ID,
-        },
-      },
-      {
-        declaration: {
-          dimensions: ['no-staff-read', RECORD_KEY],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['physical-site-key'], secondary: [], title: 'display-name' },
-        unit: {
-          moduleId: INVENTORY_MODULE_ID,
-          resourceType: 'commerce.inventory.stock-location',
-          writerModuleKey: INVENTORY_MODULE_ID,
-        },
-      },
-      // </generated-module-manifest-staff-search>
+      ...inventoryStaffSearchRegistrations,
     ],
   },
 });

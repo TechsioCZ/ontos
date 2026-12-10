@@ -19,16 +19,12 @@ import { partyRelationshipResourceDescriptor } from './shared/resources/party-re
 import { partyResourceDescriptor } from './shared/resources/party.ts';
 import { personEngagementProfileResourceDescriptor } from './shared/resources/person-engagement-profile.ts';
 // <generated-module-manifest-imports>
+import { partyRegistryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 
 import { partyRegistryRuntimeManifest } from './vertical.runtime-declaration.ts';
 import { partyRegistryRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 import { partyRegistryNothingToSearch } from './shared/staff-search.ts';
-import { partiesRead } from './src/search/parties.provider.ts';
-
-const partyRegistryModuleId = 'party.registry';
-/** The field read group of Party Search that hides the Party name (its `title`). */
-const partySearchIdentityGate = 'party.registry.party-search-identity.read';
 
 export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...partyRegistryRuntimeManifest,
@@ -129,24 +125,7 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
       partyRegistryNothingToSearch(partyOfficialIdentifierResourceDescriptor, 'optional', true),
       partyRegistryNothingToSearch(partyRelationshipResourceDescriptor, 'optional', true),
       partyRegistryNothingToSearch(personEngagementProfileResourceDescriptor, 'required', true),
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'optional',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'title' },
-        listRead: { fieldGates: [{ field: 'title', gates: [partySearchIdentityGate] }], read: partiesRead },
-        unit: {
-          moduleId: partyRegistryModuleId,
-          resourceType: 'party.registry.party',
-          writerModuleKey: partyRegistryModuleId,
-        },
-      },
-      // </generated-module-manifest-staff-search>
+      ...partyRegistryStaffSearchRegistrations,
     ],
   },
   registeredWorkloadCalls: partyRegistryRegisteredWorkloadCalls,

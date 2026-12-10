@@ -5,7 +5,7 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import CreateProjectPage from './src/routes/[lang]/projects/create-project/page.tsx';
 // <generated-module-manifest-imports>
-import { listProjectsRead } from './src/api/list-projects.read.ts';
+import { projectsStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 
 import { projectsRuntimeManifest } from './vertical.runtime-declaration.ts';
@@ -63,28 +63,6 @@ export const projectsManifest: OntosModuleManifestInput = defineOntosModuleManif
      * the name, the short text and the prefix the list shows, no legal entity and the Project id as record key. Every
      * Action that changes them (create, update) writes the entry in its own transaction.
      */
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'optional',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['prefix'], secondary: ['short-text'], title: 'name' },
-        listRead: {
-          fieldGates: [
-            { field: 'name', gates: [] },
-            { field: 'short-text', gates: [] },
-            { field: 'prefix', gates: [] },
-          ],
-          read: listProjectsRead,
-        },
-        unit: { moduleId: 'projects.core', resourceType: 'projects.project', writerModuleKey: 'projects.core' },
-      },
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [...projectsStaffSearchRegistrations],
   },
 });

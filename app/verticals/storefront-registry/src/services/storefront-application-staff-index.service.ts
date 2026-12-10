@@ -79,6 +79,7 @@ export const writeStorefrontApplicationStaffEntry = (
               ? tombstoneStorefrontApplicationStaffIndexEntry(
                   application.storefrontApplicationId,
                   application.version,
+                  undefined,
                   scope,
                 )
               : upsertStorefrontApplicationStaffIndexEntry(storefrontApplicationStaffIndexEntry(application), scope),

@@ -137,10 +137,7 @@ export const availabilityManifest = defineOntosModuleManifest({
     },
     // OntOS Search adoption (F-4): nothing to search. The module declares no resource type and stores no business
     // record; availability is a decision derived from other owners' Current evidence.
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

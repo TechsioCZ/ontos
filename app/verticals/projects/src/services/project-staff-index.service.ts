@@ -77,7 +77,7 @@ export const writeProjectStaffEntry = (
           withStaffWriterOf(
             transaction,
             project.lifecycleState === 'archived'
-              ? tombstoneProjectStaffIndexEntry(project.projectId, projectStaffVersion(project), scope)
+              ? tombstoneProjectStaffIndexEntry(project.projectId, projectStaffVersion(project), undefined, scope)
               : upsertProjectStaffIndexEntry(projectStaffIndexEntry(project), scope),
           ).pipe(
             Effect.asVoid,

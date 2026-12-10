@@ -30,7 +30,6 @@ import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 import { ModuleCallRouteLive as GovernedModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -72,7 +71,7 @@ import type { OperationContext } from '../shared/api.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
 import { contentStaffIndexUnit } from '../src/search/content.staff-index.ts';
 import { ContentStaffFirstBuildLive } from '../src/services/content-staff-first-build.ts';
-import { contentManifest } from '../vertical.manifest.ts';
+import { contentStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
@@ -180,7 +179,7 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
  * and the first build fills the unit Core provisioned, each as Content's own writer only.
  */
 const contentStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(contentManifest) ?? [],
+  registrations: contentStaffSearchDeployment,
   writerModuleKey: contentStaffIndexUnit.writerModuleKey,
 });
 

@@ -199,9 +199,17 @@ export const upsertTaxRuleStaffIndexEntry = Effect.fn('TaxRuleStaffIndex.upsert'
 
 /** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneTaxRuleStaffIndexEntry = Effect.fn('TaxRuleStaffIndex.tombstone')(
-  function* tombstoneTaxRuleStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
+  function* tombstoneTaxRuleStaffIndexEntry(
+    resourceId: string,
+    version: string,
+    legalEntityId: string,
+    scope: OperationalScope,
+  ) {
     const writer = yield* CoreSearchStaffWriter;
-    return yield* writer.write({ kind: 'tombstone', resourceId, unit: taxRuleStaffIndexUnit, version }, scope);
+    return yield* writer.write(
+      { kind: 'tombstone', legalEntityId, resourceId, unit: taxRuleStaffIndexUnit, version },
+      scope,
+    );
   },
 );
 

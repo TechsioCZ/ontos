@@ -13,6 +13,7 @@ import { currentPaymentTermsRead } from './src/api/current-payment-terms.read.ts
 import { ListPaymentTermsApi } from './shared/apis/list-payment-terms.ts';
 import { listPaymentTermsRead } from './src/api/list-payment-terms.read.ts';
 import { paymentTermCatalogRootResourceDescriptor } from './shared/resources/payment-term-catalog-root.ts';
+import { paymentTermCatalogStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { PaymentTermHistoryApi } from './shared/apis/payment-term-history.ts';
 import { paymentTermResourceDescriptor } from './shared/resources/payment-term.ts';
 import { PaymentTermSourceRecordHistoryApi } from './shared/apis/payment-term-source-record-history.ts';
@@ -139,31 +140,7 @@ export const paymentTermCatalogManifest: OntosModuleManifestInput = defineOntosM
           writerModuleKey: paymentTermCatalogRootResourceDescriptor.owningModuleId,
         },
       },
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: ['description'], identifiers: ['code'], secondary: [], title: 'name' },
-        listRead: {
-          fieldGates: [
-            { field: 'name', gates: [] },
-            { field: 'description', gates: [] },
-            { field: 'code', gates: [] },
-          ],
-          read: listPaymentTermsRead,
-        },
-        unit: {
-          moduleId: paymentTermCatalogModuleId,
-          resourceType: 'payment.term-catalog.payment-term',
-          writerModuleKey: paymentTermCatalogModuleId,
-        },
-      },
-      // </generated-module-manifest-staff-search>
+      ...paymentTermCatalogStaffSearchRegistrations,
     ],
   },
   requirements: {

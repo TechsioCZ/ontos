@@ -160,8 +160,6 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
           writerModuleKey: voucherResourceDescriptor.owningModuleId,
         },
       },
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
     ],
   },
   requirements: {

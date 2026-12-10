@@ -1,4 +1,3 @@
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import {
   staffFirstBuildScope,
   staffFirstBuildSweep,
@@ -13,7 +12,7 @@ import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/
 import { Effect } from 'effect';
 
 import { partyStaffIndexUnit } from '../search/party.staff-index.ts';
-import { partyRegistryManifest } from '../../vertical.manifest.ts';
+import { partyRegistryStaffSearchDeployment } from '../staff-search.registrations.ts';
 import { firstBuildPartyStaffIndex } from './party-staff-index.service.ts';
 
 /** The system principal Party Registry's first staff search build runs as; it names no person. */
@@ -40,6 +39,6 @@ export const PartyStaffFirstBuildLive = staffFirstBuildSweep(partyStaffIndexUnit
 
 /** The OntOS Search staff writers bound to Party Registry, for the worker host of the first build. */
 export const partyStaffFirstBuildWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(partyRegistryManifest) ?? [],
+  registrations: partyRegistryStaffSearchDeployment,
   writerModuleKey: partyStaffIndexUnit.writerModuleKey,
 });

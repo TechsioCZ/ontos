@@ -192,8 +192,6 @@ export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManife
           writerModuleKey: processingPurposeResourceDescriptor.owningModuleId,
         },
       },
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
     ],
   },
   registeredWorkloadCalls: privacyRegisteredWorkloadCalls,

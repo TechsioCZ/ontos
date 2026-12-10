@@ -15,6 +15,7 @@ import { resolveStorefrontClientBindingRead } from './src/api/resolve-storefront
 import { reviseStorefrontApplicationAction } from './src/actions/revise-storefront-application.action.ts';
 import { revokeStorefrontClientBindingAction } from './src/actions/revoke-storefront-client-binding.action.ts';
 import { storefrontApplicationResourceDescriptor } from './shared/resources/storefront-application.ts';
+import { storefrontRegistryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 // </generated-module-manifest-imports>
 
@@ -124,33 +125,7 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
       ],
       timelines: [],
     },
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'optional',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: ['allowed-channels', 'lifecycle'], title: 'storefront-app-id' },
-        listRead: {
-          fieldGates: [
-            { field: 'storefront-app-id', gates: [] },
-            { field: 'allowed-channels', gates: [] },
-            { field: 'lifecycle', gates: [] },
-          ],
-          read: listStorefrontApplicationsRead,
-        },
-        unit: {
-          moduleId: storefrontRegistryModuleId,
-          resourceType: 'commerce.storefront-registry.storefront-application',
-          writerModuleKey: storefrontRegistryModuleId,
-        },
-      },
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [...storefrontRegistryStaffSearchRegistrations],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

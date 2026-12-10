@@ -116,10 +116,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
     },
     // OntOS Search adoption (F-4): nothing to search. The module is a stateless channel edge that declares no
     // resource type and stores no business record; what it relays is found through its owners.
-    staffSearch: [
-      // <generated-module-manifest-staff-search>
-      // </generated-module-manifest-staff-search>
-    ],
+    staffSearch: [],
   },
   requirements: {
     coreCapabilities: [],

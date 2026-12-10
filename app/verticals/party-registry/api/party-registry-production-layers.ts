@@ -30,7 +30,6 @@ import {
   ModuleStateGateLive,
   OperationalScopeResolverLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { Layer } from '@modern-js/bff-effect/effect-edge';
 import type { SecureRandom } from 'effect/crypto';
@@ -40,7 +39,7 @@ import { AresSubjectServiceLive } from '../src/integrations/ares/ares-subject.se
 import { PartySearchProjectionGatewayLive } from '../src/search/parties.provider.ts';
 import { partyStaffIndexUnit } from '../src/search/party.staff-index.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
-import { partyRegistryManifest } from '../vertical.manifest.ts';
+import { partyRegistryStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
 /** The request host's Core pool, stated once: every Core persistence layer of the host opens it. */
 export const partyRegistryCorePersistenceLive = CorePersistenceLive.pipe(
@@ -112,7 +111,7 @@ export const partyRegistryActionRuntimeLive: Layer.Layer<
  * (its handler requirement), so the hosts running those Actions provide them to the Action handlers.
  */
 export const partyRegistryStaffWritersLive = CoreSearchStaffWritersLive({
-  registrations: projectOntosStaffSearchRegistrations(partyRegistryManifest) ?? [],
+  registrations: partyRegistryStaffSearchDeployment,
   writerModuleKey: partyStaffIndexUnit.writerModuleKey,
 });
 

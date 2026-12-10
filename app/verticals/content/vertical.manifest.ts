@@ -24,6 +24,7 @@ import { contentRevisionPreviewRead } from './src/api/content-revision-preview.r
 import { contentRevisionResourceDescriptor } from './shared/resources/content-revision.ts';
 import { ContentSelectionListApi } from '@app/content-contracts/content-selection-list';
 import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
+import { contentStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
@@ -210,7 +211,6 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
      * - A variant is a language and scope slot of its Content with no name or text of its own: nothing to search.
      */
     staffSearch: [
-      // <generated-module-manifest-staff-search>
       {
         declaration: {
           dimensions: [],
@@ -226,45 +226,7 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
           writerModuleKey: contentModuleId,
         },
       },
-      {
-        declaration: {
-          dimensions: ['record-key', 'variant-revision-preview-grant'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: ['document-body'], identifiers: [], secondary: ['editorial-note'], title: 'document-title' },
-        unit: {
-          moduleId: contentModuleId,
-          resourceType: 'commerce.content.content-revision',
-          writerModuleKey: contentModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: ['record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['content-id'], secondary: ['kind'], title: 'internal-name' },
-        listRead: {
-          fieldGates: [
-            { field: 'content-id', gates: [] },
-            { field: 'internal-name', gates: [] },
-            { field: 'kind', gates: [] },
-          ],
-          read: contentManagementListRead,
-        },
-        unit: {
-          moduleId: contentModuleId,
-          resourceType: 'commerce.content.content',
-          writerModuleKey: contentModuleId,
-        },
-      },
-      // </generated-module-manifest-staff-search>
+      ...contentStaffSearchRegistrations,
     ],
   },
   requirements: {
