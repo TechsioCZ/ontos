@@ -1091,6 +1091,8 @@ export const sk: Dictionary = {
       missingCredentials: "Zadajte e-mail a heslo.",
       missingRegistrationId: "Chýba identifikátor registrácie.",
       refused: "Účet nemožno prihlásiť ani vytvoriť. Skontrolujte údaje a skúste to znova.",
+      registrationRefused:
+        "Registráciu sa nepodarilo dokončiť. Skontrolujte údaje. Ak už máte účet, skúste sa prihlásiť.",
       resetLinkInvalid:
         "Odkaz na nastavenie hesla vypršal alebo už bol použitý. Požiadajte prosím o nový.",
       sessionLimit:

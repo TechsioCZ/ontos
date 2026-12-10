@@ -38,11 +38,10 @@ const decodeAccountResponse = Schema.decodeUnknownResult(accountResponseSchema);
 const noReply = (): typeof accountResponseSchema.Type => ({});
 
 const submitAccount = async (
-  form: HTMLFormElement,
+  fields: FormData,
   operation: "login" | "register",
   requestId?: string,
 ) => {
-  const fields = new FormData(form);
   const response = await fetch("/api/ontos/account", {
     body: JSON.stringify({
       ...Object.fromEntries(fields),
@@ -76,7 +75,7 @@ export const LoginForm = () => {
     setErrorMessage("");
     setVerificationRequired(false);
     try {
-      const result = await submitAccount(form, "login");
+      const result = await submitAccount(new FormData(form), "login");
       if (!result.ok) {
         setVerificationRequired(result.code === "verification_required");
         setErrorMessage(result.message ?? copy.accountUnavailable);
@@ -139,13 +138,25 @@ export const RegistrationForm = () => {
   const [submitted, setSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [pending, setPending] = useState(false);
-  const requestId = useRef<string | undefined>(undefined);
-  const performRegistration = async (form: HTMLFormElement) => {
-    requestId.current ??= crypto.randomUUID();
+  const submission = useRef<{ contact: string; requestId: string } | null>(null);
+  const performRegistration = async (form: HTMLFormElement, fields: FormData) => {
+    // Keep retries of the same enrollment intent together without retaining credentials.
+    const contactField = (name: string) => {
+      const value = fields.get(name);
+      return Predicate.isString(value) ? value.trim() : "";
+    };
+    const contact = JSON.stringify([
+      `${contactField("firstName")} ${contactField("lastName")}`.trim(),
+      contactField("email").toLowerCase(),
+      contactField("phone"),
+    ]);
+    if (submission.current?.contact !== contact) {
+      submission.current = { contact, requestId: crypto.randomUUID() };
+    }
     setPending(true);
     setErrorMessage("");
     try {
-      const result = await submitAccount(form, "register", requestId.current);
+      const result = await submitAccount(fields, "register", submission.current.requestId);
       if (!result.ok) {
         setErrorMessage(result.message ?? copy.accountUnavailable);
       } else if (result.outcome === "ENROLLMENT_STARTED") {
@@ -170,7 +181,7 @@ export const RegistrationForm = () => {
       setErrorMessage(copy.passwordMismatch);
       return;
     }
-    void performRegistration(form);
+    void performRegistration(form, fields);
   };
 
   return (

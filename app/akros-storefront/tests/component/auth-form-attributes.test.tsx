@@ -1,5 +1,6 @@
 import { settleBrowser } from "../support/browser";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -116,6 +117,66 @@ describe("password-manager form semantics with the published UI-kit", () => {
     expect(screen.getByRole("checkbox", { name: "Zapamatovat si mě" }).getAttribute("name")).toBe(
       "rememberMe",
     );
+  });
+
+  it("retries the same registration after a temporary failure and gives corrected details a new request ID", async () => {
+    let responses = 0;
+    const network = await serveHttp(() => {
+      responses += 1;
+      if (responses === 1) {
+        return Response.json({ message: "Zkuste to znovu." }, { status: 503 });
+      }
+      if (responses === 2) {
+        return Response.json({ message: "Zkontrolujte údaje." }, { status: 403 });
+      }
+      return Response.json({ outcome: "ENROLLMENT_STARTED" }, { status: 202 });
+    });
+    browserAt(`${network.origin}/registrace`);
+    try {
+      renderStorefront(<RegistrationForm />);
+      const email = expectInput("register-email", { name: "email" });
+      const { form } = email;
+      if (!form) {
+        throw new Error("Missing registration form");
+      }
+      fireEvent.change(email, { target: { value: "customer@example.test" } });
+      fireEvent.change(expectInput("register-first-name", { name: "firstName" }), {
+        target: { value: "Jana" },
+      });
+      fireEvent.change(expectInput("register-last-name", { name: "lastName" }), {
+        target: { value: "Nová" },
+      });
+      const phone = expectInput("register-phone", { name: "phone" });
+      fireEvent.change(phone, { target: { value: "777111222" } });
+      for (const id of ["register-password", "register-password-confirm"]) {
+        fireEvent.change(expectInput(id, { type: "password" }), {
+          target: { value: "synthetic-password-for-test" },
+        });
+      }
+      fireEvent.click(screen.getByRole("checkbox", { name: /Souhlasím/u }));
+
+      fireEvent.submit(form);
+      await screen.findByText("Zkuste to znovu.");
+      fireEvent.submit(form);
+      await screen.findByText("Zkontrolujte údaje.");
+      fireEvent.change(phone, { target: { value: "777111333" } });
+      fireEvent.submit(form);
+      await screen.findByText(/Registrace byla přijata/u);
+
+      expect(network.requests).toHaveLength(3);
+      const decodeRequest = Schema.decodeUnknownSync(
+        Schema.Struct({ phone: Schema.String, requestId: Schema.String }),
+      );
+      const [first, retry, corrected] = await Promise.all(
+        network.requests.map(async (request) => decodeRequest(await request.json())),
+      );
+      expect(retry).toEqual(first);
+      expect(corrected?.phone).toBe("777111333");
+      expect(corrected?.requestId).not.toBe(first?.requestId);
+    } finally {
+      cleanup();
+      await network.close();
+    }
   });
 
   it("shows the authenticated account and keeps the demo password change outside the profile form", async () => {

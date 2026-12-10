@@ -1096,6 +1096,8 @@ export const en: Dictionary = {
       missingCredentials: "Enter your e-mail and password.",
       missingRegistrationId: "The registration identifier is missing.",
       refused: "We cannot sign you in or create the account. Check your details and try again.",
+      registrationRefused:
+        "We could not complete registration. Check your details. If you already have an account, try signing in.",
       resetLinkInvalid:
         "This password link has expired or was already used. Please request a new one.",
       sessionLimit:

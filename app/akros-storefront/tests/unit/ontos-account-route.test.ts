@@ -373,6 +373,39 @@ describe("owner-backed customer account transport", () => {
     });
     expect(response.headers.getSetCookie()).toEqual([]);
   });
+  it.each([
+    [403, "enrollment_rejected"],
+    [404, "attempt_not_found"],
+  ])("offers account recovery after a registration refusal (%s, %s)", async (status, code) => {
+    ownerAnswer = () => Response.json({ code, detail: "private provider detail" }, { status });
+    const response = await submit(registration);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({
+      message:
+        "Registraci se nepodařilo dokončit. Zkontrolujte údaje. Pokud už máte účet, zkuste se přihlásit.",
+    });
+  });
+  it("reports an unavailable Commerce registration without leaking the owner response", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      ownerAnswer = () =>
+        Response.json(
+          { code: "enrollment_unavailable", detail: "private provider detail" },
+          { status: 503 },
+        );
+      const response = await submit(registration);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        message: "Spojení s účtem je dočasně nedostupné. Zkuste to prosím znovu.",
+      });
+      expect(warning).toHaveBeenCalledWith("[ontos] registration failed at Commerce", {
+        code: "enrollment_unavailable",
+        status: 503,
+      });
+    } finally {
+      warning.mockRestore();
+    }
+  });
   it("does not forward arbitrary provider error codes", async () => {
     ownerAnswer = () => Response.json({ code: "provider_internal_error" }, { status: 503 });
     const response = await submit({
