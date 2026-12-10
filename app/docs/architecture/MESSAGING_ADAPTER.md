@@ -178,7 +178,7 @@ asked for that slot and may not fill it.
 - After the attempt begins and immediately before the call permit, the source, the original recipient
   and endpoint, Privacy and every linked document owner are asked once more. Anything that moved refuses
   the call (`CURRENT_GATE`, nothing sent) and the redelivered evaluation records the owner's own stop.
-  Auth's own verdict is not re-read there (ruling 2, below).
+  Auth's safe assessment is part of this reading (the limit of ruling 2, below, starts after it).
 - Before anything is bound, the prepared links are held against the pins they were made from: revision
   1, a Core Media Asset, the original recipient, one document per slot, and exactly the document and
   Asset pinned at each position. A mismatch stops the message with the closed document reasons and binds
@@ -211,10 +211,11 @@ Portal Auth is the only source owner that publishes both Reads.
 - An issuance Auth holds no record of stops the message for good at the handoff
   (`SOURCE_OCCURRENCE_UNKNOWN`). An Auth that cannot be asked, or answers about another issuance, is
   asked again.
-- Auth is last asked by the protected release, after every other owner. Between it and the provider
-  call lie only Communications' own transactions: the content is held in memory, and a redelivery or
-  restart releases again. An invalidation in that interval is not seen; Auth's link or code stays the
-  authority on its use (owner ruling 2 of 2026-12-02, T3-16).
+- Auth is last asked by the final reading before the call permit, after the protected release. Between
+  that reading and the provider call lie only Communications' own permit transaction and the call: the
+  content is held in memory, and a redelivery or restart releases again. An invalidation in that
+  interval is not seen; Auth's link or code stays the authority on its use (owner ruling 2 of
+  2026-12-02, T3-16).
 - The release is Auth's own check, not an echo. It serves only an intent that Communications decided
   `PENDING_HANDOFF` for the issuance's request, as Auth recorded that decision; a request with no
   recorded decision is unavailable (retryable), never a release. Auth pins the template content digest

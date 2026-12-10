@@ -5,6 +5,7 @@ import {
   EnrollmentAttemptIdSchema,
   EnrollmentTenantIdSchema,
   PortalAuthIssuanceRefSchema,
+  portalAuthOwnerRenderedSlotOf,
   user,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import type { PortalAuthEmailFlow } from '@app/commerce-customer-context/testing/portal-auth-communications';
@@ -638,6 +639,169 @@ describe('qualified delivery of each Portal Auth e-mail while the Auth operation
           return [secret, owner.email];
         }),
       ).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+});
+
+/** Another account, which owns no issuance of the world. */
+const FOREIGN_SUBJECT = 'foreign-account';
+
+/** The composed adapter of the world's own sender over an accepting provider double. */
+const configuredFor = (world: AuthWorld) => {
+  const adapter = resendAdapter(accepting());
+  return { adapter, handoff: { layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) } };
+};
+
+describe('negative and recovery rows of each Portal Auth e-mail up to the provider edge (#1789)', () => {
+  it.live.each(FLOWS)(
+    '%s: without a configured adapter the attempt is NOT_ATTEMPTED, neither a Privacy refusal nor a send',
+    (flow) =>
+      Effect.gen(function* unconfigured() {
+        const { intentId, owner, world } = yield* issued(flow);
+        const adapter = resendAdapter(accepting());
+        // the delivery completes: nothing automatic follows a deployment without an adapter
+        expect(yield* world.step({ layer: adapter.deployed({}) }, intentId)).toMatchObject({
+          followUp: 'NONE',
+          kind: 'HANDED_OFF',
+        });
+        // a repeated delivery records another proven non-submission, as accepted for every such delivery (#1634)
+        yield* world.step({ layer: adapter.deployed({}) }, intentId);
+
+        expect(adapter.requests).toHaveLength(0);
+        const notConfigured = ['NOT_ATTEMPTED', expect.objectContaining({ reason: 'NO_ADAPTER_CONFIGURED' })];
+        expect((yield* world.attemptRows).map(({ evidence, state }) => [state, evidence])).toEqual([
+          notConfigured,
+          notConfigured,
+        ]);
+        const reads = yield* historyReads(world);
+        const [item] = (yield* reads.list()).items;
+        expect(item?.headline).toMatchObject({ deliveryProven: false, providerAccepted: false });
+        expect(JSON.stringify(item)).not.toContain('PRIVACY');
+        expect(yield* owner.stillOpen).toBe(true);
+        expect(yield* world.handoff.currentness(issuanceRefOf(world))).toBe('CURRENT');
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+
+  it.live.each(FLOWS.flatMap((flow) => (['source', 'privacy'] as const).map((change) => [flow, change] as const)))(
+    '%s: a %s change after the content was released stops at the final gate, with the original Auth commit unchanged',
+    ([flow, change]) =>
+      Effect.gen(function* lateChange() {
+        const { intentId, owner, secret, world } = yield* issued(flow);
+        const { adapter, handoff } = configuredFor(world);
+        const issuanceRef = issuanceRefOf(world);
+        const authAskedAtRelease = { count: 0 };
+        world.afterRelease.current = Effect.suspend(() => {
+          authAskedAtRelease.count = world.authAsked.length;
+          return change === 'source'
+            ? world.handoff.settle({ issuanceRef, state: 'REVOKED' }).pipe(Effect.orDie)
+            : world.withdrawBindings.pipe(Effect.orDie);
+        });
+
+        yield* world.step(handoff, intentId);
+
+        expect(world.releaseAsked).toHaveLength(1);
+        // the final reading asks Auth again after the release, not only Communications' own state
+        expect(world.authAsked.length).toBeGreaterThan(authAskedAtRelease.count);
+        expect(adapter.requests).toHaveLength(0);
+        expect((yield* world.attemptRows).map(({ evidence, state }) => [state, evidence])).toEqual([
+          ['NOT_ATTEMPTED', expect.objectContaining({ reason: 'CALL_NOT_AUTHORIZED', refusal: 'CURRENT_GATE' })],
+        ]);
+        // the redelivered evaluation records the owner's own stop, and still nothing is called
+        world.afterRelease.current = Effect.void;
+        const stopped = yield* world.step(handoff, intentId);
+        assert(stopped.kind === 'STOPPED');
+        expect(JSON.stringify(stopped.reasons)).toContain(
+          change === 'source' ? 'SOURCE_REVOKED' : 'PRIVACY_NOT_ALLOWED',
+        );
+        expect(adapter.requests).toHaveLength(0);
+        expect(owner.issued()).toEqual([secret]);
+        expect(world.submissions).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+
+  it.live.each(FLOWS)(
+    '%s: a lost intake answer replays onto the same decision, changed content conflicts, and one request goes out',
+    (flow) =>
+      Effect.gen(function* lostIntakeAnswer() {
+        const world = yield* authWorld({ mode: 'B' });
+        world.lostAnswerSubject.current = true;
+        const owner = yield* issue[flow](world);
+        world.lostAnswerSubject.current = false;
+        yield* world.relay;
+
+        const [first] = world.submissions;
+        assert.isDefined(first, 'the intake decided before its answer was lost');
+        expect(world.submissions.map(({ submission }) => [submission.requestId, decisionIdOf(submission)])).toEqual(
+          world.submissions.map(() => [first.submission.requestId, decisionIdOf(first.submission)]),
+        );
+        expect(world.submissions.length).toBeGreaterThan(1);
+        expect(owner.issued()).toHaveLength(1);
+        const changed = yield* world.submitter.submit({
+          ...first.request,
+          occurrence: { ...first.request.occurrence, validUntil: '2099-01-01T00:00:00.000Z' },
+        });
+        expect(changed.outcome).toBe('CONFLICT');
+
+        const intents = yield* world.intentRows;
+        expect(intents).toHaveLength(1);
+        const { adapter, handoff } = configuredFor(world);
+        expect((yield* world.step(handoff, intents[0]?.intentId ?? '')).kind).toBe('HANDED_OFF');
+        yield* world.step(handoff, intents[0]?.intentId ?? '');
+        expect(adapter.requests).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+
+  it.live.each(FLOWS)(
+    '%s: another Tenant, Legal Entity, account or flow reaches nothing of this issuance',
+    (flow) =>
+      Effect.gen(function* foreignScope() {
+        const { intentId, world } = yield* issued(flow);
+        const issuanceRef = issuanceRefOf(world);
+        const other = yield* authWorld({ mode: 'B' });
+        const foreignTenant = configuredFor(other);
+        expect((yield* other.step(foreignTenant.handoff, intentId)).kind).toBe('SKIPPED');
+        expect(foreignTenant.adapter.requests).toHaveLength(0);
+        expect(other.releaseAsked).toHaveLength(0);
+        const foreignReads = yield* historyReads(other);
+        expect((yield* foreignReads.list()).items).toEqual([]);
+        expect(Exit.isFailure(yield* Effect.exit(foreignReads.detail(intentId)))).toBe(true);
+
+        const [first] = world.submissions;
+        assert.isDefined(first);
+        // the original contact is bound to no Legal Entity: claiming one is decided on its own and never sends
+        const claimed = yield* world.submitter.submit({
+          ...first.request,
+          scope: { ...first.request.scope, legalEntityId: randomUUID() },
+        });
+        assert(claimed.outcome === 'DECIDED' && claimed.decision.kind === 'MESSAGE_INTENTS');
+        expect(claimed.decision.intents.map(({ reason, status }) => [status, reason])).toEqual([
+          ['SUPPRESSED', 'RECIPIENT_NOT_ELIGIBLE'],
+        ]);
+        const claimedLegalEntity = configuredFor(world);
+        yield* world.step(claimedLegalEntity.handoff, claimed.decision.intents[0]?.intentId ?? '');
+        expect(claimedLegalEntity.adapter.requests).toHaveLength(0);
+        expect(world.releaseAsked).toHaveLength(0);
+
+        const releasing = (recipientSubjectId: string, asked: PortalAuthEmailFlow) =>
+          Effect.flip(
+            world.handoff.release({
+              flow: asked,
+              issuanceRef,
+              recipientSubjectId,
+              slot: portalAuthOwnerRenderedSlotOf(asked),
+            }),
+          );
+        expect(yield* releasing(FOREIGN_SUBJECT, flow)).toMatchObject({ reason: 'FOREIGN_RECIPIENT' });
+        const subject = world.authAsked.find(
+          ({ recipientSubjectId }) => recipientSubjectId !== undefined,
+        )?.recipientSubjectId;
+        const otherFlow = FLOWS.find((candidate) => candidate !== flow);
+        assert(subject !== undefined && otherFlow !== undefined);
+        expect(yield* releasing(subject, otherFlow)).toMatchObject({ reason: 'SLOT_NOT_DECLARED' });
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
     300_000,
   );
 });
