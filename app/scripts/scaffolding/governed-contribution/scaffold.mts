@@ -92,6 +92,7 @@ import {
   hasGeneratedModuleApiContract,
   hasNamedImportBinding,
   hasGeneratedProviderApiContract,
+  generatedProviderClientHasHeaders,
   hasGeneratedOperationPrincipalContract,
   hasUniqueExactNamedImport,
   tokenizeGovernedClient,
@@ -764,6 +765,7 @@ const renderProviderClient = (
   kind: ProviderContributionKind,
   vertical: OntosVerticalMetadata,
   name: string,
+  hasHeaders: boolean,
 ): string => {
   const type = toPascalCase(name);
   const apiValue = `${type}${kind === REPORT_KIND ? 'Report' : 'Search'}Api`;
@@ -801,7 +803,7 @@ export const load${type}ClientWithAuthorization = (
   ...[credential, requestCorrelation, options = {}]: ${invocationTypePrefix}AuthorizedInvocation
 ) =>
   ${clientName}(Redacted.make(credential), requestCorrelation, options).pipe(
-    Effect.flatMap((client) => client.${group}.execute({ payload })),
+    Effect.flatMap((client) => client.${group}.execute({ ${hasHeaders ? 'headers: {}, ' : ''}payload })),
   );
 
 export const load${type}Client = (
@@ -1564,6 +1566,43 @@ const acceptsGovernedArtifact = (
   return acceptsGeneratedRead(kind, vertical, name, config);
 };
 
+const providerClientHeaders = Effect.fn('GovernedContributionScaffold.providerHeaders')(function* providerClientHeaders(
+  kind: ProviderContributionKind,
+  vertical: OntosVerticalMetadata,
+  name: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const contractPath = yield* tryScaffold('failed to resolve provider contract path', () =>
+    resolveContainedPath(
+      vertical.directory,
+      'shared',
+      'apis',
+      `${name}-${kind === REPORT_KIND ? REPORT_KIND : 'search'}.ts`,
+    ),
+  );
+  if (
+    !(yield* fileSystem
+      .exists(contractPath)
+      .pipe(Effect.mapError((cause) => scaffoldFailure('failed to inspect provider contract', cause))))
+  ) {
+    return false;
+  }
+  const source = yield* fileSystem
+    .readFileString(contractPath)
+    .pipe(Effect.mapError((cause) => scaffoldFailure('failed to read provider contract', cause)));
+  const hasHeaders = generatedProviderClientHasHeaders(
+    source,
+    `${toPascalCase(name)}${kind === REPORT_KIND ? 'Report' : 'Search'}Api`,
+    vertical.moduleId,
+    name,
+    kind === REPORT_KIND ? 'report' : 'search',
+  );
+  if (hasHeaders === undefined) {
+    return yield* scaffoldFailure(`provider ${name} has no provable endpoint request codec`);
+  }
+  return hasHeaders;
+});
+
 const planGovernedTransport = Effect.fn('GovernedContributionScaffold.transport')(function* planGovernedTransport(
   workspaceRoot: string,
   kind: GovernedContributionKind,
@@ -1605,7 +1644,9 @@ const planGovernedTransport = Effect.fn('GovernedContributionScaffold.transport'
       );
       const clientMutation = yield* createOrAcceptGeneratedMutationEffect(
         clientPath,
-        isApi ? renderApiClient(vertical, name, clientPolicy) : renderProviderClient(kind, vertical, name),
+        isApi
+          ? renderApiClient(vertical, name, clientPolicy)
+          : renderProviderClient(kind, vertical, name, yield* providerClientHeaders(kind, vertical, name)),
         acceptsGeneratedClient(kind, vertical, name, clientPolicy),
       );
       mutations.push(...EffectArray.getSomes([clientMutation]));

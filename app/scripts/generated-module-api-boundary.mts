@@ -2013,12 +2013,14 @@ export const generatedApiGroup = (source: string, ownerApiValue: string): string
     : undefined;
 };
 
-const hasGeneratedEndpointContract = (
+const generatedEndpointContract = (
   source: string,
   ownerApiValue: string,
   groupName: string,
   endpointPath: string,
-): boolean => {
+):
+  | { readonly endpointClose: number; readonly endpointOpen: number; readonly tokens: readonly GovernedClientToken[] }
+  | undefined => {
   const tokens = tokenizeGovernedClient(withoutStrictGroupSuccessParseOptions(source, ownerApiValue));
   const declaration = findTopLevelSequence(
     tokens,
@@ -2033,7 +2035,7 @@ const hasGeneratedEndpointContract = (
   );
   const declarationEnd = declaration === undefined ? undefined : findStatementSemicolon(tokens, declaration);
   if (declaration === undefined || declarationEnd === undefined) {
-    return false;
+    return undefined;
   }
   const groupMake = findSequence(
     tokens,
@@ -2052,7 +2054,7 @@ const hasGeneratedEndpointContract = (
     declarationEnd,
   );
   if (groupMake === undefined) {
-    return false;
+    return undefined;
   }
   const groupAddOpen = groupMake + 8;
   const endpoint = groupAddOpen + 1;
@@ -2070,11 +2072,53 @@ const hasGeneratedEndpointContract = (
     ? findClosingParenthesis(tokens, endpointOpen, declarationEnd)
     : undefined;
   const groupAddClose = findClosingParenthesis(tokens, groupAddOpen, declarationEnd);
-  return (
-    endpointClose !== undefined &&
+  return endpointClose !== undefined &&
     groupAddClose !== undefined &&
     isOptionalTrailingComma(tokens, endpointClose + 1, groupAddClose)
-  );
+    ? { endpointClose, endpointOpen, tokens }
+    : undefined;
+};
+
+const hasGeneratedEndpointContract = (
+  source: string,
+  ownerApiValue: string,
+  groupName: string,
+  endpointPath: string,
+): boolean => generatedEndpointContract(source, ownerApiValue, groupName, endpointPath) !== undefined;
+
+/** Read the codec of the actual published endpoint, never a similarly named object elsewhere in the source. */
+export const generatedProviderClientHasHeaders = (
+  source: string,
+  ownerApiValue: string,
+  moduleId: string,
+  name: string,
+  kind: 'report' | 'search',
+): boolean | undefined => {
+  const group = generatedApiGroup(source, ownerApiValue);
+  const endpoint =
+    group === undefined
+      ? undefined
+      : generatedEndpointContract(
+          source,
+          ownerApiValue,
+          group,
+          `/${moduleId}/${kind === 'report' ? 'reports' : 'search'}/${name}`,
+        );
+  if (endpoint === undefined) {
+    return undefined;
+  }
+  const { endpointClose, endpointOpen, tokens } = endpoint;
+  const open = endpointOpen + 5;
+  const close = tokenKind(tokens, open) === SyntaxKind.OpenBraceToken ? findClosingBrace(tokens, open) : undefined;
+  if (
+    close === undefined ||
+    !isOptionalTrailingComma(tokens, close + 1, endpointClose) ||
+    !directObjectHasNoSpread(tokens, open, close)
+  ) {
+    return undefined;
+  }
+  const declarations = objectPropertyValuePositions(tokens, open, close, 'headers');
+  return declarations.length > 1 ? undefined : declarations.length === 1;
 };
 export const hasGeneratedProviderApiContract = (
   source: string,
