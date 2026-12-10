@@ -311,13 +311,13 @@ const scopeOnlyIntent = Layer.succeed(AccessIntent, {
   }),
 });
 
-/** Core's real access decision over the PostgreSQL principal kinds and workload bindings; the grant engine says "has". */
+/** Core's real access decision over the PostgreSQL principal kinds and workload bindings; consulting the grant engine fails. */
 const accessPorts = Layer.mergeAll(
   scopeOnlyIntent,
   Layer.succeed(AccessDecisionLog, { record: () => Effect.void }),
   Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed([]) }),
   Layer.succeed(DecisionCheck, {
-    checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))),
+    checkBulk: () => Effect.die('The grant engine is not part of any decision in this suite'),
   }),
   AccessPrincipalKindSourceLive,
   AccessWorkloadBindingSourceLive,
@@ -872,6 +872,9 @@ const world = Effect.gen(function* admissionWorld() {
   const privacyConfiguration = ConfigProvider.fromUnknown({
     ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: policies,
   });
+  /** The same policies after the Privacy owner changed one part of the exact scope or published a new revision. */
+  const privacyConfigurationWith = (from: string, to: string) =>
+    ConfigProvider.fromUnknown({ ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: policies.replaceAll(from, to) });
   const account = { moduleId: CUSTOMER_CONTEXT_MODULE, resourceId: SUBJECT, resourceType: ACCOUNT_TYPE } as const;
 
   // Auth's issuance store double holding one FICTIONAL verification issuance
@@ -946,7 +949,7 @@ const world = Effect.gen(function* admissionWorld() {
         transport: { ...transport(PRIVACY_MODULE), idempotencyKey: randomUUID() },
       });
     }).pipe(Effect.provide(privacy), Effect.provideService(ConfigProvider.ConfigProvider, privacyConfiguration));
-  const eligibility = (principal: TrustedPrincipalContext, bindingRef: string) =>
+  const eligibility = (principal: TrustedPrincipalContext, bindingRef: string, policySource = privacyConfiguration) =>
     Effect.gen(function* run() {
       const reads = yield* ReadRuntime;
       return yield* reads.runRead({
@@ -962,7 +965,7 @@ const world = Effect.gen(function* admissionWorld() {
         registration: preVerificationEligibilityRead,
         transport: transport(PRIVACY_MODULE),
       });
-    }).pipe(Effect.provide(privacy), Effect.provideService(ConfigProvider.ConfigProvider, privacyConfiguration));
+    }).pipe(Effect.provide(privacy), Effect.provideService(ConfigProvider.ConfigProvider, policySource));
 
   /** Core's gate of the Communications submit Action over the received principal. */
   const submitGate = (principal: TrustedPrincipalContext) =>
@@ -1046,6 +1049,7 @@ const world = Effect.gen(function* admissionWorld() {
     party,
     privacy,
     privacyConfiguration,
+    privacyConfigurationWith,
     received,
     record,
     release,
@@ -1151,6 +1155,25 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
         const asked = yield* w.handoffAsk('eligibility', w.claimed.prepare);
         expect(yield* w.eligibility(yield* w.received(PRIVACY_APP, asked.token), bound.bindingRef)).toMatchObject({
           outcome: 'ALLOWED',
+        });
+
+        // #1790 A1: each ask is a new decision on the owner's policy as it is now, so a change never reuses ALLOWED
+        const askedAfter = Effect.fn('L2.askedAfterPolicyChange')(function* ask(from: string, to: string) {
+          const again = yield* w.handoffAsk('eligibility', w.claimed.prepare);
+          return yield* w.eligibility(
+            yield* w.received(PRIVACY_APP, again.token),
+            bound.bindingRef,
+            w.privacyConfigurationWith(from, to),
+          );
+        });
+        // another processing scope under the same revision: decided in that scope, nothing of the earlier one
+        const moved = JSON.stringify(yield* askedAfter('"fictional-scope"', '"fictional-scope-2"'));
+        expect(moved).toContain('privacy-restriction:absent:fictional-scope-2');
+        expect(moved).not.toContain('privacy-restriction:absent:fictional-scope"');
+        // a new policy revision: the intended use named before it is no longer ALLOWED
+        expect(yield* askedAfter(FICTIONAL_REVISION, `${FICTIONAL_REVISION}-next`)).toMatchObject({
+          eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' },
+          outcome: 'DENIED',
         });
 
         // the relay principal is an originator of the module: what the module credential may then do for it reaches no
