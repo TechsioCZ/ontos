@@ -4,14 +4,11 @@ import { composePricingDiscounts } from '../../src/services/discount-composition
 import { composePricingDiscountFeeAllocations } from '../../src/services/discount-fee-allocation-composition.service.ts';
 import {
   evaluatePricingPromotion,
-  PRICING_PROMOTION_ISSUER_UNAVAILABLE,
-  PricingPromotionOwnerEvidenceChanged,
   PricingPromotionUnavailable,
   PricingPromotionUnverifiable,
-  unavailablePricingPromotionProof,
 } from '../../src/services/promotion-application.service.ts';
 import type { PricingPromotionOwnerPort } from '../../src/services/promotion-application.service.ts';
-import { makePricingPromotionReplay } from '../../src/integrations/promotion-owner.ts';
+import { makePricingPromotionOwner } from '../../src/integrations/promotion-owner.ts';
 import { Effect, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
@@ -19,9 +16,9 @@ import { TestClock } from 'effect/testing';
 import { ownerConnectionStub, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
 import {
+  noApplicableOffer,
   promotionOwnerFixture,
   PROMOTION_PROOF_ID,
-  verifiedPromotionSet,
 } from './support/promotion-application-set.fixture.ts';
 import type { PromotionOwnerFixtureInput } from './support/promotion-application-set.fixture.ts';
 
@@ -96,13 +93,28 @@ const evaluateWith = (owner: PricingPromotionOwnerPort) =>
     Effect.andThen(twoLines),
     Effect.flatMap((precursor) => evaluatePricingPromotion({ ...precursor, owner })),
   );
+const composedWith = (owner: PricingPromotionOwnerPort) =>
+  evaluateWith(owner).pipe(
+    Effect.flatMap((selection) =>
+      selection.kind === 'PROMOTION_SELECTED'
+        ? Effect.succeed(selection.composition)
+        : Effect.die('Expected a selected Promotion composition'),
+    ),
+  );
+
+const absentOwner = (change: { readonly expired?: true; readonly tenantId?: string }): PricingPromotionOwnerPort => ({
+  ask: (_question, decision) =>
+    noApplicableOffer(change.tenantId ?? decision.tenantId).pipe(
+      Effect.map((offer) => (change.expired === true ? { ...offer, currentThrough: offer.verifiedAt } : offer)),
+    ),
+});
 
 describe('Pricing applies the Promotion application set (#1808)', () => {
   it.effect('applies every application once and keeps each application attributable', () =>
     Effect.gen(function* appliesOnce() {
       const owner = promotionOwnerFixture({ applications });
-      const first = yield* evaluateWith(owner);
-      const retried = yield* evaluateWith(owner);
+      const first = yield* composedWith(owner);
+      const retried = yield* composedWith(owner);
 
       expect(first.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['81', '45']);
       expect(first.promotion).toMatchObject({ contribution: money('-24'), outcome: 'PROMOTION_APPLIED' });
@@ -121,7 +133,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
 
   it.effect('publishes no composition that deducts a line twice or drops an application', () =>
     Effect.gen(function* refusesTamperedComposition() {
-      const composed = yield* evaluateWith(promotionOwnerFixture({ applications }));
+      const composed = yield* composedWith(promotionOwnerFixture({ applications }));
       const accepts = Schema.is(PricingPromotionCompositionReadySchema);
       const { promotion } = composed;
       expect(promotion.outcome).toBe('PROMOTION_APPLIED');
@@ -151,7 +163,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
 
   it.effect('keeps a proven empty set NOT_APPLICABLE with unchanged line values', () =>
     Effect.gen(function* provenNone() {
-      const composed = yield* evaluateWith(promotionOwnerFixture({ applications: [] }));
+      const composed = yield* composedWith(promotionOwnerFixture({ applications: [] }));
 
       expect(composed.promotion.outcome).toBe('PROMOTION_NOT_APPLICABLE');
       expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['100', '50']);
@@ -169,63 +181,24 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
     }),
   );
 
-  it.effect('refuses an answer for another proof', () =>
-    Effect.gen(function* refusesForeignProof() {
-      const owner = promotionOwnerFixture({ applications });
-      const failure = yield* evaluateWith({
-        ...owner,
-        replay: (replay, decision) =>
-          verifiedPromotionSet(
-            { applications, proofId: '00000000-0000-4000-8000-000000000999' },
-            replay,
-            decision,
-          ).pipe(Effect.orDie),
-      }).pipe(Effect.flip);
-
-      expect(failure).toBeInstanceOf(PricingPromotionUnverifiable);
+  it.effect('composes without Promotion only when the owner answers that no offer reaches', () =>
+    Effect.gen(function* composesWithoutPromotion() {
+      expect(yield* evaluateWith(absentOwner({}))).toEqual({ kind: 'PROMOTION_NOT_SELECTED' });
+      for (const foreign of [{ tenantId: '99999999-9999-4999-8999-999999999999' }, { expired: true as const }]) {
+        expect(yield* evaluateWith(absentOwner(foreign)).pipe(Effect.flip)).toBeInstanceOf(
+          PricingPromotionUnverifiable,
+        );
+      }
     }),
   );
 
-  it.effect('obtains once more after a changed proof and never merges the discarded attempt', () =>
-    Effect.gen(function* retriesOnce() {
-      const owner = promotionOwnerFixture({ applications });
-      const changed = Effect.fail(
-        new PricingPromotionOwnerEvidenceChanged({ reason: 'No longer Current', retryable: true }),
-      );
-      let obtained = 0;
-      let changes = 1;
-      const flaky: PricingPromotionOwnerPort = {
-        obtainProof: (candidate) =>
-          Effect.suspend(() => {
-            obtained += 1;
-            return owner.obtainProof(candidate);
-          }),
-        replay: (replay, decision) =>
-          Effect.suspend(() => {
-            changes -= 1;
-            return changes >= 0 ? changed : owner.replay(replay, decision);
-          }),
-      };
-      const composed = yield* evaluateWith(flaky);
-      expect(composed.promotion.outcome).toBe('PROMOTION_APPLIED');
-      expect(obtained).toBe(2);
-
-      changes = 2;
-      const failure = yield* evaluateWith(flaky).pipe(Effect.flip);
-      expect(failure).toBeInstanceOf(PricingPromotionUnverifiable);
-      expect(obtained).toBe(4);
-    }),
-  );
-
-  it.effect('stays unavailable without a governed issuer and never reports no Promotion', () =>
-    Effect.gen(function* failsClosedWithoutIssuer() {
+  it.effect('never reports no Promotion when the owner is unavailable', () =>
+    Effect.gen(function* failsClosedWithoutOwner() {
       const failure = yield* evaluateWith({
-        obtainProof: unavailablePricingPromotionProof,
-        replay: () => Effect.die('Nothing was issued to replay'),
+        ask: () => Effect.fail(new PricingPromotionUnavailable({ reason: 'owner down', retryable: true })),
       }).pipe(Effect.flip);
 
       expect(failure).toBeInstanceOf(PricingPromotionUnavailable);
-      expect(failure).toMatchObject({ reason: PRICING_PROMOTION_ISSUER_UNAVAILABLE });
     }),
   );
 });
@@ -272,11 +245,11 @@ const retainedReplay = Effect.gen(function* retainedPromotionReplay() {
   return { decision, ownerPurchase, replayFor, scope };
 });
 
-describe('Promotion owner replay binding (#1808)', () => {
-  it.effect('refuses a retained request for another purchase before calling the owner', () =>
+describe('Promotion owner question binding (#1808)', () => {
+  it.effect('refuses a request for another purchase before calling the owner', () =>
     Effect.gen(function* refusesForeignPurchase() {
       const { decision, ownerPurchase, replayFor, scope } = yield* retainedReplay;
-      const replay = makePricingPromotionReplay({
+      const ask = makePricingPromotionOwner({
         acquire: ownerConnectionStub('promotion-credential'),
         environment: { compositionRevision, requestCorrelation: 'promotion-replay-1808', scope },
         execute: () => Effect.die('A foreign purchase must never reach the owner'),
@@ -287,29 +260,29 @@ describe('Promotion owner replay binding (#1808)', () => {
         { purchasingContext: { ...ownerPurchase.purchasingContext, contextRevision: 'other-revision' } },
         { commercialScope: { ...ownerPurchase.commercialScope, marketId: 'other-market' } },
       ]) {
-        const failure = yield* replay(replayFor(foreign), decision).pipe(Effect.flip);
+        const failure = yield* ask(replayFor(foreign), decision).pipe(Effect.flip);
         expect(failure).toBeInstanceOf(PricingPromotionUnverifiable);
       }
     }),
   );
 
-  it.effect('sends the bound proof to the owner and keeps an unreachable owner unavailable', () =>
+  it.effect('asks the owner without a handle and keeps an unreachable owner unavailable', () =>
     Effect.gen(function* callsTheOwner() {
       const { decision, replayFor, scope } = yield* retainedReplay;
       let presented: string | undefined;
-      const replay = makePricingPromotionReplay({
+      const ask = makePricingPromotionOwner({
         acquire: ownerConnectionStub('promotion-credential'),
         environment: { compositionRevision, requestCorrelation: 'promotion-replay-1808', scope },
         execute: (payload, credential) =>
           Effect.suspend(() => {
-            presented = `${payload.handle.proofId} ${Redacted.value(credential)}`;
+            presented = `${payload.handle === undefined} ${Redacted.value(credential)}`;
             return Effect.die('owner transport stub');
           }),
       });
-      yield* replay(replayFor({}), decision).pipe(Effect.exit);
-      expect(presented).toBe(`${PROMOTION_PROOF_ID} promotion-credential`);
+      yield* ask(replayFor({}), decision).pipe(Effect.exit);
+      expect(presented).toBe('true promotion-credential');
 
-      const offline = makePricingPromotionReplay({
+      const offline = makePricingPromotionOwner({
         acquire: ownerConnectionStub('promotion-credential'),
         environment: {
           compositionRevision,

@@ -59,8 +59,8 @@ import type {
   CurrentPricingDecisionPromotionEvidenceRead,
 } from './current-pricing-decision-external-owner-evidence.ts';
 import { makePricingPromotionOwnerFinalFenceGateway } from './promotion-owner-final-fence.ts';
-import type { PricingPromotionReplayForRequest } from './promotion-owner-final-fence.ts';
-import { pricingPromotionReplayFor } from './promotion-owner.ts';
+import type { PricingPromotionOwnerForRequest } from './promotion-owner-final-fence.ts';
+import { pricingPromotionOwnerFor } from './promotion-owner.ts';
 import { promotionOwnerMaterial } from './promotion-source-evidence.ts';
 import {
   requirePricingCatalogOperation,
@@ -135,7 +135,7 @@ interface LiveDependencies {
     readonly execute: CustomerExecutor;
   };
   readonly market: { readonly acquire: OwnerGatewayConnectionAcquire; readonly execute: MarketExecutor };
-  readonly promotionReplay: PricingPromotionReplayForRequest;
+  readonly promotionReplay: PricingPromotionOwnerForRequest;
   readonly validation: PricingExternalOwnerEvidenceValidationService;
 }
 
@@ -813,7 +813,7 @@ const makeCustomerContextReader = (
 const readSelectedPromotion = Effect.fn('CurrentPricingDecisionPromotionEvidence.readSelected')(
   function* readSelectedPromotion(
     environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
-    replayFor: PricingPromotionReplayForRequest,
+    replayFor: PricingPromotionOwnerForRequest,
     context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
     composition: PricingPromotionCompositionReady,
   ) {
@@ -830,8 +830,11 @@ const readSelectedPromotion = Effect.fn('CurrentPricingDecisionPromotionEvidence
     })(currentnessEvidence.replay, context.request.decision).pipe(
       Effect.mapError(mapFailure(PROMOTION_OWNER, 'Promotion owner could not replay the retained proof')),
     );
-    const material = promotionOwnerMaterial({ application: promotion, currentness: currentnessEvidence, verified });
-    if (material === undefined) {
+    const material =
+      verified.claim === 'CURRENT'
+        ? promotionOwnerMaterial({ application: promotion, currentness: currentnessEvidence, verified })
+        : undefined;
+    if (verified.claim !== 'CURRENT' || material === undefined) {
       return yield* failed(
         'UNVERIFIABLE',
         PROMOTION_OWNER,
@@ -962,7 +965,7 @@ export const currentPricingDecisionExternalOwnerEvidencePortFromEnvironment = (
         catalog: { acquire, execute: executeCatalog, executeCompatibility: executeCatalogCompatibility },
         customerContext: { acquire, execute: executeCustomer },
         market: { acquire, execute: executeMarket },
-        promotionReplay: (promotionEnvironment) => pricingPromotionReplayFor(promotionEnvironment, crypto),
+        promotionReplay: (promotionEnvironment) => pricingPromotionOwnerFor(promotionEnvironment, crypto),
         validation,
       } satisfies Omit<LiveDependencies, 'applicationComposition'>;
       return makeCurrentPricingDecisionExternalOwnerEvidenceLivePort(

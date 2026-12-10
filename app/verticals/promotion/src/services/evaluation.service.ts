@@ -4,6 +4,7 @@ import { readVerifiedGatewayActor } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { PricingPromotionSourceBasis } from '@app/pricing-contracts/domain/promotion-application-set';
 import { PricingPurchasingContextSchema } from '@app/pricing-contracts/pricing-decision';
+import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { Context, DateTime, Effect, Option, Order, Schema } from 'effect';
 import { SecureRandom, WebCrypto } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
@@ -43,15 +44,27 @@ import type {
   PromotionBasisRule,
   PromotionMaterialPartyFacts,
 } from './monetary.service.ts';
-import { selectMerchandisePromotions, selectShippingPromotion } from './selection.service.ts';
+import {
+  hasReachableAutomaticCartPromotion,
+  selectMerchandisePromotions,
+  selectShippingPromotion,
+} from './selection.service.ts';
 import type { PromotionCandidate, PromotionProductCandidate } from './selection.service.ts';
 import { promotionPersistenceFactory } from './persistence.service.ts';
 import type { PromotionPersistence } from './persistence.service.ts';
-import { PromotionProofFailure, verifyPromotionProof } from './proof.service.ts';
+import {
+  createPromotionCompletenessEvidence,
+  nextPromotionProofBoundary,
+  promotionOwnerRevision,
+  PromotionProofFailure,
+  verifyPromotionProof,
+} from './proof.service.ts';
 import type { PromotionProofOwnerPort } from './proof.service.ts';
 import { resolveVoucherChoice, validateVoucherChoices, VoucherResolutionFailure } from './voucher.service.ts';
 import type { VoucherOwnerPort, VoucherRequestedTarget } from './voucher.service.ts';
 import type { PromotionLifecycleRecord } from './lifecycle.service.ts';
+
+const PROMOTION_MODULE_ID = 'commerce.promotion' as const;
 
 const evaluationFailureFields = {
   cause: Schema.optionalKey(Schema.Unknown),
@@ -654,7 +667,7 @@ const shippingApplication = Effect.fn('PromotionEvaluation.shippingApplication')
       benefit: 'FREE_SHIPPING' as const,
       effectivePeriod: meaning.effectivePeriod,
       promotionRef: {
-        moduleId: 'commerce.promotion' as const,
+        moduleId: PROMOTION_MODULE_ID,
         resourceId: candidate.promotion.promotionId,
         resourceType: 'commerce.promotion.promotion' as const,
         tenantId,
@@ -670,7 +683,7 @@ const shippingApplication = Effect.fn('PromotionEvaluation.shippingApplication')
         : {
             ...withMinimum,
             voucherRef: {
-              moduleId: 'commerce.promotion',
+              moduleId: PROMOTION_MODULE_ID,
               resourceId: candidate.voucherId,
               resourceType: 'commerce.promotion.voucher',
               tenantId,
@@ -779,8 +792,103 @@ export const makePromotionShippingEvaluation = (context: PromotionEvaluationCont
     return { externalFacts, generation: original.generation, original, promotions, request, result };
   });
 
+/**
+ * How long a "no offer reaches this purchase" answer is Current at most. Without an offer no owner
+ * fact bounds it; this covers one price calculation and its final fence, which asks again.
+ */
+const CURRENT_ANSWER_SECONDS = 60;
+
+const uuidFromContent = <Content>(content: Content): string => {
+  const digest = computeCanonicalValueHash(content);
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+};
+
+/**
+ * Answers one price calculation without storing anything. With no reachable offer it states only
+ * that; otherwise it evaluates the same owner facts as an issued proof and derives every identity from
+ * the material, so a second question over unchanged facts answers identically.
+ */
+export const makePromotionCurrentIssue = (context: PromotionEvaluationContext) =>
+  Effect.fn('PromotionEvaluation.currentIssue')(function* currentIssue(request: PromotionEvaluationRequest) {
+    const { persistence, scope } = context;
+    const { at, generation, promotions } = yield* Effect.all(
+      {
+        at: persistence.operationAt,
+        generation: persistence.generation(),
+        promotions: persistence.loadPromotions(),
+      },
+      { concurrency: 1 },
+    );
+    const { purchase, voucherChoices } = request;
+    const entered =
+      voucherChoices.product.length > 0 ||
+      voucherChoices.cartVoucherId !== undefined ||
+      voucherChoices.shippingVoucherId !== undefined;
+    const answerEnd = DateTime.add(at, { seconds: CURRENT_ANSWER_SECONDS });
+    if (
+      !entered &&
+      !hasReachableAutomaticCartPromotion(promotions, purchase.occurrences, {
+        at,
+        commercialScope: purchase.commercialScope,
+        tenantId: scope.tenantId,
+      })
+    ) {
+      return {
+        kind: 'NO_APPLICABLE_OFFER' as const,
+        offer: {
+          claim: 'NO_APPLICABLE_OFFER' as const,
+          currentThrough: Option.match(nextPromotionProofBoundary(promotions, undefined, at), {
+            onNone: () => answerEnd,
+            onSome: (boundary) => DateTime.min(boundary, answerEnd),
+          }),
+          ownerModuleId: PROMOTION_MODULE_ID,
+          ownerRevision: promotionOwnerRevision(generation),
+          tenantId: scope.tenantId,
+          verifiedAt: at,
+        },
+      };
+    }
+    const calculation = yield* makePromotionEvaluation(context).evaluateMerchandise(request);
+    const { externalFacts, monetaryRanking, result } = calculation;
+    const completenessEvidence = yield* createPromotionCompletenessEvidence(
+      calculation.request,
+      calculation.generation,
+      result.operationAt,
+      nextPromotionProofBoundary(calculation.promotions, externalFacts, result.operationAt),
+    );
+    const content = {
+      applications: result.applications.map(({ applicationId: _random, ...application }) => application),
+      basisRevision: externalFacts.basisDecision.ownerRevision,
+      merchandiseRevision: externalFacts.merchandiseSource.ownerRevision,
+      mode: result.basis.mode,
+      notApplicable: result.notApplicable,
+      ownerRevision: completenessEvidence.ownerRevision,
+      predicateRef: completenessEvidence.scope.predicateRef,
+      ranking: monetaryRanking,
+    };
+    const proofId = uuidFromContent(content);
+    return {
+      kind: 'CURRENT' as const,
+      proof: {
+        completenessEvidence,
+        issuedAt: result.operationAt,
+        merchandise: {
+          ...result,
+          applications: result.applications.map((application, index) => ({
+            ...application,
+            applicationId: uuidFromContent([proofId, index]),
+          })),
+        },
+        monetaryRanking,
+        proofId,
+        tenantId: scope.tenantId,
+      },
+    };
+  });
+
 const PRICING_APP_ID = 'pricing';
 const operations = (context: PromotionEvaluationContext) => ({
+  currentIssue: makePromotionCurrentIssue(context),
   evaluation: {
     ...makePromotionEvaluation(context),
     evaluateShipping: makePromotionShippingEvaluation(context),

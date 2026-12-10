@@ -7,15 +7,15 @@ import type { PricingOwnerMaterialEvidenceFenceGatewayRequest as PricingTypedOwn
 import { PricingSetBackedMaterialEvidenceFenceSourceSchema } from '@app/pricing-contracts/domain/material-evidence';
 import { VerifiedPromotionApplicationSetSchema } from '@app/pricing-contracts/domain/promotion-application-set';
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { PricingOwnerMaterialEvidenceFenceGatewayUnavailable } from '../../src/integrations/material-evidence-owner-final-fence.ts';
 import type { PricingOwnerMaterialEvidenceFenceGatewayRequest } from '../../src/integrations/material-evidence-owner-final-fence.ts';
 import { makePricingPromotionOwnerFinalFenceGateway } from '../../src/integrations/promotion-owner-final-fence.ts';
-import type { PricingPromotionReplayForRequest } from '../../src/integrations/promotion-owner-final-fence.ts';
+import type { PricingPromotionOwnerForRequest } from '../../src/integrations/promotion-owner-final-fence.ts';
 import { promotionOwnerMaterial } from '../../src/integrations/promotion-source-evidence.ts';
-import { PricingPromotionOwnerEvidenceChanged } from '../../src/services/promotion-application.service.ts';
+import { PricingPromotionUnavailable } from '../../src/services/promotion-application.service.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
 
@@ -139,16 +139,42 @@ describe('Promotion owner final fence without selected material (#790)', () => {
     });
   });
 
-  it.effect('fails closed when Promotion is installed and no contribution proof was selected', () => {
-    const gateway = absentGateway(Effect.succeed(snapshot([promotionModule])));
-    return Effect.gen(function* rejectsInstalledPromotion() {
+  it.effect('publishes a source-free price once the installed owner answers again that no offer reaches', () =>
+    Effect.gen(function* publishesWithoutOffer() {
+      let asked = 0;
+      const gateway = makePricingPromotionOwnerFinalFenceGateway(
+        Effect.succeed(snapshot([promotionModule])),
+        () =>
+          ({ pricingBasis }, decision) =>
+            Effect.suspend(() => {
+              asked += 1;
+              expect(pricingBasis).toBeUndefined();
+              return Effect.succeed({
+                claim: 'NO_APPLICABLE_OFFER' as const,
+                currentThrough: DateTime.makeUnsafe(validUntil),
+                ownerModuleId: 'commerce.promotion' as const,
+                ownerRevision: 'promotion-tenant-generation:7',
+                tenantId: decision.tenantId,
+                verifiedAt: DateTime.makeUnsafe(evaluatedAt),
+              });
+            }),
+      );
       const verifyRequest = yield* makeVerifyRequest;
-      const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
-      expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
-      expect(failure.reason).toMatch(/installed.*needs its owner proof/iu);
-      expect(failure).not.toHaveProperty('observations');
-    });
-  });
+      const verification = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest);
+      expect(verification).toEqual({ completedAt: evaluatedAt, observations: [] });
+      const generation = yield* gateway.confirmObservedGenerationsThrough({
+        candidateRef: verifyRequest.candidateRef,
+        compositionRevision: revision,
+        observations: [],
+        scope: subjectScope,
+        through: evaluatedAt,
+        typedSources: [],
+        verificationContext: verifyRequest.verificationContext,
+      });
+      expect(generation).toEqual({ confirmations: [], verifiedThrough: evaluatedAt });
+      expect(asked).toBe(2);
+    }),
+  );
 
   it.effect('never reclassifies selected Promotion material as a module-absence proof', () => {
     const gateway = absentGateway(Effect.succeed(snapshot()));
@@ -327,7 +353,7 @@ const selectedMaterial = Effect.gen(function* selectedPromotionMaterial() {
 });
 
 /** Answers the owner replays in order, so a change can land between the two fence phases. */
-const replaying = (answers: readonly ReturnType<ReturnType<PricingPromotionReplayForRequest>>[]) => {
+const replaying = (answers: readonly ReturnType<ReturnType<PricingPromotionOwnerForRequest>>[]) => {
   let next = 0;
   return () => () =>
     Effect.suspend(() => {
@@ -370,13 +396,30 @@ describe('Promotion owner final fence with selected material (#1808)', () => {
     }),
   );
 
+  it.effect('fails closed when the installed owner cannot confirm that no offer reaches', () =>
+    Effect.gen(function* rejectsUnconfirmedAbsence() {
+      const verifyRequest = yield* makeVerifyRequest;
+      const { ownerAnswer } = yield* selectedMaterial;
+      for (const answer of [
+        Effect.fail(new PricingPromotionUnavailable({ reason: 'owner down', retryable: true })),
+        ownerAnswer({ at: evaluatedAt, revision: 'promotion-tenant-generation:8' }),
+      ]) {
+        const gateway = makePricingPromotionOwnerFinalFenceGateway(
+          Effect.succeed(snapshot([promotionModule])),
+          () => () => answer,
+        );
+        const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
+        expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
+        expect(failure).not.toHaveProperty('observations');
+      }
+    }),
+  );
+
   it.effect('refuses publication when the owner changes before or between the fence reads', () =>
     Effect.gen(function* refusesChangedMaterial() {
       const { calculatedRevision, ownerAnswer, request } = yield* selectedMaterial;
       const changed = ownerAnswer({ at: confirmedAt, revision: 'promotion-tenant-generation:99' });
-      const stale = Effect.fail(
-        new PricingPromotionOwnerEvidenceChanged({ reason: 'No longer Current', retryable: true }),
-      );
+      const stale = Effect.fail(new PricingPromotionUnavailable({ reason: 'No longer Current', retryable: true }));
       for (const answer of [changed, stale]) {
         const gateway = makePricingPromotionOwnerFinalFenceGateway(installed, replaying([answer]));
         const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(request).pipe(Effect.flip);

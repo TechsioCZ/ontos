@@ -503,7 +503,7 @@ const produceMixedCandidate = Effect.fn('test.produceMixedPromotionCandidate')(f
     '100',
     '-100',
   ]);
-  const published = yield* evaluatePricingPromotion({
+  const selection = yield* evaluatePricingPromotion({
     allocation,
     candidate: { candidateRef: native.candidateRef, decision: native.decision },
     owner: promotionOwnerFixture({
@@ -518,6 +518,10 @@ const produceMixedCandidate = Effect.fn('test.produceMixedPromotionCandidate')(f
       ],
     }),
   });
+  if (selection.kind !== 'PROMOTION_SELECTED') {
+    return yield* Effect.die('Expected a selected Promotion composition');
+  }
+  const published = selection.composition;
   expect(published.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['90', '-100']);
   const finalRaw = yield* composePricingRawLines({
     candidateRef: native.candidateRef,

@@ -78,6 +78,10 @@ export const mapVerifyPromotionProofDomainError = (
           Match.when('INVALID_CONTEXT', () => domainProblems.rejected(failure.code)),
           Match.exhaustive,
         ),
+      PromotionMonetaryInvalid: (failure) => domainProblems.rejected(failure.code),
+      PromotionMonetaryPrecisionUnsupported: (failure) => domainProblems.rejected(failure.code),
+      PromotionMonetaryUnavailable: (failure) => domainProblems.unavailable(failure.code),
+      PromotionMonetaryUnverifiable: (failure) => domainProblems.unavailable(failure.code),
       PromotionProofFailure: (failure) =>
         Match.value(failure.code).pipe(
           Match.when('UNAVAILABLE', () => domainProblems.unavailable(failure.code)),
@@ -86,6 +90,26 @@ export const mapVerifyPromotionProofDomainError = (
           Match.when('FORGED', () => domainProblems.rejected(failure.code)),
           Match.when('MISMATCH', () => domainProblems.rejected(failure.code)),
           Match.when('INCOMPLETE', () => domainProblems.rejected(failure.code)),
+          Match.exhaustive,
+        ),
+      PromotionSelectionFailure: (failure) =>
+        Match.value(failure.code).pipe(
+          Match.when('UNAVAILABLE', () => domainProblems.unavailable(failure.code)),
+          Match.when('UNVERIFIABLE', () => domainProblems.unavailable(failure.code)),
+          Match.when('CONFIGURATION_CONFLICT', () => domainProblems.conflict(failure.code)),
+          Match.when('INELIGIBLE_CHOICE', () => domainProblems.rejected(failure.code)),
+          Match.when('INVALID_REQUEST', () => domainProblems.rejected(failure.code)),
+          Match.exhaustive,
+        ),
+      PromotionStateConflict: (failure) => domainProblems.conflict(failure.code),
+      VoucherResolutionFailure: (failure) =>
+        Match.value(failure.code).pipe(
+          Match.when('OWNER_UNAVAILABLE', () => domainProblems.unavailable(failure.code)),
+          Match.when('OWNER_UNVERIFIABLE', () => domainProblems.unavailable(failure.code)),
+          Match.when('UNKNOWN_CODE', () => domainProblems.rejected(failure.code)),
+          Match.when('INACTIVE_PROMOTION', () => domainProblems.rejected(failure.code)),
+          Match.when('INELIGIBLE_CONTEXT', () => domainProblems.rejected(failure.code)),
+          Match.when('MALFORMED_CHOICE', () => domainProblems.rejected(failure.code)),
           Match.exhaustive,
         ),
     }),

@@ -30,8 +30,10 @@ export interface PromotionOwnerFixtureInput {
   readonly proofId?: string;
 }
 
+const PROMOTION_MODULE_ID = 'commerce.promotion' as const;
+
 const promotionRef = (resourceType: 'promotion' | 'voucher', resourceId: string, tenantId: string) => ({
-  moduleId: 'commerce.promotion' as const,
+  moduleId: PROMOTION_MODULE_ID,
   resourceId,
   resourceType: `commerce.promotion.${resourceType}` as const,
   tenantId,
@@ -39,10 +41,9 @@ const promotionRef = (resourceType: 'promotion' | 'voucher', resourceId: string,
 
 export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(function* verifiedPromotionSet(
   input: PromotionOwnerFixtureInput,
-  replay: PricingPromotionReplay,
+  { pricingBasis }: Pick<PricingPromotionReplay, 'pricingBasis'>,
   decision: PricingDecision,
 ) {
-  const { pricingBasis } = replay;
   const { tenantId } = decision;
   const lines = yield* Effect.forEach(
     pricingBasis.lines,
@@ -125,7 +126,7 @@ export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(funct
     },
     currentThrough,
     issuedAt: DateTime.formatIso(verifiedAt),
-    ownerModuleId: 'commerce.promotion',
+    ownerModuleId: PROMOTION_MODULE_ID,
     ownerRevision,
     proofId: input.proofId ?? PROMOTION_PROOF_ID,
     verifiedAt: DateTime.formatIso(verifiedAt),
@@ -133,11 +134,21 @@ export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(funct
 });
 
 export const promotionOwnerFixture = (input: PromotionOwnerFixtureInput): PricingPromotionOwnerPort => ({
-  obtainProof: () =>
-    Effect.succeed({
-      ownerRequest: {},
-      proofId: input.proofId ?? PROMOTION_PROOF_ID,
-      purchaseRef: 'commerce.cart:purchase:fixture',
-    }),
-  replay: (replay, decision) => verifiedPromotionSet(input, replay, decision).pipe(Effect.orDie),
+  ask: ({ pricingBasis }, decision) =>
+    pricingBasis === undefined
+      ? Effect.die('This owner substitute answers only a stated basis')
+      : verifiedPromotionSet(input, { pricingBasis }, decision).pipe(Effect.orDie),
 });
+
+/** The owner's answer when no offer reaches the purchase, Current from the test clock. */
+export const noApplicableOffer = (tenantId: string) =>
+  DateTime.now.pipe(
+    Effect.map((verifiedAt) => ({
+      claim: 'NO_APPLICABLE_OFFER' as const,
+      currentThrough: DateTime.add(verifiedAt, { seconds: 60 }),
+      ownerModuleId: PROMOTION_MODULE_ID,
+      ownerRevision: PROMOTION_OWNER_REVISION,
+      tenantId,
+      verifiedAt,
+    })),
+  );

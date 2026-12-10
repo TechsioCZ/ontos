@@ -81,6 +81,22 @@ const scopeEligible = (candidate: PromotionCandidate, context: PromotionSelectio
     : isPromotionProspectivelyUsable(candidate.promotion, context.at)) &&
   candidate.promotion.meaning.eligibility.commercialScopes.some((scope) => sameScope(scope, context.commercialScope));
 
+/**
+ * Whether an automatic offer could reach this purchase at all, before any amount or monetary basis is
+ * known: Current, in this commercial scope and eligible for at least one original occurrence.
+ */
+export const hasReachableAutomaticCartPromotion = (
+  promotions: readonly PromotionLifecycleRecord[],
+  occurrences: readonly PromotionOccurrence[],
+  context: PromotionSelectionContext,
+): boolean =>
+  promotions.some(
+    (promotion) =>
+      promotion.meaning.family === 'AUTOMATIC_CART' &&
+      scopeEligible({ promotion }, context) &&
+      occurrences.some((occurrence) => isPromotionOccurrenceEligible(promotion.meaning, occurrence)),
+  );
+
 /** Only owner-side management composition can opt into a hypothetical draft calculation. */
 const validateCandidateContexts = (candidates: readonly PromotionCandidate[], context: PromotionSelectionContext) =>
   Effect.forEach(

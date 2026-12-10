@@ -97,7 +97,6 @@ import type { ZeroFloorAuthorizationSetAuthority } from './zero-floor-authorizat
 import { assemblePricingMaterialEvidence } from './material-evidence-assembly.service.ts';
 import type { PricingOrdinaryCurrentExternalOwnerEvidenceInput } from './ordinary-current-pricing-publication.service.ts';
 import type { PricingPromotionFailure } from './promotion-application.service.ts';
-import type { PricingPromotionCompositionReady } from '@app/pricing-contracts/domain/promotion-composition';
 import { PricingPromotionUnavailable } from './pricing-promotion-unavailable.ts';
 import type { QuantityTierSelectionRequest } from './quantity-tier-selection.service.ts';
 import { selectQuantityTier } from './quantity-tier-selection.service.ts';
@@ -297,7 +296,8 @@ export class CurrentPricingDecisionExternalOwnerEvidence extends Context.Service
 export type CurrentPricingDecisionPromotionRequirement =
   | { readonly kind: 'PROMOTION_NOT_SELECTED' }
   | {
-      readonly evaluate: Effect.Effect<PricingPromotionCompositionReady, PricingPromotionFailure>;
+      /** The installed owner may still answer that no offer reaches the purchase. */
+      readonly evaluate: Effect.Effect<PricingPromotionCompositionSelection, PricingPromotionFailure>;
       readonly kind: 'PROMOTION_SELECTED';
     };
 
@@ -1140,7 +1140,7 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
           ),
         );
       }
-      promotionSelection = { composition: promotion.success, kind: 'PROMOTION_SELECTED' };
+      promotionSelection = promotion.success;
     }
 
     const lineComposition = yield* dependencies.composition

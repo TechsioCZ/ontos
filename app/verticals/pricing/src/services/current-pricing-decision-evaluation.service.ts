@@ -561,7 +561,7 @@ export const currentPricingDecisionEvaluationFactoryLive = Layer.effect(
                 requirements === undefined
                   ? promotion
                   : {
-                      // Without selected material the gateway proves absence, which calls no owner operation.
+                      // Without selected material the gateway proves absence; an installed owner is asked again.
                       confirmObservedGenerationsThrough: (input) =>
                         input.observations.length === 0
                           ? promotion.confirmObservedGenerationsThrough(input)

@@ -18,7 +18,10 @@ const unverifiable = <Cause>(cause: Cause) =>
  * re-prove cardinality and conservation at this boundary. Identities and amounts are only copied.
  */
 export const verifiedPromotionApplicationSet = Effect.fn('PromotionApplicationSet.verified')(function* project(
-  proof: PromotionIssuedProof,
+  proof: Pick<
+    PromotionIssuedProof,
+    'completenessEvidence' | 'issuedAt' | 'merchandise' | 'monetaryRanking' | 'proofId' | 'tenantId'
+  >,
   at: DateTime.Utc,
   presentedBasis: Option.Option<PricingPromotionSourceBasis>,
 ) {

@@ -1,9 +1,10 @@
 /**
  * Pricing's consumption of the Promotion application set (#1171, adopted under #894).
  *
- * Pricing states its own pre-Promotion NET basis, replays the issued proof at the Promotion owner and
- * applies the returned allocations exactly once. It decides no eligibility, ranking or amount, and a
- * missing owner is a typed failure, never an absent Promotion.
+ * Pricing states its own pre-Promotion NET basis, asks the Promotion owner for the Current proof of
+ * this purchase and applies the returned allocations exactly once. It decides no eligibility, ranking
+ * or amount. Only the owner can say that no offer reaches the purchase; a missing owner is a typed
+ * failure, never an absent Promotion.
  */
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
 import { addPricingExactDecimals, comparePricingExactDecimals } from '@app/pricing-contracts/domain/exact-decimal';
@@ -14,21 +15,20 @@ import type {
   PricingPromotionMerchandiseAllocation,
   PricingPromotionReplay,
 } from '@app/pricing-contracts/domain/promotion-composition';
+import type { PricingPromotionCompositionSelection } from '@app/pricing-contracts/domain/line-composition';
+import { PromotionEvaluationRequestSchema } from '@app/promotion-contracts/domain/promotion-evaluation-request';
+import type { PromotionNoApplicableOffer } from '@app/promotion-contracts/verify-promotion-proof';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { Context, DateTime, Effect, Option, Schema } from 'effect';
 
 import type { PricingDiscountFeeAllocationCompositionReady } from './discount-fee-allocation-composition.service.ts';
-import type { PricingPromotionOwnerEvidenceChanged } from './pricing-promotion-owner-evidence-changed.ts';
-import { PricingPromotionUnavailable } from './pricing-promotion-unavailable.ts';
+import type { PricingPromotionUnavailable } from './pricing-promotion-unavailable.ts';
 import { PricingPromotionUnverifiable } from './pricing-promotion-unverifiable.ts';
 
-export { PricingPromotionOwnerEvidenceChanged } from './pricing-promotion-owner-evidence-changed.ts';
 export { PricingPromotionUnavailable } from './pricing-promotion-unavailable.ts';
 export { PricingPromotionUnverifiable } from './pricing-promotion-unverifiable.ts';
 
 export type PricingPromotionFailure = PricingPromotionUnavailable | PricingPromotionUnverifiable;
-export type PricingPromotionReplayFailure = PricingPromotionFailure | PricingPromotionOwnerEvidenceChanged;
-
 /**
  * How long Pricing states its own basis for one presentation to the owner. It is a request window,
  * not a price validity; the owner's `currentThrough` never extends beyond it.
@@ -40,39 +40,78 @@ export interface PricingPromotionCandidate {
   readonly decision: PricingDecision;
 }
 
-/** One issued Promotion proof for exactly this candidate, with the owner request it was issued for. */
-export interface PricingPromotionIssuedProof {
+export type PricingPromotionOwnerAnswer = VerifiedPromotionApplicationSet | PromotionNoApplicableOffer;
+
+export interface PricingPromotionOwnerQuestion {
+  /** The encoded Promotion evaluation request for exactly this decision. */
   readonly ownerRequest: Schema.Json;
-  readonly proofId: string;
-  readonly purchaseRef: string;
+  /** Absent when no amount is at stake: the owner may then only answer that no offer reaches. */
+  readonly pricingBasis?: PricingPromotionReplay['pricingBasis'];
 }
 
 class PricingPromotionOwner extends Context.Service<
   PricingPromotionOwner,
   {
-    /**
-     * Hands out the proof issued for this candidate. Issue is a Promotion Action, so a Pricing Read
-     * cannot perform it: a deployment without a governed issuer answers unavailable.
-     */
-    readonly obtainProof: (
-      candidate: PricingPromotionCandidate,
-    ) => Effect.Effect<PricingPromotionIssuedProof, PricingPromotionFailure>;
-    /** Replays the proof at the owner against current state. It creates nothing. */
-    readonly replay: (
-      replay: PricingPromotionReplay,
+    /** Reads the owner's Current answer. It creates nothing. */
+    readonly ask: (
+      question: PricingPromotionOwnerQuestion,
       decision: PricingDecision,
-    ) => Effect.Effect<VerifiedPromotionApplicationSet, PricingPromotionReplayFailure>;
+    ) => Effect.Effect<PricingPromotionOwnerAnswer, PricingPromotionFailure>;
   }
 >()('@app/pricing/services/promotion-application.service/PricingPromotionOwner') {}
 
 export type PricingPromotionOwnerPort = PricingPromotionOwner['Service'];
 
-export const PRICING_PROMOTION_ISSUER_UNAVAILABLE =
-  'Promotion is installed, but no governed Pricing writer issues the Promotion proof a price read could replay';
-
 export const unverifiablePricingPromotion = (reason: string, cause?: unknown) => {
   const failure = new PricingPromotionUnverifiable({ reason, retryable: true });
   return cause === undefined ? failure : Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
+};
+
+const purchaseRefOf = (decision: PricingDecision): string =>
+  `commerce.pricing:purchase:${computeCanonicalValueHash({
+    context: decision.purchasingContext.contextRef,
+    contextRevision: decision.purchasingContext.contextRevision,
+    occurrences: decision.lines.map(({ occurrenceId }) => occurrenceId),
+  })}`;
+
+/** The purchase Promotion evaluates, line for line from the decision. A price read enters no Voucher. */
+export const pricingPromotionOwnerRequest = (decision: PricingDecision) => {
+  const purchaseRef = purchaseRefOf(decision);
+  return Schema.decodeUnknownEffect(Schema.toType(PromotionEvaluationRequestSchema))({
+    purchase: {
+      commercialScope: decision.commercialScope,
+      currencyCode: decision.currencyCode,
+      occurrences: decision.lines.map(({ catalog, occurrenceId }) => ({
+        occurrenceId,
+        quantity: { amount: catalog.quantity.resulting, unitRef: catalog.unitRef },
+        selection: catalog.selection,
+      })),
+      purchaseRef,
+      purchasingContext: decision.purchasingContext,
+      tenantId: decision.tenantId,
+    },
+    voucherChoices: { product: [] },
+  }).pipe(
+    Effect.flatMap(Schema.encodeEffect(Schema.toCodecJson(PromotionEvaluationRequestSchema))),
+    Effect.map((ownerRequest) => ({ ownerRequest, purchaseRef })),
+    Effect.mapError((cause) =>
+      unverifiablePricingPromotion('The decision cannot be stated as a Promotion purchase', cause),
+    ),
+  );
+};
+
+/** An absence answer is as bound to this Tenant and operation as a proof is. */
+export const pricingPromotionAbsenceIsCurrent = (
+  offer: PromotionNoApplicableOffer,
+  decision: PricingDecision,
+): boolean => {
+  const operationTime = DateTime.make(decision.operationTime);
+  return (
+    offer.tenantId === decision.tenantId &&
+    Option.isSome(operationTime) &&
+    DateTime.isGreaterThanOrEqualTo(offer.verifiedAt, operationTime.value) &&
+    DateTime.isGreaterThan(offer.currentThrough, offer.verifiedAt)
+  );
 };
 
 const compositionRefOf = (candidateRef: string): string =>
@@ -134,11 +173,6 @@ const sumAmounts = (amounts: readonly string[]) =>
 const negated = (amount: string): string => (comparePricingExactDecimals(amount, '0') === 0 ? '0' : `-${amount}`);
 
 const money = <Currency extends string>(amount: string, currencyCode: Currency) => ({ amount, currencyCode });
-
-const changedTwice = (error: PricingPromotionOwnerEvidenceChanged) =>
-  Effect.fail(
-    unverifiablePricingPromotion('Promotion owner evidence changed during the bounded Current evaluation', error),
-  );
 
 const composePromotion = Effect.fn('PricingPromotionApplication.compose')(function* composePromotion(input: {
   readonly allocation: PricingDiscountFeeAllocationCompositionReady;
@@ -281,32 +315,33 @@ const composePromotion = Effect.fn('PricingPromotionApplication.compose')(functi
 });
 
 /**
- * One bounded retry: a proof that changed between obtain and replay is obtained once more, and a
- * second change is unverifiable. Values of the discarded attempt are never merged.
+ * One question per calculation; the final fence asks again. An absence answer leaves the price
+ * composed without Promotion.
  */
 export const evaluatePricingPromotion = Effect.fn('PricingPromotionApplication.evaluate')(function* evaluate(input: {
   readonly allocation: PricingDiscountFeeAllocationCompositionReady;
   readonly candidate: PricingPromotionCandidate;
   readonly owner: PricingPromotionOwnerPort;
-}): Effect.fn.Return<PricingPromotionCompositionReady, PricingPromotionFailure> {
+}): Effect.fn.Return<PricingPromotionCompositionSelection, PricingPromotionFailure> {
   const { allocation, candidate, owner } = input;
-  const attempt = Effect.gen(function* evaluateAttempt() {
-    const proof = yield* owner.obtainProof(candidate);
-    const pricingBasis = yield* pricingPromotionBasis({
-      allocation,
-      candidate,
-      observedAt: yield* DateTime.now,
-      purchaseRef: proof.purchaseRef,
-    });
-    const replay = { ownerRequest: proof.ownerRequest, pricingBasis, proofId: proof.proofId };
-    const verified = yield* owner.replay(replay, candidate.decision);
-    return yield* composePromotion({ allocation, candidate, replay, verified });
+  const { ownerRequest, purchaseRef } = yield* pricingPromotionOwnerRequest(candidate.decision);
+  const pricingBasis = yield* pricingPromotionBasis({
+    allocation,
+    candidate,
+    observedAt: yield* DateTime.now,
+    purchaseRef,
   });
-  return yield* attempt.pipe(
-    Effect.catchTag('PricingPromotionOwnerEvidenceChanged', () => attempt),
-    Effect.catchTag('PricingPromotionOwnerEvidenceChanged', changedTwice),
-  );
+  const answer = yield* owner.ask({ ownerRequest, pricingBasis }, candidate.decision);
+  if (answer.claim === 'NO_APPLICABLE_OFFER') {
+    return pricingPromotionAbsenceIsCurrent(answer, candidate.decision)
+      ? { kind: 'PROMOTION_NOT_SELECTED' as const }
+      : yield* unverifiablePricingPromotion('Promotion evidence is not Current for this Pricing operation');
+  }
+  const composition = yield* composePromotion({
+    allocation,
+    candidate,
+    replay: { ownerRequest, pricingBasis, proofId: answer.proofId },
+    verified: answer,
+  });
+  return { composition, kind: 'PROMOTION_SELECTED' as const };
 });
-
-export const unavailablePricingPromotionProof: PricingPromotionOwnerPort['obtainProof'] = () =>
-  Effect.fail(new PricingPromotionUnavailable({ reason: PRICING_PROMOTION_ISSUER_UNAVAILABLE, retryable: true }));

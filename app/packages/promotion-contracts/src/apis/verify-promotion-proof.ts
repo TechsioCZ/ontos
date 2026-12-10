@@ -11,6 +11,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   PromotionEvaluationRequestSchema,
   PromotionProofHandleSchema,
+  PromotionTenantIdSchema,
 } from '../domain/promotion-evaluation-request.ts';
 import { VerifyPromotionProofDomainConflictProblemSchema } from './verify-promotion-proof-domain-conflict-problem.ts';
 import { VerifyPromotionProofDomainPolicyProblemSchema } from './verify-promotion-proof-domain-policy-problem.ts';
@@ -21,17 +22,36 @@ export { VerifyPromotionProofDomainPolicyProblemSchema } from './verify-promotio
 export { VerifyPromotionProofDomainUnavailableProblemSchema } from './verify-promotion-proof-domain-unavailable-problem.ts';
 
 /**
- * Replays one issued merchandise proof against current owner state. It creates nothing: the same
- * proof and application identities come back, or a typed non-success.
+ * Replays one issued merchandise proof against current owner state, or, without a handle, issues a
+ * Current proof for one price calculation. It writes nothing either way: a handle-less proof identity
+ * is derived from the material it states, so unchanged owner facts answer with the same identity.
  */
 export const VerifyPromotionProofRequestSchema = Schema.Struct({
-  handle: PromotionProofHandleSchema,
+  handle: Schema.optionalKey(PromotionProofHandleSchema),
   /** Pricing's basis as it stands now, accepted only on a module call from Pricing. */
   pricingBasis: Schema.optionalKey(PricingPromotionSourceBasisSchema),
   request: PromotionEvaluationRequestSchema,
 });
 export type VerifyPromotionProofRequest = typeof VerifyPromotionProofRequestSchema.Type;
-export const VerifyPromotionProofResponseSchema = VerifiedPromotionApplicationSetSchema;
+
+/**
+ * No published offer can reach this purchase: nothing entered by the buyer and no automatic offer in
+ * scope. It states no basis and no amount, and answers only a request without a handle.
+ */
+export const PromotionNoApplicableOfferSchema = Schema.Struct({
+  claim: Schema.Literal('NO_APPLICABLE_OFFER'),
+  currentThrough: Schema.DateTimeUtcFromString,
+  ownerModuleId: Schema.Literal('commerce.promotion'),
+  ownerRevision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+  tenantId: PromotionTenantIdSchema,
+  verifiedAt: Schema.DateTimeUtcFromString,
+});
+export type PromotionNoApplicableOffer = typeof PromotionNoApplicableOfferSchema.Type;
+
+export const VerifyPromotionProofResponseSchema = Schema.Union([
+  VerifiedPromotionApplicationSetSchema,
+  PromotionNoApplicableOfferSchema,
+]);
 export type VerifyPromotionProofResponse = typeof VerifyPromotionProofResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

@@ -1,25 +1,28 @@
 /**
- * Pricing's one outgoing Promotion call: replay an issued merchandise proof at the owner's published
- * verify Read. Pricing states its own basis and relays the owner request unchanged.
+ * Pricing's one outgoing Promotion call: ask the owner's published verify Read, without a handle, for
+ * the Current proof of this purchase. Pricing states its own basis and relays the owner request.
  */
 import type { OperationalScope } from '@app/core-runtime';
 import { comparePricingExactDecimals } from '@app/pricing-contracts/domain/exact-decimal';
 import { PricingCommercialScopeSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
-import type { VerifiedPromotionApplicationSet } from '@app/pricing-contracts/domain/promotion-application-set';
-import type { PricingPromotionReplay } from '@app/pricing-contracts/domain/promotion-composition';
 import { VerifyPromotionProofRequestSchema } from '@app/promotion-contracts/verify-promotion-proof';
-import type { VerifyPromotionProofRequest } from '@app/promotion-contracts/verify-promotion-proof';
+import type {
+  VerifyPromotionProofRequest,
+  VerifyPromotionProofResponse,
+} from '@app/promotion-contracts/verify-promotion-proof';
 import { executeVerifyPromotionProofWithAuthorization } from '@app/promotion-contracts/verify-promotion-proof/client';
 import { Effect, Predicate, Redacted, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import {
-  PricingPromotionOwnerEvidenceChanged,
   PricingPromotionUnavailable,
   unverifiablePricingPromotion,
 } from '../services/promotion-application.service.ts';
-import type { PricingPromotionOwnerPort } from '../services/promotion-application.service.ts';
+import type {
+  PricingPromotionOwnerPort,
+  PricingPromotionOwnerQuestion,
+} from '../services/promotion-application.service.ts';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
 
@@ -31,7 +34,7 @@ export type PromotionVerifyExecutor = (
   credential: Redacted.Redacted,
   requestCorrelation: string,
   options: { readonly baseUrl: URL; readonly compositionRevision: string },
-) => Effect.Effect<VerifiedPromotionApplicationSet, VerifyClientFailure>;
+) => Effect.Effect<VerifyPromotionProofResponse, VerifyClientFailure>;
 
 export const executeAuthorizedPromotionVerify: PromotionVerifyExecutor = (
   payload,
@@ -54,17 +57,8 @@ const unavailable = (reason: string, cause?: unknown) =>
 
 const mapOwnerFailure = (cause: VerifyClientFailure) => {
   const status = Predicate.hasProperty(cause, 'status') ? cause.status : undefined;
-  if (status === 409) {
-    return withCause(
-      new PricingPromotionOwnerEvidenceChanged({
-        reason: 'Promotion no longer holds the presented proof as Current',
-        retryable: true,
-      }),
-      cause,
-    );
-  }
-  return status === 422
-    ? unverifiablePricingPromotion('Promotion rejected the presented proof for this purchase', cause)
+  return status === 409 || status === 422
+    ? unverifiablePricingPromotion('Promotion cannot answer for this purchase', cause)
     : unavailable('Promotion proof verification is unavailable', cause);
 };
 
@@ -96,30 +90,27 @@ const requestBindsDecision = (
   );
 };
 
-export const makePricingPromotionReplay = (dependencies: {
+export const makePricingPromotionOwner = (dependencies: {
   readonly acquire: OwnerGatewayConnectionAcquire;
   readonly environment: PricingPromotionOwnerEnvironment;
   readonly execute: PromotionVerifyExecutor;
-}): PricingPromotionOwnerPort['replay'] =>
-  Effect.fn('PricingPromotionOwner.replay')(function* replay(material: PricingPromotionReplay, decision) {
+}): PricingPromotionOwnerPort['ask'] =>
+  Effect.fn('PricingPromotionOwner.ask')(function* ask(
+    { ownerRequest, pricingBasis }: PricingPromotionOwnerQuestion,
+    decision,
+  ) {
     const { environment } = dependencies;
     if (decision.tenantId !== environment.scope.tenantId) {
-      return yield* unverifiablePricingPromotion('The Promotion proof is outside the trusted Tenant');
+      return yield* unverifiablePricingPromotion('The purchase is outside the trusted Tenant');
     }
-    const payload = yield* Schema.decodeUnknownEffect(VerifyPromotionProofRequestSchema)({
-      handle: { proofId: material.proofId, tenantId: decision.tenantId },
-      pricingBasis: material.pricingBasis,
-      request: material.ownerRequest,
-    }).pipe(
-      Effect.mapError((cause) =>
-        unverifiablePricingPromotion('The retained Promotion owner request is invalid', cause),
-      ),
-    );
+    const payload = yield* Schema.decodeUnknownEffect(VerifyPromotionProofRequestSchema)(
+      pricingBasis === undefined ? { request: ownerRequest } : { pricingBasis, request: ownerRequest },
+    ).pipe(Effect.mapError((cause) => unverifiablePricingPromotion('The Promotion owner request is invalid', cause)));
     if (
-      payload.request.purchase.purchaseRef !== material.pricingBasis.purchaseRef ||
+      (pricingBasis !== undefined && payload.request.purchase.purchaseRef !== pricingBasis.purchaseRef) ||
       !requestBindsDecision(payload.request, decision)
     ) {
-      return yield* unverifiablePricingPromotion('The Promotion proof was issued for another purchase');
+      return yield* unverifiablePricingPromotion('The Promotion request describes another purchase');
     }
     const { baseUrl, credential } = yield* dependencies
       .acquire({
@@ -138,11 +129,11 @@ export const makePricingPromotionReplay = (dependencies: {
       .pipe(Effect.mapError(mapOwnerFailure));
   });
 
-export const pricingPromotionReplayFor = (
+export const pricingPromotionOwnerFor = (
   environment: PricingPromotionOwnerEnvironment,
   crypto: SecureRandom.SecureRandom['Service'],
-): PricingPromotionOwnerPort['replay'] =>
-  makePricingPromotionReplay({
+): PricingPromotionOwnerPort['ask'] =>
+  makePricingPromotionOwner({
     acquire: (input) => acquireOwnerGatewayConnection(input, crypto),
     environment,
     execute: executeAuthorizedPromotionVerify,

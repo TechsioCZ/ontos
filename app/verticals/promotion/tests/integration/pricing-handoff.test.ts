@@ -29,6 +29,7 @@ import { executeProvisionVoucherWithAuthorization } from '../../src/api/provisio
 import { executePublishPromotionWithAuthorization } from '../../src/api/publish-promotion-action-client.ts';
 import { executeSetBasisPolicyWithAuthorization } from '../../src/api/set-basis-policy-action-client.ts';
 import { executeSetCartRankingWithAuthorization } from '../../src/api/set-cart-ranking-action-client.ts';
+import type { VerifyPromotionProofResponse } from '@app/promotion-contracts/verify-promotion-proof';
 import { executeVerifyPromotionProofWithAuthorization } from '@app/promotion-contracts/verify-promotion-proof/client';
 import { PromotionEvaluationFailure, promotionSubjectBinding } from '../../src/services/evaluation.service.ts';
 import { unownedBasisPartyFacts } from '../../src/services/external-facts.service.ts';
@@ -416,6 +417,14 @@ const problemOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 
+/** The read also answers "no offer" to a request without a handle; a replay must answer the set. */
+const currentSet = <E, R>(answer: Effect.Effect<VerifyPromotionProofResponse, E, R>) =>
+  answer.pipe(
+    Effect.flatMap((value) =>
+      value.claim === 'CURRENT' ? Effect.succeed(value) : Effect.die('Expected a Current application set'),
+    ),
+  );
+
 describe('Promotion proof issue and verify for Pricing, through the production assembly', () => {
   it.live(
     'answers typed unavailable for an installed Promotion without a fact owner and stores no proof',
@@ -451,6 +460,50 @@ describe('Promotion proof issue and verify for Pricing, through the production a
         }),
       ).pipe(Effect.provide(services)),
     90_000,
+  );
+
+  it.live(
+    'answers a price question without a handle and stores nothing',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* priceQuestion() {
+          const world = yield* setup();
+          const ownerless = yield* world.mount(unownedBasisPartyFacts);
+          const owned = yield* world.mount(agreementSource().port);
+          const ask = Effect.fnUntraced(function* ask(
+            fetcher: typeof fetch,
+            request: PromotionEvaluationRequest,
+            pricingBasis?: PricingPromotionSourceBasis,
+          ) {
+            return yield* executeVerifyPromotionProofWithAuthorization(
+              pricingBasis === undefined ? { request } : { pricingBasis, request },
+              world.credential({ caller: 'pricing' }),
+              randomUUID(),
+              world.options(),
+            ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
+          });
+          const retail = yield* purchaseFor(world, 'B2C', { product: [] }, [randomUUID()]);
+          const business = yield* purchaseFor(world, 'B2B', { product: [] }, [randomUUID()]);
+          const absent = { claim: 'NO_APPLICABLE_OFFER', ownerModuleId: 'commerce.promotion' };
+          // No offer exists: neither channel needs a basis fact nobody owns.
+          expect(yield* ask(ownerless, retail)).toMatchObject(absent);
+          expect(yield* ask(ownerless, business)).toMatchObject(absent);
+          yield* publishOffers(world, ownerless);
+          // The offers are scoped to B2B, so the retail purchase is still reached by none.
+          expect(yield* ask(ownerless, retail)).toMatchObject(absent);
+          // A reachable offer needs the basis; without its owner there is no answer, never absence.
+          expect(yield* problemOf(ask(ownerless, business))).toMatchObject({ status: 503 });
+
+          const basis = yield* basisFor(business, ['1000']);
+          const first = yield* currentSet(ask(owned, business, basis));
+          const again = yield* currentSet(ask(owned, business, basis));
+          expect(first.applicationSet.applications.map(({ appliedBenefit }) => appliedBenefit)).toEqual(['400']);
+          expect(again.proofId).toBe(first.proofId);
+          expect(again.applicationSet).toEqual(first.applicationSet);
+          expect(yield* world.proofCount).toBe(0);
+        }),
+      ).pipe(Effect.provide(services)),
+    120_000,
   );
 
   it.live(
@@ -523,12 +576,14 @@ describe('Promotion proof issue and verify for Pricing, through the production a
               handle: { proofId: input.proofId ?? handle.proofId, tenantId: input.tenantId ?? world.fixture.tenantId },
               request: input.request ?? request,
             };
-            return call(
-              executeVerifyPromotionProofWithAuthorization(
-                input.basis === undefined ? payload : { ...payload, pricingBasis: input.basis },
-                input.credential ?? world.credential(input.caller === undefined ? {} : { caller: input.caller }),
-                randomUUID(),
-                world.options(),
+            return currentSet(
+              call(
+                executeVerifyPromotionProofWithAuthorization(
+                  input.basis === undefined ? payload : { ...payload, pricingBasis: input.basis },
+                  input.credential ?? world.credential(input.caller === undefined ? {} : { caller: input.caller }),
+                  randomUUID(),
+                  world.options(),
+                ),
               ),
             );
           };
@@ -756,12 +811,14 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           }
           // Every call carries a fresh one-use assertion.
           const verify = () =>
-            call(
-              executeVerifyPromotionProofWithAuthorization(
-                { handle, pricingBasis, request },
-                world.credential({ caller: 'pricing' }),
-                randomUUID(),
-                world.options(),
+            currentSet(
+              call(
+                executeVerifyPromotionProofWithAuthorization(
+                  { handle, pricingBasis, request },
+                  world.credential({ caller: 'pricing' }),
+                  randomUUID(),
+                  world.options(),
+                ),
               ),
             );
           const verified = yield* verify();

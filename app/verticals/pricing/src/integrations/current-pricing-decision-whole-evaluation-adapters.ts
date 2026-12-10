@@ -107,12 +107,9 @@ import type { ExactPriceResolutionService as ExactPriceResolutionPort } from '..
 import { ExactPriceResolver, exactPriceResolutionServiceForScope } from '../services/exact-price-resolution.service.ts';
 import type { PricingDiscountApplicability } from '../services/discount-applicability.service.ts';
 import { resolveCurrentPricingDiscountRevisions } from '../services/discount-applicability.service.ts';
-import {
-  evaluatePricingPromotion,
-  unavailablePricingPromotionProof,
-} from '../services/promotion-application.service.ts';
+import { evaluatePricingPromotion } from '../services/promotion-application.service.ts';
 import { PROMOTION_MODULE_ID } from './promotion-owner-final-fence.ts';
-import { pricingPromotionReplayFor } from './promotion-owner.ts';
+import { pricingPromotionOwnerFor } from './promotion-owner.ts';
 import type { PricingPromotionOwnerPort } from '../services/promotion-application.service.ts';
 import type { PriceGroupInterpretationService as PriceGroupInterpretationPort } from '../services/price-group-interpretation.service.ts';
 import { makePriceGroupInterpretationService } from '../services/price-group-interpretation.service.ts';
@@ -2719,13 +2716,12 @@ const scopedAdapters = (
               ? {
                   composition: loadActiveApplicationComposition(applicationComposition.value),
                   owner: {
-                    obtainProof: unavailablePricingPromotionProof,
-                    replay:
+                    ask:
                       requirements === undefined
-                        ? pricingPromotionReplayFor(environment, crypto)
-                        : (replay, decision) =>
+                        ? pricingPromotionOwnerFor(environment, crypto)
+                        : (question, decision) =>
                             requirePricingPromotionOperation(requirements.promotionReplay).pipe(
-                              Effect.andThen(() => pricingPromotionReplayFor(environment, crypto)(replay, decision)),
+                              Effect.andThen(() => pricingPromotionOwnerFor(environment, crypto)(question, decision)),
                             ),
                   },
                 }

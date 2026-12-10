@@ -1,7 +1,8 @@
 /**
- * The Promotion owner final fence. A selected contribution is replayed at the owner and must be the
- * very material the price was calculated from. Without selected material, the only publishable state
- * is governed evidence that Promotion is not in the active Application Composition.
+ * The Promotion owner final fence. A selected contribution is asked again at the owner and must be the
+ * very material the price was calculated from. Without selected material, the publishable states are
+ * governed evidence that Promotion is not in the active Application Composition, or the installed
+ * owner answering again that no offer reaches the purchase.
  */
 import type { ActiveApplicationCompositionLoad, ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { ActiveApplicationCompositionService, loadActiveApplicationComposition } from '@app/core-runtime';
@@ -22,9 +23,13 @@ import type {
   PricingOwnerMaterialEvidenceFenceGateway,
   PricingOwnerMaterialEvidenceFenceGatewayRequest,
 } from './material-evidence-owner-final-fence.ts';
-import { pricingPromotionReplayFor } from './promotion-owner.ts';
+import { pricingPromotionOwnerFor } from './promotion-owner.ts';
 import type { PricingPromotionOwnerEnvironment } from './promotion-owner.ts';
 import { promotionOwnerMaterial } from './promotion-source-evidence.ts';
+import {
+  pricingPromotionAbsenceIsCurrent,
+  pricingPromotionOwnerRequest,
+} from '../services/promotion-application.service.ts';
 import type { PricingPromotionOwnerPort } from '../services/promotion-application.service.ts';
 
 export const PROMOTION_MODULE_ID = 'commerce.promotion';
@@ -40,7 +45,7 @@ const unavailable = (reason: string, cause?: unknown) => {
     : Object.defineProperty(failure, 'cause', { configurable: true, enumerable: false, value: cause });
 };
 
-const assertModuleAbsentAt = (
+const assertCompositionCurrentAt = (
   snapshot: ActiveApplicationCompositionSnapshot,
   instant: string,
   compositionRevision: string,
@@ -57,25 +62,23 @@ const assertModuleAbsentAt = (
       unavailable('Active Application Composition evidence is not Current through the Promotion final-fence instant'),
     );
   }
-  if (snapshot.composition.modules.some(({ moduleId }) => moduleId === PROMOTION_MODULE_ID)) {
-    return Effect.fail(
-      unavailable('Promotion is installed, so a price needs its owner proof and cannot be published without one'),
-    );
-  }
   return Effect.succeed(snapshot);
 };
 
-const loadAbsentModuleProof = (load: ActiveApplicationCompositionLoad, instant: string, compositionRevision: string) =>
+const loadComposition = (load: ActiveApplicationCompositionLoad, instant: string, compositionRevision: string) =>
   load.pipe(
     Effect.mapError((cause) =>
       unavailable('Authoritative active Application Composition evidence for Promotion is unavailable', cause),
     ),
-    Effect.flatMap((snapshot) => assertModuleAbsentAt(snapshot, instant, compositionRevision)),
+    Effect.flatMap((snapshot) => assertCompositionCurrentAt(snapshot, instant, compositionRevision)),
   );
 
-export type PricingPromotionReplayForRequest = (
+const installsPromotion = (snapshot: ActiveApplicationCompositionSnapshot): boolean =>
+  snapshot.composition.modules.some(({ moduleId }) => moduleId === PROMOTION_MODULE_ID);
+
+export type PricingPromotionOwnerForRequest = (
   environment: PricingPromotionOwnerEnvironment,
-) => PricingPromotionOwnerPort['replay'];
+) => PricingPromotionOwnerPort['ask'];
 
 interface ReplayedSource {
   readonly expected: PricingMaterialEvidenceFenceExpectation;
@@ -83,12 +86,42 @@ interface ReplayedSource {
   readonly verified: VerifiedPromotionApplicationSet;
 }
 
+type SourceFreeRequest = Pick<
+  PricingOwnerMaterialEvidenceFenceGatewayRequest,
+  'compositionRevision' | 'scope' | 'verificationContext'
+>;
+
+/** An installed owner proves a source-free price only by answering again that no offer reaches it. */
+const confirmNoApplicableOffer = Effect.fn('PricingPromotionOwnerFinalFence.confirmNoApplicableOffer')(
+  function* confirmAbsence(replayFor: PricingPromotionOwnerForRequest, input: SourceFreeRequest) {
+    const decision = input.verificationContext?.decision;
+    if (decision === undefined) {
+      return yield* unavailable('Exact candidate evaluation context is required to ask Promotion again');
+    }
+    const ask = replayFor({
+      compositionRevision: input.compositionRevision,
+      requestCorrelation: input.scope.correlationId,
+      scope: input.scope,
+    });
+    const answer = yield* pricingPromotionOwnerRequest(decision).pipe(
+      Effect.flatMap(({ ownerRequest }) => ask({ ownerRequest }, decision)),
+      Effect.mapError((cause) =>
+        unavailable('Promotion is installed and could not confirm that no offer reaches this purchase', cause),
+      ),
+    );
+    if (answer.claim !== 'NO_APPLICABLE_OFFER' || !pricingPromotionAbsenceIsCurrent(answer, decision)) {
+      return yield* unavailable('Promotion is installed and an offer may now reach this purchase');
+    }
+    return answer;
+  },
+);
+
 type SelectedSources = Pick<
   PricingOwnerMaterialEvidenceFenceGatewayRequest,
   'candidateRef' | 'compositionRevision' | 'scope' | 'typedSources' | 'verificationContext'
 > & { readonly expectations: readonly PricingMaterialEvidenceFenceExpectation[] };
 
-const replaySelected = (replayFor: PricingPromotionReplayForRequest, input: SelectedSources) => {
+const replaySelected = (replayFor: PricingPromotionOwnerForRequest, input: SelectedSources) => {
   const typed = new Map<string, PricingMaterialEvidenceFenceSource>(
     (input.typedSources ?? []).flatMap((source) =>
       'sourceEvidence' in source
@@ -96,7 +129,7 @@ const replaySelected = (replayFor: PricingPromotionReplayForRequest, input: Sele
         : [],
     ),
   );
-  const replay = replayFor({
+  const ask = replayFor({
     compositionRevision: input.compositionRevision,
     requestCorrelation: input.scope.correlationId,
     scope: input.scope,
@@ -118,9 +151,12 @@ const replaySelected = (replayFor: PricingPromotionReplayForRequest, input: Sele
       }
       const { application, currentness } = source.verificationMaterial;
       const verificationContext = source.sourceEvidence.request;
-      const verified = yield* replay(currentness.replay, decision).pipe(
+      const verified = yield* ask(currentness.replay, decision).pipe(
         Effect.mapError((cause) => unavailable('Promotion could not replay the retained proof', cause)),
       );
+      if (verified.claim !== 'CURRENT') {
+        return yield* unavailable('Promotion material changed after the price was calculated');
+      }
       const current = promotionOwnerMaterial({ application, currentness, verified });
       if (current === undefined || verificationContext.ownerScope.predicateRef !== current.predicateRef) {
         return yield* unavailable('Promotion material changed after the price was calculated');
@@ -150,17 +186,25 @@ const replaySelected = (replayFor: PricingPromotionReplayForRequest, input: Sele
 
 export const makePricingPromotionOwnerFinalFenceGateway = (
   load: ActiveApplicationCompositionLoad,
-  replayFor: PricingPromotionReplayForRequest,
+  replayFor: PricingPromotionOwnerForRequest,
 ): PricingOwnerMaterialEvidenceFenceGateway => ({
   confirmObservedGenerationsThrough: Effect.fn('PricingPromotionOwnerFinalFence.confirmObservedGenerationsThrough')(
     function* confirm(request) {
       const { compositionRevision, observations, through, typedSources } = request;
       if (observations.length === 0 && (typedSources === undefined || typedSources.length === 0)) {
-        const snapshot = yield* loadAbsentModuleProof(load, through, compositionRevision);
-        return {
-          confirmations: [],
-          verifiedThrough: DateTime.formatIso(DateTime.subtract(snapshot.validUntil, { milliseconds: 1 })),
-        };
+        const snapshot = yield* loadComposition(load, through, compositionRevision);
+        if (!installsPromotion(snapshot)) {
+          return {
+            confirmations: [],
+            verifiedThrough: DateTime.formatIso(DateTime.subtract(snapshot.validUntil, { milliseconds: 1 })),
+          };
+        }
+        const absence = yield* confirmNoApplicableOffer(replayFor, request);
+        const absentThrough = DateTime.formatIso(absence.verifiedAt);
+        if (absentThrough < through || DateTime.formatIso(absence.currentThrough) <= through) {
+          return yield* unavailable('Promotion absence is not Current through the aggregate publication fence');
+        }
+        return { confirmations: [], verifiedThrough: absentThrough };
       }
       const replayed = yield* replaySelected(replayFor, {
         ...request,
@@ -210,8 +254,12 @@ export const makePricingPromotionOwnerFinalFenceGateway = (
           'Exact candidate evaluation context is required for Promotion module-absence verification',
         );
       }
-      const snapshot = yield* loadAbsentModuleProof(load, verificationContext.evaluatedAt, compositionRevision);
-      return { completedAt: DateTime.formatIso(snapshot.observedAt), observations: [] };
+      const snapshot = yield* loadComposition(load, verificationContext.evaluatedAt, compositionRevision);
+      if (!installsPromotion(snapshot)) {
+        return { completedAt: DateTime.formatIso(snapshot.observedAt), observations: [] };
+      }
+      const absence = yield* confirmNoApplicableOffer(replayFor, request);
+      return { completedAt: DateTime.formatIso(absence.verifiedAt), observations: [] };
     }
     const replayed = yield* replaySelected(replayFor, { ...request, expectations: sources });
     const observations = replayed.map(({ observation }) => observation);
@@ -229,7 +277,7 @@ export const pricingPromotionOwnerFinalFenceLive = Layer.effect(
     const composition = yield* ActiveApplicationCompositionService;
     const crypto = yield* SecureRandom.SecureRandom;
     return makePricingPromotionOwnerFinalFenceGateway(loadActiveApplicationComposition(composition), (environment) =>
-      pricingPromotionReplayFor(environment, crypto),
+      pricingPromotionOwnerFor(environment, crypto),
     );
   }),
 );

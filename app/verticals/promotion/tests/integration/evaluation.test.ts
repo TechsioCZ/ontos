@@ -631,7 +631,7 @@ describe('Promotion evaluator through native Core Actions and PostgreSQL', () =>
             });
           });
           // The published read answers the merchandise proof and refuses the Shipping one it was joined to.
-          expect((yield* verifyRead(merchandise)).proofId).toBe(merchandise.proofId);
+          expect(yield* verifyRead(merchandise)).toMatchObject({ proofId: merchandise.proofId });
           const shippingThroughRead = yield* Effect.flip(verifyRead(shipping));
           expect(Schema.is(PromotionProofFailure)(shippingThroughRead)).toBe(true);
           if (Schema.is(PromotionProofFailure)(shippingThroughRead)) {
