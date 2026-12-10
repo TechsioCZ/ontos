@@ -373,19 +373,31 @@ describe('entry-level decisions and member paths', () => {
   it('sets one failure bit per filter: terms by id overlap, range per (facet, unit) key, metric ranges none', () => {
     const doc = render(structuredDocSql(planOf(filteredBrowse), sql`true`));
     // The value the scope never allocated has no id; the unknown (facet, unit) key passes no path.
-    expect(doc.params.slice(0, 2)).toEqual(['color', '{4}']);
+    expect(doc.params.slice(0, 4)).toEqual(['color', ...SCOPE_PARAMS, '{4}']);
     expect(doc.sql).toContain(' as r1, 0 as r3 from (');
     const query = render(structuredPathsSql(planOf(filteredBrowse), PAGE_MODE));
     expect(query.sql).toContain(
       '(case when d.t0 = 0 then 1 else 0 end) | (case when d.r1 = 0 then 2 else 0 end) | (case when d.r3 = 0 then 8 else 0 end) as fails from doc d where not d.needs_members',
     );
     expect(query.sql).toContain(
-      'coalesce(m.value_ids && $3::integer[], false) end))) then 1 else 0 end) | (case when not (d.r1 = 2 or (d.r1 = 1 and exists (select 1 from (select n.v from unnest(m.num_ids, m.num_values) n(i, v) where n.i = $4::integer union all ',
+      'coalesce(m.value_ids && $5::integer[], false) end))) then 1 else 0 end) | (case when not (d.r1 = 2 or (d.r1 = 1 and exists (select 1 from (select n.v from unnest(m.num_ids, m.num_values) n(i, v) where n.i = $6::integer union all ',
     );
     expect(query.sql).toContain(
-      'select n.v from "core"."search_structured_value_segments" s cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where m.values_segmented and s.entry_id = m.entry_id and s.value_level = 2 and s.member_ordinal = m.ordinal and s.value_kind = 3 and s.facet_key = $5::text and n.i = $6::integer) n where true and n.v >= $7::numeric and n.v < $8::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
+      'select n.v from "core"."search_structured_value_segments" s cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where m.values_segmented and s.entry_id = m.entry_id and s.value_level = 2 and s.member_ordinal = m.ordinal and s.value_kind = 3 and s.facet_key = $7::text and s.tenant_id = $8::uuid and s.scope_id = $9::bigint and n.i = $10::integer) n where true and n.v >= $11::numeric and n.v < $12::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
     );
-    expect(query.params).toEqual(['color', '{4}', '{4}', 9, 'width', 9, '60.5', '120', ...SCOPE_PARAMS]);
+    expect(query.params).toEqual([
+      'color',
+      ...SCOPE_PARAMS,
+      '{4}',
+      '{4}',
+      9,
+      'width',
+      ...SCOPE_PARAMS,
+      9,
+      '60.5',
+      '120',
+      ...SCOPE_PARAMS,
+    ]);
     expect(query.sql.startsWith('select q.*, true as live from (')).toBe(true);
   });
 

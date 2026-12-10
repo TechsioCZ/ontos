@@ -40,7 +40,7 @@ import {
   structuredTextArray,
   structuredTextSource,
 } from './candidates.ts';
-import type { StructuredSqlPlan } from './candidates.ts';
+import type { StructuredSqlPlan, StructuredSqlScope } from './candidates.ts';
 
 /*
  * Entry-first evaluation: the visible entries, their entry-level decisions, the paths that need
@@ -495,19 +495,24 @@ const SEGMENTS = sql`${searchStructuredValueSegments} s`;
  * leading columns of their key. Kept apart from the relation, so a lateral join of `s` comes
  * before the one `where` that combines this restriction with any further predicate.
  */
-const segmentsWhere = (source: StructuredValueSource, kind: number, keys: SQL): SQL =>
-  sql`${source.segmented} and s.entry_id = ${source.entry} and s.value_level = ${structuredSqlInteger(source.level)} and s.member_ordinal = ${source.member} and s.value_kind = ${structuredSqlInteger(kind)} and s.facet_key ${keys}`;
+const segmentsWhere = (scope: StructuredSqlScope, source: StructuredValueSource, kind: number, keys: SQL): SQL =>
+  sql`${source.segmented} and s.entry_id = ${source.entry} and s.value_level = ${structuredSqlInteger(source.level)} and s.member_ordinal = ${source.member} and s.value_kind = ${structuredSqlInteger(kind)} and s.facet_key ${keys} and ${structuredScopePredicate(scope, 's')}`;
 
 const oneKey = (key: string): SQL => sql`= ${key}::text`;
 
 /** Some term value of `ids` (all of one facet) on the level of `source`; a keyed probe. */
-const termsHeldSql = (source: StructuredValueSource, facet: string, ids: readonly number[]): SQL => {
+const termsHeldSql = (
+  scope: StructuredSqlScope,
+  source: StructuredValueSource,
+  facet: string,
+  ids: readonly number[],
+): SQL => {
   if (ids.length === 0) {
     return SQL_FALSE;
   }
   const selected = structuredIntegerArray(ids);
   // Do not turn the keyed existence check into a hash of matching segments across all entries.
-  const segmented = sql`exists (select 1 from ${SEGMENTS} where ${segmentsWhere(source, STRUCTURED_KEY_KIND_TERM, oneKey(facet))} and s.key_ids && ${selected} offset 0)`;
+  const segmented = sql`exists (select 1 from ${SEGMENTS} where ${segmentsWhere(scope, source, STRUCTURED_KEY_KIND_TERM, oneKey(facet))} and s.key_ids && ${selected} offset 0)`;
   return source.level === UNIFORM_VALUES
     ? segmented
     : sql`(case when ${source.segmented} then ${segmented} else coalesce(${source.termIds} && ${selected}, false) end)`;
@@ -547,10 +552,14 @@ export interface StructuredNumberKey {
  * The values of one (facet, unit) on the level of `source`, as a relation of column `v`: the
  * matching items of the inline arrays, or of the segments of that key only.
  */
-export const structuredNumberIncidencesSql = (source: StructuredValueSource, key: StructuredNumberKey): SQL => {
+export const structuredNumberIncidencesSql = (
+  scope: StructuredSqlScope,
+  source: StructuredValueSource,
+  key: StructuredNumberKey,
+): SQL => {
   const id = sql`${key.keyId}::integer`;
   const segmentKey = oneKey(source.level === UNIFORM_VALUES ? key.summaryKey : key.facet);
-  const segmented = sql`select n.v from ${SEGMENTS} cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where ${segmentsWhere(source, STRUCTURED_KEY_KIND_NUMBER, segmentKey)} and n.i = ${id}`;
+  const segmented = sql`select n.v from ${SEGMENTS} cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where ${segmentsWhere(scope, source, STRUCTURED_KEY_KIND_NUMBER, segmentKey)} and n.i = ${id}`;
   return source.level === UNIFORM_VALUES
     ? segmented
     : sql`select n.v from unnest(${source.numIds}, ${source.numValues}) n(i, v) where n.i = ${id} union all ${segmented}`;
@@ -560,9 +569,13 @@ export const structuredNumberIncidencesSql = (source: StructuredValueSource, key
  * The term value ids of the facets `facets` on the level of `source`, as a relation of column
  * `key_id`: the inline array, or the segments of those facets only.
  */
-export const structuredTermIncidencesSql = (source: StructuredValueSource, facets: readonly string[]): SQL => {
+export const structuredTermIncidencesSql = (
+  scope: StructuredSqlScope,
+  source: StructuredValueSource,
+  facets: readonly string[],
+): SQL => {
   const facetKeys = sql`= any(${structuredTextArray(facets)})`;
-  const segmented = sql`select v.key_id from ${SEGMENTS} cross join lateral unnest(s.key_ids) v(key_id) where ${segmentsWhere(source, STRUCTURED_KEY_KIND_TERM, facetKeys)}`;
+  const segmented = sql`select v.key_id from ${SEGMENTS} cross join lateral unnest(s.key_ids) v(key_id) where ${segmentsWhere(scope, source, STRUCTURED_KEY_KIND_TERM, facetKeys)}`;
   return source.level === UNIFORM_VALUES
     ? segmented
     : sql`select v.key_id from unnest(${source.termIds}) v(key_id) union all ${segmented}`;
@@ -573,15 +586,23 @@ export const structuredTermIncidencesSql = (source: StructuredValueSource, facet
  * of column `key_id`: the product values of an entry on member paths (each path adds its own), the
  * common values of its uniform summaries on its virtual path.
  */
-export const structuredEntryTermIncidencesSql = (alias: string, facets: readonly string[]): SQL => {
+export const structuredEntryTermIncidencesSql = (
+  scope: StructuredSqlScope,
+  alias: string,
+  facets: readonly string[],
+): SQL => {
   const needs = structuredSqlColumn(alias, 'needs_members');
-  return sql`select z.key_id from (${structuredTermIncidencesSql(productValues(alias), facets)}) z where ${needs} union all select z.key_id from (${structuredTermIncidencesSql(uniformValues(alias), facets)}) z where not ${needs}`;
+  return sql`select z.key_id from (${structuredTermIncidencesSql(scope, productValues(alias), facets)}) z where ${needs} union all select z.key_id from (${structuredTermIncidencesSql(scope, uniformValues(alias), facets)}) z where not ${needs}`;
 };
 
 /** The same for the values of one numeric key, as a relation of column `v`. */
-export const structuredEntryNumberIncidencesSql = (alias: string, key: StructuredNumberKey): SQL => {
+export const structuredEntryNumberIncidencesSql = (
+  scope: StructuredSqlScope,
+  alias: string,
+  key: StructuredNumberKey,
+): SQL => {
   const needs = structuredSqlColumn(alias, 'needs_members');
-  return sql`select z.v from (${structuredNumberIncidencesSql(productValues(alias), key)}) z where ${needs} union all select z.v from (${structuredNumberIncidencesSql(uniformValues(alias), key)}) z where not ${needs}`;
+  return sql`select z.v from (${structuredNumberIncidencesSql(scope, productValues(alias), key)}) z where ${needs} union all select z.v from (${structuredNumberIncidencesSql(scope, uniformValues(alias), key)}) z where not ${needs}`;
 };
 
 /* The doc relation ---------------------------------------------------------------------------- */
@@ -597,8 +618,13 @@ const numberKeyOf = (plan: StructuredSqlPlan, filter: RangeFilter): StructuredNu
 };
 
 /** Some value of the key of the filter within its bounds on the level of `source`. */
-const numberHeldSql = (source: StructuredValueSource, key: StructuredNumberKey, filter: RangeFilter): SQL =>
-  sql`exists (select 1 from (${structuredNumberIncidencesSql(source, key)}) n where true${rangeBoundsSql(NUMBER_VALUE, filter)})`;
+const numberHeldSql = (
+  scope: StructuredSqlScope,
+  source: StructuredValueSource,
+  key: StructuredNumberKey,
+  filter: RangeFilter,
+): SQL =>
+  sql`exists (select 1 from (${structuredNumberIncidencesSql(scope, source, key)}) n where true${rangeBoundsSql(NUMBER_VALUE, filter)})`;
 
 /** The facet markers of value ids, as one query. */
 const markersQuery = (ids: readonly number[]): TsQueryNode => ({
@@ -617,8 +643,8 @@ const termDecisionSql = (plan: StructuredSqlPlan, state: SQL, facet: string, ids
   if (ids.length === 0) {
     return SQL_ZERO;
   }
-  const uniform = termsHeldSql(uniformValues(POPULATION), facet, ids);
-  const product = termsHeldSql(productValues(POPULATION), facet, ids);
+  const uniform = termsHeldSql(plan.scope, uniformValues(POPULATION), facet, ids);
+  const product = termsHeldSql(plan.scope, productValues(POPULATION), facet, ids);
   const marker = structuredMarkerHoldsSql(plan.scope, POPULATION, markersQuery(ids));
   return sql`(case ${state} when 2 then (case when ${uniform} then 2 else 0 end) when 1 then (case when ${product} then 2 when ${marker} then 1 else 0 end) else 0 end)`;
 };
@@ -633,8 +659,8 @@ const rangeDecisionSql = (plan: StructuredSqlPlan, keys: SummaryKeys, filter: Ra
   if (key === undefined) {
     return SQL_ZERO;
   }
-  const uniform = numberHeldSql(uniformValues(POPULATION), key, filter);
-  const product = numberHeldSql(productValues(POPULATION), key, filter);
+  const uniform = numberHeldSql(plan.scope, uniformValues(POPULATION), key, filter);
+  const product = numberHeldSql(plan.scope, productValues(POPULATION), key, filter);
   return sql`(case ${numberState(keys, POPULATION, filter.facetUnit)} when 2 then (case when ${uniform} then 2 else 0 end) when 1 then (case when ${product} then 2 else 1 end) else 0 end)`;
 };
 
@@ -748,7 +774,7 @@ const memberFailsSql = (plan: StructuredSqlPlan): SQL =>
     plan.compiled.filters.flatMap((filter, index) => {
       if (filter.kind === TERMS) {
         const decision = indexedColumn(DOC, 't', index);
-        const own = termsHeldSql(MEMBER, filter.facet, termIds(plan, filter.valueKeys));
+        const own = termsHeldSql(plan.scope, MEMBER, filter.facet, termIds(plan, filter.valueKeys));
         return [failBit(index, sql`not (${decision} = 2 or (${decision} = 1 and ${own}))`)];
       }
       if (filter.kind !== RANGE) {
@@ -756,7 +782,7 @@ const memberFailsSql = (plan: StructuredSqlPlan): SQL =>
       }
       const decision = indexedColumn(DOC, 'r', index);
       const key = numberKeyOf(plan, filter);
-      const own = key === undefined ? SQL_FALSE : numberHeldSql(MEMBER, key, filter);
+      const own = key === undefined ? SQL_FALSE : numberHeldSql(plan.scope, MEMBER, key, filter);
       return [failBit(index, sql`not (${decision} = 2 or (${decision} = 1 and ${own}))`)];
     }),
   );
@@ -767,7 +793,7 @@ const virtualSelectorsSql = (plan: StructuredSqlPlan): readonly SQL[] =>
 const memberSelectorsSql = (plan: StructuredSqlPlan): readonly SQL[] =>
   selectors(plan).map(({ facet, id, index }) => {
     const decision = indexedColumn(DOC, 'v', index);
-    return sql`(${decision} = 2 or (${decision} = 1 and ${termsHeldSql(MEMBER, facet, [id])})) as ${structuredSqlName('s', index)}`;
+    return sql`(${decision} = 2 or (${decision} = 1 and ${termsHeldSql(plan.scope, MEMBER, facet, [id])})) as ${structuredSqlName('s', index)}`;
   });
 
 /** The one virtual path of an entry that needs no member paths, read from its `doc` row. */
