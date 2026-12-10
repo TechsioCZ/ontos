@@ -20,6 +20,7 @@ import type { SecureRandom } from 'effect/crypto';
 import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
+import { assortmentEvidenceCall } from '../declared-evidence-calls.ts';
 import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 
 const ruleAction = 'commerce.assortment.create-rule';
@@ -144,6 +145,7 @@ export const proveProposedProductCurrent = Effect.fn('Assortment.proveProposedPr
       DateTime.Order(verified.observation.effectiveAt, at) === 0
     );
   },
+  assortmentEvidenceCall.proposedProductCurrentness,
   Effect.orElseSucceed(() => false),
 );
 
@@ -260,5 +262,6 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
     );
     return proved.filter(Boolean).length === 1;
   },
+  assortmentEvidenceCall.proposedBindingScopeCurrentness,
   Effect.orElseSucceed(() => false),
 );
