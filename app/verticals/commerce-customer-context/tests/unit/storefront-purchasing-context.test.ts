@@ -153,6 +153,37 @@ const retailProfileRead = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE', revision = 
     unavailableSections: [],
   }).pipe(Effect.orDie);
 
+const counterpartyProfileRead = (counterpartyId: string) =>
+  Schema.decodeUnknownEffect(DurableCustomerProfileReadSchema)({
+    _tag: 'PROFILE_AVAILABLE',
+    completeness: 'FULL',
+    profile: {
+      createdAt: '2026-01-01T00:00:00.000Z',
+      kind: 'COUNTERPARTY',
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+        tenantId,
+      },
+      revision: 2,
+      state: 'ACTIVE',
+      stateChangedAt: '2026-01-01T00:00:00.000Z',
+      subject: {
+        counterpartyRef: {
+          moduleId: 'party.registry',
+          resourceId: counterpartyId,
+          resourceType: 'party.registry.counterparty',
+          tenantId,
+        },
+        kind: 'COUNTERPARTY',
+      },
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    provenance: [],
+    unavailableSections: [],
+  }).pipe(Effect.orDie);
+
 const rights = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE'): PurchasingContextRightsServices => ({
   counterparty: { readSubjects: () => noCounterparties },
   profiles: { readProfile: () => retailProfileRead() },
@@ -172,7 +203,7 @@ const issue = Effect.fn(function* issueContext(
     actor: audience === 'GUEST' ? { kind: 'GUEST' } : { kind: 'AUTHENTICATED_CUSTOMER', principalId },
     operationTime: DateTime.formatIso(DateTime.makeUnsafe(now)),
     purchasingContext: {
-      channelId: 'B2C',
+      channelId: facts.channel,
       contextRef,
       contextRevision: issued.contextRevision,
       marketId,
@@ -365,6 +396,44 @@ describe('storefront purchasing context (ADR-0036)', () => {
           Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'down' })),
         )).outcome,
       ).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect("states a representative's subject from the profile of the named Counterparty alone", () =>
+    Effect.gen(function* statesCounterpartyRecord() {
+      const counterpartyId = '88888888-8888-4888-8888-888888888888';
+      const { request } = yield* issue('COUNTERPARTY', { channel: 'B2B', counterpartyId, profileId });
+      const subjects = yield* Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)({
+        _tag: 'COUNTERPARTY_SUBJECTS_AVAILABLE',
+        counterparties: [
+          {
+            counterpartyRef: {
+              moduleId: 'party.registry',
+              resourceId: counterpartyId,
+              resourceType: 'party.registry.counterparty',
+              tenantId,
+            },
+            permissions: ['counterparty.profile.read'],
+            profileRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: profileId,
+              resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+              tenantId,
+            },
+            state: 'ACTIVE',
+          },
+        ],
+      }).pipe(Effect.orDie);
+      const representative = (recordedCounterpartyId: string): PurchasingContextRightsServices => ({
+        ...rights(),
+        counterparty: { readSubjects: () => Effect.succeed(subjects) },
+        profiles: { readProfile: () => counterpartyProfileRead(recordedCounterpartyId) },
+      });
+      expect(yield* verify(representative(counterpartyId), scope(), request)).toMatchObject({
+        evidence: { subjectAuthority: { partyAuthorityRef: counterpartyId, subjectAuthorityRevisionRef: '2' } },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+      expect((yield* verify(representative(partyId), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
     }).pipe(Effect.provide(configured)),
   );
 
