@@ -13,6 +13,9 @@ import { NodeSocket, NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } fro
 import {
   ContextAccessLive,
   CorePersistenceLive,
+  CoreDatabasePool,
+  OwnerDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfig,
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
@@ -63,6 +66,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { createPriceGroupActionApiLive } from '../../api/create-price-group-action-server.ts';
 import { priceGroupCatalogOwnerAuthorizationOverlayLive } from '../../api/index.ts';
@@ -76,6 +80,8 @@ import {
   executeRetirePriceGroupWithAuthorization,
 } from '../../src/api/price-group-catalog-client.ts';
 import { PriceGroupCatalogDatabase, PriceGroupCatalogDatabaseLive } from '../../src/database/client.ts';
+import { PgClient } from '@effect/sql-pg';
+import { Reactivity } from 'effect/reactivity';
 import { CreatePriceGroupPayloadSchema } from '../../shared/actions/create-price-group.ts';
 import { CreatePriceGroupDefinitionRevisionPayloadSchema } from '../../shared/actions/create-price-group-definition-revision.ts';
 import { RetirePriceGroupPayloadSchema } from '../../shared/actions/retire-price-group.ts';
@@ -242,7 +248,10 @@ const guardOwnedDatabase = Effect.fn('PriceGroupCurrentFixture.guardOwnedDatabas
     ['runtime', connections.runtime],
   ] as const) {
     const databaseContext = yield* Layer.build(
-      PriceGroupCatalogDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+      PriceGroupCatalogDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+        Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
+      ),
     ).pipe(Effect.mapError(() => fail('database-identity-connect')));
     const database = Context.get(databaseContext, PriceGroupCatalogDatabase);
     const identity = yield* database.executor
@@ -373,7 +382,10 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   yield* demand(fixedCa === (bootstrap.spiceDb.caCertificate ?? ''), 'captured-spicedb-ca');
   yield* migrateOwner(bootstrap);
   const databaseConfig = Layer.succeed(DatabaseConfig, connections.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(databaseConfig));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(databaseConfig),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -428,7 +440,9 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   const source = Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(encodedComposition) });
   const redemption = GatewayAssertionRedemptionLive.pipe(
     Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+    Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
     Layer.provide(databaseConfig),
+    Layer.provide(Reactivity.layer),
   );
   const handlers = Layer.mergeAll(
     createPriceGroupActionApiLive,

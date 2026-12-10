@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import {
   ContextAccessLive,
   CorePersistenceLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfig,
   DatabaseConfigLive,
   OAuthAuthenticationAuditLive,
@@ -214,7 +216,12 @@ const shellAuthentication = Effect.fnUntraced(function* shellAuthentication() {
     OAuthConnectionHooksLive.pipe(Layer.provide(OAuthGrantRegistryLive)),
   ).pipe(
     Layer.provide(Layer.mergeAll(OAuthGrantRegistryLive, OAuthCredentialsLive, testAgentConnectionStoreLive)),
-    Layer.provide(CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)))),
+    Layer.provide(
+      CorePersistenceLive.pipe(
+        Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+      ),
+    ),
     Layer.provideMerge(
       Layer.mergeAll(
         ShellCryptoLive,

@@ -7,6 +7,8 @@ import {
   ContextAccess,
   ContextAccessLive,
   CorePersistenceLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   DatabaseConfig,
   DatabaseIdentityEnrollmentContext,
   GatewayAssertionRedemptionService,
@@ -388,7 +390,10 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
     DATABASE_URL: Redacted.value(bootstrap.database.runtimeUrl),
   });
   const database = Layer.succeed(DatabaseConfig, pair.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(database),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+  );
   const stateGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
   );
