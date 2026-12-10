@@ -26,6 +26,46 @@ const verticals = [
 const named = (file: string, source: string) =>
   platformVerticalIdViolations(file, source, verticals).map(({ line, reason }) => `${line} ${reason}`);
 const coreFile = 'packages/core-runtime/src/access/example.ts';
+const searchVerticals = [...verticals, { appId: 'commerce-search', moduleId: 'commerce.search' }];
+const searchNames = (file: string, source: string) => platformVerticalIdViolations(file, source, searchVerticals);
+
+it('distinguishes Core Search consumer tags from a deployment audience or private import', () => {
+  const file = 'packages/core-runtime/src/search/example.ts';
+  const schema = "import { Schema } from 'effect';\n";
+  for (const source of [
+    "interface Query { readonly consumer: 'ontos-search' | 'commerce-search' }",
+    `${schema}export const PlanningConsumerSchema = Schema.Literals(['ontos-search', 'commerce-search']);`,
+    `${schema}export const Query = Schema.Struct({ consumer: Schema.Literals(['ontos-search', 'commerce-search']) });`,
+    "const kind = context.consumer === 'commerce-search';",
+  ]) {
+    expect(searchNames(file, source), source).toEqual([]);
+  }
+  for (const source of [
+    "const audience = 'commerce-search';",
+    "const owner = context.audience === 'commerce-search';",
+    `${schema}export const Query = Schema.Struct({ audience: Schema.Literals(['commerce-search']) });`,
+    "import '@app/commerce-search';",
+    "import '../../../../verticals/commerce-search/api/index.ts';",
+  ]) {
+    expect(searchNames(file, source), source).not.toEqual([]);
+  }
+  expect(searchNames(coreFile, "interface Query { consumer: 'commerce-search' }")).not.toEqual([]);
+});
+
+it('tells a typed Core database host budget label from a deployment dependency', () => {
+  const file = 'packages/core-runtime/src/db/pool-configuration.ts';
+  const budget =
+    "const hosts = (n: number): readonly DatabaseHostPools[] => [{ containers: n, name: 'commerce-search', pools: [DATABASE_POOLS.searchRequest] }];";
+  expect(searchNames(file, budget)).toEqual([]);
+  for (const source of [
+    budget.replace('name:', 'audience:'),
+    budget.replace(': readonly DatabaseHostPools[]', ''),
+    `${budget}\nimport '@app/commerce-search';`,
+    `${budget}\nconst audience = 'commerce-search';`,
+  ]) {
+    expect(searchNames(file, source), source).not.toEqual([]);
+  }
+});
 const enrollmentRoot = 'apps/shell-super-app/api/database-identity-enrollment.ts';
 
 it('allows the published identity-contract package at the Shell enrollment root', () => {

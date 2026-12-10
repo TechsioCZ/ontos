@@ -1,4 +1,5 @@
 import posixPath from 'node:path/posix';
+import { PlanningConsumerSchema } from '@app/core-runtime/search/planning/contract';
 
 import { NodeServices } from '@effect/platform-node';
 import {
@@ -1048,6 +1049,153 @@ const verticalPatterns = (verticals: readonly PlatformVertical[]) =>
     ...(moduleId === undefined ? [] : [{ id: moduleId, pattern: new RegExp(escapeRegExp(moduleId), 'u') }]),
   ]);
 
+// Core's closed wire vocabulary names consumer kinds, independently of deployment app ids.
+const coreSearchConsumers: ReadonlySet<string> = new Set(PlanningConsumerSchema.literals);
+const coreProperty = (node: Node, name: string): boolean =>
+  (node.type === 'Identifier' && node.name === name) || (node.type === 'Literal' && node.value === name);
+const consumerLiterals = (node: Node): readonly Node[] => {
+  if (node.type === 'TSLiteralType') {
+    return consumerLiterals(node.literal);
+  }
+  if (node.type === 'TSUnionType') {
+    const members = node.types.map(consumerLiterals);
+    return members.every((values) => values.length > 0) ? members.flat() : [];
+  }
+  return node.type === 'Literal' && Predicate.isString(node.value) && coreSearchConsumers.has(node.value) ? [node] : [];
+};
+const consumerSchemaLiterals = (node: Node, schemas: ReadonlySet<string>): readonly Node[] => {
+  if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') {
+    return [];
+  }
+  const { callee } = node;
+  const [values] = node.arguments;
+  if (
+    callee.object.type !== 'Identifier' ||
+    !schemas.has(callee.object.name) ||
+    callee.computed ||
+    !coreProperty(callee.property, 'Literals') ||
+    values?.type !== 'ArrayExpression'
+  ) {
+    return [];
+  }
+  const members = values.elements.map((value) => (value === null ? [] : consumerLiterals(value)));
+  return members.every((entries) => entries.length > 0) ? members.flat() : [];
+};
+
+/** Passive labels of the canonical typed pool budget, never an executable module destination. */
+const databaseHostLabels = (source: string, node: Node): readonly Node[] => {
+  if (
+    node.type !== 'ArrowFunctionExpression' ||
+    node.returnType === null ||
+    node.returnType === undefined ||
+    node.body.type !== 'ArrayExpression' ||
+    !/^:?\s*readonly\s+DatabaseHostPools\[\]$/u.test(source.slice(node.returnType.start, node.returnType.end))
+  ) {
+    return [];
+  }
+  return node.body.elements.flatMap((entry) => {
+    if (entry?.type !== 'ObjectExpression') {
+      return [];
+    }
+    const properties = entry.properties.filter((property) => property.type === 'Property');
+    const pools = properties.find((property) => coreProperty(property.key, 'pools'))?.value;
+    const label = properties.find((property) => coreProperty(property.key, 'name'))?.value;
+    const bounded =
+      properties.length === 3 &&
+      properties.some((property) => coreProperty(property.key, 'containers')) &&
+      pools?.type === 'ArrayExpression' &&
+      pools.elements.length > 0 &&
+      pools.elements.every(
+        (pool) =>
+          pool?.type === 'MemberExpression' &&
+          !pool.computed &&
+          pool.object.type === 'Identifier' &&
+          pool.object.name === 'DATABASE_POOLS',
+      );
+    return bounded && label?.type === 'Literal' && Predicate.isString(label.value) ? [label] : [];
+  });
+};
+
+/** Mask proved metadata literals; retain line positions and every other vertical reference. */
+const classifyCoreMetadata = (relative: string, source: string): string => {
+  const search = relative.startsWith('packages/core-runtime/src/search/');
+  const database = relative === 'packages/core-runtime/src/db/pool-configuration.ts';
+  if (!search && !database) {
+    return source;
+  }
+  const parsed = parseSync(relative, source);
+  if (parsed.errors.length > 0) {
+    return source;
+  }
+  const schemas = new Set(
+    parsed.program.body.flatMap((statement) =>
+      statement.type === 'ImportDeclaration' && statement.source.value === 'effect'
+        ? statement.specifiers.flatMap((specifier) =>
+            specifier.type === 'ImportSpecifier' && coreProperty(specifier.imported, 'Schema')
+              ? [specifier.local.name]
+              : [],
+          )
+        : [],
+    ),
+  );
+  const spans = new Map<number, Node>();
+  const remember = (nodes: readonly Node[]) => {
+    for (const node of nodes) {
+      spans.set(node.start, node);
+    }
+  };
+  new Visitor({
+    ArrowFunctionExpression(node) {
+      if (database) {
+        remember(databaseHostLabels(source, node));
+      }
+    },
+    BinaryExpression(node) {
+      if (!search || (node.operator !== '===' && node.operator !== '!==')) {
+        return;
+      }
+      for (const [member, literal] of [
+        [node.left, node.right],
+        [node.right, node.left],
+      ]) {
+        if (
+          member?.type === 'MemberExpression' &&
+          !member.computed &&
+          coreProperty(member.property, 'consumer') &&
+          literal !== undefined
+        ) {
+          remember(consumerLiterals(literal));
+        }
+      }
+    },
+    Property(node) {
+      if (search && !node.computed && coreProperty(node.key, 'consumer')) {
+        remember(consumerSchemaLiterals(node.value, schemas));
+      }
+    },
+    TSPropertySignature(node) {
+      if (
+        search &&
+        coreProperty(node.key, 'consumer') &&
+        node.typeAnnotation !== null &&
+        node.typeAnnotation !== undefined
+      ) {
+        remember(consumerLiterals(node.typeAnnotation.typeAnnotation));
+      }
+    },
+    VariableDeclarator(node) {
+      if (search && node.id.type === 'Identifier' && node.id.name.endsWith('ConsumerSchema') && node.init !== null) {
+        remember(consumerSchemaLiterals(node.init, schemas));
+      }
+    },
+  }).visit(parsed.program);
+  let classified = source;
+  for (const node of [...spans.values()].toSorted((left, right) => right.start - left.start)) {
+    classified = classified.slice(0, node.start) + ' '.repeat(node.end - node.start) + classified.slice(node.end);
+  }
+  return classified;
+};
+
 /** Lines of one Core or Shell platform source that name a vertical; empty outside the guarded platform. */
 export const platformVerticalIdViolations = (
   relative: string,
@@ -1062,17 +1210,19 @@ export const platformVerticalIdViolations = (
   const exemptLiterals = (PLATFORM_EXEMPT_LITERALS.get(relative) ?? []).map(
     (literal) => new RegExp(`(['"\`])${escapeRegExp(literal)}\\1`, 'gu'),
   );
-  return source.split('\n').flatMap((line, index) => {
-    let code = line;
-    for (const literal of exemptLiterals) {
-      code = code.replaceAll(literal, '');
-    }
-    return patterns.flatMap(({ id, pattern }) =>
-      pattern.test(code)
-        ? [{ file: relative, line: index + 1, reason: `platform source names MicroVertical ${id}` }]
-        : [],
-    );
-  });
+  return classifyCoreMetadata(relative, source)
+    .split('\n')
+    .flatMap((line, index) => {
+      let code = line;
+      for (const literal of exemptLiterals) {
+        code = code.replaceAll(literal, '');
+      }
+      return patterns.flatMap(({ id, pattern }) =>
+        pattern.test(code)
+          ? [{ file: relative, line: index + 1, reason: `platform source names MicroVertical ${id}` }]
+          : [],
+      );
+    });
 };
 
 const VerticalPackageFromJson = Schema.fromJsonString(
