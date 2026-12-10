@@ -25,7 +25,7 @@ import {
   ListAccessPeopleResponseSchema,
   PreviewAccessChangesResponseSchema,
 } from '../../shared/access-admin-api.ts';
-import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
+import { ManagedApiKeyListResponseSchema, shellAuthenticationApiContract } from '../../shared/browser-api.ts';
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
 
@@ -707,6 +707,88 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
 
               // The machine approved and consented to nothing.
               expect(yield* decisionsRecorded(accessCase)).toBe(decisionsBefore);
+            }),
+          ),
+        ),
+      { timeout: 150_000 },
+    );
+  },
+);
+
+// ---------------------------------------------------------------------------------------------
+// A name revoked between two reads
+// ---------------------------------------------------------------------------------------------
+
+const LIST_MANAGED = 'core.identity.principal.list-managed';
+const READ_PERSONAL_DATA = 'core.identity.principal.read-personal-data';
+
+/** Revokes the member's assignments of every role that carries the capability, as Core's own revoke does. */
+const endAssignmentsOf = (accessCase: AccessAdminCase, capabilityKey: string) =>
+  accessCase.admin
+    .unsafe(
+      `update core.access_assignments set status = 'revoked'
+        where tenant_id = '${accessCase.tenantId}'
+          and principal_id = '${accessCase.ids.get('member')?.principalId ?? ''}'
+          and role_revision_id in (select role_revision_id from core.access_role_revisions
+                                    where cells_json @> '[{"capabilityKey":"${capabilityKey}"}]')`,
+    )
+    .pipe(Effect.orDie);
+
+const managedListOf = (handler: ShellHandler) =>
+  post(handler, {
+    path: '/auth/identity/api-keys/managed/list',
+    payload: { limit: 100, offset: 0 },
+    persona: 'member',
+  });
+
+const managedItemsOf = Effect.fn('RevokedNameProof.items')(function* itemsEffect(handler: ShellHandler) {
+  const response = yield* managedListOf(handler);
+  expect({ status: response.status, text: response.status === 200 ? '' : response.text }).toEqual({
+    status: 200,
+    text: '',
+  });
+  return (yield* decodeBody(ManagedApiKeyListResponseSchema, response.text)).items;
+});
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 seconds' })(
+  'the Shell decides a principal name again on every read',
+  (suite) => {
+    suite.effect(
+      'drops the name and its ordering after the name grant ends, then refuses the list after its own grant ends',
+      () =>
+        withAccessAdminCase((accessCase) =>
+          Effect.scoped(
+            Effect.gen(function* revokeThenRead() {
+              // Three managed identities whose names sort opposite to their ids, so the order shows which was used.
+              yield* accessCase.admin.unsafe(
+                `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+                 values ('00000000-0000-4000-8000-00000000c001', '${accessCase.tenantId}', 'service', 'Charlie', 'active'),
+                        ('00000000-0000-4000-8000-00000000c002', '${accessCase.tenantId}', 'service', 'Bravo', 'active'),
+                        ('00000000-0000-4000-8000-00000000c003', '${accessCase.tenantId}', 'service', 'Alpha', 'active')`,
+              );
+              const handler = yield* shellHandlerFor(accessCase);
+              expect((yield* managedListOf(handler)).status).toBe(403);
+              yield* accessCase.assignRole({ capabilityKeys: [LIST_MANAGED], persona: 'member' });
+              yield* accessCase.assignRole({ capabilityKeys: [READ_PERSONAL_DATA], persona: 'member' });
+
+              const named = yield* managedItemsOf(handler);
+              // The fixture's own workload identity is the fourth.
+              expect(named.map(({ displayName }) => displayName)).toEqual([
+                'Alpha',
+                'Bravo',
+                'Charlie',
+                'P14 workload',
+              ]);
+
+              yield* endAssignmentsOf(accessCase, READ_PERSONAL_DATA);
+              const unnamed = yield* managedItemsOf(handler);
+              expect(unnamed.filter(({ displayName }) => displayName !== undefined)).toEqual([]);
+              expect(unnamed.map(({ principalId }) => principalId)).toEqual(
+                named.map(({ principalId }) => principalId).toSorted(),
+              );
+
+              yield* endAssignmentsOf(accessCase, LIST_MANAGED);
+              expect((yield* managedListOf(handler)).status).toBe(403);
             }),
           ),
         ),
