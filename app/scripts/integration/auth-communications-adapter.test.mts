@@ -715,6 +715,9 @@ describe('negative and recovery rows of each Portal Auth e-mail up to the provid
           change === 'source' ? 'SOURCE_REVOKED' : 'PRIVACY_NOT_ALLOWED',
         );
         expect(adapter.requests).toHaveLength(0);
+        // Auth's own state: the account operation stays open and only a source change moved the issuance
+        expect(yield* owner.stillOpen).toBe(true);
+        expect(yield* world.handoff.currentness(issuanceRef)).toBe(change === 'source' ? 'REVOKED' : 'CURRENT');
         expect(owner.issued()).toEqual([secret]);
         expect(world.submissions).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
@@ -767,7 +770,11 @@ describe('negative and recovery rows of each Portal Auth e-mail up to the provid
         expect(other.releaseAsked).toHaveLength(0);
         const foreignReads = yield* historyReads(other);
         expect((yield* foreignReads.list()).items).toEqual([]);
-        expect(Exit.isFailure(yield* Effect.exit(foreignReads.detail(intentId)))).toBe(true);
+        const hidden = foreignReads.detail(intentId).pipe(
+          Effect.as(false),
+          Effect.catchTag('ReadHandlerNotFound', () => Effect.succeed(true)),
+        );
+        expect(yield* hidden).toBe(true);
 
         const [first] = world.submissions;
         assert.isDefined(first);
