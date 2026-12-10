@@ -354,13 +354,20 @@ describe('entry-level decisions and member paths', () => {
     );
     // Every other entry has one path per member: a leaf holds on the document or on that member.
     expect(query.sql).toContain(
-      'cross join lateral (select (d.l0 or (case when m.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal and s.lexemes @@ $1::tsquery) else coalesce(m.lexemes @@ $2::tsquery, false) end)) as b0, ',
+      'cross join lateral (select (d.l0 or (case when m.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal and s.lexemes @@ $3::tsquery) else coalesce(m.lexemes @@ $4::tsquery, false) end)) as b0, ',
     );
     expect(query.sql).toContain(
-      'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d join "core"."search_structured_members" m on m.entry_id = d.entry_id cross join lateral',
+      'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d cross join lateral (select m.* from "core"."search_structured_members" m where d.needs_members and m.entry_id = d.entry_id and m.tenant_id = $1::uuid and m.scope_id = $2::bigint offset 0) m cross join lateral',
     );
-    expect(query.sql.endsWith(' where d.needs_members) q')).toBe(true);
-    expect(query.params).toEqual(["'t:triko'", "'t:triko'", "'t:cervene'", "'t:cervene'", "'m:1a'", "'m:1a'"]);
+    expect(query.params).toEqual([
+      ...SCOPE_PARAMS,
+      "'t:triko'",
+      "'t:triko'",
+      "'t:cervene'",
+      "'t:cervene'",
+      "'m:1a'",
+      "'m:1a'",
+    ]);
   });
 
   it('sets one failure bit per filter: terms by id overlap, range per (facet, unit) key, metric ranges none', () => {
@@ -378,7 +385,7 @@ describe('entry-level decisions and member paths', () => {
     expect(query.sql).toContain(
       'select n.v from "core"."search_structured_value_segments" s cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where m.values_segmented and s.entry_id = m.entry_id and s.value_level = 2 and s.member_ordinal = m.ordinal and s.value_kind = 3 and s.facet_key = $5::text and n.i = $6::integer) n where true and n.v >= $7::numeric and n.v < $8::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
     );
-    expect(query.params).toEqual(['color', '{4}', '{4}', 9, 'width', 9, '60.5', '120']);
+    expect(query.params).toEqual(['color', '{4}', '{4}', 9, 'width', 9, '60.5', '120', ...SCOPE_PARAMS]);
     expect(query.sql.startsWith('select q.*, true as live from (')).toBe(true);
   });
 
