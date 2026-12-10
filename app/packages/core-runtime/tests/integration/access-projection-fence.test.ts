@@ -1,8 +1,11 @@
+import { fileURLToPath } from 'node:url';
+
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
 import { TenantAccessBootstrap, TenantAccessBootstrapLive } from '../../src/access/bootstrap/index.ts';
@@ -14,8 +17,13 @@ import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
 } from '../../src/access/compiler/spice-db-compiler.ts';
-import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
-import type { LegalEntityId, PrincipalId, TenantId } from '../../src/access/ids.ts';
+import {
+  AccessOperationIdSchema,
+  LegalEntityIdSchema,
+  PrincipalIdSchema,
+  TenantIdSchema,
+} from '../../src/access/ids.ts';
+import type { AccessOperationId, LegalEntityId, PrincipalId, TenantId } from '../../src/access/ids.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import {
   AccessMembershipIdSchema,
@@ -23,10 +31,20 @@ import {
   AccessMembershipStoreLive,
 } from '../../src/access/intent/memberships.ts';
 import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
-import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
+import {
+  AccessProjectionWriter,
+  AccessProjectionWriterLive,
+  recoverTenantAccessWrite,
+} from '../../src/access/intent/projection-writer.ts';
+import type { TenantAccessWriteRecovery } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoader, TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
+import type { AccessProjectionWriteError } from '../../src/access/intent/projection-write-error.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
-import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
+import { lifecycleRefusal } from '../../src/access/lifecycle/errors.ts';
+import {
+  AccessWriteJournalStore,
+  AccessWriteJournalStoreLive,
+} from '../../src/access/lifecycle/persistence/journal-store.ts';
 import type { AccessDeclarationInput, AccessCatalogModule } from '../../src/authorization/access-declaration.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
@@ -164,15 +182,28 @@ const pausingLoader = (base: TenantIntentLoaderService, pause: LoadPause): Tenan
 
 interface Tenant {
   readonly admin: PgClient.PgClient;
+  /** The privileged connection string of this case's database, as an operator command is given it. */
+  readonly adminUrl: string;
   readonly bootstrap: (typeof TenantAccessBootstrap)['Service'];
   readonly compiler: ReturnType<typeof makeAccessProjectionCompiler>;
   readonly memberships: (typeof AccessMembershipStore)['Service'];
   readonly pause: LoadPause;
   /** The writer of the paused reconciliation this case forks (A). */
   readonly pausedWriter: (typeof AccessProjectionWriter)['Service'];
+  /** The recovery an operator runs, over the same store, loader and engine. */
+  readonly recover: (
+    operationId: AccessOperationId,
+  ) => Effect.Effect<TenantAccessWriteRecovery, AccessProjectionWriteError>;
   readonly tenantId: TenantId;
   /** The writer of every reconciliation that is not paused (B, and the repair after A). */
   readonly writer: (typeof AccessProjectionWriter)['Service'];
+  /** A writer whose journal store or engine fails the way `faults` says. */
+  readonly writerWith: (faults: WriterFaults) => Effect.Effect<(typeof AccessProjectionWriter)['Service']>;
+}
+
+interface WriterFaults {
+  readonly engine?: (engine: ReturnType<typeof makeAccessProjectionCompiler>) => typeof engine;
+  readonly store?: (store: (typeof AccessWriteJournalStore)['Service']) => typeof store;
 }
 
 /**
@@ -253,15 +284,39 @@ const withTenant = <Value, Failure>(
     const pausedContext = yield* Layer.build(
       AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(pausedPlatforms, pausedIntent, journal, changes))),
     );
+    const caseScope = yield* Effect.scope;
+    const journalStore = Context.get(yield* Layer.build(journal), AccessWriteJournalStore);
+    const writerWith = (faults: WriterFaults) =>
+      Layer.buildWithScope(
+        AccessProjectionWriterLive.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              core,
+              Layer.succeed(AccessProjectionCompiler, faults.engine?.(compiler) ?? compiler),
+              NodeServices.layer,
+              SecureRandom.layerWebCrypto,
+              intent,
+              Layer.succeed(AccessWriteJournalStore, faults.store?.(journalStore) ?? journalStore),
+              changes,
+            ),
+          ),
+        ),
+        caseScope,
+      ).pipe(Effect.map((built) => Context.get(built, AccessProjectionWriter)));
+    const recovery = yield* Layer.build(Layer.mergeAll(stores, engine));
     return yield* run({
       admin,
+      adminUrl: replacedDatabase(connections.admin.connectionString, database),
       bootstrap: Context.get(context, TenantAccessBootstrap),
       compiler,
       memberships: Context.get(context, AccessMembershipStore),
       pause,
       pausedWriter: Context.get(pausedContext, AccessProjectionWriter),
+      recover: (operationId) =>
+        recoverTenantAccessWrite({ operationId, tenantId }).pipe(Effect.provideContext(recovery)),
       tenantId,
       writer: Context.get(context, AccessProjectionWriter),
+      writerWith,
     });
   }).pipe(Effect.scoped);
 
@@ -316,6 +371,90 @@ const forkPausedReconciliation = (tenant: Tenant, scope: OperationalScope) =>
     yield* Deferred.await(tenant.pause.reached);
     return fiber;
   });
+
+/** The tenant's own fence as the database holds it. */
+const tenantFence = (tenant: Tenant) =>
+  tenant.admin
+    .unsafe<{ owner: string | null; state: string }>(
+      `select state, owning_operation_id as owner from core.access_scope_fences
+       where scope_id = '${tenantContextScopeId(tenant.tenantId)}'`,
+    )
+    .pipe(Effect.orDie);
+
+const journalPhase = (tenant: Tenant, operationId: AccessOperationId) =>
+  tenant.admin
+    .unsafe<{ phase: string }>(`select phase from core.access_operation_journals where operation_id = '${operationId}'`)
+    .pipe(Effect.orDie);
+
+/** A store that can no longer release anything, which is what a process that ended leaves behind. */
+const withoutRelease: NonNullable<WriterFaults['store']> = (store) => ({
+  ...store,
+  releaseFence: () => Effect.fail(lifecycleRefusal('fence_store_unavailable', 'the writing process ended')),
+});
+
+/**
+ * A reconcile whose process ends after it took the fence and before the graph is written: the engine never
+ * answers, and nothing the interrupted fiber does can release the fence.
+ */
+const killedWhileProjecting = (tenant: Tenant, scope: OperationalScope, operationId: AccessOperationId) =>
+  Effect.gen(function* killedWhileProjectingEffect() {
+    const stalled = yield* Deferred.make<null>();
+    const writer = yield* tenant.writerWith({
+      engine: (engine) => ({
+        ...engine,
+        reconcile: () => Deferred.succeed(stalled, null).pipe(Effect.andThen(Effect.never)),
+      }),
+      store: withoutRelease,
+    });
+    const fiber = yield* Effect.forkChild(writer.reconcileTenant({ operationId, scope }));
+    yield* Deferred.await(stalled);
+    yield* Fiber.interrupt(fiber);
+    expect(yield* tenantFence(tenant)).toEqual([{ owner: operationId, state: 'Changing' }]);
+    expect(yield* journalPhase(tenant, operationId)).toEqual([{ phase: 'fenced' }]);
+  });
+
+/** A store whose fence is taken and whose answer never reaches the writer. */
+const stallingAfterAcquire =
+  (taken: Deferred.Deferred<null>): NonNullable<WriterFaults['store']> =>
+  (store) => ({
+    ...store,
+    acquireFence: (scope, command) =>
+      store
+        .acquireFence(scope, command)
+        .pipe(Effect.tap(() => Deferred.succeed(taken, null).pipe(Effect.andThen(Effect.never)))),
+  });
+
+const interrupted = AccessOperationIdSchema.make(uid(40));
+
+const refusalOf = <Value>(effect: Effect.Effect<Value, { readonly code: string; readonly reason: string }>) =>
+  effect.pipe(
+    Effect.flip,
+    Effect.map(({ code, reason }) => `${code}: ${reason}`),
+    Effect.orDie,
+  );
+
+/** The exit code of `access:write:recover` for the interrupted operation of this tenant. */
+const recoveryCommand = (
+  spawner: (typeof ChildProcessSpawner.ChildProcessSpawner)['Service'],
+  tenant: Tenant,
+  ...confirmation: readonly string[]
+) =>
+  spawner
+    .exitCode(
+      ChildProcess.make(
+        process.execPath,
+        [
+          fileURLToPath(new URL('../../../../scripts/access-write-recover.mts', import.meta.url)),
+          '--tenant-id',
+          tenant.tenantId,
+          '--operation-id',
+          interrupted,
+          ...confirmation,
+        ],
+        { env: { DATABASE_ADMIN_URL: tenant.adminUrl }, extendEnv: true },
+      ),
+    )
+    .pipe(Effect.map(Number), Effect.orDie);
 
 const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
 
@@ -411,5 +550,94 @@ it.layer(nativeServices)('access projection fence', (suite) => {
         ]);
       }),
     ),
+  );
+
+  suite.effect('gives the fence back when a reconcile is interrupted while it is taking it', () =>
+    withTenant('fenced', (tenant) =>
+      Effect.gen(function* interruptedWhileTaking() {
+        const scope = yield* preparedTenant(tenant);
+        const taken = yield* Deferred.make<null>();
+        // The store took the fence and the interrupt arrives before the take returned to the writer.
+        const writer = yield* tenant.writerWith({ store: stallingAfterAcquire(taken) });
+        const fiber = yield* Effect.forkChild(writer.reconcileTenant({ operationId: interrupted, scope }));
+        yield* Deferred.await(taken);
+        yield* Fiber.interrupt(fiber);
+        expect(yield* tenantFence(tenant)).toEqual([{ owner: null, state: 'Ready' }]);
+      }),
+    ),
+  );
+
+  suite.effect('recovers the write a killed process left holding the fence, only for the operation that holds it', () =>
+    withTenant('fenced', (tenant) =>
+      Effect.gen(function* recoversKilledWrite() {
+        const scope = yield* preparedTenant(tenant);
+        yield* revokeMember(tenant, scope);
+        yield* killedWhileProjecting(tenant, scope, interrupted);
+        expect(yield* refusalOf(tenant.writer.reconcileTenant({ scope }))).toContain('held by operation');
+        expect(yield* refusalOf(tenant.recover(AccessOperationIdSchema.make(uid(41))))).toContain(
+          `does not hold the tenant's scope fence (held by ${interrupted})`,
+        );
+        expect(yield* tenantFence(tenant)).toEqual([{ owner: interrupted, state: 'Changing' }]);
+
+        expect(yield* tenant.recover(interrupted).pipe(Effect.orDie)).toEqual({
+          operationId: interrupted,
+          outcome: 'completed',
+          phase: 'committed',
+        });
+        expect(yield* tenantFence(tenant)).toEqual([{ owner: null, state: 'Ready' }]);
+        expect(yield* journalPhase(tenant, interrupted)).toEqual([{ phase: 'committed' }]);
+        expect(tenantMembers(yield* tenant.compiler.readProjection([tenant.tenantId]), tenant.tenantId)).toEqual([
+          owner,
+        ]);
+        expect(yield* refusalOf(tenant.recover(interrupted))).toContain('nothing it may recover');
+      }),
+    ),
+  );
+
+  suite.effect('keeps the fence when the intent is no longer the one the unfinished operation journaled', () =>
+    withTenant('fenced', (tenant) =>
+      Effect.gen(function* refusesChangedIntent() {
+        const scope = yield* preparedTenant(tenant);
+        yield* killedWhileProjecting(tenant, scope, interrupted);
+        yield* revokeMember(tenant, scope);
+        expect(yield* refusalOf(tenant.recover(interrupted))).toContain('operation_command_mismatch');
+        expect(yield* tenantFence(tenant)).toEqual([{ owner: interrupted, state: 'Changing' }]);
+        expect(yield* journalPhase(tenant, interrupted)).toEqual([{ phase: 'fenced' }]);
+      }),
+    ),
+  );
+
+  suite.effect('only releases the fence of an operation whose journal had already ended', () =>
+    withTenant('fenced', (tenant) =>
+      Effect.gen(function* releasesEndedOperation() {
+        const scope = yield* preparedTenant(tenant);
+        const writer = yield* tenant.writerWith({ store: withoutRelease });
+        yield* writer.reconcileTenant({ operationId: interrupted, scope }).pipe(Effect.flip, Effect.orDie);
+        expect(yield* tenantFence(tenant)).toEqual([{ owner: interrupted, state: 'Changing' }]);
+
+        expect(yield* tenant.recover(interrupted).pipe(Effect.orDie)).toEqual({
+          operationId: interrupted,
+          outcome: 'released',
+          phase: 'committed',
+        });
+        expect(yield* tenantFence(tenant)).toEqual([{ owner: null, state: 'Ready' }]);
+      }),
+    ),
+  );
+
+  suite.effect('recovers through the operator command only once the writer is confirmed stopped', () =>
+    Effect.gen(function* recoversThroughCommand() {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      yield* withTenant('fenced', (tenant) =>
+        Effect.gen(function* recoversKilledTenant() {
+          const scope = yield* preparedTenant(tenant);
+          yield* killedWhileProjecting(tenant, scope, interrupted);
+          expect(yield* recoveryCommand(spawner, tenant)).not.toBe(0);
+          expect(yield* tenantFence(tenant)).toEqual([{ owner: interrupted, state: 'Changing' }]);
+          expect(yield* recoveryCommand(spawner, tenant, '--confirm-writer-stopped')).toBe(0);
+          expect(yield* tenantFence(tenant)).toEqual([{ owner: null, state: 'Ready' }]);
+        }),
+      );
+    }),
   );
 });

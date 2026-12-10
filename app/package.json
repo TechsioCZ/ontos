@@ -84,6 +84,7 @@
     "deployment-base:resolve": "node ./scripts/resolve-stage-deployment-base.mts",
     "deployment-impact:plan": "node ./scripts/plan-deployment-impact.mts",
     "active-composition:publish": "node ./scripts/publish-active-application-composition.mts",
+    "access:write:recover": "node ./scripts/access-write-recover.mts",
     "outbox:dead-delivery": "node ./scripts/outbox-dead-delivery.mts",
     "storefront:client": "node ./scripts/storefront-client.mts",
     "zerops:materialize-environment": "node ./scripts/materialize-zerops-environment.mts",

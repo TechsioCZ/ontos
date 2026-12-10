@@ -1,9 +1,10 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Clock, Context, DateTime, Effect, Layer, Match, Option, Ref, Result } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 
+import { TrustedPrincipalContextSchema } from '../../actions/principal-context.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import type { TenantProjectionIntent } from '../compiler/intent.ts';
 import { planAccessProjection } from '../compiler/plan.ts';
@@ -22,11 +23,13 @@ import {
   AccessWriteJournalPort,
   acquireScopeFence,
   openOperationJournal,
+  recoverAccessWrite,
   releaseFence,
   runAccessWrite,
   validateAccessChange,
 } from '../lifecycle/fence.ts';
-import { AccessWriteJournalStore } from '../lifecycle/persistence/journal-store.ts';
+import type { AccessWriteRequest } from '../lifecycle/fence.ts';
+import { AccessWriteJournalStore, accessWriteJournalPortOf } from '../lifecycle/persistence/journal-store.ts';
 import type { AccessIntentError } from './errors.ts';
 import { AccessProjectionCompiler } from './projection-compiler.ts';
 import { projectionWriteRefusal, projectionWriteViolation } from './projection-write-error.ts';
@@ -363,7 +366,7 @@ const openProjectionJournal = Effect.fn('AccessProjectionWriter.openProjectionJo
  * one cleanup both paths can share.
  */
 const releaseHeldFence = Effect.fn('AccessProjectionWriter.releaseHeldFence')(function* releaseHeldFenceEffect(
-  taken: TakenFence,
+  taken: Omit<TakenFence, 'fence'>,
 ) {
   const port = yield* AccessWriteJournalPort;
   const current = yield* port.readFence({ scopeId: taken.scopeId, tenantId: taken.tenantId });
@@ -410,6 +413,115 @@ const projectionStep = Effect.fn('AccessProjectionWriter.projectionStep')(functi
   yield* Ref.set(input.report, Option.some(projected.success));
   return projected.success.projectionToken ?? unchangedProjectionToken(input.digest);
 });
+
+/** One complete tenant intent under the tenant's fence scope, planned and validated, and its digest (D9). */
+const planTenantProjection = Effect.fn('AccessProjectionWriter.planTenantProjection')(
+  function* planTenantProjectionEffect(input: {
+    readonly loader: ProjectionIntentReads;
+    readonly scope: OperationalScope;
+    readonly tenantId: TenantId;
+    readonly tenantScopeId: AccessScopeId;
+  }) {
+    const { loader, scope, tenantId, tenantScopeId } = input;
+    const port = yield* AccessWriteJournalPort;
+    const intent = yield* loader.loadProjection(scope).pipe(Effect.mapError(intentFailure));
+    // The snapshot must name the tenant whose fence this operation will hold, or the plan it produces would
+    // describe another tenant than the lock it writes under.
+    const snapshotScope = tenantScopeOf(intent);
+    if (!Option.exists(snapshotScope, (snapshot) => snapshot === tenantScopeId)) {
+      return yield* projectionWriteRefusal(
+        'access_projection_write_scope_missing',
+        `The intent pinned to scope ${tenantScopeId}'s fence names tenant-context scope ${Option.getOrUndefined(snapshotScope) ?? 'none'}, which is not the scope this reconcile writes`,
+      );
+    }
+    const planned = planAccessProjection({ tenants: [intent] });
+    if (Result.isFailure(planned)) {
+      return yield* projectionWriteViolation(
+        'access_projection_write_plan_refused',
+        planned.failure.map(violationText),
+      );
+    }
+    const plan = planned.success;
+    const digest = planDigest(plan);
+    // D9: the change is validated before the scope is locked.
+    const change = yield* validateAccessChange([
+      {
+        check: 'projection_scope_fences_present',
+        run: Effect.forEach(
+          plan.fences,
+          (plannedScope) =>
+            scopeFenceGuard(
+              port.readFence({ scopeId: AccessScopeIdSchema.make(plannedScope.scopeId), tenantId }),
+              plannedScope.scopeId,
+            ),
+          { concurrency: 1, discard: true },
+        ),
+      },
+    ]).pipe(Effect.mapError(fenceRefusalError));
+    return { change, digest, intent };
+  },
+);
+
+/** The projection of one planned intent under the fence its operation holds, committed by `write`. */
+const projectUnderHeldFence = Effect.fn('AccessProjectionWriter.projectUnderHeldFence')(
+  function* projectUnderHeldFenceEffect(input: {
+    readonly change: AccessWriteRequest['change'];
+    readonly compiler: AccessProjectionCompilerEngine;
+    readonly digest: CommandDigest;
+    readonly intent: TenantProjectionIntent;
+    readonly taken: TakenFence;
+    /** A new write, or the lifecycle's own recovery of the write this operation left unfinished. */
+    readonly write: typeof runAccessWrite;
+  }) {
+    const { change, compiler, digest, intent, taken } = input;
+    const { operationId, scopeId, tenantId } = taken;
+    const port = yield* AccessWriteJournalPort;
+    // The tenant's fence is read once and remembered: every scope the plan writes rides the same lock.
+    const proveHeld = yield* Effect.cached(
+      heldFenceProof(port.readFence({ scopeId, tenantId }), { operationId, tenantId, tenantScopeId: scopeId }),
+    );
+    const fence: ProjectionFenceAssertion = (plannedScope: ProjectionFenceScope) =>
+      plannedScope.tenantId === tenantId
+        ? proveHeld
+        : Effect.fail(
+            fenceFailure(
+              `The plan writes scope ${plannedScope.scopeId} of tenant ${plannedScope.tenantId}, which is not this scope's tenant`,
+            ),
+          );
+    const report = yield* Ref.make(Option.none<ReconcileReport>());
+    const refused = yield* Ref.make(Option.none<readonly AccessProjectionError[]>());
+    const write = yield* Effect.result(
+      input.write({
+        change,
+        commandDigest: digest,
+        operationId,
+        project: () =>
+          projectionStep({
+            compiler,
+            digest,
+            fence,
+            intent,
+            readFence: port.readFence({ scopeId, tenantId }),
+            refused,
+            report,
+            taken,
+          }),
+        scopeId,
+        tenantId,
+      }),
+    );
+    if (Result.isFailure(write)) {
+      const violations = yield* Ref.get(refused);
+      return yield* Option.match(violations, {
+        onNone: () => fenceRefusalError(write.failure),
+        onSome: (failures) =>
+          projectionWriteViolation('access_projection_write_unavailable', failures.map(violationText), failures[0]),
+      });
+    }
+    const reconciled = yield* Ref.get(report);
+    return { receipt: write.success, reconciled };
+  },
+);
 
 /**
  * The reconcile program: it states the request scope's fence and journal port in `R` and binds none of
@@ -467,40 +579,7 @@ export const reconcileTenantIntent = (
       return yield* projectionWriteRefusal('access_projection_write_fence_refused', pinnedIssue.value);
     }
     const pinnedRevision = Option.match(pinned, { onNone: () => 0, onSome: ({ revision }) => revision });
-    const intent = yield* loader.loadProjection(scope).pipe(Effect.mapError(intentFailure));
-    // The snapshot must name the tenant whose fence this operation will hold, or the plan it produces would
-    // describe another tenant than the lock it writes under.
-    const snapshotScope = tenantScopeOf(intent);
-    if (!Option.exists(snapshotScope, (snapshot) => snapshot === tenantScopeId)) {
-      return yield* projectionWriteRefusal(
-        'access_projection_write_scope_missing',
-        `The intent pinned to scope ${tenantScopeId}'s fence names tenant-context scope ${Option.getOrUndefined(snapshotScope) ?? 'none'}, which is not the scope this reconcile writes`,
-      );
-    }
-    const planned = planAccessProjection({ tenants: [intent] });
-    if (Result.isFailure(planned)) {
-      return yield* projectionWriteViolation(
-        'access_projection_write_plan_refused',
-        planned.failure.map(violationText),
-      );
-    }
-    const plan = planned.success;
-    const digest = planDigest(plan);
-    // D9: the change is validated before the scope is locked.
-    const change = yield* validateAccessChange([
-      {
-        check: 'projection_scope_fences_present',
-        run: Effect.forEach(
-          plan.fences,
-          (plannedScope) =>
-            scopeFenceGuard(
-              port.readFence({ scopeId: AccessScopeIdSchema.make(plannedScope.scopeId), tenantId }),
-              plannedScope.scopeId,
-            ),
-          { concurrency: 1, discard: true },
-        ),
-      },
-    ]).pipe(Effect.mapError(fenceRefusalError));
+    const { change, digest, intent } = yield* planTenantProjection({ loader, scope, tenantId, tenantScopeId });
     // The fence may only name a journaled operation, and that journal carries the plan's digest (D24).
     const openedJournal = yield* openProjectionJournal({
       commandDigest: digest,
@@ -508,62 +587,19 @@ export const reconcileTenantIntent = (
       scopeId: tenantScopeId,
       tenantId,
     }).pipe(Effect.mapError(fenceRefusalError));
-    const taken: TakenFence = {
-      fence: yield* takeTenantFence({
-        expectedRevision: pinnedRevision,
-        operationId,
-        scopeId: tenantScopeId,
-        tenantId,
-      }).pipe(Effect.mapError(fenceRefusalError)),
-      operationId,
-      scopeId: tenantScopeId,
-      tenantId,
-    };
-    const held: HeldFenceRequest = { operationId, tenantId, tenantScopeId };
+    const owned = { operationId, scopeId: tenantScopeId, tenantId };
     return yield* Effect.gen(function* reconcileUnderFenceEffect() {
-      // The tenant's fence is read once and remembered: every scope the plan writes rides the same lock.
-      const proveHeld = yield* Effect.cached(
-        heldFenceProof(port.readFence({ scopeId: tenantScopeId, tenantId }), held),
+      const fence = yield* takeTenantFence({ ...owned, expectedRevision: pinnedRevision }).pipe(
+        Effect.mapError(fenceRefusalError),
       );
-      const fence: ProjectionFenceAssertion = (plannedScope: ProjectionFenceScope) =>
-        plannedScope.tenantId === tenantId
-          ? proveHeld
-          : Effect.fail(
-              fenceFailure(
-                `The plan writes scope ${plannedScope.scopeId} of tenant ${plannedScope.tenantId}, which is not this scope's tenant`,
-              ),
-            );
-      const report = yield* Ref.make(Option.none<ReconcileReport>());
-      const refused = yield* Ref.make(Option.none<readonly AccessProjectionError[]>());
-      const write = yield* Effect.result(
-        runAccessWrite({
-          change,
-          commandDigest: digest,
-          operationId,
-          project: () =>
-            projectionStep({
-              compiler,
-              digest,
-              fence,
-              intent,
-              readFence: port.readFence({ scopeId: tenantScopeId, tenantId }),
-              refused,
-              report,
-              taken,
-            }),
-          scopeId: tenantScopeId,
-          tenantId,
-        }),
-      );
-      if (Result.isFailure(write)) {
-        const violations = yield* Ref.get(refused);
-        return yield* Option.match(violations, {
-          onNone: () => fenceRefusalError(write.failure),
-          onSome: (failures) =>
-            projectionWriteViolation('access_projection_write_unavailable', failures.map(violationText), failures[0]),
-        });
-      }
-      const reconciled = yield* Ref.get(report);
+      const { receipt, reconciled } = yield* projectUnderHeldFence({
+        change,
+        compiler,
+        digest,
+        intent,
+        taken: { ...owned, fence },
+        write: runAccessWrite,
+      });
       const written = Option.match(reconciled, {
         onNone: (): Pick<TenantProjectionWrite, 'deletions' | 'touches' | 'units' | 'verified'> => ({
           deletions: 0,
@@ -582,19 +618,21 @@ export const reconcileTenantIntent = (
         ...written,
         digest,
         operationId,
-        projectionToken: write.success.projectionToken,
+        projectionToken: receipt.projectionToken,
         // Only a journal this reconcile found already written is a resume: the row it opened itself to
         // name its own fence is the operation starting, not continuing.
-        resumed: !openedJournal && write.success.resumed,
+        resumed: !openedJournal && receipt.resumed,
         scopeId: tenantScopeId,
       };
     }).pipe(
       // A reconcile that stops before the write path committed releases the fence itself; a committed one
-      // already did, and releasing an operation's released fence is a `Ready` no-op (D15). A release that
-      // fails leaves the fence to the operation that owns it, and the refusal this reconcile is already
-      // reporting is the one the caller needs, so the failure is recorded and never replaces it.
+      // already did, and releasing an operation's released fence is a `Ready` no-op (D15). The release covers
+      // the acquisition too: an interrupt can arrive after the store took the fence and before the take
+      // returned, and a fence this operation does not hold is left alone. A release that fails leaves the
+      // fence to the operation that owns it, and the refusal this reconcile is already reporting is the one
+      // the caller needs, so the failure is recorded and never replaces it.
       Effect.ensuring(
-        releaseHeldFence(taken).pipe(
+        releaseHeldFence(owned).pipe(
           Effect.catch((error: AccessLifecycleError) =>
             Effect.logWarning(
               `The tenant scope fence could not be released after a refused reconcile (${error.code}: ${error.reason})`,
@@ -604,6 +642,89 @@ export const reconcileTenantIntent = (
       ),
     );
   });
+
+/** The identity a recovery reads under; no person of any tenant. */
+const RECOVERY_ACTOR = '00000000-0000-4000-8000-000000000a12';
+
+export interface TenantAccessWriteRecoveryRequest {
+  readonly operationId: AccessOperationId;
+  readonly tenantId: TenantId;
+}
+
+/**
+ * `completed`: the interrupted operation was resumed and committed under its own journal. `released`: its
+ * journal had already ended, so only the fence it still held was given back.
+ */
+export interface TenantAccessWriteRecovery {
+  readonly operationId: AccessOperationId;
+  readonly outcome: 'completed' | 'released';
+  readonly phase: 'committed' | 'failed';
+}
+
+/**
+ * Recovery of a write whose process ended while it held the tenant's fence (D24). It never starts or adopts
+ * work: the named operation must own that fence and have a journal, and an unfinished one is resumed through
+ * `recoverAccessWrite` only while the tenant's intent still plans the digest it journaled. Everything else is
+ * refused and the fence stays held. The caller states that the original process no longer runs; the store
+ * cannot know it.
+ */
+export const recoverTenantAccessWrite = Effect.fn('AccessProjectionWriter.recoverTenantAccessWrite')(
+  function* recoverTenantAccessWriteEffect(request: TenantAccessWriteRecoveryRequest) {
+    const { operationId, tenantId } = request;
+    const compiler = yield* AccessProjectionCompiler;
+    const loader = yield* TenantIntentLoader;
+    const context = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+      authBindingId: RECOVERY_ACTOR,
+      authContextRef: 'job:access-write-recovery',
+      authMethod: 'session',
+      principalId: RECOVERY_ACTOR,
+      tenantId,
+    }).pipe(Effect.mapError((issue) => projectionWriteRefusal('access_projection_write_scope_missing', issue.message)));
+    const scope: OperationalScope = { ...context, correlationId: 'access-write-recovery' };
+    return yield* Effect.gen(function* recoverUnderOwnFenceEffect() {
+      const port = yield* AccessWriteJournalPort;
+      const fenceScope = yield* loader.loadTenantContextScopeId(scope).pipe(Effect.mapError(intentFailure));
+      if (Option.isNone(fenceScope)) {
+        return yield* projectionWriteRefusal(
+          'access_projection_write_scope_missing',
+          `Tenant ${tenantId} has no tenant-context access scope, so it has no fence to recover`,
+        );
+      }
+      const tenantScopeId = fenceScope.value;
+      const [current, journal] = yield* Effect.all(
+        [port.readFence({ scopeId: tenantScopeId, tenantId }), port.readJournal({ operationId, tenantId })],
+        { concurrency: 1 },
+      ).pipe(Effect.mapError(fenceRefusalError));
+      const owned = current.pipe(
+        Option.filter((fence) => fence.state === 'Changing' && fence.owningOperationId === operationId),
+      );
+      if (Option.isNone(owned) || Option.isNone(journal)) {
+        const holder = Option.getOrUndefined(current)?.owningOperationId ?? 'nobody';
+        return yield* projectionWriteRefusal(
+          'access_projection_write_fence_refused',
+          `Operation ${operationId} does not hold the tenant's scope fence (held by ${holder}), so there is nothing it may recover`,
+        );
+      }
+      const { phase } = journal.value;
+      if (phase === 'committed' || phase === 'failed') {
+        yield* releaseFence(owned.value, operationId).pipe(Effect.mapError(fenceRefusalError));
+        const released: TenantAccessWriteRecovery = { operationId, outcome: 'released', phase };
+        return released;
+      }
+      const { change, digest, intent } = yield* planTenantProjection({ loader, scope, tenantId, tenantScopeId });
+      yield* projectUnderHeldFence({
+        change,
+        compiler,
+        digest,
+        intent,
+        taken: { fence: owned.value, operationId, scopeId: tenantScopeId, tenantId },
+        write: recoverAccessWrite,
+      });
+      const completed: TenantAccessWriteRecovery = { operationId, outcome: 'completed', phase: 'committed' };
+      return completed;
+    }).pipe(Effect.provideContext(Context.make(AccessWriteJournalPort, yield* accessWriteJournalPortOf(scope))));
+  },
+);
 
 export class AccessProjectionWriter extends Context.Service<AccessProjectionWriter, AccessProjectionWriterService>()(
   '@app/core-runtime/access/intent/projection-writer/AccessProjectionWriter',
@@ -627,15 +748,14 @@ export const AccessProjectionWriterLive: Layer.Layer<
     const reconcile = reconcileTenantIntent(compiler, loader);
     return Object.freeze({
       reconcileTenant: (request: TenantProjectionRequest) =>
-        reconcile(request).pipe(
-          Effect.provideContext(
-            Context.make(AccessWriteJournalPort, {
-              acquireFence: (command) => journal.acquireFence(request.scope, command),
-              readFence: (command) => journal.readFence(request.scope, command),
-              readJournal: (command) => journal.readJournal(request.scope, command),
-              releaseFence: (command) => journal.releaseFence(request.scope, command),
-              writeJournal: (entry) => journal.writeJournal(request.scope, entry),
-            }).pipe(Context.add(SecureRandom.SecureRandom, crypto)),
+        accessWriteJournalPortOf(request.scope).pipe(
+          Effect.provideContext(Context.make(AccessWriteJournalStore, journal)),
+          Effect.flatMap((port) =>
+            reconcile(request).pipe(
+              Effect.provideContext(
+                Context.make(AccessWriteJournalPort, port).pipe(Context.add(SecureRandom.SecureRandom, crypto)),
+              ),
+            ),
           ),
         ),
     });

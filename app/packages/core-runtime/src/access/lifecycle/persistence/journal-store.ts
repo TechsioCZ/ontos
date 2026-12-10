@@ -701,6 +701,20 @@ export const AccessWriteJournalStoreLive: Layer.Layer<AccessWriteJournalStore, n
   CoreDatabase.pipe(Effect.map(makeAccessWriteJournalStore)),
 );
 
+/** The store bound to one request scope, as the port the lifecycle rules read and write (O66). */
+export const accessWriteJournalPortOf = (
+  scope: OperationalScope,
+): Effect.Effect<AccessWriteJournalPortService, never, AccessWriteJournalStore> =>
+  AccessWriteJournalStore.pipe(
+    Effect.map((store): AccessWriteJournalPortService => ({
+      acquireFence: (command) => store.acquireFence(scope, command),
+      readFence: (command) => store.readFence(scope, command),
+      readJournal: (command) => store.readJournal(scope, command),
+      releaseFence: (command) => store.releaseFence(scope, command),
+      writeJournal: (journal) => store.writeJournal(scope, journal),
+    })),
+  );
+
 /**
  * The lifecycle port of one request scope. `runAccessWrite` carries no scope of its own, so the caller
  * that knows the request's scope provides this adapter beside the store. The commands still name
@@ -709,15 +723,4 @@ export const AccessWriteJournalStoreLive: Layer.Layer<AccessWriteJournalStore, n
 export const accessWriteJournalPortLayer = (
   scope: OperationalScope,
 ): Layer.Layer<AccessWriteJournalPort, never, AccessWriteJournalStore> =>
-  Layer.effect(
-    AccessWriteJournalPort,
-    AccessWriteJournalStore.pipe(
-      Effect.map((store): AccessWriteJournalPortService => ({
-        acquireFence: (command) => store.acquireFence(scope, command),
-        readFence: (command) => store.readFence(scope, command),
-        readJournal: (command) => store.readJournal(scope, command),
-        releaseFence: (command) => store.releaseFence(scope, command),
-        writeJournal: (journal) => store.writeJournal(scope, journal),
-      })),
-    ),
-  );
+  Layer.effect(AccessWriteJournalPort, accessWriteJournalPortOf(scope));

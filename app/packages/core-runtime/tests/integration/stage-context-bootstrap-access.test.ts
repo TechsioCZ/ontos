@@ -424,6 +424,20 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
           const decision = yield* stage.decide({ carrier, principalId: owner, tenantId });
           expect(decision.outcome).toBe('ALLOWED');
         }
+        // Provenance is the person each access record names as its writer. The stage bootstrap has no installer
+        // identity of its own: every role, revision, membership and assignment names the Tenant's owner account.
+        const authors = yield* stage.admin
+          .unsafe<{ author: string; record: string }>(
+            `select 'role' as record, created_by as author from core.access_roles where tenant_id = '${tenantId}'
+             union select 'revision', created_by from core.access_role_revisions where tenant_id = '${tenantId}'
+             union select 'membership', recorded_by from core.access_memberships where tenant_id = '${tenantId}'
+             union select 'assignment', assigned_by from core.access_assignments where tenant_id = '${tenantId}'
+             order by record`,
+          )
+          .pipe(Effect.orDie);
+        expect(authors).toEqual(
+          ['assignment', 'membership', 'revision', 'role'].map((record) => ({ author: owner, record })),
+        );
         // The colleague the file names with `full_access` holds it too — a second assignment of the same
         // role in the same scope, which is what the stage bootstrap adds beside the owner's.
         expect((yield* stage.decide({ carrier: readCarrier, principalId: colleague, tenantId })).outcome).toBe(

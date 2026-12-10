@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -65,6 +66,7 @@ import {
   AUTHORIZATION_CATALOG_ARTIFACT_PATH,
   AccessCatalogArtifactSchema,
 } from '../authorization-catalog-artifact.mts';
+import { scanAccessCatalogSource } from '../authorization-catalog.mts';
 import {
   InitialCutoverProviderError,
   verifyInitialCutoverProviderInventory,
@@ -72,6 +74,7 @@ import {
 import { publishSnapshot } from '../publish-active-application-composition.mts';
 import { ZeropsPublicApiLive } from '../zerops-public-api.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
+import { withOwnerLocalImportSources } from '../stage-access-catalog.mts';
 import { releaseIntentArtifacts } from './support/release-composition.mts';
 
 const nativeLegacyOwners = Layer.unwrap(
@@ -1147,15 +1150,49 @@ it.live(
 );
 
 /**
- * Published actions that only a workload or a system actor runs, so no role can be granted them and the
- * authorization catalog describes none of them. A new one has to be classified here.
+ * Published actions that no role can be granted, so the authorization catalog describes none of them, each with
+ * the file that declares it. A new one has to be classified here.
  */
-const ACTIONS_WITHOUT_ROLE_GRANT = [
-  'commerce.customer-context.relay-counterparty-invitation-communication',
-  'commerce.customer-context.relay-portal-auth-communication-request',
-  'integration.symmy.admit-symmy-job',
-  'integration.symmy.admit-symmy-sync',
+const ACTIONS_WITHOUT_ROLE_GRANT = {
+  'commerce.customer-context.relay-counterparty-invitation-communication':
+    'verticals/commerce-customer-context/src/actions/relay-counterparty-invitation-communication.action.ts',
+  'commerce.customer-context.relay-portal-auth-communication-request':
+    'verticals/commerce-customer-context/src/actions/relay-portal-auth-communication-request.action.ts',
+  'integration.symmy.admit-symmy-job': 'verticals/symmy-integration/src/actions/admit-symmy-job.action.ts',
+  'integration.symmy.admit-symmy-sync': 'verticals/symmy-integration/src/actions/admit-symmy-sync.action.ts',
+};
+
+/**
+ * Described pages the Composition does not serve: each is a module's own home screen, which the Shell does not
+ * mount. Their capabilities open nothing in a release.
+ */
+const PAGES_THE_SHELL_DOES_NOT_MOUNT = [
+  'commerce.assortment: commerce.assortment.page.assortment-home',
+  'commerce.market-catalog: commerce.market-catalog.page.home',
 ];
+
+/**
+ * Why no role can run them: a role is made of the capabilities that declarations name, and each of these
+ * actions declares a workload instead. The access gate refuses a person on a workload carrier with
+ * `deny.workload_only`, whatever roles that person holds (`access-enforcement-gate.test.ts`).
+ */
+const expectWorkloadOnlyActions = Effect.gen(function* readsWorkloadOnlyCarriers() {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const appRoot = fileURLToPath(new URL('../../', import.meta.url));
+  for (const [actionKey, file] of Object.entries(ACTIONS_WITHOUT_ROLE_GRANT)) {
+    const source = yield* fileSystem.readFileString(`${appRoot}${file}`);
+    const sources = yield* withOwnerLocalImportSources(appRoot, [{ file, source }]);
+    const moduleSources = new Map(sources.map((read) => [read.file, read.source] as const));
+    const { carriers } = scanAccessCatalogSource(source, file, moduleSources);
+    expect(
+      carriers.map(({ accessDeclaration, accessWorkload, entrypoint }) => ({
+        declaresCapability: accessDeclaration !== null,
+        declaresWorkload: accessWorkload !== null,
+        entrypointKey: entrypoint.entrypointKey,
+      })),
+    ).toEqual([{ declaresCapability: false, declaresWorkload: true, entrypointKey: actionKey }]);
+  }
+});
 
 it.live(
   'a release of the reviewed intent is published, read back by the consumer and matches the shipped catalog and the installed set',
@@ -1256,8 +1293,9 @@ it.live(
         installed.filter((id) => !id.startsWith('core.') && !catalog.moduleIds.some((active) => active === id)),
       ).toEqual([]);
       const withoutDescriptor: string[] = [];
+      const unserved: string[] = [];
       for (const contract of catalog.contracts) {
-        const { actions, api } = contract.manifest.publicSurface;
+        const { actions, api, shellContributions } = contract.manifest.publicSurface;
         const declared = shipped.modules.find(({ moduleId }) => moduleId === contract.manifest.module.id);
         expect(declared).toBeDefined();
         const keysOf = (role: string): readonly string[] =>
@@ -1266,17 +1304,27 @@ it.live(
           );
         const publishedActions = new Set(actions.map(({ actionKey }): string => actionKey));
         const publishedApi = new Set(api.map(({ key }): string => key));
+        const publishedPages = new Set(
+          shellContributions.pages.map(({ entrypoint }): string => entrypoint.entrypointKey),
+        );
+        const publishedSearch = new Set(
+          shellContributions.search.map(({ entrypoint }): string => entrypoint.entrypointKey),
+        );
         // A Read's catalog key carries an `.api.` segment that its published HTTP key does not.
-        expect(
-          [
+        unserved.push(
+          ...[
             ...keysOf('action').filter((key) => !publishedActions.has(key)),
             ...keysOf('api').filter((key) => !publishedApi.has(key.replace('.api.', '.'))),
+            ...keysOf('page').filter((key) => !publishedPages.has(key)),
+            ...keysOf('search').filter((key) => !publishedSearch.has(key)),
           ].map((key) => `${contract.manifest.module.id}: ${key}`),
-        ).toEqual([]);
+        );
         const described = new Set(keysOf('action'));
         withoutDescriptor.push(...[...publishedActions].filter((key) => !described.has(key)));
       }
-      expect(withoutDescriptor.toSorted()).toEqual(ACTIONS_WITHOUT_ROLE_GRANT);
+      expect(unserved).toEqual(PAGES_THE_SHELL_DOES_NOT_MOUNT);
+      expect(withoutDescriptor.toSorted()).toEqual(Object.keys(ACTIONS_WITHOUT_ROLE_GRANT));
+      yield* expectWorkloadOnlyActions;
     }).pipe(
       Effect.provide(
         Layer.mergeAll(ApplicationCompositionAuthorityAdminDatabaseLive, nativeLegacyOwners, NodeServices.layer),

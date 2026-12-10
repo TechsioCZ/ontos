@@ -677,11 +677,23 @@ Every later canonical state change uses a typed Action.
 A stage run writes identity, then access intent and its projection, then the declared bindings. Nothing rolls a
 stopped run back, and there is no command that undoes one.
 
-| What stopped it                                                 | What to do                                                                                                                                                                                          |
-| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A refused projection (engine unreachable) or an interrupted run | Rerun the same accounts file. It resumes the same Tenant; an exact repeat of a finished run adds nothing.                                                                                           |
-| A revoked declared binding, or a principal of another Tenant    | Correct the accounts file. The run never revives a revoked binding or adopts another Tenant's principal.                                                                                            |
-| A process killed during a projection, before it could clean up  | The Tenant's scope fence stays `Changing`, and every later access write of that Tenant is refused naming the operation that holds it. No supported command releases it: escalate to the Core owner. |
+| What stopped it                                                 | What to do                                                                                                                                                                       |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A refused projection (engine unreachable) or an interrupted run | Rerun the same accounts file. It resumes the same Tenant; an exact repeat of a finished run adds nothing.                                                                        |
+| A revoked declared binding, or a principal of another Tenant    | Correct the accounts file. The run never revives a revoked binding or adopts another Tenant's principal.                                                                         |
+| A process killed during a projection, before it could clean up  | The Tenant's scope fence stays `Changing`, and every later access write of that Tenant is refused naming the operation that holds it. Recover that operation as described below. |
+
+Stop the process that ran the operation first; the store cannot tell whether it still runs. Then, with the
+administrative `DATABASE_ADMIN_URL` and the SpiceDB settings of that environment:
+
+```sh
+pnpm access:write:recover --tenant-id <tenant> --operation-id <operation> --confirm-writer-stopped
+```
+
+The command acts only for the operation that holds the Tenant's fence. It resumes that operation under its own
+journal, or only releases the fence when the journal had already ended. It refuses, and the fence stays held, when
+the Tenant's access intent no longer plans what the unfinished operation journaled (`operation_command_mismatch`);
+no supported command covers that case, so escalate to the Core owner.
 
 ## Compatibility rules
 
