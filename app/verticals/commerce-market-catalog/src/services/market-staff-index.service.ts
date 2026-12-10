@@ -2,7 +2,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
 import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
-import { Context, DateTime, Effect, Option } from 'effect';
+import { Context, Effect, Option } from 'effect';
 
 import { MarketAdministrationPersistenceUnavailable } from '../persistence/market-administration-persistence.ts';
 import { findMarketListRow, listMarketPage } from '../persistence/market-list-rows.ts';
@@ -46,9 +46,9 @@ export const marketStaffIndexEntry = (market: MarketListRow): MarketStaffIndexEn
     title: market.purpose,
     version: market.version,
   };
-  return market.retirementEffectiveAt === undefined
+  return market.retirementEffectiveAtEpochMillis === undefined
     ? entry
-    : { ...entry, expiresAtEpochMillis: DateTime.toEpochMillis(market.retirementEffectiveAt) };
+    : { ...entry, expiresAtEpochMillis: market.retirementEffectiveAtEpochMillis };
 };
 
 const unavailable = () =>
