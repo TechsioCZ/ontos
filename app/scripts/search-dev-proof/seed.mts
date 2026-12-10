@@ -1,0 +1,379 @@
+import { Clock, DateTime, Effect, Match, Option } from 'effect';
+import type { HttpClient } from 'effect/http';
+
+import { CreateProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-category.ts';
+import { CreateProductPayloadSchema } from '../../verticals/catalog/shared/actions/create-product.ts';
+import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
+import { executeCreateProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/create-product-category-action-client.ts';
+import { executeCreateProductWithAuthorization } from '../../verticals/catalog/src/api/create-product-action-client.ts';
+import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
+import {
+  CreatePartyPayloadSchema,
+  UpdatePartyPayloadSchema,
+} from '../../verticals/party-registry/shared/command-api.ts';
+import type { PartyRef } from '../../verticals/party-registry/shared/resources/party.ts';
+import {
+  createPartyWithAuthorization,
+  updatePartyWithAuthorization,
+} from '../../verticals/party-registry/src/api/party-command-client.ts';
+import { ArchiveProjectPayloadSchema } from '../../verticals/projects/shared/actions/archive-project.ts';
+import { CreateProjectPayloadSchema } from '../../verticals/projects/shared/actions/create-project.ts';
+import { executeArchiveProjectWithAuthorization } from '../../verticals/projects/src/api/archive-project-action-client.ts';
+import { executeCreateProjectWithAuthorization } from '../../verticals/projects/src/api/create-project-action-client.ts';
+import { stepFailed } from '../search-local/outcomes.mts';
+import type { HarnessStepError } from '../search-local/outcomes.mts';
+import { governedAction } from '../search-local/owner-call.mts';
+import type { GovernedActionOptions } from '../search-local/owner-call.mts';
+import { longText, recordMarker } from '../search-local/seed-data.mts';
+import type { StaffSession } from '../search-local/session.mts';
+import { check, record } from './report.mts';
+import type { ProofFields, ProofPhase } from './report.mts';
+
+/*
+ * What one run creates in the OntOS Demo tenant, as demo-owner, through the owners' governed Actions with
+ * run-stable idempotency keys (main's generated `execute…WithAuthorization` clients, each candidate decoded through
+ * the owner's payload schema first, via the local harness's `governedAction`): an organization in Party Registry, a
+ * Category and a Product in Catalog, and a Project. Every title carries the run's own word, so a run only ever asks
+ * for its own records and a rerun never collides with an earlier one.
+ */
+
+export const OWNER_ACTOR = 'search-dev-proof';
+
+/** How staff search decides a record: the owner's LIST capability and the scope it is granted in. */
+export interface ListAccess {
+  readonly capabilityKey: string;
+  readonly scope: 'company' | 'tenant';
+}
+
+/** Staff search units the proof knows, by resource type: the list read each one is decided on. */
+export const LIST_ACCESS = new Map<string, ListAccess>([
+  ['commerce.catalog.product', { capabilityKey: 'commerce.catalog.product.list', scope: 'tenant' }],
+  ['commerce.catalog.product-category', { capabilityKey: 'commerce.catalog.product-category.list', scope: 'tenant' }],
+  ['party.registry.party', { capabilityKey: 'party.registry.party.search', scope: 'company' }],
+  ['projects.project', { capabilityKey: 'projects.core.project.list', scope: 'company' }],
+]);
+
+export interface ProofRecord {
+  readonly kind: 'category' | 'party' | 'product' | 'project';
+  readonly marker: string;
+  readonly resourceId: string;
+  readonly resourceType: string;
+}
+
+/** The run's Product as Catalog created it, for the storefront to publish and rename. */
+export interface SeededProduct {
+  readonly marker: string;
+  readonly ordinal: number;
+  readonly productId: string;
+  readonly revision: number;
+  readonly variantId: string;
+}
+
+export interface SeedContext {
+  readonly runId: string;
+  readonly session: StaffSession;
+  readonly token: string;
+}
+
+type OwnerEffect<A> = Effect.Effect<A, HarnessStepError, HttpClient.HttpClient>;
+
+export interface SeedResult {
+  readonly archiveProject: Option.Option<OwnerEffect<unknown>>;
+  readonly product: Option.Option<SeededProduct>;
+  readonly records: readonly ProofRecord[];
+  /** Renames the Party so its title carries the new word instead. */
+  readonly renameParty: Option.Option<(marker: string) => OwnerEffect<unknown>>;
+}
+
+const PHASE = 'seed';
+const STAFF_PHASE = 'staff-search';
+/** Catalog's storefront language; the Product's localized facts carry its searchable name there. */
+export const STOREFRONT_LOCALE = 'cs-CZ';
+const PARTY_NAME = 'Železářství Kůň s.r.o.';
+const PARTY_REGISTRY = 'party-registry';
+const CATALOG = 'catalog';
+const PROJECTS = 'projects';
+const CATEGORY_NAME = 'Šroubováky';
+export const PRODUCT_NAME = 'Šroubovák nerezový';
+const PROJECT_NAME = 'Rekonstrukce dílny';
+/** Record ordinals of the run: each gives the record its own word (`recordMarker`). */
+const ORDINAL = { category: 1, party: 0, product: 2, project: 3 } as const;
+
+export const idempotencyKey = (context: Pick<SeedContext, 'runId'>, step: string) =>
+  `${OWNER_ACTOR}:${context.runId}:${step}`.slice(0, 200);
+export const reason = (context: Pick<SeedContext, 'runId'>) => `Search DEV proof run ${context.runId}`;
+const isoNow = Clock.currentTimeMillis.pipe(Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))));
+
+/** The fields of an owner's refusal, as the local harness typed it. */
+export const refusalFields = ({ outcome }: HarnessStepError): ProofFields =>
+  Match.value(outcome).pipe(
+    Match.tagsExhaustive({
+      Blocked: ({ blockedBy }): ProofFields => ({ blockedBy, outcome: 'Blocked' }),
+      CapabilityMissing: ({ capability, owner }): ProofFields => ({ capability, outcome: 'CapabilityMissing', owner }),
+      Failed: ({ observed }): ProofFields => ({ observed, outcome: 'Failed' }),
+      OwnerRefused: ({ owner, reason: refusal }): ProofFields => ({ outcome: 'OwnerRefused', owner, reason: refusal }),
+      PayloadRefused: ({ issue, owner }): ProofFields => ({ issue, outcome: 'PayloadRefused', owner }),
+    }),
+  );
+
+/** Runs one owner step and records it: PASS with the fields of its answer, FAIL with the owner's refusal. */
+export const ownerStep = <A, R>(
+  phase: ProofPhase,
+  step: string,
+  effect: Effect.Effect<A, HarnessStepError, R>,
+  fieldsOf: (value: A) => ProofFields,
+) =>
+  Effect.matchEffect(effect, {
+    onFailure: (error) =>
+      record(
+        check(phase, step, 'FAIL', { expected: 'the owner commits the Action', fields: refusalFields(error) }),
+      ).pipe(Effect.as(Option.none<A>())),
+    onSuccess: (value) =>
+      record(check(phase, step, 'PASS', { fields: fieldsOf(value) })).pipe(Effect.as(Option.some(value))),
+  });
+
+/** Party Registry's command client takes the correlation inside its options; this adapts it to one call shape. */
+const partyCommand =
+  <Payload, Success, Failure, Requirements>(
+    command: (
+      payload: Payload,
+      header: string,
+      options: GovernedActionOptions & { readonly correlationId: string },
+    ) => Effect.Effect<Success, Failure, Requirements>,
+  ) =>
+  (payload: Payload, header: string, requestCorrelation: string, options: GovernedActionOptions) =>
+    command(payload, header, { ...options, correlationId: requestCorrelation });
+
+/** The Party's new title, which carries `renamed`; a new Party is at revision 1. */
+const renameParty = (context: SeedContext, partyRef: PartyRef, renamed: string) =>
+  Effect.gen(function* rename() {
+    const step = 'party rename';
+    return yield* governedAction({
+      audience: PARTY_REGISTRY,
+      candidate: {
+        businessName: `${PARTY_NAME} ${renamed}`,
+        expectedRevision: 1,
+        partyRef,
+        provenanceMethod: 'manual',
+        provenanceSource: OWNER_ACTOR,
+        validFrom: yield* isoNow,
+      },
+      execute: partyCommand(updatePartyWithAuthorization),
+      idempotencyKey: idempotencyKey(context, step),
+      phase: STAFF_PHASE,
+      schema: UpdatePartyPayloadSchema,
+      session: context.session,
+      step,
+    });
+  });
+
+const seedParty = (context: SeedContext, marker: string) =>
+  Effect.gen(function* party() {
+    const step = 'party';
+    const validFrom = yield* isoNow;
+    const created = yield* ownerStep(
+      PHASE,
+      `create party "${marker}"`,
+      governedAction({
+        audience: PARTY_REGISTRY,
+        candidate: {
+          candidate: {
+            businessName: `${PARTY_NAME} ${marker}`,
+            evidenceRefs: [],
+            officialIdentifiers: [],
+            partyType: 'ORGANIZATION',
+            provenance: { method: 'manual', source: OWNER_ACTOR },
+            // The owner admits a manual Party only on the acting staff person's attestation of one subject.
+            subjectEvidence: [
+              {
+                basis: 'REVIEWED_DOCUMENT',
+                evidenceRef: `${OWNER_ACTOR}/${marker}`,
+                kind: 'ACTOR_ATTESTATION',
+                observedSubject: 'ORGANIZATION',
+                statement: 'Reviewed by the search DEV proof',
+                subjectKey: `${OWNER_ACTOR}-${marker}`,
+              },
+            ],
+            validFrom,
+          },
+        },
+        execute: partyCommand(createPartyWithAuthorization),
+        idempotencyKey: idempotencyKey(context, step),
+        phase: PHASE,
+        schema: CreatePartyPayloadSchema,
+        session: context.session,
+        step,
+      }).pipe(
+        Effect.flatMap((outcome) =>
+          outcome.outcome === 'AMBIGUOUS'
+            ? Effect.fail(stepFailed(PHASE, step, 'CREATED', 'AMBIGUOUS duplicate candidate'))
+            : Effect.succeed(outcome.partyRef),
+        ),
+      ),
+      (partyRef) => ({ resourceId: partyRef.resourceId }),
+    );
+    return created.pipe(
+      Option.map((partyRef) => ({
+        record: {
+          kind: 'party',
+          marker,
+          resourceId: partyRef.resourceId,
+          resourceType: partyRef.resourceType,
+        } satisfies ProofRecord,
+        rename: (renamed: string) => renameParty(context, partyRef, renamed),
+      })),
+    );
+  });
+
+const seedCategory = (context: SeedContext, marker: string) =>
+  ownerStep(
+    PHASE,
+    `create category "${marker}"`,
+    governedAction({
+      audience: CATALOG,
+      candidate: { name: `${CATEGORY_NAME} ${marker}`, reason: reason(context) },
+      execute: executeCreateProductCategoryWithAuthorization,
+      idempotencyKey: idempotencyKey(context, 'category'),
+      phase: PHASE,
+      schema: CreateProductCategoryPayloadSchema,
+      session: context.session,
+      step: 'category',
+    }),
+    (created) => ({ resourceId: created.category.categoryRef.resourceId }),
+  ).pipe(
+    Effect.map((created) =>
+      created.pipe(
+        Option.map(({ category }): ProofRecord => ({
+          kind: 'category',
+          marker,
+          resourceId: category.categoryRef.resourceId,
+          resourceType: category.categoryRef.resourceType,
+        })),
+      ),
+    ),
+  );
+
+/** The Product's localized facts in the storefront language; the name carries `marker`. */
+export const productFacts = (marker: string, ordinal: number) => ({
+  description: longText(STOREFRONT_LOCALE, ordinal, 600),
+  name: `${PRODUCT_NAME} ${marker}`,
+});
+
+const seedProduct = (context: SeedContext, marker: string) =>
+  ownerStep(
+    PHASE,
+    `create product "${marker}"`,
+    Effect.gen(function* product() {
+      const created = yield* governedAction({
+        audience: CATALOG,
+        candidate: {
+          classification: { kind: 'INDEPENDENT_PRODUCT' },
+          description: longText(STOREFRONT_LOCALE, ORDINAL.product, 600),
+          name: `${PRODUCT_NAME} ${marker}`,
+          reason: reason(context),
+        },
+        execute: executeCreateProductWithAuthorization,
+        idempotencyKey: idempotencyKey(context, 'product'),
+        phase: PHASE,
+        schema: CreateProductPayloadSchema,
+        session: context.session,
+        step: 'product',
+      });
+      const { productRef } = created.product;
+      // The facts are at revision 0 before their first set; the storefront rename expects 1.
+      yield* governedAction({
+        audience: CATALOG,
+        candidate: {
+          evidenceRefs: [`${OWNER_ACTOR}:${context.runId}`],
+          expectedRevision: 0,
+          facts: productFacts(marker, ORDINAL.product),
+          locale: STOREFRONT_LOCALE,
+          productRef,
+          reason: reason(context),
+        },
+        execute: executeSetProductLocalizedFactsWithAuthorization,
+        idempotencyKey: idempotencyKey(context, `product facts ${STOREFRONT_LOCALE}`),
+        phase: PHASE,
+        schema: SetProductLocalizedFactsPayloadSchema,
+        session: context.session,
+        step: `product facts ${STOREFRONT_LOCALE}`,
+      });
+      return {
+        product: {
+          marker,
+          ordinal: ORDINAL.product,
+          productId: productRef.resourceId,
+          revision: created.product.revision,
+          variantId: created.variantId,
+        } satisfies SeededProduct,
+        record: {
+          kind: 'product',
+          marker,
+          resourceId: productRef.resourceId,
+          resourceType: productRef.resourceType,
+        } satisfies ProofRecord,
+      };
+    }),
+    ({ product }) => ({ productId: product.productId, variantId: product.variantId }),
+  );
+
+const seedProject = (context: SeedContext, marker: string) =>
+  Effect.gen(function* project() {
+    // A project prefix is short upper-case letters; the run token's letters keep it unique per run.
+    const prefix = context.token.slice(2, 6).toUpperCase();
+    const created = yield* ownerStep(
+      PHASE,
+      `create project "${marker}"`,
+      governedAction({
+        audience: PROJECTS,
+        candidate: { name: `${PROJECT_NAME} ${marker}`, ownerPrincipalId: context.session.principalId, prefix },
+        execute: executeCreateProjectWithAuthorization,
+        idempotencyKey: idempotencyKey(context, 'project'),
+        phase: PHASE,
+        schema: CreateProjectPayloadSchema,
+        session: context.session,
+        step: 'project',
+      }),
+      ({ projectId }) => ({ prefix, resourceId: projectId }),
+    );
+    return created.pipe(
+      Option.map(({ projectId }) => ({
+        archive: governedAction({
+          audience: PROJECTS,
+          candidate: { projectId },
+          execute: executeArchiveProjectWithAuthorization,
+          idempotencyKey: idempotencyKey(context, 'project archive'),
+          phase: STAFF_PHASE,
+          schema: ArchiveProjectPayloadSchema,
+          session: context.session,
+          step: 'project archive',
+        }),
+        record: {
+          kind: 'project',
+          marker,
+          resourceId: projectId,
+          resourceType: 'projects.project',
+        } satisfies ProofRecord,
+      })),
+    );
+  });
+
+/** The record of a seeded value, when the owner created it. */
+const recordOf = <T extends { readonly record: ProofRecord }>(created: Option.Option<T>) =>
+  Option.toArray(created.pipe(Option.map((seeded) => seeded.record)));
+
+/** The run's four records; a record whose owner refused is simply absent and its FAIL is already recorded. */
+export const seedRun = (context: SeedContext) =>
+  Effect.gen(function* seed() {
+    const marker = (ordinal: number) => recordMarker(context.token, ordinal);
+    const party = yield* seedParty(context, marker(ORDINAL.party));
+    const category = yield* seedCategory(context, marker(ORDINAL.category));
+    const product = yield* seedProduct(context, marker(ORDINAL.product));
+    const project = yield* seedProject(context, marker(ORDINAL.project));
+    return {
+      archiveProject: project.pipe(Option.map(({ archive }) => archive)),
+      product: product.pipe(Option.map((created) => created.product)),
+      records: [...recordOf(party), ...Option.toArray(category), ...recordOf(product), ...recordOf(project)],
+      renameParty: party.pipe(Option.map(({ rename }) => rename)),
+    } satisfies SeedResult;
+  });
