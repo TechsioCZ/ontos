@@ -35,11 +35,12 @@ import { portalEnrollmentAttempts } from '../../src/database/schema.ts';
 import { CommerceEnrollmentOwnerTransactionRunnerLive } from '../../src/enrollment/orchestration/owner-transaction-runner.ts';
 import { commerceEnrollmentOwnerTransitionPreparationLive } from '../../src/enrollment/orchestration/owner-transition-composition.ts';
 import { CommerceEnrollmentPreparationSubjectResolverLive } from '../../src/enrollment/orchestration/preparation-subject.ts';
+import { CommercePortalAuthDatabaseLive } from '../../src/portal-auth/persistence/portal-auth-database.ts';
 import {
-  CommercePortalAuthDatabaseLive,
-  makeCommercePortalAuthDatabase,
-} from '../../src/portal-auth/persistence/portal-auth-database.ts';
-import { user, verification } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
+  commercePortalAuthRelations,
+  user,
+  verification,
+} from '../../src/portal-auth/persistence/portal-auth-tables.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { enrollmentApplicationCompositionRevision } from '../support/enrollment-application-composition.ts';
 import {
@@ -59,7 +60,10 @@ import {
   readCounterpartyInvitationRow,
 } from '../support/counterparty-invitation-acceptance.ts';
 import type { CounterpartyInvitationRealm } from '../support/counterparty-invitation-acceptance.ts';
-import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
+import {
+  makeTestDatabaseFromClient,
+  makeTestPgClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
 
 /**
  * The claimability gate a COUNTERPARTY_INVITATION start must clear before it spends any budget or
@@ -179,21 +183,27 @@ const deployedRuntime = (gateway: AcceptanceGatewayIssuer) =>
     (runtime) => Effect.promise(async () => await runtime.dispose()),
   );
 
-const portalAccountsFor = Effect.fnUntraced(function* portalAccountsFor(email: string) {
+/**
+ * The provider's accounts, read and cleaned by the test over a client of its own. The portal pool's
+ * one-second acquisition is the request budget of the deployed host; the test runner's first
+ * source-mapped stack trace (the detached continuation's warning) blocks this process for about a
+ * second, which is no request, so an inspection on that pool timed out behind it.
+ */
+const portalAccountsDatabase = Effect.fnUntraced(function* portalAccountsDatabase() {
   const databaseUrl = yield* providerDatabaseUrl;
-  const database = yield* acquireOutlivingCleanup(
-    makeCommercePortalAuthDatabase({ connectionString: databaseUrl }),
-  ).pipe(Effect.orDie);
-  return yield* database.executor.select({ id: user.id }).from(user).where(eq(user.email, email)).pipe(Effect.orDie);
+  const client = yield* makeTestPgClient(Redacted.value(databaseUrl)).pipe(Effect.orDie);
+  return yield* makeTestDatabaseFromClient(client, commercePortalAuthRelations);
+});
+
+const portalAccountsFor = Effect.fnUntraced(function* portalAccountsFor(email: string) {
+  const database = yield* portalAccountsDatabase();
+  return yield* database.select({ id: user.id }).from(user).where(eq(user.email, email)).pipe(Effect.orDie);
 });
 
 const removePortalAccountsOnClose = Effect.fnUntraced(function* removePortalAccountsOnClose(email: string) {
-  const databaseUrl = yield* providerDatabaseUrl;
-  const database = yield* acquireOutlivingCleanup(
-    makeCommercePortalAuthDatabase({ connectionString: databaseUrl }),
-  ).pipe(Effect.orDie);
+  const database = yield* portalAccountsDatabase();
   yield* Effect.addFinalizer(() =>
-    database.executor
+    database
       .transaction((transaction) =>
         Effect.gen(function* deleteCreatedAccount() {
           yield* transaction.delete(user).where(eq(user.email, email));
