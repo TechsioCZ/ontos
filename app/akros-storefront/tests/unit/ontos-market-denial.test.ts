@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import type { resolveStorefrontMarket, storefrontMarketKind } from "@/ontos/market";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 
 // Regression: a denied commerce.market-catalog read must not be mistaken for proof of a pre-market
 // installation. The unrestricted /cs catalogue (no marketId, so no assortment filter in
@@ -18,7 +19,6 @@ const MARKET = "m-cz";
 const NOW = Date.parse("2026-11-04T10:00:00Z");
 const gatewayRead = Schema.Struct({
   audience: Schema.String,
-  legalEntityId: Schema.Literal(AKROS),
   query: Schema.Unknown,
   readName: Schema.String,
 });
@@ -63,34 +63,39 @@ beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   ownerResponse = { body: emptyCatalog, status: 200 };
-  network = await serveHttp(async (incoming) => {
-    if (
-      incoming.method !== "POST" ||
-      new URL(incoming.url).pathname !== "/shell-super-app-api/auth/api-key/gateway-read" ||
-      incoming.headers.get("x-api-key") !== "test"
-    ) {
-      return Response.json({ error: "unexpected gateway request" }, { status: 404 });
-    }
-    const read = decodeRead(await incoming.json());
-    const headers = {
-      "x-ontos-gateway-context": JSON.stringify({
-        apiBaseUrl: `/shell-super-app-api/${read.audience}`,
-        compositionRevision: "a".repeat(64),
-        expiresAt: NOW + 300_000,
-        token: "served-read-assertion",
-      }),
-    };
-    if (read.audience === "commerce-market-catalog" && read.readName === "current-market-catalog") {
-      return Response.json(ownerResponse.body, { headers, status: ownerResponse.status });
-    }
-    if (read.audience === "merchandise" && read.readName === "records") {
-      return Response.json(offer, { headers });
-    }
-    return Response.json({ error: "unexpected owner read" }, { status: 404 });
-  });
+  network = await serveHttp(
+    ownerDouble(async (owner) => {
+      if (owner.method !== "POST" || owner.authorization !== `Bearer ${TEST_ACCESS_TOKEN}`) {
+        return Response.json({ error: "unexpected owner request" }, { status: 404 });
+      }
+      const read = decodeRead({
+        audience: owner.owner,
+        query: owner.query,
+        readName: owner.readName,
+      });
+      const headers = {
+        "x-ontos-gateway-context": JSON.stringify({
+          apiBaseUrl: `/shell-super-app-api/${read.audience}`,
+          compositionRevision: "a".repeat(64),
+          expiresAt: NOW + 300_000,
+          token: "served-read-assertion",
+        }),
+      };
+      if (
+        read.audience === "commerce-market-catalog" &&
+        read.readName === "current-market-catalog"
+      ) {
+        return Response.json(ownerResponse.body, { headers, status: ownerResponse.status });
+      }
+      if (read.audience === "merchandise" && read.readName === "records") {
+        return Response.json(offer, { headers });
+      }
+      return Response.json({ error: "unexpected owner read" }, { status: 404 });
+    }),
+  );
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "test");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", identity.appId);
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", identity.legalEntityId);
   request = nextRequest(`${network.origin}/cs`);

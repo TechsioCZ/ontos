@@ -3,14 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { customerConsentInput, isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import { GET, POST } from "@/app/api/ontos/account/consent/route";
 import { serveHttp } from "../support/http";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const routePath = "/api/ontos/account/consent";
-const contextPath = "/shell-super-app-api/auth/api-key/gateway-context";
-const ownerBase = "/shell-super-app-api/commerce-customer-context";
 const consentPath = "/api/portal-auth/customer-consent";
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let ownerResponse: () => Response;
+
+/** The portal realm as the edge relays it. */
+const portalRealm = ownerDouble((owner) =>
+  owner.path === consentPath ? ownerResponse() : new Response("Not found", { status: 404 }),
+);
 
 beforeEach(async () => {
   ownerResponse = () => Response.json({}, { status: 503 });
@@ -30,21 +34,10 @@ beforeEach(async () => {
         await context.close();
       }
     }
-    if (path === contextPath && request.method === "POST") {
-      return Response.json({
-        apiBaseUrl: ownerBase,
-        compositionRevision: "a".repeat(64),
-        expiresAt: Date.now() + 60_000,
-        token: "consent-owner-assertion",
-      });
-    }
-    if (path === `${ownerBase}${consentPath}`) {
-      return ownerResponse();
-    }
-    return new Response("Not found", { status: 404 });
+    return await portalRealm(request);
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "customer-consent-test-key");
+  stubStorefrontClient();
   vi.stubEnv("STOREFRONT_BRAND", "akros");
 });
 afterEach(async () => {
@@ -55,10 +48,8 @@ afterEach(async () => {
   }
 });
 
-const ownerRequests = () =>
-  network.requests.filter(
-    (request) => new URL(request.url).pathname === `${ownerBase}${consentPath}`,
-  );
+const ownerRequests = async () =>
+  await relayedCalls(network.requests, (owner) => owner.path === consentPath);
 
 const input = {
   decision: "GRANTED",
@@ -158,10 +149,7 @@ describe("customer newsletter consent boundary", () => {
       }),
     );
     await network.idle();
-    expect(ownerRequests()).toEqual([]);
-    expect(
-      network.requests.filter((request) => new URL(request.url).pathname === contextPath),
-    ).toEqual([]);
+    expect(await ownerRequests()).toEqual([]);
   });
 
   it("reads the current choice again after an explicit read-admission failure", async () => {
@@ -181,12 +169,8 @@ describe("customer newsletter consent boundary", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ consent: projection });
     await network.idle();
-    expect(
-      ownerRequests().map((request) => [
-        new URL(request.url).pathname.slice(ownerBase.length),
-        request.method,
-      ]),
-    ).toEqual([
+    const owners = await ownerRequests();
+    expect(owners.map((owner) => [owner.path, owner.method])).toEqual([
       ["/api/portal-auth/customer-consent", "GET"],
       ["/api/portal-auth/customer-consent", "GET"],
     ]);
@@ -201,7 +185,8 @@ describe("customer newsletter consent boundary", () => {
     });
     expect(response.status).toBe(503);
     await network.idle();
-    expect(ownerRequests()).toHaveLength(1);
-    expect(await ownerRequests()[0]?.json()).toEqual(input);
+    const owners = await ownerRequests();
+    expect(owners).toHaveLength(1);
+    expect(owners[0]?.query).toEqual(input);
   });
 });
