@@ -53,6 +53,7 @@ const CapacityCategoryIdSchema = uuid.pipe(Schema.brand('CapacityCategoryId'));
 const CapacityLegalEntityIdSchema = uuid.pipe(Schema.brand('CapacityLegalEntityId'));
 const CapacityTenantIdSchema = uuid.pipe(Schema.brand('CapacityTenantId'));
 const CapacityStorefrontAppIdSchema = uuid.pipe(Schema.brand('CapacityStorefrontAppId'));
+const CapacityRunAssignmentIdSchema = uuid.pipe(Schema.brand('CapacityRunAssignmentId'));
 const CapacityFixtureIdSchema = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,79}$/u)).pipe(
   Schema.brand('CapacityFixtureId'),
 );
@@ -210,6 +211,8 @@ const StaffAccountSchema = Schema.Struct({
   legalEntityId: Schema.optionalKey(CapacityLegalEntityIdSchema),
   /** What the account stands for in the report, for example `restricted: Sklad role, no Finance unit`. */
   purpose: text,
+  /** The run role assignment the seeding gave the account; revoking it removes everything the seeding granted. */
+  runAssignmentId: Schema.optionalKey(CapacityRunAssignmentIdSchema),
 });
 export type StaffAccount = typeof StaffAccountSchema.Type;
 
@@ -226,6 +229,13 @@ const PopulationSchema = Schema.Struct({
   staffUnits: count,
   variants: count,
 });
+
+/**
+ * A gate of the owner's worst case that the seeding could not populate on the measured deployment: the run measures
+ * without it, and the report names it next to the verdict instead of claiming it.
+ */
+const UnmeasuredGateSchema = Schema.Struct({ gate: text, reason: text });
+export type UnmeasuredGate = typeof UnmeasuredGateSchema.Type;
 
 const everyAccountDeclared = (manifest: {
   readonly questions: readonly CapacityQuestion[];
@@ -273,6 +283,7 @@ const CapacityFixtureManifestSchema = Schema.Struct({
     storefrontAppId: CapacityStorefrontAppIdSchema,
     tenantId: CapacityTenantIdSchema,
   }),
+  unmeasured: Schema.Array(UnmeasuredGateSchema),
 }).check(
   Schema.makeFilter(everyAccountDeclared),
   Schema.makeFilter(everyClassAsked),

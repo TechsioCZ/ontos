@@ -147,6 +147,7 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
       population: manifest.population,
       questions: manifest.questions.length,
       seed: manifest.seed,
+      unmeasured: manifest.unmeasured,
     },
     inFlight: CAPACITY_IN_FLIGHT,
     pools: pinnedPools(),
@@ -296,6 +297,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     `SHA ${options.expectedSha}, fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} windows, no retries.`,
     '',
     verdictMarkdown(verdicts),
+    ...manifest.unmeasured.map(({ gate, reason }) => `\nUnmeasured: ${gate}. ${reason}`),
   ].join('\n');
   yield* writeReport(
     options,

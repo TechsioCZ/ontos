@@ -2,17 +2,20 @@
 import { createHash } from 'node:crypto';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, FileSystem, Layer, Option, Ref, Schema } from 'effect';
+import { Clock, Config, Console, DateTime, Effect, FileSystem, Layer, Option, Ref, Schema } from 'effect';
 import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { ListAccessPeoplePayloadSchema } from '../../../apps/shell-super-app/shared/access-admin-api.ts';
+import type { AccessPersonSchema } from '../../../apps/shell-super-app/shared/access-admin-api.ts';
 import { AddProductCategoryAssignmentPayloadSchema } from '../../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { CreateProductCategoryPayloadSchema } from '../../../verticals/catalog/shared/actions/create-product-category.ts';
+import { GovernDiscoveryAuthorityPayloadSchema } from '../../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { executeAddProductCategoryAssignmentWithAuthorization } from '../../../verticals/catalog/src/api/add-product-category-assignment-action-client.ts';
 import { executeCreateProductCategoryWithAuthorization } from '../../../verticals/catalog/src/api/create-product-category-action-client.ts';
+import { executeGovernDiscoveryAuthorityWithAuthorization } from '../../../verticals/catalog/src/api/govern-discovery-authority-action-client.ts';
 import { governedAction } from '../../search-local/owner-call.mts';
 import { describeFailure, ownerRefused, passed, stepFailed, verdictOf } from '../../search-local/outcomes.mts';
 import type { HarnessOutcome } from '../../search-local/outcomes.mts';
@@ -49,7 +52,11 @@ import { CapacityTargetError } from './targets.mts';
  *   of its ACTIVE Variant;
  * - long-multilocale-texts: the realistic Products' 4,000-character descriptions in cs-CZ, en-GB and de-DE;
  * - deep-categories: a Category chain `--category-depth` deep with one Product on its leaf;
- * - restricted-staff-units: the restricted account gets a run role over every read except Party Registry and Projects.
+ * - restricted-staff-units: a dedicated benchmark person, who must hold no access of its own, gets a run role over every
+ *   read except Party Registry and Projects; the manifest keeps that assignment's id, whose revocation cleans up.
+ *
+ * Every seeded Category's identity is then granted for guest display and facets, so a Category filter of the storefront
+ * reaches the Products under it once the projection is built.
  *
  * The storefront is then set up as the harness does it (application, market association, activation, Assortment rules
  * and Bindings, projection enrollment, search configuration). The dedicated capacity Storefront Client is NOT bound
@@ -174,6 +181,79 @@ const seedDeepChain = (context: SeedContext, depth: number) =>
     };
   });
 
+/**
+ * Catalog's guest-discovery grants of the seeded Categories' identities (display and facet): without them Catalog's
+ * search source publishes no Category of a Product, and a Category filter finds nothing. One batch per 25 Categories,
+ * Catalog's limit of 50 changes.
+ */
+export const categoryDiscoveryBatches = (input: {
+  readonly categoryIds: readonly string[];
+  readonly effectiveFrom: string;
+  readonly evidenceRef: string;
+  readonly tenantId: string;
+}) => {
+  const changes = input.categoryIds.flatMap((resourceId) =>
+    (['DISPLAY', 'FACET'] as const).map((use) => ({
+      decision: {
+        effectiveFrom: input.effectiveFrom,
+        revision: 1,
+        state: 'GRANTED',
+        target: {
+          field: 'CATEGORY_IDENTITY',
+          resourceId,
+          resourceType: CATEGORY_TYPE,
+          scope: 'B2C_GUEST_DISCOVERY',
+          tenantId: input.tenantId,
+        },
+        use,
+      },
+      evidenceRefs: [input.evidenceRef],
+      expectedRevision: 0,
+      kind: 'FIELD_GRANT',
+    })),
+  );
+  return Array.from({ length: Math.ceil(changes.length / 50) }, (_, batch) =>
+    changes.slice(batch * 50, (batch + 1) * 50),
+  );
+};
+
+const grantCategoryDiscovery = (context: SeedContext, categoryIds: readonly string[]) =>
+  Effect.gen(function* grantCategories() {
+    const batches = categoryDiscoveryBatches({
+      categoryIds,
+      effectiveFrom: DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)),
+      evidenceRef: `search-capacity:${context.runId}`,
+      tenantId: context.session.tenantId,
+    });
+    for (const [index, changes] of batches.entries()) {
+      const step = `category discovery ${String(index)}`;
+      yield* governedAction({
+        audience: CATALOG,
+        candidate: { changes, reason: `Search capacity seeding ${context.runId}` },
+        execute: executeGovernDiscoveryAuthorityWithAuthorization,
+        idempotencyKey: `search-capacity:${context.runId}:${step}`,
+        phase: PHASE,
+        schema: GovernDiscoveryAuthorityPayloadSchema,
+        session: context.session,
+        step,
+      });
+    }
+    return categoryIds.length;
+  });
+
+/**
+ * What a person holds beyond plain membership of the Tenant. The restricted caller must be a dedicated benchmark person
+ * that holds nothing, so its effective grants are exactly the run role: a role it already held would widen them.
+ */
+export const heldAccess = (person: typeof AccessPersonSchema.Type): readonly string[] => [
+  ...person.assignments.flatMap(({ roleName, status }) => (status === 'active' ? [`role ${roleName}`] : [])),
+  ...person.memberships.flatMap(({ kind, status }) =>
+    kind !== 'member' && status !== 'revoked' ? [`${kind} membership`] : [],
+  ),
+  ...person.teams.map(({ name }) => `team ${name}`),
+  ...person.delegations.flatMap(({ status }) => (status === 'active' ? ['a delegation'] : [])),
+];
+
 /** The restricted caller's run role: every read of the Tenant except those of the hidden modules. */
 const restrictAccount = (owner: StaffSession, runId: string, email: string) =>
   Effect.gen(function* restrict() {
@@ -188,6 +268,10 @@ const restrictAccount = (owner: StaffSession, runId: string, email: string) =>
     const person = people.items.find((candidate) => candidate.email === email);
     if (person === undefined) {
       return yield* stepFailed(PHASE, step, 'a person of the Tenant', 'no person with that email');
+    }
+    const held = heldAccess(person);
+    if (held.length > 0) {
+      return yield* stepFailed(PHASE, step, 'a dedicated benchmark person without access', held.join(', '));
     }
     return yield* grantRunRole(owner, runId, step, person.principalId, restrictedRoleAdmits);
   });
@@ -227,8 +311,16 @@ const seedOnTarget = (options: SeedOptions, projectionApiKey: Redacted.Redacted)
     const deep = yield* runStep(seedDeepChain(context, options.categoryDepth), ({ categoryIds }) =>
       passed(PHASE, 'deep category chain', `${String(categoryIds.length)} levels`),
     );
-    yield* runStep(restrictAccount(session, runId, options.restrictedEmail), () =>
-      passed(PHASE, 'restricted staff role', options.restrictedEmail),
+    const restricted = yield* runStep(restrictAccount(session, runId, options.restrictedEmail), (assignmentId) =>
+      passed(PHASE, 'restricted staff role', `${options.restrictedEmail}: assignment ${assignmentId}`),
+    );
+    const seededCategoryIds = [
+      ...seeded.records.flatMap(({ kind, resourceId }) => (kind === 'category' ? [resourceId] : [])),
+      ...Option.toArray(deep).flatMap(({ categoryIds }) => categoryIds),
+    ];
+    // Before the projection is requested, so its first build already publishes every Category.
+    yield* runStep(grantCategoryDiscovery(context, seededCategoryIds), (granted) =>
+      passed(PHASE, 'category discovery', `${String(granted)} Categories`),
     );
     const setup = yield* setUpStorefront({
       clientPrincipalId: Option.none(),
@@ -247,6 +339,7 @@ const seedOnTarget = (options: SeedOptions, projectionApiKey: Redacted.Redacted)
       failures.length > 0 ||
       Option.isNone(setup) ||
       Option.isNone(deep) ||
+      Option.isNone(restricted) ||
       Option.isNone(seeded.worstCaseProductId)
     ) {
       return yield* new CapacityTargetError({
@@ -266,6 +359,7 @@ const seedOnTarget = (options: SeedOptions, projectionApiKey: Redacted.Redacted)
       legalEntityId: options.legalEntityId,
       ownerEmail: options.ownerEmail,
       records,
+      restrictedAssignmentId: restricted.value,
       restrictedEmail: options.restrictedEmail,
       rootCategoryId: root.resourceId,
       storefrontAppId: setup.value.storefrontAppId,
@@ -321,6 +415,7 @@ const syntheticFacts = (options: SeedOptions): CapacitySeedFacts => {
       record('project', 'projects', 'projects.project', 30),
       record('content', 'commerce.content', 'commerce.content.content', 40),
     ],
+    restrictedAssignmentId: syntheticId('restricted-assignment'),
     restrictedEmail: options.restrictedEmail,
     rootCategoryId: syntheticId('category:10'),
     storefrontAppId: syntheticId('storefront'),
@@ -398,7 +493,9 @@ const cli = Command.make(
       Flag.withDefault('superadmin@ontos.web-revolution.cz'),
     ),
     restrictedEmail: Flag.String('restricted-email').pipe(
-      Flag.withDescription('A person of the same Tenant who gets the restricted run role'),
+      Flag.withDescription(
+        'A dedicated benchmark person of the same Tenant holding no role, team or delegation; it gets only the restricted run role',
+      ),
     ),
     worstCaseMembers: Flag.Int('worst-case-members').pipe(Flag.withDefault(WORST_CASE_MEMBERS)),
   },

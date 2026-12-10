@@ -69,6 +69,8 @@ export interface CapacitySeedFacts {
   readonly ownerEmail: string;
   /** Every searchable record of the owners' population (Party, Catalog, Projects, Content, …). */
   readonly records: readonly SeededRecord[];
+  /** The restricted run role assignment: the only access the dedicated benchmark person holds, revoked to clean up. */
+  readonly restrictedAssignmentId: string;
   readonly restrictedEmail: string;
   /** The root of the realistic Category chain every realistic Product is assigned under. */
   readonly rootCategoryId: string;
@@ -95,8 +97,14 @@ const OWNER = 'owner';
 const RESTRICTED = 'restricted';
 /** The longest seeded text: a realistic Product's localized description (seed.mts). */
 const LONGEST_TEXT = 4000;
-/** Codes of the worst-case Product's ACTIVE Variant: a current and a historical SKU and GTIN. */
-const WORST_CASE_CODES = 4;
+/**
+ * Searchable codes of the worst-case Product: its one ACTIVE Variant's current and historical SKU and current GTIN
+ * (its retired GTIN leaves search). Catalog assigns codes only to ACTIVE Variants, and the axis-less seeding activates
+ * one, so the owner's 4,000 codes on one Product are not seeded (`unmeasuredGates`).
+ */
+const WORST_CASE_CODES = 3;
+/** Per Variant of the owner's worst case: a current and a historical SKU and GTIN. */
+const CODES_PER_VARIANT = 4;
 const LISTING = 'storefront.listing';
 const FULL = 'storefront.full';
 const SUGGESTIONS = 'storefront.suggestions';
@@ -187,7 +195,6 @@ const storefrontQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
         ['sku-current', codes.currentSku],
         ['sku-historical', codes.historicalSku],
         ['gtin-current', codes.currentGtin],
-        ['gtin-historical', codes.historicalGtin],
         ['text', facts.token],
       ] as const
     ).map(([name, query]): Question => ({
@@ -197,6 +204,14 @@ const storefrontQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
       id: `sf.listing.variants.${name}`,
       request: { locale, query },
     })),
+    // Catalog keeps a renamed SKU as a historical code but drops a retired GTIN: it no longer finds the Product.
+    {
+      class: LISTING,
+      cohort: VARIANTS,
+      expect: { excludedProductIds: [worstId], state: RESULTS },
+      id: 'sf.listing.variants.gtin-retired',
+      request: { locale, query: codes.historicalGtin },
+    },
     {
       class: FULL,
       cohort: VARIANTS,
@@ -382,6 +397,28 @@ const operatorQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
   ];
 };
 
+/**
+ * The owner's worst-case gates this seeding cannot populate, named in the report instead of measured: the 4,000 codes
+ * of one Product (only its ACTIVE Variant carries codes), and the Category and Content groups of Full Search and
+ * suggestions, which the deployment cannot serve (no `catalog.category-public`, `content.publication` or
+ * `storefront.route` adapter is installed, so a storefront configuration enabling them never validates).
+ */
+const unmeasuredGates = (facts: CapacitySeedFacts) => [
+  ...(facts.worstCase.members * CODES_PER_VARIANT > WORST_CASE_CODES
+    ? [
+        {
+          gate: `${String(facts.worstCase.members * CODES_PER_VARIANT)} searchable codes on one Product`,
+          reason: `Catalog assigns codes only to ACTIVE Variants; the worst-case Product has ${String(facts.worstCase.members)} Variants and ${String(WORST_CASE_CODES)} searchable codes on its one ACTIVE Variant.`,
+        },
+      ]
+    : []),
+  {
+    gate: 'Category and Content groups of storefront Full Search and suggestions',
+    reason:
+      'No catalog.category-public, content.publication or storefront.route adapter is installed, so the capacity storefront keeps both groups off.',
+  },
+];
+
 /** The manifest of one seeding; its digest covers everything a run measures, so equal digests ask equal questions. */
 export const buildCapacityManifest = Effect.fn('SearchCapacity.buildManifest')(function* buildCapacityManifest(
   facts: CapacitySeedFacts,
@@ -410,6 +447,7 @@ export const buildCapacityManifest = Effect.fn('SearchCapacity.buildManifest')(f
         key: RESTRICTED,
         legalEntityId: facts.legalEntityId,
         purpose: `restricted: no read of ${RESTRICTED_HIDDEN_MODULES.join(' or ')}`,
+        runAssignmentId: facts.restrictedAssignmentId,
       },
     ],
   };
@@ -418,7 +456,8 @@ export const buildCapacityManifest = Effect.fn('SearchCapacity.buildManifest')(f
     storefrontAppId: facts.storefrontAppId,
     tenantId: facts.tenantId,
   };
-  const digested = yield* encodeJson({ population, questions, staff, storefront });
+  const unmeasured = unmeasuredGates(facts);
+  const digested = yield* encodeJson({ population, questions, staff, storefront, unmeasured });
   const manifest: CapacityFixtureManifestJson = {
     fixtureId: `dev.${facts.token}`,
     kind: 'ontos.search-capacity.fixture',
@@ -432,6 +471,7 @@ export const buildCapacityManifest = Effect.fn('SearchCapacity.buildManifest')(f
     },
     staff,
     storefront,
+    unmeasured,
   };
   return manifest;
 });
