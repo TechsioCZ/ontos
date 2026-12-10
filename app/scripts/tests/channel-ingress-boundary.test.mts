@@ -139,7 +139,9 @@ describe('channel ingress boundary', () => {
       violationsWith(contextIngress, (source) =>
         source.replace(/\.handle\('(?<name>[^']+)', publicRead\(/u, ".handle('$<name>', ownRead("),
       ),
-    ).toContainEqual(expect.stringContaining('handlers must be publicRead, customerRead or customerAction'));
+    ).toContainEqual(
+      expect.stringContaining('handlers must be publicRead, publicAction, customerRead or customerAction'),
+    );
   });
 
   it('refuses a database or owner-private import in the edge', () => {

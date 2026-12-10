@@ -744,6 +744,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const storefrontPayload = (input: StorefrontRevision) => ({
     actionInvocationId: randomUUID(),
     allowedChannels: input.allowedChannels,
+    allowedOrigins: [],
     effectiveInterval:
       input.effectiveTo === undefined
         ? { effectiveFrom: STOREFRONT_SINCE }

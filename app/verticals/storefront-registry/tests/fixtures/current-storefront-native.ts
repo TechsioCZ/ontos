@@ -65,7 +65,7 @@ import { storefrontRegistryApiRuntimeFromContext } from '../../api/index.ts';
 import { storefrontRegistryApiContract } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 
-import type { RegisterStorefrontApplicationPayloadSchema } from '../../shared/action-contracts.ts';
+import type { RegisterStorefrontApplicationPayloadSchema } from '../../shared/actions/register-storefront-application.ts';
 import { registerStorefrontApplicationAction } from '../../src/actions/register-storefront-application.action.ts';
 import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 

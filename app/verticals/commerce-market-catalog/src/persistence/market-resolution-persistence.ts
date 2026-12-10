@@ -2,7 +2,7 @@
 /* oxlint-disable effect-native/no-nullable-schema-field -- The scoped-routine boundary receives PostgreSQL's raw nullable wire value under Schema.toType and converts it explicitly; expires: 2027-03-31. */
 import type { OperationalScope, ReadServiceFactory, ScopedRoutineInvocationError } from '@app/core-runtime';
 import { defineScopedRoutine } from '@app/core-runtime';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
   marketEligibilityPredicateRef,
@@ -11,6 +11,7 @@ import {
 import type { GuestProjectionMarketTupleRequest } from '../../shared/apis/guest-projection-market-tuple.ts';
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
 import {
+  EligibleMarketSchema,
   EligibleMarketTupleSchema,
   MarketLifecycleSchema,
   MarketSupportedLocalesSchema,
@@ -39,10 +40,13 @@ const StoredFactSchema = Schema.Struct({
   associationId: AssociationIdSchema,
   associationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   lifecycle: MarketLifecycleSchema,
+  marketCode: nonEmpty,
   marketDefinitionRevisionId: DefinitionRevisionIdSchema,
   marketId: MarketIdSchema,
   sellingLegalEntityId: SellingLegalEntityIdSchema,
   supportedLocales: MarketSupportedLocalesSchema,
+  validFrom: nonEmpty,
+  validUntil: Schema.OptionFromNullOr(nonEmpty),
 });
 const SnapshotPayloadSchema = Schema.Struct({
   facts: Schema.Array(StoredFactSchema),
@@ -147,7 +151,18 @@ const decodeFact = (
     },
     supportedLocales: fact.supportedLocales,
   }).pipe(
-    Effect.map((tuple) => ({ lifecycle: fact.lifecycle, tuple })),
+    Effect.zip(
+      Schema.decodeEffect(EligibleMarketSchema)({
+        lifecycle: fact.lifecycle,
+        marketCode: fact.marketCode,
+        marketRef: ownerReference(tenantId, fact.marketId, 'commerce.market-catalog.market'),
+        supportedLocales: fact.supportedLocales,
+        validity: Option.isNone(fact.validUntil)
+          ? { from: fact.validFrom }
+          : { from: fact.validFrom, until: fact.validUntil.value },
+      }),
+    ),
+    Effect.map(([tuple, market]) => ({ lifecycle: fact.lifecycle, market, tuple })),
     Effect.mapError(unavailable),
   );
 

@@ -18,13 +18,10 @@ import type { OperationContext, StorefrontRegistryReadiness } from '../../shared
 // oxlint-disable-next-line effect-native/no-scattered-browser-effect-run -- This generated public compatibility surface remains until the vertical adds a centralized browser runtime.
 export { Effect, runEffectRequest } from '@modern-js/bff-effect/effect-client';
 // <generated-action-http-client-exports>
+export * from './register-storefront-application-action-client.ts';
 export * from './register-storefront-client-binding-action-client.ts';
+export * from './revise-storefront-application-action-client.ts';
 export * from './revoke-storefront-client-binding-action-client.ts';
-export {
-  executeRegisterStorefrontApplication,
-  executeRegisterStorefrontApplicationWithAuthorization,
-} from './register-storefront-application-action-client.ts';
-export type { RegisterStorefrontApplicationActionClientOptions } from './register-storefront-application-action-client.ts';
 // </generated-action-http-client-exports>
 
 type StorefrontRegistryApiGroups =

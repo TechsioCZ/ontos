@@ -54,6 +54,7 @@ const identity = ({
 
 const current = {
   allowedChannels: ['B2C'],
+  allowedOrigins: [],
   effectiveInterval: { effectiveFrom: earlier },
   lifecycle: 'ACTIVE',
   observedAt: earlier,

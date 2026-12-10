@@ -172,6 +172,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
                and routine.proname in (
                  'list_storefront_applications',
                  'read_current_storefront_application',
+                 'read_storefront_applications',
                  'read_storefront_client_binding',
                  'register_storefront_application',
                  'register_storefront_client_binding',
@@ -186,6 +187,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
                and routine.proname in (
                  'list_storefront_applications',
                  'read_current_storefront_application',
+                 'read_storefront_applications',
                  'read_storefront_client_binding',
                  'register_storefront_application',
                  'register_storefront_client_binding',

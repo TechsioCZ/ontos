@@ -15,17 +15,13 @@ import { resolveStorefrontClientBindingRead } from './src/api/resolve-storefront
 import { reviseStorefrontApplicationAction } from './src/actions/revise-storefront-application.action.ts';
 import { revokeStorefrontClientBindingAction } from './src/actions/revoke-storefront-client-binding.action.ts';
 import { storefrontApplicationResourceDescriptor } from './shared/resources/storefront-application.ts';
+import { StorefrontApplicationsApi } from './shared/apis/storefront-applications.ts';
+import { storefrontApplicationsRead } from './src/api/storefront-applications.read.ts';
 import { storefrontRegistryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 // </generated-module-manifest-imports>
+import { storefrontRegistryMcpContribution } from './shared/mcp/contribution.ts';
 
-/**
- * The Storefront Registry module: its manifest identity and the writer of its staff search unit.
- * A Storefront application is exact lookup only for OntOS Search (F-8, decision 2): Read Current
- * Storefront Application is a detail read of one application, and the module has no governed LIST
- * read of applications, so no registration binds the list authority a staff entry would be shown
- * under and nothing writes one.
- */
 const storefrontRegistryModuleId = 'commerce.storefront-registry';
 
 export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
@@ -56,6 +52,7 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
       'current-storefront-application': CurrentStorefrontApplicationApi,
       'list-storefront-applications': ListStorefrontApplicationsApi,
       'resolve-storefront-client-binding': ResolveStorefrontClientBindingApi,
+      'storefront-applications': StorefrontApplicationsApi,
       'verify-current-storefront-application-v1': VerifyCurrentStorefrontApplicationV1Api,
       // </generated-module-manifest-apis>
     },
@@ -68,6 +65,7 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
       // </generated-module-manifest-components>
     },
     events: [],
+    mcp: storefrontRegistryMcpContribution,
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
@@ -84,6 +82,11 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
         apiKey: 'resolve-storefront-client-binding',
         operationKey: 'resolveStorefrontClientBinding.execute',
         registration: resolveStorefrontClientBindingRead,
+      },
+      {
+        apiKey: 'storefront-applications',
+        operationKey: 'storefrontApplications.execute',
+        registration: storefrontApplicationsRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],

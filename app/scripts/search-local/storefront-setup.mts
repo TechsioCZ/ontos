@@ -30,7 +30,7 @@ import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verti
 import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
 import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
-import { RegisterStorefrontApplicationPayloadSchema } from '../../verticals/storefront-registry/shared/action-contracts.ts';
+import { RegisterStorefrontApplicationPayloadSchema } from '../../verticals/storefront-registry/shared/actions/register-storefront-application.ts';
 import { RegisterStorefrontClientBindingPayloadSchema } from '../../verticals/storefront-registry/shared/actions/storefront-client-binding.ts';
 import { executeRegisterStorefrontApplicationWithAuthorization } from '../../verticals/storefront-registry/src/api/register-storefront-application-action-client.ts';
 import { executeRegisterStorefrontClientBindingWithAuthorization } from '../../verticals/storefront-registry/src/api/register-storefront-client-binding-action-client.ts';
@@ -149,6 +149,7 @@ const registerApplication = (input: StorefrontSetupInput, storefrontAppId: strin
       audience: REGISTRY,
       candidate: {
         allowedChannels: [CHANNEL],
+        allowedOrigins: [],
         effectiveInterval: { effectiveFrom: yield* nowIso },
         lifecycle: 'ACTIVE',
         reason: reason(input),

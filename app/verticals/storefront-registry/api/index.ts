@@ -58,7 +58,9 @@ import { listStorefrontApplicationsReadApiLive } from './list-storefront-applica
 import { registerStorefrontApplicationActionApiLive } from './register-storefront-application-action-server.ts';
 import { registerStorefrontClientBindingActionApiLive } from './register-storefront-client-binding-action-server.ts';
 import { resolveStorefrontClientBindingReadApiLive } from './resolve-storefront-client-binding-read-server.ts';
+import { reviseStorefrontApplicationActionApiLive } from './revise-storefront-application-action-server.ts';
 import { revokeStorefrontClientBindingActionApiLive } from './revoke-storefront-client-binding-action-server.ts';
+import { storefrontApplicationsReadApiLive } from './storefront-applications-read-server.ts';
 import { verifyCurrentStorefrontApplicationV1ReadApiLive } from './verify-current-storefront-application-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
 import {
@@ -228,7 +230,9 @@ export const makeStorefrontRegistryApiRuntime = (
     registerStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     registerStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     resolveStorefrontClientBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    reviseStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     revokeStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    storefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyCurrentStorefrontApplicationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(

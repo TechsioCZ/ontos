@@ -330,6 +330,19 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
           supportedLocales: ['cs-CZ'],
         },
       });
+      // The fact states its Market as the definition revision does, valid while association, definition and
+      // lifecycle all hold: from the association's start to its scheduled end.
+      const [market] = afterApplicability.facts.flatMap((fact) => (fact.market === undefined ? [] : [fact.market]));
+      expect(market).toMatchObject({
+        lifecycle: 'ACTIVE',
+        marketCode: 'RESOLUTION_MAIN',
+        marketRef: { resourceId: marketId, tenantId },
+        supportedLocales: ['cs-CZ'],
+      });
+      expect([formatBoundary(market?.validity.from), formatBoundary(market?.validity.until)]).toStrictEqual([
+        '2035-06-01T00:00:00.000Z',
+        '2036-01-01T00:00:00.000Z',
+      ]);
       expect(formatBoundary(afterApplicability.nextApplicabilityBoundary)).toBe('2036-01-01T00:00:00.000Z');
 
       yield* admin.transaction((transaction) =>
@@ -421,6 +434,32 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
         afterMaterialInsert.completenessEvidence.ownerRevision,
       );
 
+      // A later definition revision supersedes the current one when it takes effect, before the association ends: the
+      // fact holds only until then, though the current revision records no end of its own.
+      const supersedingDefinitionId = randomUUID();
+      yield* admin.insert(marketDefinitionRevisions).values({
+        actingPrincipalId: principalId,
+        actionInvocationId: randomUUID(),
+        changeReason: 'Schedule the next Market definition.',
+        channels: ['B2C'],
+        effectiveFrom: new Date('2035-09-01T00:00:00.000Z'),
+        jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+        marketDefinitionRevisionId: supersedingDefinitionId,
+        marketId,
+        purpose: 'Prove that a superseding definition bounds the fact.',
+        recordedAt: marketStartsAt,
+        revisionNumber: 2,
+        sellingLegalEntityId: sellerId,
+        supportedLocales: ['cs-CZ', 'en-GB'],
+        tenantId,
+      });
+      const superseded = yield* readSnapshot(runtime, '2035-07-01T00:00:00.000Z');
+      const [boundedMarket] = superseded.facts.flatMap((fact) => (fact.market === undefined ? [] : [fact.market]));
+      expect([
+        formatBoundary(boundedMarket?.validity.from),
+        formatBoundary(boundedMarket?.validity.until),
+      ]).toStrictEqual(['2035-06-01T00:00:00.000Z', '2035-09-01T00:00:00.000Z']);
+
       const unchangedStorefront = `${storefrontAppId}-unchanged`;
       const unchangedAssociationId = randomUUID();
       const requestFor = (appId: string) =>
@@ -442,6 +481,10 @@ it.live('returns complete exact-predicate Market eligibility snapshots from Post
       yield* admin.transaction((transaction) =>
         Effect.gen(function* scheduleProjectionFixtures() {
           yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+          yield* transaction.execute(sql`
+            delete from commerce_market_catalog.market_definition_revisions
+            where market_definition_revision_id = ${supersedingDefinitionId}::uuid
+          `);
           yield* transaction.execute(sql`
           update commerce_market_catalog.market_definition_revisions
           set effective_from = '2000-01-01T00:00:00Z'::timestamptz

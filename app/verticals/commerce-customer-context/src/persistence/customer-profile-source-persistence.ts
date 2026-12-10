@@ -210,6 +210,14 @@ export interface CustomerProfileSourcePartiesReadServices {
   ) => Effect.Effect<CustomerProfileSourcePartiesResponse, ReadHandlerUnavailable | ReadPermissionDenied>;
 }
 
+/**
+ * Each page item is admitted by its own Party proof and Privacy decision, and Privacy reads back into this owner and
+ * Party: about half a second per item. In sequence a 50-item page reached the 30 s inter-unit deadline and a 100-item
+ * page could never answer. Items are independent; the page transaction holds one connection and each in-flight item
+ * briefly uses one more for Privacy's read back, which stays inside the default pool of 10.
+ */
+const PAGE_ITEM_CONCURRENCY = 8;
+
 const readPeers = Effect.all(
   { privacy: CommerceSourceProcessingEligibility, proof: CommerceSourceProfileOwnerProof },
   { concurrency: 2 },
@@ -520,7 +528,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
   const projectPageItems = (items: readonly CustomerProfileSourceItem[]) =>
     items.length === 0
       ? requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as([]))
-      : Effect.forEach(items, projectPageItem, { concurrency: 4 });
+      : Effect.forEach(items, projectPageItem, { concurrency: PAGE_ITEM_CONCURRENCY });
   const organizationRecoveryIdentity = Effect.fn('CustomerProfileSourceRead.organizationRecoveryIdentity')(
     function* organizationRecoveryIdentity() {
       const admitted = yield* readScopedAdmittedWorkload(

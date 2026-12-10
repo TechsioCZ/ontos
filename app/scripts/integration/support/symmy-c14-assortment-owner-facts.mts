@@ -118,6 +118,7 @@ export const changeAssortmentFixtureStorefront = (
         from storefront_registry.revise_storefront_application(${tenantId},jsonb_build_object(
           'actionInvocationId',${randomUUID()}::uuid,
           'allowedChannels','["B2C"]'::jsonb,
+          'allowedOrigins','[]'::jsonb,
           'effectiveInterval',jsonb_build_object('effectiveFrom',statement_timestamp()),
           'expectedRevision',${expectedRevision}::integer,
           'lifecycle',${lifecycle}::text,

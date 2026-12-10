@@ -12,7 +12,9 @@ import { ListStorefrontApplicationsApi } from './apis/list-storefront-applicatio
 import { RegisterStorefrontApplicationActionApi } from './apis/register-storefront-application-action.ts';
 import { RegisterStorefrontClientBindingActionApi } from './apis/register-storefront-client-binding-action.ts';
 import { ResolveStorefrontClientBindingApi } from '@app/storefront-registry-contracts/resolve-storefront-client-binding';
+import { ReviseStorefrontApplicationActionApi } from './apis/revise-storefront-application-action.ts';
 import { RevokeStorefrontClientBindingActionApi } from './apis/revoke-storefront-client-binding-action.ts';
+import { StorefrontApplicationsApi } from './apis/storefront-applications.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 // </generated-governed-http-api-imports>
 
@@ -47,7 +49,9 @@ export const storefrontRegistryApi = HttpApi.make('StorefrontRegistryApi')
   .addHttpApi(RegisterStorefrontApplicationActionApi)
   .addHttpApi(RegisterStorefrontClientBindingActionApi)
   .addHttpApi(ResolveStorefrontClientBindingApi)
+  .addHttpApi(ReviseStorefrontApplicationActionApi)
   .addHttpApi(RevokeStorefrontClientBindingActionApi)
+  .addHttpApi(StorefrontApplicationsApi)
   .addHttpApi(VerifyCurrentStorefrontApplicationV1Api)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

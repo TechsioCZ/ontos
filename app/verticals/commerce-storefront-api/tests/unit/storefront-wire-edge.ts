@@ -23,6 +23,8 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
  * header the harness would otherwise send (`null`), and its answer carries every header the test reads.
  */
 export const issuer = 'https://shell.example.test';
+/** The one browser origin the fixture registration admits. */
+export const STOREFRONT_ORIGIN = 'https://shop.example.cz';
 const shellBaseUrl = `${issuer}/shell-super-app-api`;
 const portalBaseUrl = 'https://customer-context.example.test/commerce-customer-context-api';
 const defaultDeadlineMillis = 20_000;
@@ -52,9 +54,10 @@ export const json = (status: number, body: Schema.Json) =>
     status,
   });
 
-/** What reached an owner: its path, method and the JSON body the edge sent. */
+/** What reached an owner: its path, method, headers and the JSON body the edge sent. */
 export interface OwnerRequest {
   readonly body: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly method: string;
   readonly pathname: string;
 }
@@ -166,6 +169,8 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
   );
 
   const calls: OwnerRequest[] = [];
+  /** Every credential the edge asked Shell for, as it asked. */
+  const delegations: unknown[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
@@ -173,6 +178,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     const body = text === '' ? undefined : decodeJson(text);
     if (pathname.endsWith('/gateway-context')) {
       // Shell issues every credential, the workload's and the customer's, for the audience asked.
+      delegations.push(body);
       const audience = decodeAsk(body).audience ?? 'unknown';
       return json(200, {
         apiBaseUrl: `/${audience}-api`,
@@ -189,6 +195,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
       return json(200, {
         ...asked,
         allowedChannels: ['B2C', 'B2B'],
+        allowedOrigins: [STOREFRONT_ORIGIN],
         effectiveInterval: { effectiveFrom: '2020-01-01T00:00:00.000Z' },
         lifecycle: 'ACTIVE',
         observedAt: asked.effectiveAt,
@@ -196,7 +203,12 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
         ownerRevision: '1',
       });
     }
-    const owner: OwnerRequest = { body, method: request.method, pathname };
+    const owner: OwnerRequest = {
+      body,
+      headers: Object.fromEntries(request.headers),
+      method: request.method,
+      pathname,
+    };
     calls.push(owner);
     return owners(owner) ?? new Response('no owner answer scripted', { status: 599 });
   };
@@ -257,5 +269,5 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
         text: await response.text(),
       };
     });
-  return { bearer, calls, send };
+  return { bearer, calls, delegations, send };
 });

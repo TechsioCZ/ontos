@@ -173,6 +173,7 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
         ? json(200, {
             ...asked,
             allowedChannels: ['B2C', 'B2B'],
+            allowedOrigins: [],
             effectiveInterval: { effectiveFrom: '2020-01-01T00:00:00.000Z' },
             lifecycle: 'ACTIVE',
             observedAt: asked.effectiveAt,

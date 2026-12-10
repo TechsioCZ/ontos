@@ -101,6 +101,7 @@ const staff = trustVerifiedGatewayPrincipalContext(
 );
 const current = {
   allowedChannels: ['B2C', 'B2B'],
+  allowedOrigins: [],
   effectiveFrom: '2026-09-01T00:00:00.000Z',
   effectiveTo: null,
   generation: 4,

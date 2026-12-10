@@ -11,6 +11,7 @@ import { registerStorefrontClientBindingAction } from './src/actions/register-st
 import { resolveStorefrontClientBindingRead } from './src/api/resolve-storefront-client-binding.read.ts';
 import { reviseStorefrontApplicationAction } from './src/actions/revise-storefront-application.action.ts';
 import { revokeStorefrontClientBindingAction } from './src/actions/revoke-storefront-client-binding.action.ts';
+import { storefrontApplicationsRead } from './src/api/storefront-applications.read.ts';
 // </generated-module-registration-imports>
 
 export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration({
@@ -30,6 +31,7 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
       'list-storefront-applications': () => import('./src/api/list-storefront-applications-client.ts'),
       'resolve-storefront-client-binding': () =>
         import('@app/storefront-registry-contracts/resolve-storefront-client-binding/client'),
+      'storefront-applications': () => import('./src/api/storefront-applications-client.ts'),
       'verify-current-storefront-application-v1': () =>
         import('@app/storefront-registry-contracts/verify-current-storefront-application-v1/client'),
       // </generated-module-registration-apis>
@@ -61,6 +63,7 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
     currentStorefrontApplicationRead,
     listStorefrontApplicationsRead,
     resolveStorefrontClientBindingRead,
+    storefrontApplicationsRead,
     // </generated-module-registration-reads>
   ],
 });

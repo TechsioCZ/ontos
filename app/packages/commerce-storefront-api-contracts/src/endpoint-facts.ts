@@ -18,6 +18,7 @@ const customerBoundaryCodes = [
   'CUSTOMER_SESSION_EXPIRED',
   'CUSTOMER_SESSION_INVALID',
   'INTERNAL_ERROR',
+  'ORIGIN_NOT_ALLOWED',
   'PROFILE_ACCESS_DENIED',
   'REQUEST_INVALID',
   'REQUEST_LIMIT_EXCEEDED',
@@ -45,6 +46,7 @@ export const anonymousProductCodes = [
   'INTERNAL_ERROR',
   'MARKET_SELECTION_REQUIRED',
   'MARKET_UNAVAILABLE_FOR_SELECTION',
+  'ORIGIN_NOT_ALLOWED',
   'OWNER_SERVICE_TIMEOUT',
   'PRODUCT_DATA_UNAVAILABLE',
   'REQUEST_INVALID',
@@ -150,12 +152,12 @@ export const composed = (name: string, ...rows: readonly string[]): StorefrontAc
   file: `apps/shell-super-app/tests/integration/commerce-storefront-${name}.test.ts`,
   rows,
 });
-/** One test of the edge itself, which drives its mounted routes against scripted owners; the path is from the app root. */
+export const apiContextTest = (...rows: readonly string[]) => composed('api-context', ...rows);
+/** One test of the edge itself with its owners answered by the test: it proves the edge's half of a route. */
 export const edgeTest = (name: string, ...rows: readonly string[]): StorefrontAcceptanceTest => ({
   file: `verticals/commerce-storefront-api/tests/unit/${name}.test.ts`,
   rows,
 });
-export const apiContextTest = (...rows: readonly string[]) => composed('api-context', ...rows);
 export const counterpartyTest = (...rows: readonly string[]) => composed('counterparty', ...rows);
 export const PROFILE_READ_ROW = 'RD-06';
 
@@ -213,6 +215,28 @@ export const publicRead = (entry: {
   permission: STOREFRONT_WORKLOAD_PERMISSION,
   purpose: entry.purpose,
   waitingComponents: entry.waitingComponents ?? [],
+});
+
+/**
+ * One change of an anonymous visitor, made with the storefront's own credential and no customer session. The
+ * storefront states an Idempotency-Key, and the owner answers a repeat itself.
+ */
+export const publicAction = (entry: {
+  readonly audience: StorefrontAudienceFacts;
+  readonly errorCodes: readonly StorefrontProblemCode[];
+  readonly ownerOperations: readonly string[];
+  readonly permission: string;
+  readonly positive: readonly StorefrontAcceptanceTest[];
+  readonly purpose: string;
+}): StorefrontEndpointFacts => ({
+  acceptance: { negative: refusals(false), positive: entry.positive },
+  audience: entry.audience,
+  errorCodes: entry.errorCodes,
+  ownerIssues: [],
+  ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
+  permission: entry.permission,
+  purpose: entry.purpose,
+  waitingComponents: [],
 });
 
 /** One owner read of the signed-in customer. */

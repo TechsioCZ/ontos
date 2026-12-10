@@ -146,6 +146,7 @@ const storefrontAnswer = (asked: CurrentStorefrontApplicationRequest, verificati
     verification === 'ELIGIBLE'
       ? {
           allowedChannels: ['B2C'],
+          allowedOrigins: [],
           effectiveInterval: { effectiveFrom: '1969-01-01T00:00:00.000Z' },
           lifecycle: 'ACTIVE',
           observedAt: '1969-01-01T00:00:00.000Z',

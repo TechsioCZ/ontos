@@ -14,6 +14,7 @@ const request = Schema.decodeSync(CurrentStorefrontApplicationRequestSchema)({
 });
 const current = {
   allowedChannels: ['B2C'],
+  allowedOrigins: [],
   effectiveFrom: '2026-09-01T00:00:00.000Z',
   effectiveTo: null,
   generation: 7,

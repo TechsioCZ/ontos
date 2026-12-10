@@ -93,6 +93,10 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
     ['search.list', question],
     ['search.suggestions', question],
     ['counterparty-invitation.create', invitation],
+    [
+      'customer-enrollments.start',
+      { displayName: 'Jana Nováková', email: 'jana@example.cz', password: 'P'.repeat(24) },
+    ],
     ['invitation-acceptance.accept', acceptance],
     ['retail-consent-change.change', { state: 'WITHDRAWN' }],
     ['retail-payment-term-preference.set', { paymentTermId: id }],
@@ -101,9 +105,9 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
 
 const isSigned = (route: Route) => route.signed;
 /** A public read is never a change: a Search question is a `POST` that changes nothing and takes no key. */
-const isChange = (route: Route) => route.method !== 'GET' && route.signed;
+const isChange = (route: Route) => route.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED');
 /** A question's correlation id is always the edge's own, never the one the request sends. */
-const isQuestion = (route: Route) => route.method === 'POST' && !route.signed;
+const isQuestion = (route: Route) => route.method === 'POST' && !route.signed && !isChange(route);
 /** A change of a versioned resource states the revision it applies to in `If-Match`. */
 const isVersioned = (route: Route) => route.errorCodes.includes('ACTION_REVISION_REQUIRED');
 /** A request body is what the definition declares, not what the method allows: a new delivery is a `POST` of none. */
@@ -134,6 +138,7 @@ const pathOf = (route: Route, targets: Targets) => {
       route.path.includes('/counterparties/') ? targets.counterpartyProfileId : targets.retailProfileId,
     )
     .replace(':addressId', targets.addressId)
+    .replace(':attemptId', targets.id)
     .replace(':consentId', targets.id)
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
@@ -394,9 +399,9 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
   const subjectRoutes = publishedRoutes.filter(
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
-  // context, me, Product list, detail, price and availability, five Content reads, the Retail price and three Search
-  // questions.
-  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 15);
+  // context, Markets, me, Product list, detail, price and availability, five Content reads, the Retail price, and a
+  // visitor's enrollment start and read, and three Search questions.
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 18);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {
