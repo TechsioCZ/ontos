@@ -1608,149 +1608,153 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         }),
     );
 
-    suite.effect('tenant-wide and company visibility in SQL equals the oracle, whatever hidden entries exist', () =>
-      Effect.gen(function* visibilityDifferential() {
-        const { admin } = yield* WriteStorage;
-        const scoped = [
-          { building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit },
-          { building: null, legalEntityScope: 'required', serving: '1', unit: counterpartyUnit },
-          { building: null, legalEntityScope: 'optional', serving: '1', unit: contactUnit },
-        ] as const;
-        const scopeId = yield* createStaffScope(binding, scoped, STAFF_GENERATION);
-        const visible = [
-          withoutCompanyOf(partyUnit, 'party-t', 'Kratka strana'),
-          inCompanyOf(counterpartyUnit, 'cp-a', 'Kratka odberatel', entityA),
-          withoutCompanyOf(contactUnit, 'contact-t', 'Kratka kontakt'),
-          inCompanyOf(contactUnit, 'contact-a', 'Kratka adresa', entityA),
-        ];
-        const hidden = [
-          // Another company's exact title matches, in a required and in an optional unit.
-          inCompanyOf(counterpartyUnit, 'cp-b', 'Kratka', entityB),
-          inCompanyOf(contactUnit, 'contact-b', 'Kratka', entityB),
-          // Typo neighbours of the query in another company, frequent enough to take every typo slot.
-          ...['kratke', 'kratki', 'kratko', 'kratku'].flatMap((term) =>
-            Array.from({ length: 6 }, (_, copy) =>
-              inCompanyOf(counterpartyUnit, `cp-b-${term}-${copy}`, term, entityB),
+    suite.effect(
+      'tenant-wide and company visibility in SQL equals the oracle, whatever hidden entries exist',
+      () =>
+        Effect.gen(function* visibilityDifferential() {
+          const { admin } = yield* WriteStorage;
+          const scoped = [
+            { building: null, legalEntityScope: 'forbidden', serving: '1', unit: partyUnit },
+            { building: null, legalEntityScope: 'required', serving: '1', unit: counterpartyUnit },
+            { building: null, legalEntityScope: 'optional', serving: '1', unit: contactUnit },
+          ] as const;
+          const scopeId = yield* createStaffScope(binding, scoped, STAFF_GENERATION);
+          const visible = [
+            withoutCompanyOf(partyUnit, 'party-t', 'Kratka strana'),
+            inCompanyOf(counterpartyUnit, 'cp-a', 'Kratka odberatel', entityA),
+            withoutCompanyOf(contactUnit, 'contact-t', 'Kratka kontakt'),
+            inCompanyOf(contactUnit, 'contact-a', 'Kratka adresa', entityA),
+          ];
+          const hidden = [
+            // Another company's exact title matches, in a required and in an optional unit.
+            inCompanyOf(counterpartyUnit, 'cp-b', 'Kratka', entityB),
+            inCompanyOf(contactUnit, 'contact-b', 'Kratka', entityB),
+            // Typo neighbours of the query in another company, frequent enough to take every typo slot.
+            ...['kratke', 'kratki', 'kratko', 'kratku'].flatMap((term) =>
+              Array.from({ length: 6 }, (_, copy) =>
+                inCompanyOf(counterpartyUnit, `cp-b-${term}-${copy}`, term, entityB),
+              ),
             ),
-          ),
-        ];
-        yield* inOwnerTransaction({ binding, scopeId }, (writer) =>
-          Effect.forEach([...hidden, ...visible], (entry) => writer.write(entry, tenantWide), {
+          ];
+          yield* inOwnerTransaction({ binding, scopeId }, (writer) =>
+            Effect.forEach([...hidden, ...visible], (entry) => writer.write(entry, tenantWide), {
+              concurrency: 1,
+              discard: true,
+            }),
+          );
+          // The oracle holds the visible entries only.
+          const oracle = yield* makeInMemoryCoreSearchStaffCorpus({
+            binding,
+            corpus: staffCorpus,
+            units: scoped.map(({ legalEntityScope, unit }) => scopedRegistration(unit, legalEntityScope)),
+          });
+          yield* Effect.forEach(
+            scoped,
+            ({ unit }) =>
+              oracle
+                .writer(PARTY)
+                .changeEpoch({ kind: 'begin', unit }, tenantWide)
+                .pipe(
+                  Effect.flatMap(({ buildingEpoch }) =>
+                    oracle
+                      .writer(PARTY)
+                      .changeEpoch(
+                        { expectedEpoch: '0', kind: 'flip', nextEpoch: buildingEpoch ?? '1', unit },
+                        tenantWide,
+                      ),
+                  ),
+                ),
+            { concurrency: 1, discard: true },
+          );
+          yield* Effect.forEach(visible, (entry) => oracle.writer(PARTY).write(entry, tenantWide), {
             concurrency: 1,
             discard: true,
-          }),
-        );
-        // The oracle holds the visible entries only.
-        const oracle = yield* makeInMemoryCoreSearchStaffCorpus({
-          binding,
-          corpus: staffCorpus,
-          units: scoped.map(({ legalEntityScope, unit }) => scopedRegistration(unit, legalEntityScope)),
-        });
-        yield* Effect.forEach(
-          scoped,
-          ({ unit }) =>
-            oracle
-              .writer(PARTY)
-              .changeEpoch({ kind: 'begin', unit }, tenantWide)
-              .pipe(
-                Effect.flatMap(({ buildingEpoch }) =>
-                  oracle
-                    .writer(PARTY)
-                    .changeEpoch(
-                      { expectedEpoch: '0', kind: 'flip', nextEpoch: buildingEpoch ?? '1', unit },
-                      tenantWide,
-                    ),
-                ),
-              ),
-          { concurrency: 1, discard: true },
-        );
-        yield* Effect.forEach(visible, (entry) => oracle.writer(PARTY).write(entry, tenantWide), {
-          concurrency: 1,
-          discard: true,
-        });
-        const postgres = makePostgresCoreSearchStaffCorpus(
-          { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
-          { binding, corpus: staffCorpus, generationKey: STAFF_GENERATION },
-        );
-        // The party unit is admitted tenant-wide, the counterparty unit in company A only, the contact
-        // unit tenant-wide and in company A.
-        const forbidden = 'forbidden' as const;
-        const optional = 'optional' as const;
-        const mixed: CoreSearchStaffAuthorization = {
-          units: [
-            admission(partyUnit, { legalEntityScope: forbidden, tenantWide: true }),
-            admission(counterpartyUnit, { legalEntityIds: [entityA], legalEntityScope: 'required' }),
-            admission(contactUnit, { legalEntityScope: optional, tenantWide: true }),
-            admission(contactUnit, { legalEntityIds: [entityA, entityB], legalEntityScope: optional }),
-          ],
-        };
-        // A company decision of the party unit never admits its entries without a company.
-        const companyOnly: CoreSearchStaffAuthorization = {
-          units: [
-            admission(partyUnit, { legalEntityIds: [entityA], legalEntityScope: forbidden }),
-            admission(contactUnit, { legalEntityIds: [entityA], legalEntityScope: optional }),
-          ],
-        };
-        // A decision taken under an earlier registration of the contact unit serves nothing of it
-        // (no hit, count or typo statistic), while the party decision of the current one still serves.
-        const stale: CoreSearchStaffAuthorization = {
-          units: [
-            admission(partyUnit, { legalEntityScope: forbidden, tenantWide: true }),
-            admission(contactUnit, {
-              legalEntityIds: [entityA, entityB],
-              legalEntityScope: optional,
-              registrationFingerprint: coreSearchStaffRegistrationFingerprint(
-                scopedRegistration(contactUnit, 'required'),
-                binding.fingerprint,
-              ),
-              tenantWide: true,
-            }),
-          ],
-        };
-        const inA = operationalScope(tenantA, entityA);
-        const cases = [
-          { authorization: mixed, scope: inA },
-          { authorization: companyOnly, scope: inA },
-          { authorization: companyOnly, scope: tenantWide },
-          {
-            authorization: { units: [admission(contactUnit, { legalEntityScope: optional, tenantWide: true })] },
-            scope: inA,
-          },
-          { authorization: stale, scope: tenantWide },
-        ];
-        const reads = cases.flatMap(({ authorization, scope }) =>
-          [staffRequest(), staffRequest('kratka'), staffRequest('kratky')].map((request) => ({
-            authorization,
-            request,
-            scope,
-          })),
-        );
-        const answers = (store: typeof postgres) =>
-          Effect.forEach(
-            reads,
-            ({ authorization, request, scope }) =>
-              store.queryPage(request, authorization, scope).pipe(Effect.map(answerOf)),
-            { concurrency: 1 },
+          });
+          const postgres = makePostgresCoreSearchStaffCorpus(
+            { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
+            { binding, corpus: staffCorpus, generationKey: STAFF_GENERATION },
           );
-        const expected = yield* answers(oracle);
-        expect(yield* answers(postgres)).toEqual(expected);
-        expect(expected[0]?.hits).toEqual([
-          `${contactUnit.resourceType}/contact-a:Kratka adresa`,
-          `${contactUnit.resourceType}/contact-t:Kratka kontakt`,
-          `${counterpartyUnit.resourceType}/cp-a:Kratka odberatel`,
-          `${partyUnit.resourceType}/party-t:Kratka strana`,
-        ]);
-        // Under company A the company-only admission sees company A, never an entry without a company.
-        expect(expected[3]?.hits).toEqual([`${contactUnit.resourceType}/contact-a:Kratka adresa`]);
-        // The stale decision of the contact unit serves only the party entry, and names the contact unit unavailable.
-        expect(expected.at(-3)?.hits).toEqual([`${partyUnit.resourceType}/party-t:Kratka strana`]);
-        const staleUnavailable = yield* Effect.forEach([oracle, postgres], (store) =>
-          store
-            .queryPage(staffRequest(), stale, tenantWide)
-            .pipe(Effect.map(({ unavailableUnits }) => unavailableUnits)),
-        );
-        expect(staleUnavailable).toEqual([[contactUnit], [contactUnit]]);
-      }),
+          // The party unit is admitted tenant-wide, the counterparty unit in company A only, the contact
+          // unit tenant-wide and in company A.
+          const forbidden = 'forbidden' as const;
+          const optional = 'optional' as const;
+          const mixed: CoreSearchStaffAuthorization = {
+            units: [
+              admission(partyUnit, { legalEntityScope: forbidden, tenantWide: true }),
+              admission(counterpartyUnit, { legalEntityIds: [entityA], legalEntityScope: 'required' }),
+              admission(contactUnit, { legalEntityScope: optional, tenantWide: true }),
+              admission(contactUnit, { legalEntityIds: [entityA, entityB], legalEntityScope: optional }),
+            ],
+          };
+          // A company decision of the party unit never admits its entries without a company.
+          const companyOnly: CoreSearchStaffAuthorization = {
+            units: [
+              admission(partyUnit, { legalEntityIds: [entityA], legalEntityScope: forbidden }),
+              admission(contactUnit, { legalEntityIds: [entityA], legalEntityScope: optional }),
+            ],
+          };
+          // A decision taken under an earlier registration of the contact unit serves nothing of it
+          // (no hit, count or typo statistic), while the party decision of the current one still serves.
+          const stale: CoreSearchStaffAuthorization = {
+            units: [
+              admission(partyUnit, { legalEntityScope: forbidden, tenantWide: true }),
+              admission(contactUnit, {
+                legalEntityIds: [entityA, entityB],
+                legalEntityScope: optional,
+                registrationFingerprint: coreSearchStaffRegistrationFingerprint(
+                  scopedRegistration(contactUnit, 'required'),
+                  binding.fingerprint,
+                ),
+                tenantWide: true,
+              }),
+            ],
+          };
+          const inA = operationalScope(tenantA, entityA);
+          const cases = [
+            { authorization: mixed, scope: inA },
+            { authorization: companyOnly, scope: inA },
+            { authorization: companyOnly, scope: tenantWide },
+            {
+              authorization: { units: [admission(contactUnit, { legalEntityScope: optional, tenantWide: true })] },
+              scope: inA,
+            },
+            { authorization: stale, scope: tenantWide },
+          ];
+          const reads = cases.flatMap(({ authorization, scope }) =>
+            [staffRequest(), staffRequest('kratka'), staffRequest('kratky')].map((request) => ({
+              authorization,
+              request,
+              scope,
+            })),
+          );
+          const answers = (store: typeof postgres) =>
+            Effect.forEach(
+              reads,
+              ({ authorization, request, scope }) =>
+                store.queryPage(request, authorization, scope).pipe(Effect.map(answerOf)),
+              { concurrency: 1 },
+            );
+          const expected = yield* answers(oracle);
+          expect(yield* answers(postgres)).toEqual(expected);
+          expect(expected[0]?.hits).toEqual([
+            `${contactUnit.resourceType}/contact-a:Kratka adresa`,
+            `${contactUnit.resourceType}/contact-t:Kratka kontakt`,
+            `${counterpartyUnit.resourceType}/cp-a:Kratka odberatel`,
+            `${partyUnit.resourceType}/party-t:Kratka strana`,
+          ]);
+          // Under company A the company-only admission sees company A, never an entry without a company.
+          expect(expected[3]?.hits).toEqual([`${contactUnit.resourceType}/contact-a:Kratka adresa`]);
+          // The stale decision of the contact unit serves only the party entry, and names the contact unit unavailable.
+          expect(expected.at(-3)?.hits).toEqual([`${partyUnit.resourceType}/party-t:Kratka strana`]);
+          const staleUnavailable = yield* Effect.forEach([oracle, postgres], (store) =>
+            store
+              .queryPage(staffRequest(), stale, tenantWide)
+              .pipe(Effect.map(({ unavailableUnits }) => unavailableUnits)),
+          );
+          expect(staleUnavailable).toEqual([[contactUnit], [contactUnit]]);
+        }),
+      // The serialized PostgreSQL writes and 16 real queries can exceed the default on shared runners.
+      60_000,
     );
 
     suite.effect('staff value summaries written by the writer filter, count and order as the oracle', () =>
