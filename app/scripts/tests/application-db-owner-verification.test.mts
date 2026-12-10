@@ -39,6 +39,7 @@ it.effect(
           'verticals/commerce-customer-context/scripts/verify-db-schema.mts',
           'verticals/commerce-market-catalog/scripts/verify-db-schema.mts',
           'verticals/commerce-order/scripts/verify-database.mts',
+          'verticals/commerce-search/scripts/verify-db-schema.mts',
           'verticals/catalog/scripts/verify-db-schema.mts',
           'verticals/inventory/scripts/verify-db-schema.mts',
           'verticals/pricing/scripts/verify-db-schema.mts',

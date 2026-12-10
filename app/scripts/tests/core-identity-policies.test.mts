@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 
 import { NodeServices } from '@effect/platform-node';
 import { is } from 'drizzle-orm';
-import { getTableConfig, PgPolicy, PgTable } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect, PgPolicy, PgTable } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Config, Effect, FileSystem, Order, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { makeCoreMigrationSchema } from '../../database/core-schema.ts';
@@ -13,7 +13,12 @@ import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enroll
 import { defineDatabaseIdentityEnrollment } from '../../packages/core-runtime/src/db/database-identity-manifest.ts';
 import type { DatabaseOwnerIdentityDescriptor } from '../../packages/core-runtime/src/db/database-identity-manifest.ts';
 import { coreIdentityPolicyDescriptors } from '../../packages/core-runtime/src/db/identity-policies.ts';
-import { coreDatabaseSchema } from '../../packages/core-runtime/src/db/schema.ts';
+import {
+  coreDatabaseSchema,
+  searchStructuredStaffEpochs,
+  searchStructuredStaffIds,
+  searchStructuredStaffRevisions,
+} from '../../packages/core-runtime/src/db/schema.ts';
 
 const fixtureOwner = (prefix: string): DatabaseOwnerIdentityDescriptor => ({
   moduleKey: `fixture.${prefix}`,
@@ -46,12 +51,12 @@ const fixtureOwner = (prefix: string): DatabaseOwnerIdentityDescriptor => ({
 });
 
 const enrollments = [
-  { enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, name: 'application', policyCount: 61 },
-  { enrollment: defineDatabaseIdentityEnrollment([]), name: 'empty', policyCount: 20 },
+  { enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, name: 'application', policyCount: 75 },
+  { enrollment: defineDatabaseIdentityEnrollment([]), name: 'empty', policyCount: 34 },
   {
     enrollment: defineDatabaseIdentityEnrollment([fixtureOwner('stock'), fixtureOwner('orders')]),
     name: 'two unrelated owners',
-    policyCount: 102,
+    policyCount: 116,
   },
 ];
 
@@ -88,6 +93,29 @@ for (const { enrollment, name, policyCount } of enrollments) {
 }
 
 const encodeSourceLiteral = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+it('retains the three structured staff sequences in the native migration export', () => {
+  const migrationSchema = makeCoreMigrationSchema(APP_DATABASE_IDENTITY_ENROLLMENT);
+  expect(migrationSchema['searchStructuredStaffEpochs']).toBe(searchStructuredStaffEpochs);
+  expect(migrationSchema['searchStructuredStaffIds']).toBe(searchStructuredStaffIds);
+  expect(migrationSchema['searchStructuredStaffRevisions']).toBe(searchStructuredStaffRevisions);
+});
+
+for (const tableName of ['search_index_entries', 'search_projection_rebuilds']) {
+  it(`preserves writer ownership alongside source ownership in ${tableName} policies`, () => {
+    const descriptors = coreIdentityPolicyDescriptors(APP_DATABASE_IDENTITY_ENROLLMENT);
+    const dialect = new PgDialect();
+    for (const suffix of ['tenant_select', 'party_registry_worker_select']) {
+      const policy = descriptors.find(({ policy: candidate }) => candidate.name === `core_${tableName}_${suffix}`);
+      const predicate = policy?.policy.using;
+      assert(predicate !== undefined);
+      const { sql: predicateSql } = dialect.sqlToQuery(predicate);
+      expect(predicateSql).toContain(`coalesce(nullif("core"."${tableName}"."writer_module_key", ''),`);
+      expect(predicateSql).toContain(`"core"."${tableName}"."source_module_key"`);
+      expect(predicateSql).toContain("'party.registry'");
+    }
+  });
+}
 const DrizzleExportSchema = Schema.fromJsonString(
   Schema.Struct({ statements: Schema.Array(Schema.String), status: Schema.Literal('ok') }),
 );

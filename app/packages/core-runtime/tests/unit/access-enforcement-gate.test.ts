@@ -730,7 +730,7 @@ it.effect('refuses a workload in a company its tenant does not own, even one its
     const batched = yield* gate.decideMany([ask(ours), ask(foreignCompany), ask(ours)]);
     expect(batched.map(({ outcome }) => outcome)).toEqual(['ALLOWED', 'DENIED', 'ALLOWED']);
     expect(batched[1]?.reasons.map(({ code }) => code)).toEqual(['deny.scope_mismatch']);
-    const listed = yield* gate.listMany([
+    const listed = yield* gate.listResolutions([
       { ...workloadList, legalEntityScope: 'required', scope: scopeFor(person, foreignCompany) },
       { ...workloadList, legalEntityScope: 'required', scope: scopeFor(person, ours) },
     ]);
@@ -1338,7 +1338,7 @@ for (const options of [
       );
       const one = yield* Effect.forEach(listPage, (input) => alone.gate.list(input), { concurrency: 1 });
       const together = harness(shared);
-      const many = yield* together.gate.listMany(listPage);
+      const many = yield* together.gate.listResolutions(listPage);
       expect(many).toEqual(one);
       // The same evidence rows, row for row (the batch writer keeps them per scope, the single writer one by one).
       const rowsOf = (run: ReturnType<typeof harness>) => [...run.state.entries, ...run.batches.flat()];
@@ -1369,7 +1369,7 @@ it.effect("reads one subject's kind and scope once for a page of LISTs, never on
     const aloneKinds = kindReads.count;
     kindReads.count = 0;
     const together = harness(shared);
-    expect(yield* together.gate.listMany(page)).toEqual(one);
+    expect(yield* together.gate.listResolutions(page)).toEqual(one);
     expect({ kinds: aloneKinds, scopes: alone.scopes.length }).toEqual({ kinds: 5, scopes: 10 });
     expect({ kinds: kindReads.count, scopes: together.scopes.length }).toEqual({ kinds: 1, scopes: 1 });
   }),
@@ -1384,7 +1384,7 @@ it.effect('a page of LISTs with a company selected reads its scope once: the eng
     const alone = harness(shared);
     const one = yield* Effect.forEach(page, (input) => alone.gate.list(input), { concurrency: 1 });
     const together = harness(shared);
-    expect(yield* together.gate.listMany(page)).toEqual(one);
+    expect(yield* together.gate.listResolutions(page)).toEqual(one);
     // The tenant-context LISTs: one checked read, the engine's company-less read of the same holders answered by it.
     // The one `required` LIST reads its company. Two reads, as on trunk; before this, the engine's read was a third.
     expect(together.scopes.map((query) => [query.legalEntityId, query.checkedCompany])).toEqual([
@@ -1421,7 +1421,7 @@ it.effect('answers a page holding a finite gateway read or Privacy dispatch LIST
           const alone = harness(options);
           const one = yield* Effect.forEach(page, (input) => alone.gate.list(input), { concurrency: 1 });
           const together = harness(options);
-          expect(yield* together.gate.listMany(page)).toEqual(one);
+          expect(yield* together.gate.listResolutions(page)).toEqual(one);
           expect(together.state.entries).toEqual(alone.state.entries);
           allowed.push(...one.flatMap(({ decision }) => (decision.outcome === 'ALLOWED' ? [decision.outcome] : [])));
         }
@@ -1456,7 +1456,7 @@ it.effect("never shares a scope read through a caller's transaction across a pag
       principalKinds: kindSource('human'),
     });
     const page = Array.from({ length: 3 }, () => listPage[0]).filter((one) => one !== undefined);
-    yield* gate.listMany(page);
+    yield* gate.listResolutions(page);
     // Each LIST reads its scope itself (the gate's check and the engine's resolution), as `list` would.
     expect(scopeReads.count).toBe(6);
   }),

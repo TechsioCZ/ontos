@@ -351,6 +351,7 @@ it.effect('omits assets outside the canonical record predicate without retired r
         .pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.die('No current admitted asset means no index observation'),
+            searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
           }),
           Effect.ensuring(Effect.sync(() => check.mockRestore())),
         );

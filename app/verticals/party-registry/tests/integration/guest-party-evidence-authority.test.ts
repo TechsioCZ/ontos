@@ -1,8 +1,9 @@
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { DATABASE_POOLS, ActionRuntime, ReadRuntime } from '@app/core-runtime';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
-import { ActionRuntime, ReadRuntime } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT } from '@app/party-registry-identity-contracts';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -77,7 +78,7 @@ const nativeGuestEvidenceAuthority = Effect.fn('GuestEvidenceTest.nativeGuestEvi
     );
     const adminContext = yield* Layer.build(adminLayer);
     const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(adminContext));
-    const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+    const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
     const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
     const transport = Effect.gen(function* transport() {
       return { correlationId: yield* nextId, idempotencyKey: yield* nextId, targetModuleKey: 'party.registry' };
@@ -331,7 +332,7 @@ const nativeGuestEvidenceAuthority = Effect.fn('GuestEvidenceTest.nativeGuestEvi
   },
 );
 
-it.layer(services, { excludeTestServices: true })((testIt) => {
+it.layer(Layer.mergeAll(services, UnrecordedPartyStaffWritersLive), { excludeTestServices: true })((testIt) => {
   testIt.effect(
     'native owner decisions preserve exact Guest subject authority and weak contact evidence remains insufficient',
     nativeGuestEvidenceAuthority,

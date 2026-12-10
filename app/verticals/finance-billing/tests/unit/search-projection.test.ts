@@ -1,8 +1,13 @@
+import {
+  makeInMemoryCoreSearchProjectionStore,
+  CoreSearchProjectionHitSchema,
+  CoreSearchQueryRuntime,
+  CoreSearchProjectionStore,
+} from '@app/core-runtime';
 import { SearchSource } from '../../src/services/search-source.ts';
 import { SearchProjectionUnavailable } from '../../shared/domain/search-projection-error.ts';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { CoreSearchProjectionHitSchema, CoreSearchQueryRuntime, CoreSearchProjectionStore } from '@app/core-runtime';
 import { FinanceStateSchema, FinanceInvoiceResourceIdSchema } from '../../shared/apis/records.ts';
 import { buildSearchDocuments, loadSearchHits, createSearchProjector } from '../../src/services/search-projection.ts';
 import { InvoicesProviderRequestSchema, InvoicesProviderResponseSchema } from '../../shared/apis/invoices-search.ts';
@@ -109,6 +114,7 @@ it.effect('queries only trusted company and rejects wrong company/tenant hits', 
           expect(actualScope).toBe(scope);
           return Effect.succeed([hit]);
         },
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
     );
     expect(hits).toHaveLength(1);
@@ -118,6 +124,7 @@ it.effect('queries only trusted company and rejects wrong company/tenant hits', 
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, selectedLegalEntityId: otherCompany },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
       Effect.flip,
     );
@@ -128,6 +135,7 @@ it.effect('queries only trusted company and rejects wrong company/tenant hits', 
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, ref: { ...hit.ref, tenantId: otherCompany } },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
       }),
       Effect.flip,
     );
@@ -202,6 +210,7 @@ it.effect('full replacement updates titles and prunes deletion only after the sn
           }),
       }),
       Effect.provideService(CoreSearchProjectionStore, {
+        ...makeInMemoryCoreSearchProjectionStore(),
         apply: () => Effect.void,
         queryCandidates: () => Effect.succeed([]),
         replace: (replacement) => {
@@ -235,6 +244,7 @@ it.effect('full replacement updates titles and prunes deletion only after the sn
         load: () => Effect.succeed({ companies: [], projectionVersion: '4', tenantId: otherCompany }),
       }),
       Effect.provideService(CoreSearchProjectionStore, {
+        ...makeInMemoryCoreSearchProjectionStore(),
         apply: () => Effect.void,
         queryCandidates: () => Effect.succeed([]),
         replace: () => Effect.die('cross-tenant replace'),

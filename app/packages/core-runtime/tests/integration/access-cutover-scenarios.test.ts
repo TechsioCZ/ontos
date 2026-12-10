@@ -399,7 +399,6 @@ const buildRuntime = (input: {
         {
           accessDecision: actionGate,
           databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-          lockCompositionAuthority: () => Effect.succeed([]),
           moduleEntrypointGateway: openModuleEntrypointGateway,
           moduleStateGate: openModuleStateGate,
           ownerAuthorizationOverlay: overlay,

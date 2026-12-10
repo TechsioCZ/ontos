@@ -422,7 +422,9 @@ it.live('readiness rejects an audience assigned to the worker identity', () =>
         "update trust.gateway_audience_roles set role_name = 'party_registry_worker' where audience = 'party-registry'",
       );
       const failure = yield* assertDatabaseRoleManifestComplete(session).pipe(Effect.flip);
-      expect(failure.reason).toContain('exactly party-registry -> party_registry_runtime');
+      expect(failure.reason).toContain('must contain exactly');
+      expect(failure.reason).toContain('assortment -> assortment_runtime');
+      expect(failure.reason).toContain('party-registry -> party_registry_runtime');
     }),
   ),
 );

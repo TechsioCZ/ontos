@@ -10,7 +10,7 @@ import { compareApplicationCatalog } from '../src/db/catalog.ts';
 import { CoreDatabase } from '../src/db/client.ts';
 import { coreSearchDocumentConstraintMatches } from '../src/db/search-document-constraint.ts';
 import { loadDatabaseConnectionPair } from '../src/db/config.ts';
-import { SHARED_RUNTIME_IDENTITY } from '../src/db/database-identity-manifest.ts';
+import { ASSORTMENT_REQUEST_IDENTITY, SHARED_RUNTIME_IDENTITY } from '../src/db/database-identity-manifest.ts';
 import type { DatabaseIdentityEnrollment } from '../src/db/database-identity-manifest.ts';
 import { coreIdentityPolicyDescriptors } from '../src/db/identity-policies.ts';
 import type { CoreIdentityPolicyDescriptor } from '../src/db/identity-policies.ts';
@@ -1006,6 +1006,7 @@ export const verifyCoreDatabaseSchema = (enrollment: DatabaseIdentityEnrollment)
   const requestRoles = new Set(enrollment.owners.map(({ request }) => request.role));
   const compositionAuthorityRoles = [
     SHARED_ROLE,
+    ASSORTMENT_REQUEST_IDENTITY.role,
     ...enrollment.owners.flatMap(({ request, worker }) => [request.role, worker.role]),
   ];
   return Effect.gen(function* verifyCoreDatabaseSchemaEffect() {

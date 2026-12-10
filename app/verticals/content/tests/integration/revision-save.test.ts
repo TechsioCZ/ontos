@@ -1,3 +1,10 @@
+import {
+  authoringServicesIn,
+  makeContentDatabase,
+  nativeServices,
+  nextId,
+  principalId,
+} from '../support/persistence.fixture.ts';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
@@ -18,11 +25,9 @@ import {
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
-import { contentAuthoringService } from '../../src/services/content-authoring.service.ts';
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
 import { draftPayload } from '../support/model.fixture.ts';
 import type { DraftTarget } from '../support/model.fixture.ts';
-import { makeContentDatabase, nativeServices, nextId, principalId } from '../support/persistence.fixture.ts';
 
 type Document = typeof saveRevisionAction.descriptor.payloadSchema.Encoded.document;
 type Block = Document['blocks'][number];
@@ -374,7 +379,7 @@ describe('save revision on native PostgreSQL', () => {
       // The same sequence twice: PostgreSQL refuses it and its error would print the parameters.
       const failure = yield* Effect.flip(
         database.inTenant(tenantId, (transaction) =>
-          contentAuthoringService(transaction).pipe(
+          authoringServicesIn(transaction).pipe(
             Effect.flatMap((service) =>
               service.insertRevision({
                 authorPrincipalId: principalId,

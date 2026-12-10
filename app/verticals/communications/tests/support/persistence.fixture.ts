@@ -1,4 +1,5 @@
 import {
+  DATABASE_POOLS,
   defineDatabaseIdentityEnrollment,
   TrustedPrincipalContextSchema,
   loadDatabaseConnectionPair,
@@ -89,7 +90,7 @@ export const makeRuntimeDatabase = Effect.fn('CommunicationsTest.runtimeDatabase
   other?: DatabaseConnectionPair,
 ) {
   const connections = other ?? (yield* loadDatabaseConnectionPair());
-  const { executor } = yield* makeCoreDatabase(connections.runtime);
+  const { executor } = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.operator);
   const inTenant = <Value, Failure, Requirements>(
     tenantId: string,
     program: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, Requirements>,

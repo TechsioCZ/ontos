@@ -10,6 +10,9 @@ import {
   emailDeliveries,
   emailSchema,
   emailSettings,
+  searchStructuredStaffEpochs,
+  searchStructuredStaffIds,
+  searchStructuredStaffRevisions,
 } from '../packages/core-runtime/src/db/schema.ts';
 
 const CoreMigrationPolicyInvariantError = Schema.TaggedError<Error>()('CoreMigrationPolicyInvariantError', {
@@ -23,6 +26,9 @@ const baseMigrationExports = Object.freeze({
   emailDeliveries,
   emailSchema,
   emailSettings,
+  searchStructuredStaffEpochs,
+  searchStructuredStaffIds,
+  searchStructuredStaffRevisions,
 });
 
 export type CoreMigrationExport = PgPolicy | (typeof baseMigrationExports)[keyof typeof baseMigrationExports];

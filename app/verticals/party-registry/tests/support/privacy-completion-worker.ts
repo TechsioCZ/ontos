@@ -1,6 +1,6 @@
-import { HttpApi } from 'effect/http-api';
-// TEST process driver; the registration, gateway and Core matching/ACK are real.
 import {
+  CoreDatabasePool,
+  DATABASE_POOLS,
   ApplicationCompositionAuthorityError,
   ActiveApplicationCompositionUnavailableError,
   ActiveApplicationCompositionConfigLive,
@@ -23,6 +23,8 @@ import {
   OutboxWorkerDescriptorError,
   PersistenceFailure,
 } from '@app/core-runtime';
+import { HttpApi } from 'effect/http-api';
+// TEST process driver; the registration, gateway and Core matching/ACK are real.
 import type { OutboxCycleError } from '@app/core-runtime';
 import { defineOutboxWorkerEntry } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -482,7 +484,13 @@ const program = process.argv.includes('--describe')
 NodeRuntime.runMain(
   Effect.scoped(
     Effect.gen(function* completionWorkerEntry() {
-      const services = yield* Layer.build(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom));
+      const services = yield* Layer.build(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layerSecureRandom,
+          Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker),
+        ),
+      );
       return yield* program.pipe(Effect.provideContext(services));
     }),
   ),
