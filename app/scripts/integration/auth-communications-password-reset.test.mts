@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Option, Redacted } from 'effect';
+import { DateTime, Effect, Exit, Option, Redacted } from 'effect';
 import { TestClock } from 'effect/testing';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -9,6 +9,7 @@ import {
   COMMERCE_PORTAL_AUTH_POLICY,
   PortalAuthIssuanceRefSchema,
   portalAuthCommunicationRequest,
+  session,
   user,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import { portalAuthDefaultCopy } from '@app/communications/testing/source-owner-world';
@@ -327,6 +328,45 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
     }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
+  it.live(
+    '[#1797 AC-03] the delivered link changes the password, ends the earlier sessions and restores sign-in; it works once',
+    () =>
+      Effect.gen(function* journey() {
+        const { realm, subjectId, world } = yield* setup();
+        const signIn = (password: string) =>
+          Effect.tryPromise(
+            async () =>
+              await realm.auth.api.signInEmail({
+                body: { email: realm.email, password },
+                headers: headersOf(realm.ip),
+              }),
+          );
+        const sessions = realm.database.executor
+          .select({ id: session.id })
+          .from(session)
+          .where(eq(session.userId, subjectId));
+        // the realm signs in verified addresses only; the verification flow is the other suite's subject
+        yield* realm.database.executor.update(user).set({ emailVerified: true }).where(eq(user.id, subjectId));
+        yield* signIn(PASSWORD);
+        expect(yield* sessions).toHaveLength(1);
+
+        yield* requestReset(realm);
+        expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).toBe('HANDED_OFF');
+        // only the link the recipient was sent is used from here on
+        const token = Redacted.make(Option.getOrThrow(tokenFromLink(textOf(world.mailbox[0]))));
+        expect(
+          yield* realm.recovery.resetPassword({ newPassword: Redacted.make(REPLACEMENT_PASSWORD), token }),
+        ).toEqual(expect.objectContaining({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' }));
+        expect(yield* sessions).toHaveLength(0);
+        expect(Exit.isFailure(yield* Effect.exit(signIn(PASSWORD)))).toBe(true);
+        expect((yield* signIn(REPLACEMENT_PASSWORD)).user.id).toBe(subjectId);
+        const again = yield* Effect.exit(realm.recovery.resetPassword({ newPassword: Redacted.make(PASSWORD), token }));
+        expect(Exit.isFailure(again)).toBe(true);
+        expect(yield* world.handoff.currentness(issuanceRefOf(world))).toBe('CONSUMED');
+        expect(yield* world.intentRows).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
   it.live('[AUTH-COM-04] the ORIGINAL address is kept: a later profile edit does not redirect the message', () =>
     Effect.gen(function* originalBinding() {
       const { realm, world } = yield* setup();
@@ -528,6 +568,14 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
         expect((yield* attemptsOf(world)).length).toBe(1);
         const page = yield* (yield* historyReads(world)).list();
         expect(page.items[0]?.headline).toMatchObject({ attention: 'UNKNOWN', providerAccepted: false });
+        // a restarted Auth process after the possible provider effect changes nothing: no blind send, no second link
+        yield* world.restartAuth;
+        yield* realm.relay;
+        yield* step(world, world.messageHandoff, intentId);
+        expect(world.mailbox).toHaveLength(1);
+        expect(world.submissions).toHaveLength(1);
+        expect(realm.issued.reset).toHaveLength(1);
+        expect(yield* attemptsOf(world)).toHaveLength(1);
 
         // a SEPARATE account: acceptance by the provider is not the reset: the link is still unspent and the password unchanged
         const accepted = yield* setup();
