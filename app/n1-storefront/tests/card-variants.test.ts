@@ -1,6 +1,6 @@
 import { createOperation } from "@ontos/storefront-runtime";
 import { CurrentOperation } from "../src/ontos/owner-operation";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpServerResponse } from "effect/http";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "effect-rstest";
 import type { getCatalog } from "../src/ontos/catalog";
@@ -10,6 +10,7 @@ import { readCardVariants } from "../src/ontos/card-variants-server";
 import { CardVariantsQuerySchema } from "../src/ontos/card-variants";
 import { GET } from "../src/app/api/card-variants/route";
 import { ownerServer } from "./support/owner-server";
+import { ownerHead, ownerReadRoutes, storefrontClientEnvironment } from "./support/owner-relay";
 
 const query = { locale: "cs", productId: "owner-product", slug: "owner-product" } as const;
 const ownerCatalog = {
@@ -178,28 +179,16 @@ describe("card variant intent read", () => {
   it.live("serves a no-store typed GET and rejects bad input before owner access", () =>
     Effect.gen(function* serveCardVariants() {
       const config = {
-        ONTOS_N1_STOREFRONT_API_KEY: "card-variants-test-service-key",
+        ...storefrontClientEnvironment,
         ONTOS_STOREFRONT_LEGAL_ENTITY_ID: "71000000-0000-4000-8000-000000000099",
         ONTOS_STOREFRONT_TENANT_ID: "70000000-0000-4000-8000-000000000099",
       };
       const reads: (typeof GatewayRead.Type)[] = [];
-      const owner = HttpRouter.add(
-        "POST",
-        "/shell-super-app-api/auth/api-key/gateway-read",
+      const owner = ownerReadRoutes((relayedRead) =>
         Effect.gen(function* answerGatewayRead() {
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          const read = yield* request.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(GatewayRead)),
-          );
+          const read = yield* Schema.decodeUnknownEffect(GatewayRead)(relayedRead);
           reads.push(read);
-          const headers = {
-            "x-ontos-gateway-context": JSON.stringify({
-              apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-              compositionRevision: "a".repeat(64),
-              expiresAt: 9_999_999_999,
-              token: "card-variants-test-read-assertion",
-            }),
-          };
+          const headers = ownerHead();
           if (read.readName === "current-market-catalog") {
             return HttpServerResponse.jsonUnsafe(
               {

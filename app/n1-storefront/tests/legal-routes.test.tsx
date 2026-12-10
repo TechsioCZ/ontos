@@ -5,7 +5,7 @@ import {
 } from "@modern-js/bff-effect/effect-edge";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect } from "@rstest/core";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { it } from "effect-rstest";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -15,6 +15,12 @@ import { getDictionary } from "../src/i18n";
 import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
 import type { FulfillmentSnapshotSchema } from "../src/ontos/fulfillment-model";
 import { ownerServer } from "./support/owner-server";
+import {
+  RELAY_PATH,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  storefrontClientEnvironment,
+} from "./support/owner-relay";
 
 const tenantId = "70000000-0000-4000-8000-000000000099";
 const legalEntityId = "71000000-0000-4000-8000-000000000099";
@@ -68,7 +74,6 @@ const fulfillment = {
 } satisfies typeof FulfillmentSnapshotSchema.Encoded;
 const GatewayRead = Schema.Struct({
   audience: Schema.String,
-  legalEntityId: Schema.String,
   query: Schema.Struct({
     at: Schema.optionalKey(Schema.String),
     view: Schema.optionalKey(
@@ -92,23 +97,22 @@ const reads: (typeof GatewayRead.Type)[] = [];
 const serverErrors: unknown[] = [];
 let products: typeof CatalogResponseSchema.Encoded.products = [product];
 let catalogStatus = 200;
+const Relayed = Schema.Struct({ body: Schema.Unknown, owner: Schema.String, path: Schema.String });
 const owner = HttpRouter.add(
   "POST",
-  "/shell-super-app-api/auth/api-key/gateway-read",
+  RELAY_PATH,
   Effect.gen(function* answerGatewayRead() {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    expect(request.headers["x-api-key"]).toBe("legal-route-service-key");
-    const read = yield* request.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(GatewayRead)));
+    expect(request.headers.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+    const relayed = yield* request.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Relayed)));
+    const read = yield* Schema.decodeUnknownEffect(GatewayRead)({
+      audience: relayed.owner,
+      query: relayed.body,
+      readName: relayed.path.replace(/^\/reads\//u, ""),
+    });
     reads.push(read);
-    expect(read.legalEntityId).toBe(legalEntityId);
-    const headers = {
-      "x-ontos-gateway-context": JSON.stringify({
-        apiBaseUrl: `/shell-super-app-api/gateway/${read.audience}`,
-        compositionRevision: "a".repeat(64),
-        expiresAt: 9_999_999_999,
-        token: "legal-route-read-assertion",
-      }),
-    };
+    const ownerHead = { "ontos-owner-set-cookies": "[]", "ontos-owner-status": String(200) };
+    const headers = ownerHead;
     if (read.readName === "current-market-catalog") {
       expect(read.audience).toBe("commerce-market-catalog");
       return HttpServerResponse.jsonUnsafe(marketCatalog, { headers });
@@ -120,7 +124,7 @@ const owner = HttpRouter.add(
     }
     return HttpServerResponse.jsonUnsafe(
       { market: { configured: true, currency: "CZK", marketId }, products },
-      { headers, status: catalogStatus },
+      { headers: { ...ownerHead, "ontos-owner-status": String(catalogStatus) } },
     );
   }).pipe(
     Effect.tapDefect((cause) =>
@@ -132,7 +136,7 @@ const owner = HttpRouter.add(
   ),
 );
 const environment = {
-  ONTOS_N1_STOREFRONT_API_KEY: "legal-route-service-key",
+  ...storefrontClientEnvironment,
   ONTOS_STOREFRONT_LEGAL_ENTITY_ID: legalEntityId,
   ONTOS_STOREFRONT_TENANT_ID: tenantId,
 };
@@ -179,7 +183,21 @@ const renderPage = (
         expect(serverErrors).toEqual([]);
       }),
     ),
-    Effect.provide(ownerServer(owner, environment)),
+    Effect.provide(
+      ownerServer(
+        Layer.mergeAll(
+          owner,
+          HttpRouter.add(
+            "POST",
+            TOKEN_PATH,
+            Effect.succeed(
+              HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 }),
+            ),
+          ),
+        ),
+        environment,
+      ),
+    ),
   );
 const renderContact = (query: { productId?: string | string[]; variantIds?: string | string[] }) =>
   renderPage("kontakty", "cs", query);

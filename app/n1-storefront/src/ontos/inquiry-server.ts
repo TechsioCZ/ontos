@@ -6,11 +6,11 @@ import {
   withOwnerOperation,
 } from "./owner-operation";
 import "server-only";
+import { edgeOwnerAccess } from "./edge";
 import { randomUUID } from "node:crypto";
 import { executeSubmitStorefrontInquiryWithAuthorization } from "@app/work-tasks/clients/submit-storefront-inquiry";
 import type { SubmitStorefrontInquiryPayload } from "@app/work-tasks/contracts/submit-storefront-inquiry";
 import { Effect, Match, Schema } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
 import type { StorefrontConfiguration } from "./config";
 import { readConfiguration } from "./config";
 import type { Inquiry, InquiryProduct } from "./inquiry";
@@ -22,42 +22,11 @@ import {
 } from "./inquiry-model";
 import { loadCatalog } from "./catalog";
 
-const ContextSchema = Schema.Struct({
-  apiBaseUrl: Schema.String.check(Schema.isPattern(/^\/shell-super-app-api\/[a-z\d/-]+$/u)),
-  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
-  expiresAt: Schema.Int,
-  token: Schema.String.check(Schema.isMinLength(1)),
-});
-
-/** A single-use assertion for one Work Tasks write. The storefront key is admitted on no Work Tasks read. */
-const mintAssertion = (config: StorefrontConfiguration) =>
-  Effect.gen(function* mintAssertionProgram() {
-    const request = yield* HttpClientRequest.bodyJson(
-      HttpClientRequest.post(
-        `${config.shellUrl}/shell-super-app-api/auth/api-key/gateway-context`,
-      ).pipe(
-        HttpClientRequest.setHeaders({
-          "x-api-key": config.apiKey,
-          "x-correlation-id": randomUUID(),
-        }),
-      ),
-      { audience: "work-tasks", legalEntityId: config.legalEntityId },
-    ).pipe(Effect.mapError(() => new InquiryFailure({ reason: "unavailable" })));
-    const response = yield* HttpClient.execute(request).pipe(
-      Effect.mapError(() => new InquiryFailure({ reason: "unavailable" })),
-    );
-    if (response.status < 200 || response.status >= 300) {
-      return yield* new InquiryFailure({
-        reason: response.status === 403 ? "forbidden" : "unavailable",
-      });
-    }
-    const raw = yield* response.json.pipe(
-      Effect.mapError(() => new InquiryFailure({ reason: "unavailable" })),
-    );
-    return yield* Schema.decodeUnknownEffect(ContextSchema)(raw).pipe(
-      Effect.mapError(() => new InquiryFailure({ reason: "unavailable" })),
-    );
-  });
+/** The storefront's access to Work Tasks through the edge; the client is admitted on no Work Tasks read. */
+const inquiryAccess = (config: StorefrontConfiguration) =>
+  edgeOwnerAccess(config, "work-tasks").pipe(
+    Effect.mapError(() => new InquiryFailure({ reason: "unavailable" })),
+  );
 
 const inquiryDispatchFailure = actionMayHaveDispatched.pipe(
   Effect.flatMap((dispatched) =>
@@ -76,16 +45,15 @@ const writeInquiry = (
   idempotencyKey: string,
 ) =>
   Effect.gen(function* writeInquiryProgram() {
-    const context = yield* mintAssertion(config);
+    const access = yield* inquiryAccess(config);
     const result = yield* executeSubmitStorefrontInquiryWithAuthorization(
       payload,
-      `Bearer ${context.token}`,
+      access.authorization,
       randomUUID(),
       {
-        baseUrl: `${config.shellUrl}${context.apiBaseUrl}`,
-        compositionRevision: context.compositionRevision,
+        baseUrl: access.baseUrl,
         idempotencyKey,
-        transformClient: (client) => boundOwnerClient(client, recordActionDispatch),
+        transformClient: (client) => boundOwnerClient(access.relay(client), recordActionDispatch),
       },
     ).pipe(
       Effect.catchTags({

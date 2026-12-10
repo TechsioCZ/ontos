@@ -1,11 +1,12 @@
 import { boundOwnerClient, withOwnerOperation } from "./owner-operation";
 import "server-only";
+import { edgeOwnerAccess } from "./edge";
 import { createHmac, randomUUID } from "node:crypto";
 import { commerceCustomerContextApi } from "@app/commerce-customer-context/api";
 import { makeEffectBffClientOptions } from "@app/shared-contracts/client-runtime";
 import { makeEffectHttpApiClient } from "@modern-js/bff-effect/effect-client";
-import { Effect, Match, Redacted, Schema, Struct } from "effect";
-import { Cookies, HttpClient, HttpClientRequest } from "effect/http";
+import { Effect, Match, Redacted, Struct } from "effect";
+import { Cookies, HttpClient } from "effect/http";
 import type { HttpClientResponse } from "effect/http";
 import { HttpApi } from "effect/http-api";
 import type { StorefrontConfiguration } from "./config";
@@ -40,12 +41,6 @@ const ownerApi = HttpApi.make("N1PortalOwner")
   .add(commerceCustomerContextApi.groups.portalAuthMfa)
   .add(commerceCustomerContextApi.groups.portalAuthEnrollment)
   .add(commerceCustomerContextApi.groups.portalAuthRecovery);
-const ContextSchema = Schema.Struct({
-  apiBaseUrl: Schema.String.check(Schema.isPattern(/^\/shell-super-app-api\/[a-z\d/-]+$/u)),
-  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
-  expiresAt: Schema.Int,
-  token: Schema.String.check(Schema.isMinLength(1)),
-});
 export interface PortalRequestContext {
   cookie: string;
   readonly origin: string;
@@ -55,41 +50,30 @@ export const portalRequestContext = (
   origin: string,
   cookie: string | undefined,
 ): PortalRequestContext => ({ cookie: portalCookie(cookie), origin, setCookies: [] });
-const freshContext = (config: StorefrontConfiguration) =>
-  Effect.gen(function* freshPortalContext() {
-    const request = yield* HttpClientRequest.bodyJson(
-      HttpClientRequest.post(
-        `${config.shellUrl}/shell-super-app-api/auth/api-key/gateway-context`,
-      ).pipe(
-        HttpClientRequest.setHeaders({
-          "x-api-key": config.apiKey,
-          "x-correlation-id": randomUUID(),
+/** The storefront's access to the portal realm through the edge, with the shopper's session and origin. */
+const portalAccess = (config: StorefrontConfiguration, request?: PortalRequestContext) =>
+  edgeOwnerAccess(
+    config,
+    "commerce-customer-context",
+    request === undefined ? {} : { cookie: request.cookie, origin: request.origin },
+  ).pipe(
+    Effect.catchTag("StorefrontAccessUnavailable", ({ status }) => {
+      const refused = status === 401 || status === 403;
+      return Effect.logWarning("N1 Portal request refused").pipe(
+        Effect.annotateLogs({
+          operation: "access-token",
+          reason: refused ? "forbidden" : "unavailable",
         }),
-      ),
-      { audience: "commerce-customer-context", legalEntityId: config.legalEntityId },
-    ).pipe(Effect.mapError(() => new PortalFailure({ reason: "unavailable" })));
-    const response = yield* HttpClient.execute(request).pipe(
-      Effect.mapError(() => new PortalFailure({ reason: "unavailable" })),
-    );
-    if (response.status === 403) {
-      yield* Effect.logWarning("N1 Portal request refused").pipe(
-        Effect.annotateLogs({ operation: "gateway-context", reason: "forbidden" }),
+        Effect.andThen(
+          Effect.fail(
+            refused
+              ? new PortalFailure({ diagnostic: "gateway-context-forbidden", reason: "refused" })
+              : new PortalFailure({ reason: "unavailable" }),
+          ),
+        ),
       );
-      return yield* new PortalFailure({
-        diagnostic: "gateway-context-forbidden",
-        reason: "refused",
-      });
-    }
-    if (response.status < 200 || response.status >= 300) {
-      return yield* new PortalFailure({
-        reason: "unavailable",
-      });
-    }
-    return yield* response.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(ContextSchema)),
-      Effect.mapError(() => new PortalFailure({ reason: "unavailable" })),
-    );
-  });
+    }),
+  );
 const capturePortalCookies =
   (request: PortalRequestContext) => (response: HttpClientResponse.HttpClientResponse) =>
     Effect.sync(() => {
@@ -103,31 +87,29 @@ const makeOwnerClient = (
   idempotencyKey?: string,
 ) =>
   Effect.gen(function* makePortalOwnerClient() {
-    const context = yield* freshContext(config);
+    const access = yield* portalAccess(config, request);
     const options = yield* makeEffectBffClientOptions({
-      baseUrl: `${config.shellUrl}${context.apiBaseUrl}`,
+      baseUrl: access.baseUrl,
       defaultApiPrefix: "/commerce-customer-context-api",
       transportHeaders: {
-        authorization: `Bearer ${context.token}`,
-        cookie: request?.cookie === "" ? undefined : request?.cookie,
+        authorization: access.authorization,
         "idempotency-key": idempotencyKey,
-        origin: request?.origin,
         "x-correlation-id": randomUUID(),
-        "x-ontos-composition-revision": context.compositionRevision,
       },
     }).pipe(Effect.mapError(() => new PortalFailure({ reason: "unavailable" })));
     return yield* makeEffectHttpApiClient(ownerApi, {
       ...options,
       // The native factory supplies FetchHttpClient itself, so install the native body
-      // transform here too. Cookie observation must remain underneath that transform.
-      transformClient: (client) =>
-        boundOwnerClient(
+      // transform here too. Cookie observation must remain underneath that transform; the edge
+      // relay is the transport below both.
+      transformClient: (client) => {
+        const relayed = options.transformClient?.(access.relay(client)) ?? access.relay(client);
+        return boundOwnerClient(
           request === undefined
-            ? (options.transformClient?.(client) ?? client)
-            : (options.transformClient?.(client) ?? client).pipe(
-                HttpClient.tap(capturePortalCookies(request)),
-              ),
-        ),
+            ? relayed
+            : relayed.pipe(HttpClient.tap(capturePortalCookies(request))),
+        );
+      },
     });
   });
 const configuration = readConfiguration(process.env).pipe(
@@ -232,7 +214,7 @@ const readAdmission = (config: StorefrontConfiguration, request: PortalRequestCo
         ? { state: "anonymous" }
         : {
             // Opaque presentation identity only; native subjects and authority remain server-owned.
-            customerKey: createHmac("sha256", config.apiKey)
+            customerKey: createHmac("sha256", config.clientSecret)
               .update(
                 JSON.stringify([
                   config.appId,

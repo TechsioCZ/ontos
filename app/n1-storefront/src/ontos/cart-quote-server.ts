@@ -1,5 +1,6 @@
 import { boundOwnerClient, withOwnerOperation } from "./owner-operation";
 import "server-only";
+import { edgeOwnerAccess } from "./edge";
 import { randomUUID } from "node:crypto";
 import { executePlaceStorefrontOrderWithAuthorization } from "@app/merchandise/clients/place-storefront-order";
 import { PlaceStorefrontOrderPayloadSchema } from "@app/merchandise/contracts/place-storefront-order";
@@ -11,7 +12,6 @@ import type { ApplyCommandResult } from "@app/merchandise/contracts/apply-comman
 import { StorefrontMarketSchema } from "@app/merchandise/domain/market-offers";
 import { Effect, Match, Predicate, Schema, Struct } from "effect";
 import type { Cause } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
 import { CartQuoteDiagnosticSchema, CartQuoteRequestSchema, CartQuoteSchema } from "./cart-quote";
 import type { CartQuote, CartQuoteRequest, CartScope } from "./cart-quote";
 import { CatalogResponseSchema, projectCatalog } from "./catalog-model";
@@ -41,12 +41,6 @@ const DryRunEvidenceSchema = Schema.Struct({
 const OwnerSnapshotSchema = Schema.Struct({
   market: StorefrontMarketSchema,
   revision: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 })),
-});
-const ContextSchema = Schema.Struct({
-  apiBaseUrl: Schema.String.check(Schema.isPattern(/^\/shell-super-app-api\/[a-z\d/-]+$/u)),
-  compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
-  expiresAt: Schema.Int,
-  token: Schema.String.check(Schema.isMinLength(1)),
 });
 const sameScope = (left: CartScope, right: CartScope) =>
   left.tenantId === right.tenantId &&
@@ -182,56 +176,17 @@ export const getCartScope = (locale: string) =>
     }),
   );
 
-const mintQuoteContext = (config: StorefrontConfiguration) =>
-  Effect.gen(function* mintQuoteContextProgram() {
-    const request = yield* HttpClientRequest.bodyJson(
-      HttpClientRequest.post(
-        `${config.shellUrl}/shell-super-app-api/auth/api-key/gateway-context`,
-      ).pipe(
-        HttpClientRequest.setHeaders({
-          "x-api-key": config.apiKey,
-          "x-correlation-id": randomUUID(),
+/** The storefront's access to merchandise through the edge, for one dry run. */
+const quoteAccess = (config: StorefrontConfiguration) =>
+  edgeOwnerAccess(config, "merchandise").pipe(
+    Effect.mapError(
+      () =>
+        new CartQuoteFailure({
+          diagnostic: gatewayContextUnavailableDiagnostic,
+          state: "unavailable",
         }),
-      ),
-      { audience: "merchandise", legalEntityId: config.legalEntityId },
-    ).pipe(
-      Effect.mapError(
-        () =>
-          new CartQuoteFailure({
-            diagnostic: gatewayContextUnavailableDiagnostic,
-            state: "unavailable",
-          }),
-      ),
-    );
-    const response = yield* HttpClient.execute(request).pipe(
-      Effect.mapError(
-        () =>
-          new CartQuoteFailure({
-            diagnostic: gatewayContextUnavailableDiagnostic,
-            state: "unavailable",
-          }),
-      ),
-    );
-    if (response.status < 200 || response.status >= 300) {
-      return yield* new CartQuoteFailure({
-        diagnostic:
-          response.status === 401 || response.status === 403
-            ? "gateway-context-forbidden"
-            : gatewayContextUnavailableDiagnostic,
-        state: response.status === 401 || response.status === 403 ? "forbidden" : "unavailable",
-      });
-    }
-    return yield* response.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(ContextSchema)),
-      Effect.mapError(
-        () =>
-          new CartQuoteFailure({
-            diagnostic: gatewayContextUnavailableDiagnostic,
-            state: "unavailable",
-          }),
-      ),
-    );
-  });
+    ),
+  );
 
 /** Require a dry run matching the requested shipping; goods-only callers still require zero shipping. */
 export const confirmCartQuote = (
@@ -392,7 +347,7 @@ export const quoteCart = (input: CartQuoteRequest) =>
         return yield* new CartQuoteFailure({ state: scopeMismatchState });
       }
       // Both combined reads redeemed their assertions. The command always mints a new one.
-      const context = yield* mintQuoteContext(config);
+      const access = yield* quoteAccess(config);
       const requestId = `n1-quote-${randomUUID()}`;
       const payload = yield* Schema.decodeUnknownEffect(PlaceStorefrontOrderPayloadSchema)({
         command: {
@@ -409,13 +364,12 @@ export const quoteCart = (input: CartQuoteRequest) =>
       const correlationId = randomUUID();
       const result = yield* executePlaceStorefrontOrderWithAuthorization(
         payload,
-        `Bearer ${context.token}`,
+        access.authorization,
         correlationId,
         {
-          baseUrl: `${config.shellUrl}${context.apiBaseUrl}`,
-          compositionRevision: context.compositionRevision,
+          baseUrl: access.baseUrl,
           idempotencyKey: requestId,
-          transformClient: boundOwnerClient,
+          transformClient: (client) => boundOwnerClient(access.relay(client)),
         },
       ).pipe(
         Effect.tapError((error) =>

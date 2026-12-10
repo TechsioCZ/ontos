@@ -10,23 +10,16 @@ import {
 import type { Operation } from "@ontos/storefront-runtime";
 import { readOwner } from "../src/ontos/gateway";
 import { storefrontHttpClientLayer, withOwnerOperation } from "../src/ontos/owner-operation";
+import { ownerHead, storefrontClient, withAccessToken } from "./support/owner-relay";
 
 const config = {
-  apiKey: "test-key",
+  ...storefrontClient,
   appId: "n1-storefront",
   legalEntityId: "71000000-0000-4000-8000-000000000099",
   shellUrl: "https://shell.example",
   tenantId: "70000000-0000-4000-8000-000000000099",
 };
-const headers = {
-  "content-type": "application/json",
-  "x-ontos-gateway-context": JSON.stringify({
-    apiBaseUrl: "/shell-super-app-api/module-api/owner",
-    compositionRevision: "a".repeat(64),
-    expiresAt: 99,
-    token: "once",
-  }),
-};
+const headers = ownerHead();
 const read = (operation?: Operation) =>
   readOwner(
     config,
@@ -51,7 +44,8 @@ const oversizedErrorFetch: typeof globalThis.fetch = async () =>
     { status: 503 },
   );
 
-// Real FetchHttpClient and streamed Web responses, with only the external fetch service substituted.
+// Real FetchHttpClient and streamed Web responses, with only the external fetch service substituted. The storefront's
+// token request is answered by `withAccessToken`, so each double answers only the relayed owner requests.
 describe("native owner operation bounds", () => {
   it.effect(
     "interrupts native HttpClient body execution on the caller signal, and recovers",
@@ -84,7 +78,7 @@ describe("native owner operation bounds", () => {
       }).pipe(
         Effect.scoped,
         Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
+        Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)),
       );
     },
   );
@@ -94,7 +88,7 @@ describe("native owner operation bounds", () => {
       expect(yield* read().pipe(Effect.flip)).toMatchObject({ reason: "body_oversize" });
     }).pipe(
       Effect.provide(storefrontHttpClientLayer),
-      Effect.provideService(FetchHttpClient.Fetch, oversizedErrorFetch),
+      Effect.provideService(FetchHttpClient.Fetch, withAccessToken(oversizedErrorFetch)),
     ),
   );
 
@@ -138,7 +132,7 @@ describe("native owner operation bounds", () => {
       }).pipe(
         Effect.scoped,
         Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
+        Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)),
       );
     },
   );
@@ -193,7 +187,7 @@ describe("native owner operation bounds", () => {
       }).pipe(
         Effect.scoped,
         Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
+        Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)),
       );
     },
   );

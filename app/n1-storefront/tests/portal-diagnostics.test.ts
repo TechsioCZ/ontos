@@ -8,6 +8,7 @@ import {
   portalRequestContext,
   registerPortalServer,
 } from "../src/ontos/portal-server";
+import { TOKEN_PATH, ownerFetch } from "./support/owner-relay";
 
 afterEach(() => {
   rs.restoreAllMocks();
@@ -31,8 +32,9 @@ const registration = {
   requestId: "71000000-0000-4000-8000-000000000099",
   termsAccepted: true,
 } as const;
-const configure = () => {
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "private-api-key-sentinel");
+const configure = (clientId = "portal-diagnostics-client") => {
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", clientId);
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", "private-client-secret-sentinel");
   rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", "71000000-0000-4000-8000-000000000098");
   rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000097");
   rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
@@ -46,17 +48,10 @@ const collectLogs = (logs: CapturedLog[]) =>
   ]);
 const backend = (code: string, gatewayForbidden = false) => {
   const paths: string[] = [];
-  const fetch: typeof globalThis.fetch = async (input, init) => {
-    const path = new URL(new Request(input, init).url).pathname;
+  const calls: Request[] = [];
+  const owners = ownerFetch((request) => {
+    const path = new URL(request.url).pathname;
     paths.push(path);
-    if (path.endsWith("/gateway-context") && !gatewayForbidden) {
-      return Response.json({
-        apiBaseUrl: "/shell-super-app-api/gateway/commerce-customer-context",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 9_999_999_999,
-        token: sentinels[3],
-      });
-    }
     if (path.endsWith("/customer-account")) {
       return Response.json({ state: "anonymous" });
     }
@@ -77,12 +72,20 @@ const backend = (code: string, gatewayForbidden = false) => {
       },
       { status: 403 },
     );
+  }, calls);
+  // The Shell refuses the storefront's own token request: no owner request is sent.
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    if (gatewayForbidden && new URL(new Request(input, init).url).pathname === TOKEN_PATH) {
+      paths.push(TOKEN_PATH);
+      return Response.json({ error: "invalid_client" }, { status: 401 });
+    }
+    return await owners(input, init);
   };
   return { fetch, paths };
 };
 const expectPrivateLogs = (logs: readonly CapturedLog[]) => {
   const serialized = JSON.stringify(logs);
-  for (const sentinel of [...sentinels, "private-api-key-sentinel", registration.requestId]) {
+  for (const sentinel of [...sentinels, "private-client-secret-sentinel", registration.requestId]) {
     expect(serialized).not.toContain(sentinel);
   }
   expect(serialized).not.toContain("Private upstream refusal");
@@ -122,9 +125,9 @@ describe("finite server-only Portal diagnostics", () => {
     );
   }
 
-  it.effect("distinguishes a gateway refusal without dispatching enrollment", () =>
+  it.effect("distinguishes a refused storefront credential without dispatching enrollment", () =>
     Effect.gen(function* gatewayRefusalDiagnostic() {
-      configure();
+      configure("refused-portal-client");
       const service = backend("origin_not_trusted", true);
       const logs: CapturedLog[] = [];
       const result = yield* registerPortalServer(
@@ -144,7 +147,7 @@ describe("finite server-only Portal diagnostics", () => {
       });
       expect(service.paths).toHaveLength(1);
       expect(logs).toHaveLength(1);
-      expect(logs[0]?.annotations).toEqual({ operation: "gateway-context", reason: "forbidden" });
+      expect(logs[0]?.annotations).toEqual({ operation: "access-token", reason: "forbidden" });
       expectPrivateLogs(logs);
     }),
   );
