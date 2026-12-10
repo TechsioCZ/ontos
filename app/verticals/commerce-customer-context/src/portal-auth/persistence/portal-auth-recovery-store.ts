@@ -1012,7 +1012,8 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
      * The same transaction retires everything else still pending for the account, which Better Auth
      * does not do itself. Its `verification` rows whose value is the user id are the other reset
      * links and the pending two-factor sign-in challenges (identifiers are stored hashed, so the
-     * value is the only handle), and both belong to the replaced password. The subject's other
+     * value is the only handle), and both belong to the replaced password. A pending e-mail verification
+     * reservation shares that shape and goes too; verification treats a missing reservation as allowed. The subject's other
      * `pending` ledger rows expire with them, so a retired link is a plain invalid token rather than
      * drift to reconcile.
      */

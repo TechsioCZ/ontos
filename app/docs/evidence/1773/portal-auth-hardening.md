@@ -22,5 +22,5 @@ unchanged.
 ## Limits
 
 - Two resets submitted at the same time with two different links can both complete.
-- If the completion transaction itself fails after the password changed, the other links stay valid
-  until they expire. That outcome is already reported as reconciliation required.
+- If the completion transaction fails, or the provider's answer is lost after the password changed, the
+  other links and pending two-factor sign-in challenges stay valid until they expire.
