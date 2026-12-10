@@ -393,7 +393,12 @@ it.layer(
         );
       }
       expect((yield* ownerSnapshot()).cases).toEqual(beforeReplay.cases);
-      expect((yield* ownerSnapshot()).parties).toEqual(beforeReplay.parties);
+      // A matched Party's staff entry is refreshed (a match may add identifiers), so only its entry revision moves.
+      const withoutStaffRevision = (rows: typeof beforeReplay.parties) =>
+        rows.map(({ staffEntryRevision: _staffEntryRevision, ...party }) => party);
+      expect(withoutStaffRevision((yield* ownerSnapshot()).parties)).toEqual(
+        withoutStaffRevision(beforeReplay.parties),
+      );
       expect((yield* ownerSnapshot()).decisions).toHaveLength(beforeReplay.decisions.length + 2);
 
       yield* Effect.logInfo('1239 stage rollback');
