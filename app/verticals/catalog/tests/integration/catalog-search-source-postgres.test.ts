@@ -609,8 +609,8 @@ const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, rev
       yield* admin.unsafe(
         `insert into catalog.discovery_localized_labels
           (tenant_id, label_id, resource_type, resource_id, locale, current_revision)
-          values ($1, $2, $3, $4, $5, $6)`,
-        [tenant, labelId, categoryType, categoryId, locale, revisions.length],
+          values ($1, $2, $3, $4, $5, 1)`,
+        [tenant, labelId, categoryType, categoryId, locale],
       );
       for (const [index, [label, state]] of revisions.entries()) {
         yield* admin.unsafe(
@@ -618,6 +618,13 @@ const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, rev
             (tenant_id, label_id, revision, label, state, reason, action_invocation_id, acting_principal_id)
             values ($1, $2, $3, $4, $5, 'Search source proof', gen_random_uuid(), gen_random_uuid())`,
           [tenant, labelId, index + 1, label, state],
+        );
+      }
+      // A head is created at its first decision and advanced to its latest in the same commit.
+      if (revisions.length > 1) {
+        yield* admin.unsafe(
+          `update catalog.discovery_localized_labels set current_revision = $3 where tenant_id = $1 and label_id = $2`,
+          [tenant, labelId, revisions.length],
         );
       }
     }),
