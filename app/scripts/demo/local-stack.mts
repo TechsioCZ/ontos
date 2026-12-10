@@ -97,6 +97,9 @@ const up = Effect.gen(function* up() {
   const provider = ConfigProvider.orElse(ConfigProvider.fromEnv(), ConfigProvider.fromUnknown(envFile));
   const options = yield* StackOptions.parse(provider);
   const password = yield* demoPassword.parse(provider);
+  const demoDatabase = yield* Config.String('ONTOS_DEMO_DATABASE_NAME')
+    .pipe(Config.withDefault('siampark_demo'))
+    .parse(provider);
   const plans = yield* ownerPlans(app, options.verticals);
   const full = options.verticals === undefined;
   const verticals = plans.modules.map(({ id }) => id);
@@ -251,6 +254,28 @@ const up = Effect.gen(function* up() {
       concurrency: 'unbounded',
       discard: true,
     });
+    // Demo only, as in rebuild-one.sh: the database keeps the composition authority of the last stack run. Once that
+    // run stopped nobody renewed its lease, and the publisher refuses to drain an expired lease; the durable work its
+    // owners left unfinished can never finish under it, because no process of that release serves any more.
+    yield* run('composition-lease', 'docker', [
+      ...COMPOSE_ARGS,
+      'exec',
+      '-T',
+      'ontos-db',
+      'sh',
+      '-c',
+      'psql -v ON_ERROR_STOP=1 -q -U "$POSTGRES_USER" -d "$1" -c "$2"',
+      'sh',
+      demoDatabase,
+      [
+        'with expired as (select revision from core.application_composition_authority',
+        "where authority_key = 'active' and valid_until < now() + interval '2 minutes'),",
+        'abandoned as (delete from core.application_composition_durable_work as work using expired',
+        'where work.original_revision = expired.revision)',
+        "update core.application_composition_authority as authority set valid_until = now() + interval '30 minutes'",
+        "from expired where authority.authority_key = 'active' and authority.revision = expired.revision",
+      ].join(' '),
+    ]);
     yield* start(
       'composition',
       node,
