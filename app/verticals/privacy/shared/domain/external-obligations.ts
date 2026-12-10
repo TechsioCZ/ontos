@@ -253,6 +253,15 @@ const revisionIssueOf = (current: ExternalObligation, next: ExternalObligation):
   if (!current.evidence.every((entry) => next.evidence.some((kept) => sameEvidence(entry, kept)))) {
     return 'A revision keeps every earlier evidence reference';
   }
+  // an acknowledgement or another scope's effect does not become an effect elsewhere by being declared again
+  if (
+    next.evidence.some(({ kind, ref, targetRef }) => {
+      const earlier = current.evidence.filter((entry) => entry.ref === ref);
+      return earlier.length > 0 && !earlier.some((entry) => entry.kind === kind && entry.targetRef === targetRef);
+    })
+  ) {
+    return 'A reference already held cannot be declared again with another kind or target';
+  }
   // what was already held may be the acknowledgement of the request, or may have proven only a part
   const held = new Set([...current.evidence.map(({ ref }) => ref), ...current.provenanceRefs]);
   if (!statesMoreEffect(current.executionStatus, next.executionStatus)) {

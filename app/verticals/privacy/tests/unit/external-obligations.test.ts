@@ -213,6 +213,36 @@ describe('Privacy external recipient and processor obligations', () => {
     }),
   );
 
+  it.effect.each([
+    ['an acknowledgement as an effect', { ...ack('held-b'), targetRef: 'scope-b' }, 'scope-b'],
+    ["one scope's effect for the other", effect('held-b', 'processor-a', 'scope-a'), 'scope-b'],
+    ['an effect about the holder for one scope', effect('held-b'), 'scope-b'],
+  ] as const)('a held reference never closes a scope by being declared again: %s (#1790)', ([, held, targetRef]) =>
+    Effect.gen(function* redeclared() {
+      const partial = yield* createExternalObligation({
+        ...base,
+        affectedScopeRefs: ['scope-a', 'scope-b'],
+        evidence: [effect('effect-a', 'processor-a', 'scope-a'), held],
+        executionStatus: 'PARTIAL',
+      });
+      const relabelled = {
+        ...partial,
+        evidence: [
+          ...partial.evidence,
+          effect('held-b', 'processor-a', targetRef),
+          effect('effect-new', 'processor-a', 'scope-a'),
+        ],
+        revision: 2,
+      };
+      // refused when it is appended, so a later revision cannot close on it either
+      for (const executionStatus of ['ACHIEVED', 'PARTIAL'] as const) {
+        expect(yield* reasonOf(reviseExternalObligation(partial, { ...relabelled, executionStatus }))).toContain(
+          'declared again',
+        );
+      }
+    }),
+  );
+
   it.effect('an effect about the holder held from a partial result never closes the remaining scopes (#1790)', () =>
     Effect.gen(function* heldHolderEffect() {
       const partial = yield* createExternalObligation({
