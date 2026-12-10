@@ -866,7 +866,9 @@ const makeStorefront = (world: World, lane: LaneHolder) =>
     }).pipe(Effect.orDie);
     const directory = {
       lookup: () =>
-        Effect.sync(() => Option.some({ configurationGeneration: 0, lane: lane.row, sliceState: 'ACTIVE' })),
+        Effect.sync(() =>
+          Option.some({ configurationGeneration: 0, lane: lane.row, marketId: 'market', sliceState: 'ACTIVE' }),
+        ),
     };
     const standIn = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
       answers: {

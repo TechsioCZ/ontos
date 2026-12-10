@@ -532,20 +532,8 @@ it.effect('samples all exclusive validity ends after the final Core wait', () =>
     const boundedCatalog = { ...catalogBasis, nextBoundary: DateTime.formatIso(end).replace('Z', '500Z') };
     const cases = [
       { release: { ...evidence, identity: { ...evidence.identity, releaseDeadline: end }, laneValidUntil: end } },
+      // Assortment's fresh admission ends CURRENT at the Guest's applicability boundary and material end.
       { coverage: { ...currentCoverage, validUntil: end }, release: evidence },
-      { release: { ...evidence, guest: { ...guest, nextApplicabilityBoundary: end } } },
-      {
-        release: {
-          ...evidence,
-          guest: {
-            ...guest,
-            materialBasis: {
-              ...Option.getOrThrow(Option.fromUndefinedOr(guest.materialBasis)),
-              interval: { validUntil: end },
-            },
-          },
-        },
-      },
       { release: { ...evidence, seal: { ...evidence.seal, validUntil: end } } },
       {
         release: {

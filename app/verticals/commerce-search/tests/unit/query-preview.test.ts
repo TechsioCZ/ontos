@@ -338,7 +338,12 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               (settings.reread === 'promoted' || settings.reread === 'retired')
                 ? changedState
                 : lane.state;
-            return Option.some({ configurationGeneration: 1, lane: { ...lane, state }, sliceState: 'ACTIVE' });
+            return Option.some({
+              configurationGeneration: 1,
+              lane: { ...lane, state },
+              marketId: tuple.marketId,
+              sliceState: 'ACTIVE',
+            });
           }),
       },
     }),

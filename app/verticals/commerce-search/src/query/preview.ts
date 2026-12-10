@@ -219,7 +219,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
           proposed: {
             configuration: proposed,
             configurationSelector: proposedSelector,
-            discovery: { ...selected, guest },
+            discovery: selected,
             emitContinuation: false,
             expectedState: verified,
           } as const satisfies DiscoveryQueryBinding,

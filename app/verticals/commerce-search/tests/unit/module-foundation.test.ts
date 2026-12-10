@@ -1021,9 +1021,16 @@ const pipelineContentAnswer = Schema.decodeUnknownSync(PublishedContentSearchRes
 const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   entrypointKey: (typeof storefrontReads)[number]['entrypointKey'],
   {
+    admission = 'ADMITTED',
     coverage = 'CURRENT',
+    lane = 'SERVING',
     patch,
-  }: { readonly coverage?: 'CURRENT' | 'STALE'; readonly patch?: SearchOptionsPatch } = {},
+  }: {
+    readonly admission?: 'ADMITTED' | 'DENIED' | 'UNAVAILABLE';
+    readonly coverage?: 'CURRENT' | 'STALE';
+    readonly lane?: 'SERVING' | 'VERIFIED' | 'missing';
+    readonly patch?: SearchOptionsPatch;
+  } = {},
 ) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
@@ -1248,7 +1255,17 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             value:
               coverage === 'CURRENT' ? { status: coverage, validFrom: now, validUntil: until } : { status: coverage },
           }),
-        guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } }),
+        guest: () =>
+          Effect.succeed({
+            _tag: 'Ok',
+            value: (
+              {
+                ADMITTED: { context: guest, outcome: 'ADMITTED' },
+                DENIED: { outcome: 'DENIED' },
+                UNAVAILABLE: { outcome: 'UNAVAILABLE', retryable: true },
+              } as const
+            )[admission],
+          }),
       },
       operationAt: now,
       services: () => ({
@@ -1270,31 +1287,35 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
         directory: {
           lookup: () =>
             Effect.succeed(
-              Option.some({
-                configurationGeneration,
-                lane: {
-                  analyzerIdentity: 'none',
-                  attributeRoleBindings: {},
-                  catalogBasis,
-                  classificationBasis: formatDiscoveryClassificationBasis({ assignments: 1, hierarchy: 1 }),
-                  coreActiveRevision: BigInt(publication.activeRevision),
-                  coreInvalidationRevision: BigInt(publication.invalidationRevision),
-                  coverageDigest: `v1-${'a'.repeat(64)}`,
-                  coverageSetId: pipelineId('5'),
-                  laneId: pipelineLane,
-                  policyEpoch: '1',
-                  profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
-                  releaseDeadline: null,
-                  sealRevision: 1n,
-                  sliceBasisKey: pipelineBasisKey,
-                  sliceId: pipelineId('6'),
-                  state: 'SERVING',
-                  tenantId: pipelineTenant,
-                  validFrom: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
-                  validUntil: DateTime.toDateUtc(until),
+              Option.liftPredicate(
+                {
+                  configurationGeneration,
+                  lane: {
+                    analyzerIdentity: 'none',
+                    attributeRoleBindings: {},
+                    catalogBasis,
+                    classificationBasis: formatDiscoveryClassificationBasis({ assignments: 1, hierarchy: 1 }),
+                    coreActiveRevision: BigInt(publication.activeRevision),
+                    coreInvalidationRevision: BigInt(publication.invalidationRevision),
+                    coverageDigest: `v1-${'a'.repeat(64)}`,
+                    coverageSetId: pipelineId('5'),
+                    laneId: pipelineLane,
+                    policyEpoch: '1',
+                    profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+                    releaseDeadline: null,
+                    sealRevision: 1n,
+                    sliceBasisKey: pipelineBasisKey,
+                    sliceId: pipelineId('6'),
+                    state: lane === 'VERIFIED' ? lane : 'SERVING',
+                    tenantId: pipelineTenant,
+                    validFrom: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
+                    validUntil: DateTime.toDateUtc(until),
+                  },
+                  marketId: pipelineTuple.marketId,
+                  sliceState: 'ACTIVE',
                 },
-                sliceState: 'ACTIVE',
-              }),
+                () => lane !== 'missing',
+              ),
             ),
         },
       }),
@@ -1326,7 +1347,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
 const listingKey = 'commerce.search.api.storefront-product-search';
 const fullSearchKey = 'commerce.search.api.storefront-search';
 const suggestionsKey = 'commerce.search.api.storefront-search-suggestions';
-const pipelineCalls = ['guest', 'coverage'];
+const pipelineCalls = ['coverage'];
 const tableQuery = { languageTag: pipelineLanguage, query: 'table' };
 const isListingResponse = Schema.is(storefrontProductSearchOperation.response);
 
@@ -1337,7 +1358,7 @@ describe('storefront reads on the discovery pipeline', () => {
     expect(getReadRun(storefrontSearchSuggestionsRead)).toBe(runStorefrontSearchSuggestions);
   });
 
-  it.effect('answers a text listing on a current lane after exactly the three owner calls', () =>
+  it.effect('answers a text listing on a current lane after exactly one owner call', () =>
     Effect.gen(function* textListing() {
       const pipeline = yield* storefrontPipeline(listingKey);
       const { evidence, result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
@@ -1506,5 +1527,125 @@ describe('storefront reads on the discovery pipeline', () => {
       const answer = yield* pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context));
       expect(answer).toEqual({ evidence: { resultCount: 0 }, result: { state: 'disabled' } });
     }),
+  );
+
+  /*
+   * P-5 equivalence: an unambiguous lane skips the first admission only where Assortment's fresh admission answered
+   * CURRENT. Every early exit answers exactly what the admitted-first path answers: the owner's denial or
+   * unavailability decides first, otherwise the admitted outcome, and the first admission is paid whenever coverage
+   * is not CURRENT.
+   */
+  type Pipeline = Effect.Success<ReturnType<typeof storefrontPipeline>>;
+  type PublicOutcome = { readonly failure: string } | { readonly state: string };
+  interface EarlyExit {
+    readonly calls: readonly ('coverage' | 'guest')[];
+    readonly entrypointKey: typeof listingKey | typeof fullSearchKey | typeof suggestionsKey;
+    readonly name: string;
+    readonly options?: Omit<NonNullable<Parameters<typeof storefrontPipeline>[1]>, 'admission'>;
+    readonly outcome: PublicOutcome;
+    readonly read: (pipeline: Pipeline) => Effect.Effect<PublicOutcome>;
+  }
+
+  const publicOutcome = <
+    A extends { readonly result: { readonly state: string } },
+    E extends { readonly _tag: string },
+  >(
+    read: Effect.Effect<A, E>,
+  ): Effect.Effect<PublicOutcome> =>
+    read.pipe(
+      Effect.match({
+        onFailure: (failure): PublicOutcome => ({ failure: failure._tag }),
+        onSuccess: ({ result }): PublicOutcome => ({ state: result.state }),
+      }),
+    );
+  const listing =
+    (request: Parameters<typeof runStorefrontProductSearch>[0]) =>
+    (pipeline: Pipeline): Effect.Effect<PublicOutcome> =>
+      publicOutcome(pipeline.provide(runStorefrontProductSearch(request, pipeline.context)));
+  const unavailableOutcome = { failure: 'ReadHandlerUnavailable' };
+
+  const earlyExits: readonly EarlyExit[] = [
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'blank query',
+      outcome: { state: 'empty_query' },
+      read: listing({ languageTag: pipelineLanguage, query: '   ' }),
+    },
+    {
+      calls: ['coverage'],
+      entrypointKey: listingKey,
+      name: 'filter-only browse',
+      outcome: { state: 'results' },
+      read: listing({ filters: { categories: pipelineCategories.slice(0, 1) }, languageTag: pipelineLanguage }),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'invalid continuation',
+      outcome: { state: 'restart_required' },
+      read: listing({ ...tableQuery, cursor: 'x' }),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'stale lane',
+      options: { lane: 'VERIFIED' },
+      outcome: unavailableOutcome,
+      read: listing(tableQuery),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'missing lane',
+      options: { lane: 'missing' },
+      outcome: unavailableOutcome,
+      read: listing(tableQuery),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: fullSearchKey,
+      name: 'missing adapter',
+      outcome: unavailableOutcome,
+      read: (pipeline) => publicOutcome(pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context))),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: suggestionsKey,
+      name: 'disabled group',
+      options: { patch: { autocompleteEnabled: false } },
+      outcome: { state: 'disabled' },
+      read: (pipeline) => publicOutcome(pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context))),
+    },
+    {
+      calls: ['coverage', 'guest'],
+      entrypointKey: listingKey,
+      name: 'refusal',
+      options: { coverage: 'STALE' },
+      outcome: unavailableOutcome,
+      read: listing(tableQuery),
+    },
+  ];
+  const admissions = ['ADMITTED', 'DENIED', 'UNAVAILABLE'] as const;
+  const admissionOutcome = { DENIED: { failure: 'ReadPermissionDenied' }, UNAVAILABLE: unavailableOutcome };
+
+  it.effect('answers every early exit of a deferred admission exactly as the admitted-first path', () =>
+    Effect.forEach(
+      earlyExits.flatMap((exit) => admissions.map((admission) => ({ admission, exit }))),
+      ({ admission, exit }) =>
+        Effect.gen(function* earlyExit() {
+          const pipeline = yield* storefrontPipeline(exit.entrypointKey, { ...exit.options, admission });
+          const outcome = yield* exit.read(pipeline);
+          // Without the first admission only a CURRENT coverage answer decides, and it carries Assortment's fresh one.
+          const decidedByAdmission = admission !== 'ADMITTED' && exit.calls.includes('guest');
+          expect({ admission, name: exit.name, outcome }).toEqual({
+            admission,
+            name: exit.name,
+            outcome: decidedByAdmission ? admissionOutcome[admission] : exit.outcome,
+          });
+          expect(pipeline.calls()).toEqual(exit.calls);
+        }),
+      { concurrency: 1, discard: true },
+    ),
   );
 });

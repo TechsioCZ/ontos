@@ -118,6 +118,22 @@ const matchesGuestScope = (
   (requestedMarketId === undefined || admitted.marketId === requestedMarketId);
 
 /**
+ * The local half of admission: the seller and storefront a Shell-signed storefront edge relays for its staff-namespace
+ * API-key subject, or none for any other caller.
+ */
+export const storefrontEdgeRelay = (
+  scope: OperationalScope,
+): { readonly legalEntityId: string; readonly storefrontAppId: string } | undefined =>
+  isVerifiedGatewayPrincipalContext(scope) &&
+  readVerifiedGatewayActor(scope)?.appId === storefrontEdgeApp &&
+  scope.authMethod === 'api_key' &&
+  scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID &&
+  scope.trustedStorefrontId !== undefined &&
+  scope.legalEntityId !== undefined
+    ? { legalEntityId: scope.legalEntityId, storefrontAppId: scope.trustedStorefrontId }
+    : undefined;
+
+/**
  * Only the storefront edge relaying its D24 managed storefront client is admitted: a Shell-signed
  * immediate actor and a staff-namespace API-key subject with a signed seller and storefront. The
  * subject's active `commerce.storefront-client` enrollment is checked by the governed read boundary.
@@ -128,21 +144,15 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
   requestedMarketId?: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>,
 ) {
   const { scope } = context;
-  if (
-    !isVerifiedGatewayPrincipalContext(scope) ||
-    readVerifiedGatewayActor(scope)?.appId !== storefrontEdgeApp ||
-    scope.authMethod !== 'api_key' ||
-    scope.authenticationNamespaceId !== STAFF_AUTHENTICATION_NAMESPACE_ID ||
-    scope.trustedStorefrontId === undefined ||
-    scope.legalEntityId === undefined
-  ) {
+  const relay = storefrontEdgeRelay(scope);
+  if (relay === undefined) {
     return yield* denied();
   }
 
   const payload = {
     channel: 'B2C' as const,
     languageTag,
-    storefrontAppId: scope.trustedStorefrontId,
+    storefrontAppId: relay.storefrontAppId,
     tenantId: scope.tenantId,
   };
   const answer = yield* context.call(

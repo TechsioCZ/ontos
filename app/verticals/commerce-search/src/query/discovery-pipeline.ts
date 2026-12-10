@@ -468,17 +468,15 @@ const validateBoundProfile = Effect.fnUntraced(function* validateBoundProfile(
 });
 
 const releaseContinuation = Effect.fnUntraced(function* releaseContinuation(
-  { guest, lane }: DiscoveryContext,
+  { lane }: DiscoveryContext,
+  proof: VerifiedDiscoveryRelease,
   page: CoreSearchStructuredPage,
   binding: CursorBindingInput,
   keyring: Option.Option<ActiveCursorKeyring>,
   unavailable: (cause?: unknown) => ReturnType<typeof queryUnavailable>,
 ) {
   const cursor = page.next;
-  const validUntil = earlier(
-    earlier(earlier(lane.validUntil, guest.materialBasis?.interval.validUntil), guest.nextApplicabilityBoundary),
-    lane.releaseDeadline ?? lane.validUntil,
-  );
+  const validUntil = earlier(earlier(lane.validUntil, proof.validUntil), lane.releaseDeadline ?? lane.validUntil);
   return cursor === undefined || Option.isNone(keyring)
     ? undefined
     : yield* sealDiscoveryCursor({ binding, cursor, validUntil }).pipe(
@@ -568,9 +566,6 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     validFrom: DateTime.formatIso(lane.validFrom),
     validUntil: DateTime.formatIso(lane.validUntil),
   }).pipe(Effect.catch(unavailable));
-  if (guest.materialBasis?.basisKey !== seal.sliceBasisKey) {
-    return yield* unavailable();
-  }
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable), Effect.map(copyObservation));
   const configurationBasis = snapshotConfiguration(configuration);
   const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
@@ -645,7 +640,11 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     const evidence: DiscoveryReleaseEvidence = copyObservation(
       requestedMarketId === undefined ? baseEvidence : { ...baseEvidence, requestedMarketId },
     );
-    const proof = yield* verifyDiscoveryRelease(evidence, { call: snapshotCall, scope }, rereadIdentity);
+    const proof = yield* verifyDiscoveryRelease(
+      evidence,
+      { call: snapshotCall, deferredAdmission: context.deferredAdmission, scope },
+      rereadIdentity,
+    );
     return { evidence, proof: copyObservation(proof) };
   });
   return { discovery, identity, readAt, rereadIdentity, seal, unit, verify };
@@ -820,7 +819,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   )(page.hits.map(({ document }) => document.ref)).pipe(Effect.catch(unavailable));
   const facets = yield* resolveReleaseFacets(page.counts, terms.facetValues ?? [], scope);
   const { evidence, proof } = yield* verify(productRefs, facets);
-  const next = yield* releaseContinuation(discovery, page, binding(page.basis), keyring, unavailable);
+  const next = yield* releaseContinuation(discovery, proof, page, binding(page.basis), keyring, unavailable);
   if (!proof.allowsReleaseAt(yield* DateTime.now)) {
     return yield* unavailable();
   }

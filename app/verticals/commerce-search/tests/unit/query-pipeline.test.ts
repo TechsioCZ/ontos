@@ -733,7 +733,11 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               : ({
                   status: current,
                   validFrom: evaluatedAt,
-                  validUntil: settings.expires === coverageStep ? releasedAt : until,
+                  // Assortment's fresh admission ends CURRENT at the Guest's boundary and material end.
+                  validUntil:
+                    settings.expires === coverageStep || settings.expires === 'guest' || settings.expires === 'material'
+                      ? releasedAt
+                      : until,
                 } as const),
           });
         }),
@@ -817,7 +821,12 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             'lane',
             change === 'missing'
               ? Option.none()
-              : Option.some({ configurationGeneration: activeGeneration(), lane: observed, sliceState: 'ACTIVE' }),
+              : Option.some({
+                  configurationGeneration: activeGeneration(),
+                  lane: observed,
+                  marketId: tuple.marketId,
+                  sliceState: 'ACTIVE',
+                }),
           );
         },
       },
