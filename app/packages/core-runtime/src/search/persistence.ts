@@ -2038,11 +2038,11 @@ const makeTransactionOperations = (
         })
         .where(unitPredicate(unit))
         .pipe(Effect.mapError(unavailable));
-      return {
-        ...generationState(active),
+      return yield* generationStateWithStage({
+        ...active,
         coverageVerified: true,
-        coveredInvalidationRevision: active.invalidationRevision.toString(),
-      };
+        coveredInvalidationRevision: active.invalidationRevision,
+      });
     },
   );
   const readGenerationState = Effect.fn('CoreSearchPersistence.readGenerationState')(
