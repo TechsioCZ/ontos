@@ -1,0 +1,128 @@
+# Every DEV storefront on registered access, outside the DEV delivery queue: it deploys nothing, so it neither
+# replaces nor waits for a pending delivery (a newer push would otherwise cancel a pending dispatch). It writes only
+# Registry rows, Storefront Client keys and the storefront services' Zerops secrets, all idempotently, so a run that
+# meets a delivery restarting DEV is simply run again.
+name: Zerops Dev Storefront Access
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: The DEV storefronts to register (storefront, shop, n1; comma separated); empty for all
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: zerops-dev-storefront-access
+  cancel-in-progress: false
+jobs:
+  # Every DEV storefront on registered access (ops/zerops-dev/storefront-access.mjs): its tenant's owner activates the
+  # Storefront API, registers the application with exactly its own origin, registers its Storefront Client and stores
+  # the client credentials in the storefront service's Zerops secrets; the summary carries the token and origin proofs.
+  storefront-access:
+    name: Put the DEV storefronts on registered access
+    if: github.ref == 'refs/heads/demo/sales-crm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The whole workspace: the registry step imports the owners' contract packages.
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STABLE_CONFIG_JSON" ]]; then
+            echo '::error::The sales-stable environment has no STABLE_CONFIG_JSON secret.'
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/sales-stable"
+          config="$RUNNER_TEMP/sales-stable/config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          jq -e '.schemaVersion == 1 and .projectId == "TMULOfPyTFWAKabzFcvANQ"
+            and .projectId != "t1ljmn3DRDafgi8AuPvhdQ"
+            and .origins == {
+              shell: "https://ontos.web-revolution.cz",
+              storefront: "https://ontos-akros.web-revolution.cz",
+              shop: "https://ontos-shop.web-revolution.cz",
+              n1: "https://ontos-n1.web-revolution.cz"
+            }' "$config" >/dev/null
+          project="$(jq -er .projectId "$config")"
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
+          printf 'STABLE_CONFIG=%s\nZEROPS_PROJECT_ID=%s\nARTIFACTS=%s\n' "$config" "$project" "$RUNNER_TEMP/sales-stable/release" >>"$GITHUB_ENV"
+      - name: Wake deployed DEV services
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo systemctl start systemd-resolved
+          npm install --global @zerops/zcli@1.1.3
+          mise reshim
+          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$(npm root --global)/@zerops/zcli/lib/resolve.js")"
+          [[ -x "$cli_path" ]]
+          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
+          chmod 700 "$state_directory"
+          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
+          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
+            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+      - name: Register the storefronts and their clients
+        env:
+          ONLY: ${{ inputs.only }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          only=""
+          if [[ "$ONLY" =~ ^(storefront|shop|n1)(,(storefront|shop|n1))*$ ]]; then only="$ONLY"; fi
+          status=0
+          node ops/zerops-dev/storefront-access.mjs --config "$STABLE_CONFIG" --only "$only" >"$RUNNER_TEMP/storefront-access.json" || status=$?
+          { echo '### DEV storefront access'; echo '~~~json'; cat "$RUNNER_TEMP/storefront-access.json"; echo '~~~'; } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
+          VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
+        run: |
+          set -uo pipefail
+          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
+          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
+          cleanup_status=0
+          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
+          fi
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            echo 'The runner-owned Zerops VPN interface is still present.' >&2
+            cleanup_status=1
+          fi
+          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
+          exit "$cleanup_status"
