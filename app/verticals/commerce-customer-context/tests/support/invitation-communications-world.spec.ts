@@ -268,11 +268,22 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
           from passed where proof.tenant_id = ${realm.tenantId}::uuid
             and proof.invitation_id = ${invitation.invitationId}::uuid`,
     );
-  const inviterPermission = (permission: 'counterparty.access.manage' | 'counterparty.access.read') =>
+  const inviterPermission = (permission: 'counterparty.access.manage' | 'counterparty.purchase.submit') =>
     asDatabaseOwner(
       sql`update commerce_customer_context.counterparty_commerce_access_grants set permission_code = ${permission}
-          where tenant_id = ${realm.tenantId}::uuid and principal_id = ${realm.inviterPrincipalId}::uuid`,
+          where tenant_id = ${realm.tenantId}::uuid and principal_id = ${realm.inviterPrincipalId}::uuid
+            and permission_code <> 'counterparty.access.read'`,
     );
+
+  // the owner answers the public invitation Read only to a holder of the Counterparty's access read grant
+  yield* asDatabaseOwner(
+    sql`insert into commerce_customer_context.counterparty_commerce_access_grants
+          (tenant_id, legal_entity_id, counterparty_purchasing_profile_id, lifecycle, permission_code, principal_id,
+           revision, action_invocation_id, actor_principal_id)
+        values (${realm.tenantId}::uuid, ${realm.legalEntityId}::uuid, ${realm.counterpartyPurchasingProfileId}::uuid,
+                'ACTIVE', 'counterparty.access.read', ${realm.inviterPrincipalId}::uuid, 1, ${randomUUID()}::uuid,
+                ${realm.inviterPrincipalId}::uuid)`,
+  );
 
   /** The invitee redeems the proof through the owner's own redemption, as enrollment does before the claim. */
   const claim = Effect.fn('InvitationCommunicationsWorld.claim')(function* redeem(invitation: CommittedInvitation) {
@@ -441,7 +452,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     isProofDigestOf,
     isProofOf,
     legalEntityId: realm.legalEntityId,
-    loseInviterAuthority: inviterPermission('counterparty.access.read'),
+    loseInviterAuthority: inviterPermission('counterparty.purchase.submit'),
     messages,
     openCreation,
     ownerCounts,
