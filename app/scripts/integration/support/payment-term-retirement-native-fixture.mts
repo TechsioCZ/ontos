@@ -304,7 +304,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   let releaseDown = false;
   let lostReserveReplies = 0;
   let afterReserve = Option.none<Effect.Effect<unknown, unknown>>();
-  let beforeReserve = Option.none<Effect.Effect<unknown, unknown>>();
+  const before = new Map<Operation, Effect.Effect<unknown, unknown>>();
   let duringAssessment = Option.none<Effect.Effect<unknown, unknown>>();
   const requests: Operation[] = [];
   const injected: Fault[] = [];
@@ -362,11 +362,9 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         return unavailableProblem();
       }
     }
-    if (body.operation === 'RESERVE' && Option.isSome(beforeReserve)) {
-      const interleaved = beforeReserve.value;
-      beforeReserve = Option.none();
-      yield* interleaved;
-    }
+    const queued = before.get(body.operation) ?? Effect.void;
+    before.delete(body.operation);
+    yield* queued;
     const answered = yield* runAction({
       payload: yield* Schema.encodeEffect(ReservePaymentTermRetirementPayloadSchema)(body),
       principal: {
@@ -624,9 +622,21 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     arm: (fault: Fault) => {
       armed = Option.some(fault);
     },
+    /** A reconciliation that lands outside the term's own row, as the revision check cannot see it. */
+    alias: (aliasResourceId: string, canonicalResourceId: string) =>
+      adminSql`insert into payment_term_catalog.payment_term_aliases
+        (tenant_id, legal_entity_id, alias_payment_term_id, canonical_payment_term_id, reason, action_invocation_id,
+         acting_principal_id)
+        values (${fixture.tenantId}::uuid, ${fixture.legalEntityId}::uuid, ${aliasResourceId}::uuid,
+         ${canonicalResourceId}::uuid, 'Native reconciliation', ${randomUUID()}::uuid,
+         ${fixture.manager.principalId}::uuid)`,
+    /** Runs once, before the owner applies the next COMMIT. */
+    beforeCommit: (effect: Effect.Effect<unknown, unknown>) => {
+      before.set('COMMIT', effect);
+    },
     /** Runs once, before the owner applies the next RESERVE. */
     beforeReserve: (effect: Effect.Effect<unknown, unknown>) => {
-      beforeReserve = Option.some(effect);
+      before.set('RESERVE', effect);
     },
     createProfile,
     createTerm,
@@ -652,7 +662,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       down = false;
       duringAssessment = Option.none();
       afterReserve = Option.none();
-      beforeReserve = Option.none();
+      before.clear();
       requests.length = 0;
       injected.length = 0;
       lockedCalls.length = 0;

@@ -706,6 +706,42 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
       }),
     );
 
+    suite.effect('an attempt that waited for a retirement reads the term again and leaves its fence', () =>
+      Effect.gen(function* readsAgain() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        let later = Option.none<Fiber.Fiber<string>>();
+        // The second attempt reads the term while the first is still working, and waits to claim it.
+        s.duringAssessment(
+          Effect.gen(function* startLaterAttempt() {
+            s.duringAssessment(Effect.void);
+            later = Option.some(yield* s.retire(term, randomUUID()).pipe(Effect.map(tagOf), Effect.forkIn(s.scope)));
+            yield* Effect.sleep('2 seconds');
+          }),
+        );
+        // The first has retired the term; its COMMIT is held until the second is done with a RESERVED fence.
+        s.beforeCommit(
+          Effect.suspend(() => (Option.isSome(later) ? Fiber.join(later.value) : Effect.die('No later attempt'))),
+        );
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
+        expect(s.sent()).not.toContain('RELEASE');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+      }),
+    );
+
+    suite.effect('an identity added after the reservation, which it does not cover, retires nothing', () =>
+      Effect.gen(function* uncovered() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const reconciled = yield* s.createTerm();
+        s.afterReserve(s.alias(reconciled.paymentTermRef.resourceId, term.paymentTermRef.resourceId));
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('PaymentTermRetirementReservationUnavailable');
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+      }),
+    );
+
     suite.effect('a composition without the reservation step retires nothing', () =>
       Effect.gen(function* unreserved() {
         const s = yield* Scenario;
