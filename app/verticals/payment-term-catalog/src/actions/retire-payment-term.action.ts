@@ -2,6 +2,7 @@
 // @ontos-action-owner payment.term-catalog
 // @ontos-action-slug retire-payment-term
 import type { ActionHandlerContext } from '@app/core-runtime';
+import type { ReservePaymentTermRetirementResult } from '@app/customer-payment-term-contracts/reserve-payment-term-retirement';
 import { defineAction, defineTenantModuleEntrypoint, requireModuleOperation } from '@app/core-runtime';
 import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 import {
@@ -91,6 +92,17 @@ export interface PaymentTermRetirementAuthority {
     { readonly reservationRef: string },
     PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
   >;
+  /** The live reservation covering any of the terms, or none. */
+  readonly lookupRetirement: (input: {
+    readonly actionInvocationId: string;
+    readonly effectiveAt: string;
+    readonly equivalentPaymentTermRefs: readonly PaymentTermRef[];
+    readonly paymentTermRef: PaymentTermRef;
+    readonly reason: string;
+  }) => Effect.Effect<
+    Option.Option<ReservePaymentTermRetirementResult>,
+    PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
+  >;
   readonly releaseRetirement: (input: {
     readonly actionInvocationId: string;
     readonly effectiveAt: string;
@@ -128,6 +140,25 @@ const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRet
       ? authorityOption.value
       : yield* customerPaymentTermAffectedUseAuthorityFromEnvironment(scope);
     const retirementAuthority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(scope);
+    // The term stays locked until the transaction ends, then its state is read: no other retirement of it is in
+    // progress, so a reservation an earlier one left behind can be told apart and cleared.
+    const lockedRetirementState = (paymentTermId: string) =>
+      catalog.lockForRetirement(paymentTermId).pipe(
+        Effect.andThen(catalog.getCurrent(paymentTermId)),
+        Effect.mapError((cause) =>
+          Object.defineProperty(
+            new PaymentTermRetirementReservationUnavailable({
+              code: 'payment_term_retirement_reservation_unavailable',
+              reason: 'The Payment Term cannot be locked for retirement',
+            }),
+            'cause',
+            { enumerable: false, value: cause },
+          ),
+        ),
+        Effect.map((current) => ({
+          termRetired: Option.exists(current, ({ lifecycle }) => lifecycle.state === 'RETIRED'),
+        })),
+      );
     const services: RetirePaymentTermServices = {
       ...catalog,
       ...authority,
@@ -144,7 +175,8 @@ const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRet
               { enumerable: false, value: cause },
             ),
           ),
-          Effect.flatMap(() => reserveFencedRetirement(scope, retirementAuthority, input)),
+          Effect.andThen(lockedRetirementState(input.paymentTermRef.resourceId)),
+          Effect.flatMap((state) => reserveFencedRetirement(scope, retirementAuthority, input, state)),
         ),
       verifyRetirementGovernance: (input) =>
         requireModuleOperation('payment.term-catalog.requirement.retirement-affected-use').pipe(

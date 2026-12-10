@@ -29,6 +29,7 @@ const grantedRoutines = [
   'reconcile_term',
   'resolve_reference',
   'retire_term',
+  'lock_term_for_retirement',
 ] as const;
 
 /** Scope/assertion, projection, and trigger helpers stay private; callers enter through governed routines only. */

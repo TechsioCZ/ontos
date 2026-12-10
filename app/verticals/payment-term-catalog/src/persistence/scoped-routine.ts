@@ -113,3 +113,16 @@ export const resolvePaymentTermReferenceRoutine = defineScopedRoutine({
   routineKey: 'catalog.resolve-reference',
   schema,
 });
+
+export const lockPaymentTermForRetirementRoutine = defineScopedRoutine({
+  name: 'lock_term_for_retirement',
+  ownerModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: PaymentTermRoutineRowSchema,
+  routineKey: 'catalog.lock-term-for-retirement',
+  schema,
+});

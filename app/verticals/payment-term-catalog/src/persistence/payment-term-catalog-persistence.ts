@@ -20,6 +20,7 @@ import {
   getCurrentPaymentTermRoutine,
   getPaymentTermHistoryRoutine,
   listCurrentPaymentTermsRoutine,
+  lockPaymentTermForRetirementRoutine,
   reconcilePaymentTermRoutine,
   resolvePaymentTermReferenceRoutine,
   retirePaymentTermRoutine,
@@ -280,6 +281,8 @@ export interface PaymentTermCatalogPersistence {
     limit: number,
     at: Date,
   ) => Effect.Effect<StoredPaymentTermPage, PaymentTermCatalogPersistenceUnavailable>;
+  /** Holds the term's row until the transaction ends, so at most one retirement of it is in progress. */
+  readonly lockForRetirement: (paymentTermId: string) => Effect.Effect<void, PaymentTermCatalogPersistenceUnavailable>;
   readonly reconcile: (
     input: ReconcileStoredPaymentTermInput,
   ) => Effect.Effect<
@@ -362,6 +365,12 @@ export const paymentTermCatalogPersistenceForScope = (
     },
   );
 
+  const lockForRetirement: PaymentTermCatalogPersistence['lockForRetirement'] = Effect.fn(
+    'PaymentTermCatalogPersistence.lockForRetirement',
+  )(function* lockPaymentTermForRetirement(paymentTermId) {
+    yield* transaction.invoke(lockPaymentTermForRetirementRoutine, [paymentTermId]).pipe(Effect.mapError(unavailable));
+  });
+
   const getCurrent: PaymentTermCatalogPersistence['getCurrent'] = Effect.fn('PaymentTermCatalogPersistence.getCurrent')(
     function* getCurrentPaymentTerm(paymentTermId) {
       const rows = yield* transaction
@@ -415,6 +424,7 @@ export const paymentTermCatalogPersistenceForScope = (
       getCurrent,
       getHistory,
       listCurrent,
+      lockForRetirement,
       reconcile,
       resolveReference,
       retire,

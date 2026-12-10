@@ -1613,6 +1613,8 @@ export const customerPaymentTermEntitlements = commerceCustomerContextSchema.tab
 const paymentTermRetirementReservations = commerceCustomerContextSchema.table.withRLS(
   'payment_term_retirement_reservations',
   {
+    /** The key the retirement attempt reserved under; null for a caller that holds no Catalog term lock. */
+    creationKey: text('creation_key'),
     paymentTermRetirementReservationId: uuid('payment_term_retirement_reservation_id').defaultRandom().primaryKey(),
     ...scopeColumns(),
     effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
@@ -1642,6 +1644,7 @@ const paymentTermRetirementReservations = commerceCustomerContextSchema.table.wi
       sql`${table.lifecycle} in ('RESERVED', 'COMMITTED', 'RELEASED')`,
     ),
     optionalTrimmed('ccc_payment_term_retirement_reservations_reason_ck', table.reason),
+    optionalTrimmed('ccc_payment_term_retirement_reservations_creation_key_ck', table.creationKey),
     ...scopedPolicies('ccc_payment_term_retirement_reservations_scope', table),
   ],
 );

@@ -20,7 +20,7 @@ import {
 import { PaymentTermAffectedUseAssessmentRequestSchema } from '@app/customer-payment-term-contracts/payment-term-affected-use-assessment';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Context, DateTime, Effect, Layer, Option, Redacted, Schema, Stream } from 'effect';
+import { Context, Effect, Layer, Option, Redacted, Result, Schema, Stream } from 'effect';
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
@@ -52,11 +52,6 @@ import { paymentTermCatalogRegistration } from '../../vertical.registration.ts';
  * and the affected-use read (the receiver verifies the caller's claim; no Accepted Order owner exists here).
  */
 const reservationRow = Schema.Struct({ outcome: Schema.String, payload: Schema.Unknown });
-// The routine answers its instant in the database's own format; the public contract carries it canonically.
-const reservationResult = Schema.Struct({
-  ...ReservePaymentTermRetirementResultSchema.fields,
-  effectiveAt: Schema.DateTimeUtcFromString,
-});
 const reserveRoutine = defineScopedRoutine({
   name: 'reserve_payment_term_retirement',
   ownerModuleKey: 'commerce.customer-context',
@@ -75,6 +70,7 @@ type ReservationRequest = typeof ReservePaymentTermRetirementPayloadSchema.Type;
 type ReservationRow = typeof reservationRow.Type;
 /** What the owner routine reads of a request: the term identities, never the whole public reference. */
 type ReservationTarget = Pick<ReservationRequest, 'effectiveAt' | 'operation' | 'reason'> & {
+  readonly creationKey?: string | undefined;
   readonly equivalentPaymentTermRefs: readonly Pick<ReservationRequest['paymentTermRef'], 'resourceId'>[];
   readonly paymentTermRef: Pick<ReservationRequest['paymentTermRef'], 'resourceId'>;
   readonly reservationRef?: string | undefined;
@@ -102,7 +98,7 @@ const transport = (idempotencyKey: string, correlationId: string = randomUUID())
 const unavailableProblem = () =>
   HttpServerResponse.jsonUnsafe(
     {
-      _tag: 'ReservePaymentTermRetirementUnavailableProblem',
+      _tag: 'ReservePaymentTermRetirementActionUnavailableProblem',
       detail: 'Unavailable',
       retryable: true,
       status: 503,
@@ -112,9 +108,9 @@ const unavailableProblem = () =>
     { status: 503 },
   );
 const refusalTags = {
-  404: 'ReservePaymentTermRetirementNotFoundProblem',
-  409: 'ReservePaymentTermRetirementConflictProblem',
-  422: 'ReservePaymentTermRetirementPolicyProblem',
+  404: 'ReservePaymentTermRetirementActionNotFoundProblem',
+  409: 'ReservePaymentTermRetirementActionConflictProblem',
+  422: 'ReservePaymentTermRetirementActionIneligibleProblem',
 } as const;
 const refusalProblem = (status: 404 | 409 | 422) =>
   HttpServerResponse.jsonUnsafe(
@@ -298,6 +294,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
             {
               actionInvocationId: input.actionInvocationId,
               actorPrincipalId: fixture.manager.principalId,
+              creationKey: input.body.creationKey ?? null,
               effectiveAt: input.body.effectiveAt,
               operation: input.body.operation,
               paymentTermResourceIds: [
@@ -358,11 +355,11 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     if (applied.outcome === 'INVALID_REQUEST') {
       return refusalProblem(422);
     }
-    const result = yield* Schema.decodeUnknownEffect(reservationResult)(applied.payload);
-    return yield* Schema.encodeEffect(ReservePaymentTermRetirementResultSchema)({
-      ...result,
-      effectiveAt: DateTime.formatIso(result.effectiveAt),
-    }).pipe(Effect.flatMap((encoded) => HttpServerResponse.json(encoded)));
+    // The public result schema is strict about the instant, as the owner's own persistence is.
+    return yield* Schema.decodeUnknownEffect(ReservePaymentTermRetirementResultSchema)(applied.payload).pipe(
+      Effect.flatMap(Schema.encodeEffect(ReservePaymentTermRetirementResultSchema)),
+      Effect.flatMap((encoded) => HttpServerResponse.json(encoded)),
+    );
   });
   yield* server.serve(
     Effect.gen(function* receive() {
@@ -516,6 +513,13 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         Effect.provideContext(context),
         Effect.map((current) => current.pipe(Option.map((definition) => definition.lifecycle.state))),
       );
+  /** Whether another session could lock the term's row now; the Catalog keeps it while a retirement works. */
+  const termLockable = (resourceId: string) =>
+    adminSql`select 1 from payment_term_catalog.payment_terms
+      where tenant_id = ${fixture.tenantId}::uuid and payment_term_id = ${resourceId}::uuid for update nowait`.pipe(
+      Effect.result,
+      Effect.map(Result.isSuccess),
+    );
   const createProfile = () => {
     const id = randomUUID();
     return adminSql`insert into commerce_customer_context.customer_profiles
@@ -557,6 +561,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     );
   /** A reservation operation applied straight to the owner routine, as a late or foreign caller would. */
   const direct = (input: {
+    readonly creationKey?: string | undefined;
     readonly operation: Operation;
     readonly reservationRef?: string | undefined;
     readonly resourceIds: readonly string[];
@@ -564,6 +569,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     applyReservation({
       actionInvocationId: randomUUID(),
       body: {
+        creationKey: input.creationKey,
         effectiveAt: EFFECTIVE_AT,
         equivalentPaymentTermRefs: input.resourceIds.slice(1).map((resourceId) => ({ resourceId })),
         operation: input.operation,
@@ -572,6 +578,19 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         reservationRef: input.reservationRef,
       },
     }).pipe(Effect.map(([row]) => row?.outcome));
+  /** The owner's own statement of the instant a reservation fences, to prove its canonical form. */
+  const lookup = (input: { readonly creationKey?: string; readonly resourceId: string }) =>
+    applyReservation({
+      actionInvocationId: randomUUID(),
+      body: {
+        creationKey: input.creationKey,
+        effectiveAt: EFFECTIVE_AT,
+        equivalentPaymentTermRefs: [],
+        operation: 'LOOKUP',
+        paymentTermRef: { resourceId: input.resourceId },
+        reason: 'Owner lookup',
+      },
+    }).pipe(Effect.map(([row]) => row));
   return {
     adminSql,
     arm: (fault: Fault) => {
@@ -589,6 +608,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     hookAs,
     injected: () => injected.length,
     lifecycleOf,
+    lookup,
     loseLedger,
     reservations,
     reserveAs,
@@ -617,6 +637,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     setReleaseDown: (value: boolean) => {
       releaseDown = value;
     },
+    termLockable,
   };
 });
 

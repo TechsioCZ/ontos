@@ -1,5 +1,6 @@
 import type { ActionPostAttemptHook, ActionPostAttemptResult, OperationalScope } from '@app/core-runtime';
-import { Context, Effect, Layer, Match, Option, Predicate, Ref } from 'effect';
+import type { ReservePaymentTermRetirementResult } from '@app/customer-payment-term-contracts/reserve-payment-term-retirement';
+import { Context, DateTime, Effect, Layer, Match, Option, Predicate, Ref } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type {
@@ -17,8 +18,9 @@ import { customerPaymentTermRetirementAuthorityFromEnvironment } from './custome
  * known. RESERVE stays inside the Action (it is the fence and a reversible state) under a key unique to the attempt,
  * so the reservation it returns is new and live, never a saved reply of an earlier release; COMMIT is irreversible,
  * so it follows the local commit and never precedes it. RELEASE follows every rollback Core reports as definite.
- * Without an owner lookup of a reservation's state this process cannot prove a reservation it did not just create
- * is its own, so it refuses instead of carrying on unfenced.
+ * What this process does not remember it asks the owner for. The caller holds the Catalog's lock on the term, so a
+ * RESERVED reservation an attempt made on a term that is not retired belongs to an attempt that ended without
+ * settling it: that one is released. Anything else that is live and not provably settled refuses the attempt.
  */
 export interface PaymentTermRetirementSettlementRecord {
   /** The attempt rolled back and its release did not complete: any later attempt on the term clears it first. */
@@ -228,18 +230,126 @@ const releaseEntry = Effect.fn('PaymentTermRetirement.releaseEntry')(function* r
     );
 });
 
+/** Only a retirement attempt reserves under a key of this form, and it does so while holding the term's lock. */
+const ATTEMPT_KEY_MARKER = ':attempt:';
+const MAX_STALE_RESERVATIONS = 3;
+
+const sameInstant = (left: string, right: string) =>
+  DateTime.toEpochMillis(DateTime.makeUnsafe(left)) === DateTime.toEpochMillis(DateTime.makeUnsafe(right));
+
+type ReservationInput = Parameters<PaymentTermRetirementAuthority['reserveRetirement']>[0];
+
+/** A lookup, release or commit of a reservation found at the owner always acts under a key never used before. */
+const lookupLive = (authority: PaymentTermRetirementAuthority, input: ReservationInput, nonce: string) =>
+  authority.lookupRetirement({ ...input, actionInvocationId: `${input.actionInvocationId}:${nonce}` }).pipe(
+    retryTransient,
+    Effect.catchTag('PaymentTermRetirementReservationRejected', () =>
+      Effect.fail(pending('The owner refused to look up the reservation of this Payment Term')),
+    ),
+  );
+
+/** The request that settles a reservation as the owner holds it: its terms, instant and reference. */
+const heldByOwner = (input: ReservationInput, live: ReservePaymentTermRetirementResult, nonce: string) => {
+  const references = live.paymentTermResourceIds.map((resourceId) => ({ ...input.paymentTermRef, resourceId }));
+  return {
+    actionInvocationId: `${operationIdentity(input.actionInvocationId, live.reservationRef)}:${nonce}`,
+    effectiveAt: live.effectiveAt,
+    equivalentPaymentTermRefs: references,
+    paymentTermRef: references[0] ?? input.paymentTermRef,
+    reason: input.reason,
+    reservationRef: live.reservationRef,
+  };
+};
+
+/** The live reservation fences this retirement when it names the term and the very instant it retires at. */
+const fences = (live: ReservePaymentTermRetirementResult, input: ReservationInput) =>
+  sameInstant(live.effectiveAt, input.effectiveAt) &&
+  live.paymentTermResourceIds.includes(input.paymentTermRef.resourceId);
+
+type FenceRequest = Readonly<{
+  authority: PaymentTermRetirementAuthority;
+  input: ReservationInput;
+  key: string;
+  ledger: PaymentTermRetirementSettlementLedger;
+  random: SecureRandom.SecureRandom['Service'];
+  scope: OperationalScope;
+  termRetired: boolean;
+}>;
+
+const takeFence: (
+  request: FenceRequest,
+  staleAllowance: number,
+) => Effect.Effect<
+  { readonly reservationRef: string },
+  PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
+> = Effect.fn('PaymentTermRetirement.takeFence')(function* take(request, staleAllowance) {
+  const { authority, input, key, ledger, random, scope, termRetired } = request;
+  const attemptId = `${input.actionInvocationId}${ATTEMPT_KEY_MARKER}${yield* random.uuidV4()}`;
+  const intent: PaymentTermRetirementSettlementRecord = {
+    aborted: false,
+    attemptId,
+    attemptScope: scope,
+    effectiveAt: input.effectiveAt,
+    equivalentPaymentTermRefs: input.equivalentPaymentTermRefs,
+    invocationId: input.actionInvocationId,
+    paymentTermRef: input.paymentTermRef,
+    reason: input.reason,
+    reservationRef: Option.none(),
+    settled: false,
+  };
+  yield* ledger.record(key, intent);
+  const reserved = yield* authority.reserveRetirement({ ...input, actionInvocationId: attemptId }).pipe(
+    retryTransient,
+    Effect.asSome,
+    // The owner refused, so it created nothing: there is nothing to find again.
+    Effect.catchTag('PaymentTermRetirementReservationRejected', () =>
+      ledger.forget(key, intent).pipe(Effect.as(Option.none<{ readonly reservationRef: string }>())),
+    ),
+  );
+  if (Option.isSome(reserved)) {
+    yield* ledger.record(key, { ...intent, reservationRef: Option.some(reserved.value.reservationRef) });
+    return reserved.value;
+  }
+  const refused = pending('The Payment Term is reserved by another retirement or an earlier attempt');
+  const live = yield* lookupLive(authority, input, yield* random.uuidV4());
+  if (Option.isNone(live)) {
+    return yield* refused;
+  }
+  // The term is already retired at this instant: the reservation is the fence of that retirement and the hook
+  // commits it if it is not committed yet.
+  if (termRetired) {
+    return fences(live.value, input) ? { reservationRef: live.value.reservationRef } : yield* refused;
+  }
+  const stale = live.value.lifecycle === 'RESERVED' && live.value.creationKey?.includes(ATTEMPT_KEY_MARKER) === true;
+  if (!stale || staleAllowance === 0) {
+    return yield* refused;
+  }
+  yield* authority.releaseRetirement(heldByOwner(input, live.value, yield* random.uuidV4())).pipe(
+    retryTransient,
+    Effect.catchTags({
+      PaymentTermRetirementReservationRejected: () =>
+        Effect.fail(pending('The owner refused to release an earlier reservation of this Payment Term')),
+      PaymentTermRetirementReservationUnavailable: () =>
+        Effect.fail(pending('An earlier reservation on this Payment Term could not be released')),
+    }),
+  );
+  return yield* takeFence(request, staleAllowance - 1);
+});
+
 /**
  * RESERVE for one attempt. The key is generated here, never taken from the caller, and used once, so the owner
- * creates a new reservation or refuses: a refusal means a live reservation exists that this process cannot prove is
- * its own, and the attempt stops before any assessment. Before reserving it clears what its own ledger knows it left
- * on these terms: its own invocation's unsettled entry and every aborted-but-unreleased entry of the tenant. The
+ * creates a new reservation or refuses: a refusal means a live reservation exists, which the owner is then asked for.
+ * A stale one is released and RESERVE repeated; the fence of a term already retired at this instant is kept; any
+ * other stops the attempt before any assessment. Before reserving it clears what its own ledger knows it left on
+ * these terms: its own invocation's unsettled entry and every aborted-but-unreleased entry of the tenant. The
  * entry is recorded before the call, holding the key, so a reply that is lost or an interruption after the owner
  * answered still leaves a way to find and release the reservation. A lost reply is retried once under the same key.
  */
 export const reserveFencedRetirement = Effect.fn('PaymentTermRetirement.reserveFenced')(function* reserveFenced(
   scope: OperationalScope,
   authority: PaymentTermRetirementAuthority,
-  input: Parameters<PaymentTermRetirementAuthority['reserveRetirement']>[0],
+  input: ReservationInput,
+  { termRetired = false }: { readonly termRetired?: boolean } = {},
 ) {
   const ledger = yield* Effect.serviceOption(PaymentTermRetirementSettlements);
   const random = yield* Effect.serviceOption(SecureRandom.SecureRandom);
@@ -268,35 +378,46 @@ export const reserveFencedRetirement = Effect.fn('PaymentTermRetirement.reserveF
       Effect.fail(pending('An earlier reservation on this Payment Term could not be released')),
     ),
   );
-  const attemptId = `${input.actionInvocationId}:attempt:${yield* random.value.uuidV4()}`;
-  const intent: PaymentTermRetirementSettlementRecord = {
-    aborted: false,
-    attemptId,
-    attemptScope: scope,
-    effectiveAt: input.effectiveAt,
-    equivalentPaymentTermRefs: input.equivalentPaymentTermRefs,
-    invocationId: input.actionInvocationId,
-    paymentTermRef: input.paymentTermRef,
-    reason: input.reason,
-    reservationRef: Option.none(),
-    settled: false,
-  };
-  yield* ledger.value.record(key, intent);
-  const reserved = yield* authority.reserveRetirement({ ...input, actionInvocationId: attemptId }).pipe(
-    retryTransient,
-    Effect.catchTag('PaymentTermRetirementReservationRejected', () =>
-      // The owner refused, so it created nothing: there is nothing to find again.
-      ledger.value
-        .forget(key, intent)
-        .pipe(
-          Effect.andThen(
-            Effect.fail(pending('The Payment Term is reserved by another retirement or an earlier attempt')),
-          ),
-        ),
-    ),
+  return yield* takeFence(
+    { authority, input, key, ledger: ledger.value, random: random.value, scope, termRetired },
+    MAX_STALE_RESERVATIONS,
   );
-  yield* ledger.value.record(key, { ...intent, reservationRef: Option.some(reserved.reservationRef) });
-  return reserved;
+});
+
+/**
+ * A committed retirement whose reservation this process does not remember: a restart, a rolling deploy, an eviction
+ * or a retry on another replica. The owner is asked for the live reservation of the retired term; only one naming
+ * the retirement instant is committed, and none at all stays pending work, never settled and never a rejection.
+ */
+const settleFromOwner = Effect.fn('PaymentTermRetirement.settleFromOwner')(function* settleFromOwner(attempt: Attempt) {
+  const random = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+  const unconfirmed = pending('The owner reservation of this committed retirement cannot be confirmed');
+  if (Option.isNone(random)) {
+    return yield* unconfirmed;
+  }
+  const authority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(attempt.scope);
+  const input: ReservationInput = {
+    actionInvocationId: attempt.actionInvocationId,
+    effectiveAt: attempt.payload.effectiveAt,
+    equivalentPaymentTermRefs: [attempt.payload.paymentTermRef],
+    paymentTermRef: attempt.payload.paymentTermRef,
+    reason: attempt.payload.reason,
+  };
+  const live = yield* lookupLive(authority, input, yield* random.value.uuidV4());
+  if (Option.isNone(live) || !fences(live.value, input)) {
+    return yield* unconfirmed;
+  }
+  if (live.value.lifecycle === 'COMMITTED') {
+    return settled;
+  }
+  yield* authority
+    .commitRetirement(heldByOwner(input, live.value, yield* random.value.uuidV4()))
+    .pipe(
+      Effect.catchTag('PaymentTermRetirementReservationRejected', () =>
+        Effect.fail(pending('The owner refused to commit the reservation of this committed retirement')),
+      ),
+    );
+  return settled;
 });
 
 /** The entry of this very attempt: a later attempt of the same invocation replaces it, and then owns it. */
@@ -309,10 +430,8 @@ const settleCommitted = Effect.fn('PaymentTermRetirement.settleCommitted')(funct
   key: string,
   entry: Option.Option<PaymentTermRetirementSettlementRecord>,
 ) {
-  // Without an entry nothing says which reservation, if any, this committed retirement holds: a restart, a rolling
-  // deploy, an eviction or a retry on another replica. That is pending work, never settled and never a rejection.
   if (Option.isNone(entry)) {
-    return yield* pending('The owner reservation of this committed retirement cannot be confirmed by this process');
+    return yield* settleFromOwner(attempt);
   }
   const record = entry.value;
   if (record.settled) {
@@ -321,7 +440,7 @@ const settleCommitted = Effect.fn('PaymentTermRetirement.settleCommitted')(funct
   const authority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(attempt.scope);
   const reservationRef = yield* heldReference(authority, record);
   if (Option.isNone(reservationRef)) {
-    return yield* pending('The owner reservation of this committed retirement cannot be confirmed by this process');
+    return yield* settleFromOwner(attempt);
   }
   yield* authority
     .commitRetirement({

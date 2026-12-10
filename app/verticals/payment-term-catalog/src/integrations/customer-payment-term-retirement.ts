@@ -96,6 +96,9 @@ const operationPayload = (input: {
   return input.reservationRef === undefined ? payload : { ...payload, reservationRef: input.reservationRef };
 };
 
+/** The owner's "no live reservation" is its 404; anything else a lookup fails with stays a failure. */
+const isAbsentReservation = (cause: unknown) => Schema.is(GatewayFailureSchema)(cause) && cause.status === 404;
+
 const customerPaymentTermRetirementAuthority = (
   requestCorrelation: string,
   execute: ReservationExecutor,
@@ -106,6 +109,16 @@ const customerPaymentTermRetirementAuthority = (
       requestCorrelation,
       `${input.actionInvocationId}:commit`,
     ).pipe(Effect.mapError(mapGatewayFailure)),
+  lookupRetirement: (input) =>
+    execute(
+      operationPayload({ ...input, operation: 'LOOKUP' }),
+      requestCorrelation,
+      `${input.actionInvocationId}:lookup`,
+    ).pipe(
+      Effect.asSome,
+      Effect.catchIf(isAbsentReservation, () => Effect.succeed(Option.none<ReservePaymentTermRetirementResult>())),
+      Effect.mapError(mapGatewayFailure),
+    ),
   releaseRetirement: (input) =>
     execute(
       operationPayload({ ...input, operation: 'RELEASE', reservationRef: input.reservationRef }),
@@ -114,34 +127,25 @@ const customerPaymentTermRetirementAuthority = (
     ).pipe(Effect.mapError(mapGatewayFailure)),
   reserveRetirement: (input) =>
     execute(
-      operationPayload({ ...input, operation: 'RESERVE' }),
+      { ...operationPayload({ ...input, operation: 'RESERVE' }), creationKey: input.actionInvocationId },
       requestCorrelation,
       `${input.actionInvocationId}:reserve`,
     ).pipe(Effect.mapError(mapGatewayFailure)),
 });
 
+const noCredentialIssuer = () =>
+  Effect.fail(
+    new PaymentTermRetirementReservationUnavailable({
+      code: unavailableCode,
+      reason: unavailableCredentialIssuerReason,
+    }),
+  );
+
 const unavailableAuthority: PaymentTermRetirementAuthority = {
-  commitRetirement: () =>
-    Effect.fail(
-      new PaymentTermRetirementReservationUnavailable({
-        code: unavailableCode,
-        reason: unavailableCredentialIssuerReason,
-      }),
-    ),
-  releaseRetirement: () =>
-    Effect.fail(
-      new PaymentTermRetirementReservationUnavailable({
-        code: unavailableCode,
-        reason: unavailableCredentialIssuerReason,
-      }),
-    ),
-  reserveRetirement: () =>
-    Effect.fail(
-      new PaymentTermRetirementReservationUnavailable({
-        code: unavailableCode,
-        reason: unavailableCredentialIssuerReason,
-      }),
-    ),
+  commitRetirement: noCredentialIssuer,
+  lookupRetirement: noCredentialIssuer,
+  releaseRetirement: noCredentialIssuer,
+  reserveRetirement: noCredentialIssuer,
 };
 
 export const customerPaymentTermRetirementAuthorityFromEnvironment = (

@@ -348,7 +348,7 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         }),
     );
 
-    suite.effect('a lost settlement entry is never answered as settled or as a permanent rejection', () =>
+    suite.effect('a committed retirement the process forgot is settled from the owner reservation', () =>
       Effect.gen(function* lostLedgerEntry() {
         const s = yield* Scenario;
         s.reset();
@@ -359,26 +359,118 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RESERVED'] });
         // A restart, a rolling deploy or a retry on another replica: this process no longer knows the reservation.
         yield* s.loseLedger();
+        // While the owner is unavailable nothing is claimed.
         s.reset();
+        s.setDown(true);
         expect(tagOf(yield* s.retire(term, key))).toBe('PaymentTermRetirementReservationUnavailable');
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RESERVED'] });
+        s.reset();
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+        expect(s.sent()).toEqual(['LOOKUP', 'COMMIT']);
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+        // A replay of the settled retirement with nothing remembered reads the committed state and changes nothing.
+        s.reset();
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+        expect(s.sent()).toEqual(['LOOKUP']);
       }),
     );
 
-    suite.effect('a replay of a settled retirement whose entry is lost is pending, never rejected', () =>
-      Effect.gen(function* settledReplayAfterLoss() {
+    suite.effect('another identity settles the fence of an already retired term without a second effect', () =>
+      Effect.gen(function* alreadyRetired() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        s.arm({ mode: 'DROP_REQUEST', operation: 'COMMIT' });
+        yield* s.retire(term, randomUUID());
+        yield* s.loseLedger();
+        s.reset();
+        const before = yield* s.retiredEvents();
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+        expect((yield* s.retiredEvents()) - before).toBe(0);
+      }),
+    );
+
+    suite.effect('a retired term with no live reservation at the owner stays pending', () =>
+      Effect.gen(function* retiredWithoutFence() {
         const s = yield* Scenario;
         s.reset();
         const term = yield* s.createTerm();
         const key = randomUUID();
-        s.setGovernance('REJECT');
-        expect(tagOf(yield* s.retire(term, key))).toBe('PaymentTermAffectedUseAssessmentRejected');
-        s.setGovernance('VERIFY');
         expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
-        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RELEASED', 'COMMITTED'] });
+        // A state no governed operation produces: only the fail-closed answer is asserted here.
+        yield* s.adminSql`update commerce_customer_context.payment_term_retirement_reservations
+          set lifecycle = 'RELEASED' where payment_term_resource_ids @> array[${term.paymentTermRef.resourceId}]::text[]`;
         yield* s.loseLedger();
+        s.reset();
         expect(tagOf(yield* s.retire(term, key))).toBe('PaymentTermRetirementReservationUnavailable');
+        expect(s.sent()).toEqual(['LOOKUP']);
+      }),
+    );
+
+    suite.effect('any later identity clears the RESERVED fence a failed release left, with nothing remembered', () =>
+      Effect.gen(function* staleFence() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        s.setReleaseDown(true);
+        s.fixture.faultNextTransaction('rollback');
+        yield* s.retire(term, randomUUID());
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
+        yield* s.loseLedger();
+        s.reset();
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
+        expect(s.sent()).toEqual(['RESERVE', 'LOOKUP', 'RELEASE', 'RESERVE', 'COMMIT']);
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RELEASED', 'COMMITTED'] });
+      }),
+    );
+
+    suite.effect('a retirement holds the term from before it reserves until its transaction ends', () =>
+      Effect.gen(function* holdsTermLock() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const { resourceId } = term.paymentTermRef;
+        expect(yield* s.termLockable(resourceId)).toBe(true);
+        let lockableWhileAssessing: boolean | undefined;
+        s.duringAssessment(
+          s.termLockable(resourceId).pipe(
+            Effect.tap((lockable) =>
+              Effect.sync(() => {
+                lockableWhileAssessing = lockable;
+              }),
+            ),
+          ),
+        );
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
+        expect(lockableWhileAssessing).toBe(false);
+        expect(yield* s.termLockable(resourceId)).toBe(true);
+      }),
+    );
+
+    suite.effect('the owner lookup finds a live reservation by term or by invocation, with its creation key', () =>
+      Effect.gen(function* ownerLookup() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const { resourceId } = term.paymentTermRef;
+        const invocationId = randomUUID();
+        const creationKey = `${invocationId}:attempt:${randomUUID()}`;
+        expect(yield* s.direct({ creationKey, operation: 'RESERVE', resourceIds: [resourceId] })).toBe('RESERVED');
+        const found = {
+          outcome: 'RESERVED',
+          payload: {
+            creationKey,
+            effectiveAt: '2030-01-01T00:00:00.000Z',
+            lifecycle: 'RESERVED',
+            paymentTermResourceIds: [resourceId],
+          },
+        };
+        expect(yield* s.lookup({ resourceId })).toMatchObject(found);
+        // An invocation selects only its own reservation, whatever term is named.
+        expect(yield* s.lookup({ creationKey: invocationId, resourceId: randomUUID() })).toMatchObject(found);
+        expect(yield* s.lookup({ creationKey: randomUUID(), resourceId })).toMatchObject({ outcome: 'NOT_FOUND' });
+        expect(yield* s.lookup({ resourceId: randomUUID() })).toMatchObject({ outcome: 'NOT_FOUND' });
       }),
     );
 

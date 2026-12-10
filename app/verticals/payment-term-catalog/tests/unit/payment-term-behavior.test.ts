@@ -88,6 +88,7 @@ const services = (overrides: Partial<RetirePaymentTermServices>): RetirePaymentT
   getCurrent: () => Effect.succeed(Option.some(active)),
   getHistory: () => Effect.succeed(Option.some({ aliases: [], lifecycle: [], revisions: [active] })),
   listCurrent: () => Effect.succeed({ definitions: [active], truncated: false }),
+  lockForRetirement: unused,
   reconcile: unused,
   resolveReference: unused,
   retire: unused,
