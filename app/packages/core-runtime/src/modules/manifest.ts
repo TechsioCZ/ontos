@@ -369,12 +369,12 @@ const staffSearchReadResources = (moduleId: string, key: string): readonly strin
     : [];
 
 /**
- * Whether a read declaration of resource `declared` decides the unit resource `resource`: the same resource, or the
+ * Whether a read declaration of resource `declared` decides the unit resource `resource`: the same resource, the
  * resource it qualifies (`inventory-source-conflict` is decided by the `source-conflict` read, `retail-customer-profile`
- * by the `customer-profile` read).
+ * by the `customer-profile` read), or the resource's current state (`brand` is decided by the `brand-current` read).
  */
 const governsStaffSearchResource = (declared: string, resource: string): boolean =>
-  declared === resource || resource.endsWith(`-${declared}`);
+  declared === resource || declared === `${resource}-current` || resource.endsWith(`-${declared}`);
 
 /** Whether a field read group path governs a mapped field: the field itself, inside it, or one of its parents. */
 const governsStaffSearchField = (path: string, field: string): boolean =>

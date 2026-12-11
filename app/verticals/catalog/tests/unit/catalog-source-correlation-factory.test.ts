@@ -1,4 +1,5 @@
 import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
@@ -23,7 +24,6 @@ import {
   catalogSourceProductPageForScope,
 } from '../../src/persistence/catalog-source-correlation.ts';
 import { catalogProductCreateFingerprint } from '../../src/persistence/catalog-source-product-intent.ts';
-import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -197,6 +197,19 @@ it.effect('keeps the source create immutable while Czech localized facts change 
     yield* withSourceTransaction(
       (statement, params) => {
         if (statement.includes('from "catalog"."products"')) {
+          if (
+            statement.startsWith('select "description", "lifecycle_state", "name", "product_id", "current_revision"')
+          ) {
+            return Effect.succeed([
+              {
+                description: result.product.description ?? null,
+                lifecycleState: result.product.lifecycle,
+                name: result.product.name ?? null,
+                productId,
+                revision: result.product.revision,
+              },
+            ]);
+          }
           // The mutation locks the owner; the localized read only checks its existence.
           return Effect.succeed(
             statement.startsWith('select "lifecycle_state"')
@@ -205,6 +218,24 @@ it.effect('keeps the source create immutable while Czech localized facts change 
           );
         }
         if (statement.startsWith('select') && statement.includes('"product_localized_facts"')) {
+          if (
+            statement.startsWith('select "description", "locale", "name", "product_id", "current_revision", "state"')
+          ) {
+            return Effect.succeed(
+              current === undefined
+                ? []
+                : [
+                    {
+                      description: current.description,
+                      locale: current.locale,
+                      name: current.name,
+                      productId: current.productId,
+                      revision: current.currentRevision,
+                      state: current.state,
+                    },
+                  ],
+            );
+          }
           if (statement.startsWith('select "locale", "name", "product_id"')) {
             return Effect.succeed(
               current === undefined
@@ -359,5 +390,5 @@ it.effect('keeps the source create immutable while Czech localized facts change 
     );
   })
     .pipe(Effect.provide(NodeCrypto.layer))
-    .pipe(withUnrecordedStaffWrites),
+    .pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );

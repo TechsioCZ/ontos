@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ContextAccessLive, ReadRuntime, runAction, makeActiveApplicationCompositionService } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -611,6 +612,6 @@ it.live(
           .where(eq(savedAddressSourceRoutes.routeRef, source.identity.routeRef));
         expect(yield* Effect.flip(read(receiptInput))).toMatchObject({ code: 'read_permission_denied' });
       }),
-    ).pipe(Effect.provide(platform)),
+    ).pipe(Effect.provide([platform, UnrecordedStaffWritersLive])),
   180_000,
 );

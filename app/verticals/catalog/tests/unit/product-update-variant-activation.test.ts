@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -7,7 +8,6 @@ import { productVariants } from '../../src/database/schema.ts';
 import type { productLocalizedFacts, products } from '../../src/database/schema.ts';
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
-import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const productId = '00000000-0000-4000-8000-000000000002';
@@ -108,6 +108,6 @@ describe('Product update Variant activation', () => {
       expect(Schema.is(CatalogPersistenceUnavailable)(error)).toBe(true);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });

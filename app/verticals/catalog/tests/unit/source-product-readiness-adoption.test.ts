@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
@@ -51,7 +52,6 @@ import {
 } from '../../src/persistence/variant-persistence.ts';
 import { localizedOutcome } from '../../src/actions/localized-facts-action-support.ts';
 import { sourceProductIntentFixture } from '../support/source-product-intent.fixture.ts';
-import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -502,7 +502,7 @@ describe('exact source Product readiness adoption', () => {
       expect(new Set(fixture.snapshots.map((snapshot) => snapshot.actionInvocationId)).size).toBe(6);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('rejects every readiness adoption when the source intent belongs to another Product', () =>
@@ -534,7 +534,7 @@ describe('exact source Product readiness adoption', () => {
       expect(fixture.snapshots).toEqual([]);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('keeps ordinary stale writes rejected without an exact source creation witness', () =>
@@ -565,7 +565,7 @@ describe('exact source Product readiness adoption', () => {
       expect(fixture.snapshots).toEqual([]);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('requires the exact source, principal, Product, Variant, mapping and creation fields', () =>
@@ -632,7 +632,7 @@ describe('exact source Product readiness adoption', () => {
         const fixture = yield* readyFixture(new Map([[productLocalizedFacts, [{ ...facts, ...change }]]]));
         expect(yield* fixture.commands().name).toMatchObject({ kind: 'STALE' });
       }
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('does not turn a changed or DRAFT Product into ACTIVE through a stale source revision', () =>
@@ -654,7 +654,7 @@ describe('exact source Product readiness adoption', () => {
       }
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('keeps the exact Unit, divisibility and Current Product/Variant basis fences', () =>

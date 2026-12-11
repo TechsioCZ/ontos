@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { ActionHandlerContext } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Schema } from 'effect';
@@ -12,7 +13,6 @@ import { OutboxPayloadSchema } from '../../shared/outbox/commerce-catalog-produc
 import { handleRetireProduct, retireProductAction } from '../../src/actions/retire-product.action.ts';
 import { handleUpdateProduct, updateProductAction } from '../../src/actions/update-product.action.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
-import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productRef = {
@@ -122,7 +122,7 @@ describe('Product lifecycle committed event and outbox', () => {
       });
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('publishes neither lifecycle event nor outbox on an unchanged update or rejection', () =>
@@ -148,7 +148,7 @@ describe('Product lifecycle committed event and outbox', () => {
       expect(rejected.outbox).toHaveLength(0);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('links retirement only after the successful owner transition', () =>
@@ -169,7 +169,7 @@ describe('Product lifecycle committed event and outbox', () => {
       });
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('links the retirement of an importing source, sent as an update, to its transition', () =>
@@ -203,7 +203,7 @@ describe('Product lifecycle committed event and outbox', () => {
       expect(again.outbox).toHaveLength(0);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it('rejects a lifecycle payload whose tenant or state contradicts its Product', () => {

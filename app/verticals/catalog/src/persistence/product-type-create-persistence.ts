@@ -1,4 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { productTypeStaffUnit, writeCatalogRecordStaffEntry } from '../services/catalog-record-staff-index.service.ts';
 import { findPostgresFailure } from '@app/core-runtime';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
@@ -90,7 +92,7 @@ export interface ProductTypeCreatePersistence {
   ) => Effect.Effect<
     CreateProductTypeResult,
     ProductTypeCreateConflict | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
 }
 
@@ -200,6 +202,14 @@ export const productTypeCreatePersistenceForScope = (
           tenantId,
         })
         .pipe(Effect.mapError(mapProductTypeCreateWriteError));
+      // The new Product Type's staff search entry is written in this same transaction.
+      yield* writeCatalogRecordStaffEntry(
+        productTypeStaffUnit,
+        transaction,
+        scope,
+        { id: productTypeId, record: { name: input.name, revision: 1 } },
+        mapProductTypeCreateWriteError,
+      );
       if (input.rules.length > 0) {
         yield* transaction
           .insert(productTypeRevisionAttributes)

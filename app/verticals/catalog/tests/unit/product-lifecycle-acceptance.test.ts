@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Match, Option, Predicate, Schema } from 'effect';
@@ -34,7 +35,6 @@ import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/cata
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
 import { sourceProductIntentFixture } from '../support/source-product-intent.fixture.ts';
-import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, sonarjs/no-nested-functions -- The Drizzle transaction fake records heterogeneous Catalog writes and implements only the exercised query chains. expires: 2027-03-31. */
 
@@ -371,7 +371,7 @@ describe('Product lifecycle acceptance (#414)', () => {
         });
       })
         .pipe(Effect.provide(NodeCrypto.layer))
-        .pipe(withUnrecordedStaffWrites),
+        .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it('distinguishes one complete sibling Variant from an incomplete one without claiming Current proof', () => {
@@ -446,7 +446,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.lifecycleEvents[0]).toMatchObject({ event: 'ACTIVATED' });
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('refuses activation when a current Catalog name is missing, without writing history', () =>
@@ -476,7 +476,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.lifecycleEvents).toHaveLength(0);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('retirement preserves identity and Variants while appending immutable lifecycle history', () =>
@@ -532,7 +532,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.revisions).toHaveLength(1);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('the importing source retires its Product by an update, once; nobody else retires by an update', () =>
@@ -593,7 +593,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.lifecycleEvents).toHaveLength(1);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('retirement blocks a new Current acceptance while exact references stay readable', () =>
@@ -664,7 +664,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.lifecycleEvents[0]).toMatchObject({ event: 'ACTIVATED' });
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('reactivation needs what activation needs: a localized name and an ACTIVE Variant', () =>
@@ -688,7 +688,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.lifecycleEvents).toHaveLength(1);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('the Reactivate Product Action succeeds through transaction-bound exact-selection evidence', () =>
@@ -711,7 +711,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.lifecycleEvents).toHaveLength(1);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('reactivation refuses a Product whose Variant was retired instead of resurrecting it', () =>
@@ -738,7 +738,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.revisions).toHaveLength(0);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('a stale editor cannot silently overwrite a newer Product change', () =>
@@ -796,7 +796,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(state.lifecycleEvents).toHaveLength(0);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('maps stale, cross-tenant, missing, and illegal lifecycle edits to typed failures', () =>
@@ -837,6 +837,6 @@ describe('Product lifecycle acceptance (#414)', () => {
       expect(Schema.is(ProductLifecycleConflict)(lifecycleError)).toBe(true);
     })
       .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(withUnrecordedStaffWrites),
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });

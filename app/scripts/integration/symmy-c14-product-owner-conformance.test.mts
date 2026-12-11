@@ -20,6 +20,7 @@ import { makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { bootstrapInternalC14PricingSourceAuthority } from '@app/pricing/testing/c14-source-authority-bootstrap';
@@ -1819,6 +1820,8 @@ it.live(
         }>`select (select count(*)::integer from catalog.products where tenant_id=${tenantId} and product_id=${originalReceipt.productRef.resourceId}) as products,(select count(*)::integer from catalog.product_variants where tenant_id=${tenantId} and product_id=${originalReceipt.productRef.resourceId}) as variants`;
         expect(finalCounts).toEqual({ products: 1, variants: 2 });
       }),
-    ).pipe(Effect.provide(services)),
+    )
+      .pipe(Effect.provide(services))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   360_000,
 );

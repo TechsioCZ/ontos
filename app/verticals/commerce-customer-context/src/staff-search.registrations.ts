@@ -3,6 +3,7 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
+import { customerGroupDetailRead } from './api/customer-group-detail.read.ts';
 import { savedAddressDetailRead } from './api/saved-address-detail.read.ts';
 import { staffSearchVisibilityRead } from './api/staff-search-visibility.read.ts';
 // </generated-staff-search-registration-imports>
@@ -78,6 +79,16 @@ export const commerceCustomerContextStaffSearchRegistrations: readonly OntosStaf
       identifiers: ['business-code'],
       secondary: ['description'],
       title: 'name',
+    },
+    listRead: {
+      fieldGates: [
+        { field: 'name', gates: [] },
+        { field: 'description', gates: [] },
+        { field: 'membership-criteria', gates: [] },
+        { field: 'purpose', gates: [] },
+        { field: 'business-code', gates: [] },
+      ],
+      read: customerGroupDetailRead,
     },
     unit: { moduleId, resourceType: 'commerce.customer-context.customer-group', writerModuleKey: moduleId },
   },

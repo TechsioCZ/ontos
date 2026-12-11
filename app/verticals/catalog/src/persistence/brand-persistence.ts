@@ -1,4 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { brandStaffUnit, writeCatalogRecordStaffEntry } from '../services/catalog-record-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 
@@ -64,16 +66,16 @@ export class BrandPersistenceUnavailable extends Schema.TaggedError<BrandPersist
 export interface BrandPersistence {
   readonly create: (
     input: Input<CreateBrandPayload>,
-  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable>;
+  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly reactivate: (
     input: Input<ReactivateBrandPayload>,
-  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable>;
+  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly rename: (
     input: Input<RenameBrandPayload>,
-  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable>;
+  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly retire: (
     input: Input<RetireBrandPayload>,
-  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable>;
+  ) => Effect.Effect<BrandMutationOutcome, BrandPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly setProductBrand: (
     input: Input<SetProductBrandPayload>,
   ) => Effect.Effect<ProductBrandMutationOutcome, BrandPersistenceUnavailable>;
@@ -103,6 +105,12 @@ const claimColumns = (payload: SetProductBrandPayload) => {
   }
   return { brandId: null, claimKind: 'UNKNOWN', evidenceRef: null } as const;
 };
+
+/** The staff search facts of a stored Brand row. */
+const brandStaffRow = (row: typeof brands.$inferSelect) => ({
+  id: row.brandId,
+  record: { lifecycleState: row.lifecycleState, name: row.name, revision: row.currentRevision },
+});
 
 export const brandPersistenceForScope = (transaction: ScopedTransaction, scope: OperationalScope): BrandPersistence => {
   const { tenantId } = scope;
@@ -191,6 +199,8 @@ export const brandPersistenceForScope = (transaction: ScopedTransaction, scope: 
       return yield* unavailable();
     }
     yield* appendBrandRevision(row, input, 'CREATED');
+    // The new Brand's staff search entry is written in this same transaction.
+    yield* writeCatalogRecordStaffEntry(brandStaffUnit, transaction, scope, brandStaffRow(row), unavailable);
     return { _tag: 'applied', result: { brandRef, revision: 1 } };
   });
 
@@ -251,6 +261,8 @@ export const brandPersistenceForScope = (transaction: ScopedTransaction, scope: 
       return { _tag: 'stale', actualRevision: row.currentRevision } as const;
     }
     yield* appendBrandRevision(updated, input, changeKind);
+    // The renamed, retired or reactivated Brand's staff search entry changes in this same transaction.
+    yield* writeCatalogRecordStaffEntry(brandStaffUnit, transaction, scope, brandStaffRow(updated), unavailable);
     return { _tag: 'applied', result: { brandRef, revision: updated.currentRevision } } as const;
   });
 

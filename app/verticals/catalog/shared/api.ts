@@ -28,6 +28,7 @@ import { AssortmentProductClassificationV1Api } from '@app/catalog-selection-con
 import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/assortment-product-current';
 import { AssortmentSelectionAssessmentV1Api } from './apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './apis/assortment-set-composition-v1.ts';
+import { AttributeDefinitionDetailApi } from './apis/attribute-definition-detail.ts';
 import { BindInitialVariantSourceActionApi } from './apis/bind-initial-variant-source-action.ts';
 import { BindInitialVariantSourceRecoveryApi } from './apis/bind-initial-variant-source-recovery.ts';
 import { BrandCurrentApi } from './apis/brand-current.ts';
@@ -55,6 +56,7 @@ import { ConfirmGtinActionApi } from './apis/confirm-gtin-action.ts';
 import { ConfirmGtinRecoveryApi } from './apis/confirm-gtin-recovery.ts';
 import { ConfirmVariantCombinationActionApi } from './apis/confirm-variant-combination-action.ts';
 import { ConfirmVariantCombinationRecoveryApi } from './apis/confirm-variant-combination-recovery.ts';
+import { ControlledAttributeValueDetailApi } from './apis/controlled-attribute-value-detail.ts';
 import { CorrectGtinActionApi } from './apis/correct-gtin-action.ts';
 import { CorrectGtinRecoveryApi } from './apis/correct-gtin-recovery.ts';
 import { CorrectProductActionApi } from './apis/correct-product-action.ts';
@@ -127,6 +129,8 @@ import { ProductPageApi } from './apis/product-page.ts';
 import { ProductRelationshipCurrentApi } from './apis/product-relationship-current.ts';
 import { ProductRelationshipHistoryApi } from './apis/product-relationship-history.ts';
 import { ProductSizeCurrentApi } from './apis/product-size-current.ts';
+import { ProductTypeDetailApi } from './apis/product-type-detail.ts';
+import { ProductUnitDetailApi } from './apis/product-unit-detail.ts';
 import { ProductVariantSnapshotApi } from './apis/product-variant-snapshot.ts';
 import { PromotePackageDefinitionActionApi } from './apis/promote-package-definition-action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './apis/promote-package-definition-recovery.ts';
@@ -477,6 +481,10 @@ type CatalogApiGroups = GroupsOf<
   | typeof SetVariantAttributeOverrideRecoveryApi
   | typeof SetVariantLocalizedFactsActionApi
   | typeof SetVariantLocalizedFactsRecoveryApi
+  | typeof AttributeDefinitionDetailApi
+  | typeof ControlledAttributeValueDetailApi
+  | typeof ProductTypeDetailApi
+  | typeof ProductUnitDetailApi
   | typeof SkuLookupApi
   | typeof UpdateProductActionApi
   | typeof UpdateProductRecoveryApi
@@ -509,6 +517,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(AssortmentProductCurrentApi)
   .addHttpApi(AssortmentSelectionAssessmentV1Api)
   .addHttpApi(AssortmentSetCompositionV1Api)
+  .addHttpApi(AttributeDefinitionDetailApi)
   .addHttpApi(BindInitialVariantSourceActionApi)
   .addHttpApi(BindInitialVariantSourceRecoveryApi)
   .addHttpApi(BrandCurrentApi)
@@ -536,6 +545,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ConfirmGtinRecoveryApi)
   .addHttpApi(ConfirmVariantCombinationActionApi)
   .addHttpApi(ConfirmVariantCombinationRecoveryApi)
+  .addHttpApi(ControlledAttributeValueDetailApi)
   .addHttpApi(CorrectGtinActionApi)
   .addHttpApi(CorrectGtinRecoveryApi)
   .addHttpApi(CorrectProductActionApi)
@@ -608,6 +618,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ProductRelationshipCurrentApi)
   .addHttpApi(ProductRelationshipHistoryApi)
   .addHttpApi(ProductSizeCurrentApi)
+  .addHttpApi(ProductTypeDetailApi)
+  .addHttpApi(ProductUnitDetailApi)
   .addHttpApi(ProductVariantSnapshotApi)
   .addHttpApi(PromotePackageDefinitionActionApi)
   .addHttpApi(PromotePackageDefinitionRecoveryApi)
