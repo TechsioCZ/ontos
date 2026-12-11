@@ -82,6 +82,10 @@ import { retireProductUnitRecoveryRead } from '../../src/api/retire-product-unit
 import { retireVariantRecoveryRead } from '../../src/api/retire-variant-recovery.read.ts';
 import { releaseLocalOverrideRecoveryRead } from '../../src/api/release-local-override-recovery.read.ts';
 import { brandCurrentRead } from '../../src/api/brand-current.read.ts';
+import { attributeDefinitionDetailRead } from '../../src/api/attribute-definition-detail.read.ts';
+import { controlledAttributeValueDetailRead } from '../../src/api/controlled-attribute-value-detail.read.ts';
+import { productTypeDetailRead } from '../../src/api/product-type-detail.read.ts';
+import { productUnitDetailRead } from '../../src/api/product-unit-detail.read.ts';
 import { brandHistoryRead } from '../../src/api/brand-history.read.ts';
 import { colorCurrentRead } from '../../src/api/color-current.read.ts';
 import { colorHistoryRead } from '../../src/api/color-history.read.ts';
@@ -294,6 +298,10 @@ const reads = [
   setVariantLocalizedFactsRecoveryRead,
   setCompositionCurrentRead,
   setCompositionHistoryRead,
+  attributeDefinitionDetailRead,
+  controlledAttributeValueDetailRead,
+  productTypeDetailRead,
+  productUnitDetailRead,
 ] as const;
 
 it('maps every published Action and governed read to one explicit atomic permission and bundle', () => {

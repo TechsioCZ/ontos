@@ -1,4 +1,8 @@
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, extractVerticalRuntimeSafeDescriptors } from '@app/core-runtime';
+import { attributeDefinitionDetailRead } from '../../src/api/attribute-definition-detail.read.ts';
+import { controlledAttributeValueDetailRead } from '../../src/api/controlled-attribute-value-detail.read.ts';
+import { productTypeDetailRead } from '../../src/api/product-type-detail.read.ts';
+import { productUnitDetailRead } from '../../src/api/product-unit-detail.read.ts';
 import { Array as EffectArray, Order } from 'effect';
 import { HttpApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
@@ -50,6 +54,10 @@ import { customerProductPageRead } from '../../src/api/customer-product-page.rea
 
 /** The published API aliases and operation names must bind these original native registrations. */
 const providerBindings = [
+  ['attribute-definition-detail', 'attributeDefinitionDetail.execute', attributeDefinitionDetailRead],
+  ['controlled-attribute-value-detail', 'controlledAttributeValueDetail.execute', controlledAttributeValueDetailRead],
+  ['product-type-detail', 'productTypeDetail.execute', productTypeDetailRead],
+  ['product-unit-detail', 'productUnitDetail.execute', productUnitDetailRead],
   ['confirm-gtin-action', 'confirmGtinAction.execute', confirmGtinAction],
   ['confirm-gtin-recovery', 'confirmGtinRecovery.execute', confirmGtinRecoveryRead],
   ['gtin-current', 'gtinCurrent.execute', gtinCurrentRead],
