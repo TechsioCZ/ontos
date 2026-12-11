@@ -1,6 +1,9 @@
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
+import type {
+  CoreSearchStaffWriteFailure,
+  CoreSearchStaffWriterTransaction,
+} from '@app/core-runtime/search/foundation/contracts';
 import { withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
 import { Context, Effect } from 'effect';
 
@@ -25,7 +28,11 @@ const logRefusal = (failure: CoreSearchStaffWriteFailure | { readonly _tag: stri
     Effect.annotateLogs({ staffSearchFailure: failure._tag }),
   );
 
-const writeEntry = (transaction: ScopedTransactionExecutor, scope: OperationalScope, facts: SavedAddressStaffFacts) =>
+const writeEntry = (
+  transaction: CoreSearchStaffWriterTransaction,
+  scope: OperationalScope,
+  facts: SavedAddressStaffFacts,
+) =>
   facts.lifecycle === 'ACTIVE'
     ? withStaffWriterOf(transaction, upsertSavedAddressStaffIndexEntry(savedAddressStaffIndexEntry(facts), scope))
     : withStaffWriterOf(
@@ -44,7 +51,7 @@ const writeEntry = (transaction: ScopedTransactionExecutor, scope: OperationalSc
  */
 export const savedAddressStaffWrites = Effect.fn('SavedAddressStaffIndex.actionWrites')(
   function* savedAddressStaffWrites(
-    transaction: ScopedTransactionExecutor,
+    transaction: CoreSearchStaffWriterTransaction,
     scope: OperationalScope,
   ): Effect.fn.Return<SavedAddressWritten, never, CoreSearchStaffWriters> {
     const writers = yield* CoreSearchStaffWriters;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { ActionRuntime, ContextAccessLive, ReadRuntime, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
@@ -1280,6 +1281,8 @@ it.live(
         yield* endEntitlement(futureEntitlement, 3);
         expect(yield* resolveCounterparty).toMatchObject({ outcome: 'RECONCILIATION_RESOLVED' });
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    )
+      .pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   180_000,
 );

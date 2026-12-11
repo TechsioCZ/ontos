@@ -210,6 +210,7 @@ const grantedRoutines = [
   'retire_reconciliation_retail_bindings',
   'revalidate_purchase_approval',
   'revoke_access',
+  'staff_search_customer_groups',
   'staff_search_saved_addresses',
   'stage_invitation_claim_proof_delivery',
   'submit_purchase_approval_request',

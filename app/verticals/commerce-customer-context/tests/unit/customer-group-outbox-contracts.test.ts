@@ -2,6 +2,7 @@ import { expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   CommerceCustomerGroupMembershipSchema,
   CommerceCustomerGroupSchema,
@@ -285,7 +286,7 @@ it.effect('records bounded audit evidence for a maximum-size valid group definit
       afterDefinitionRevision: 1,
       definitionChangeKind: 'CREATED',
     });
-  }),
+  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );
 
 const collectRemoval = (membership: typeof CommerceCustomerGroupMembershipSchema.Type, changed: boolean) =>
@@ -344,5 +345,5 @@ it.effect('selects the removal topic from persisted state and emits nothing on r
     const replayEvidence = yield* collectRemoval(endedMembership, false);
     expect(replayEvidence.domainEvents).toHaveLength(0);
     expect(replayEvidence.outboxMessages).toHaveLength(0);
-  }),
+  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );

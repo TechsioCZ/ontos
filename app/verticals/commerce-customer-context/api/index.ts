@@ -2,6 +2,7 @@ import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-cal
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { savedAddressStaffIndexUnit } from '../src/search/saved-address.staff-index.ts';
 import { SavedAddressStaffFirstBuildLive } from '../src/services/saved-address-staff-search.service.ts';
+import { CustomerGroupStaffFirstBuildLive } from '../src/services/customer-group-staff-index.service.ts';
 import { commerceCustomerContextStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { commerceCustomerContextRegistration } from '../vertical.registration.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
@@ -1283,16 +1284,19 @@ export const configuredGatewayAssertionRedemptionLive = GovernedGatewayAssertion
 );
 
 /**
- * Commerce Customer Context's OntOS Search staff writers: the address Actions write the Saved Address entries in their
- * own transactions, and the first build fills the unit Core provisioned, each as this module's own writer only.
+ * Commerce Customer Context's OntOS Search staff writers: the address and Customer Group Actions write their entries in
+ * their own transactions, and the first builds fill the units Core provisioned, each as this module's own writer only.
  */
 const commerceCustomerContextStaffWritersLive = CoreSearchStaffWritersLive({
   registrations: commerceCustomerContextStaffSearchDeployment,
   writerModuleKey: savedAddressStaffIndexUnit.writerModuleKey,
 });
 
-/** The first build of the Saved Address staff unit for every Tenant Core provisioned it in. */
-const commerceCustomerContextStaffFirstBuildLive = SavedAddressStaffFirstBuildLive.pipe(
+/** The first builds of the Saved Address and Customer Group staff units for every Tenant Core provisioned them in. */
+const commerceCustomerContextStaffFirstBuildLive = Layer.mergeAll(
+  SavedAddressStaffFirstBuildLive,
+  CustomerGroupStaffFirstBuildLive,
+).pipe(
   Layer.provide(Layer.mergeAll(corePersistenceLive, commerceCustomerContextStaffWritersLive)),
   Layer.provide(DatabaseConfigLive),
 );

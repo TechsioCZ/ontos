@@ -6,7 +6,7 @@ import type {
 } from '../../shared/domain/group-contract.ts';
 import type { CustomerGroupLookupOutcome, CustomerGroupPersistence } from '../../shared/domain/group-service.ts';
 
-export { customerGroupServiceFactory as customerGroupReadServiceFactory } from '../actions/customer-group-action-support.ts';
+export { customerGroupPersistenceFactory as customerGroupReadServiceFactory } from '../actions/customer-group-action-support.ts';
 
 export const customerGroupReadUnavailable = (cause?: unknown): ReadHandlerUnavailable => {
   const failure = new ReadHandlerUnavailable({
