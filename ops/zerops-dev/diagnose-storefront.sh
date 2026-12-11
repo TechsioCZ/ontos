@@ -147,16 +147,17 @@ profile() { # profile PID NAME
 other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
 relay_pid="$(awk '$4 == "app-host.mts" {print $1}' "$OUT/procs.txt" | head -n 1)"
 # `storefront hops`: time every governed hop (inbound and outbound HTTP, PostgreSQL round trips) of the relay, the
-# Shell and the owner host, then profile the owner host; the Shell SQL trace and profile are skipped.
+# Shell and the owner host, then profile the owner host and the Shell; the Shell SQL trace is skipped.
 if tail -n 1 "$here/diagnose-search.request" | grep -q '^storefront hops'; then
   echo "### Governed hops of each storefront request (${WINDOW} s; relay $relay_pid, shell $shell_pid, host $other_pid)"
   { printf "cat >/tmp/ontos-hop-trace.mjs <<'JS'\n"; cat "$here/hop-trace.mjs"; printf 'JS\n'
     printf 'node /tmp/ontos-hop-trace.mjs %s /tmp/ontos-hops.json %s %s %s >&2\ncat /tmp/ontos-hops.json\nrm -f /tmp/ontos-hop-trace.mjs /tmp/ontos-hops.json\n' \
       "$WINDOW" "$relay_pid" "$shell_pid" "$other_pid"
-  } | remote >"$OUT/hops.json" 2>"$OUT/hops.log" || true
+  } | remote >"$OUT/times-hops.txt" 2>"$OUT/hops.log" || true
   grep -E '^(hops|records|tracing)' "$OUT/hops.log" || tail -n 5 "$OUT/hops.log"
-  node "$here/hop-report.mjs" "$OUT/hops.json" "$relay_pid" relay "$shell_pid" shell "$other_pid" host || true
+  node "$here/hop-report.mjs" "$OUT/times-hops.txt" "$relay_pid" relay "$shell_pid" shell "$other_pid" host || true
   if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+  profile "$shell_pid" shell
 else
 echo "### SQL the Shell sent per storefront request (${WINDOW} s)"
 { printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'

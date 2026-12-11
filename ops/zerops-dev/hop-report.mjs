@@ -9,7 +9,14 @@ const names = new Map();
 for (let i = 0; i + 1 < nameArguments.length; i += 2) names.set(nameArguments[i], nameArguments[i + 1]);
 const byPid = JSON.parse(readFileSync(file, 'utf8'));
 const records = [];
-for (const [pid, list] of Object.entries(byPid)) for (const record of list) records.push({ ...record, pid: names.get(pid) ?? pid });
+for (const [pid, traced] of Object.entries(byPid)) {
+  const list = Array.isArray(traced) ? traced : traced.records;
+  const prepared = Array.isArray(traced) ? {} : traced.names;
+  for (const record of list) {
+    const q = record.q?.startsWith('#') ? (prepared[record.q.slice(1)] ?? record.q) : record.q;
+    records.push({ ...record, pid: names.get(pid) ?? pid, ...(q === undefined ? {} : { q }) });
+  }
+}
 records.sort((a, b) => a.s - b.s);
 const storefront = /\/storefront\/v1\/(product-searches|searches|search-suggestions)$/u;
 const inbound = records.filter((r) => r.k === 'in' && r.e !== undefined);
@@ -97,6 +104,18 @@ for (const route of ['product-searches', 'searches', 'search-suggestions']) {
       entry.beforeOutSql.push(sql.filter((q) => !first || q.s < first.s).length);
     }
   }
+  const totals = mine.map(({ hops, info }) => {
+    const count = (pid, test) => hops.filter((hop) => hop.pid === pid).flatMap((hop) => info.get(hop).sql).filter(test).length;
+    return {
+      hostBegins: count('host', ({ q }) => /^BEGIN/iu.test(q ?? '')),
+      hostSql: count('host', () => true),
+      shellBegins: count('shell', ({ q }) => /^BEGIN/iu.test(q ?? '')),
+      shellSql: count('shell', () => true),
+      hops: hops.filter((hop) => hop.pid === 'host').length,
+    };
+  });
+  const median = (key) => quantile(totals.map((total) => total[key]), 0.5);
+  console.log(`  per request p50: ${median('hops')} host hops, host ${median('hostSql')} statements (${median('hostBegins')} BEGIN), shell ${median('shellSql')} statements (${median('shellBegins')} BEGIN)`);
   console.log('  per request  wall p50  self p50  sql n  sql ms  to 1st out  sql before 1st out   hop');
   for (const [key, entry] of [...stats].sort((a, b) => quantile(b[1].wall, 0.5) - quantile(a[1].wall, 0.5))) {
     console.log(
@@ -104,14 +123,14 @@ for (const route of ['product-searches', 'searches', 'search-suggestions']) {
     );
   }
   // The median request as a tree: each hop, its outbound requests and statements in order.
-  const median = mine.toSorted((a, b) => a.top.e - a.top.s - (b.top.e - b.top.s))[Math.floor(mine.length / 2)];
-  console.log(`--- the median ${route} request (${fmt(median.top.e - median.top.s)} ms), offsets from its start`);
-  const t0 = median.top.s;
+  const medianRequest = mine.toSorted((a, b) => a.top.e - a.top.s - (b.top.e - b.top.s))[Math.floor(mine.length / 2)];
+  console.log(`--- the median ${route} request (${fmt(medianRequest.top.e - medianRequest.top.s)} ms), offsets from its start`);
+  const t0 = medianRequest.top.s;
   const printed = new Set();
   const print = (hop, depth) => {
     if (printed.has(hop)) return;
     printed.add(hop);
-    const { outs, sql } = median.info.get(hop);
+    const { outs, sql } = medianRequest.info.get(hop);
     console.log(`${'  '.repeat(depth)}${fmt(hop.s - t0)} +${fmt(hop.e - hop.s)}  IN  ${hop.pid} ${label(hop)} (${sql.length} sql, ${fmt(union(sql)).trim()} ms)`);
     const events = [...outs.map((o) => ({ ...o, t: 'out' })), ...sql.map((q) => ({ ...q, t: 'sql' }))].sort((a, b) => a.s - b.s);
     let run = [];
@@ -133,6 +152,6 @@ for (const route of ['product-searches', 'searches', 'search-suggestions']) {
     }
     flush();
   };
-  print(median.top, 0);
-  for (const hop of median.hops) if (!printed.has(hop)) print(hop, 1);
+  print(medianRequest.top, 0);
+  for (const hop of medianRequest.hops) if (!printed.has(hop)) print(hop, 1);
 }
