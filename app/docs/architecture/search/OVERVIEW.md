@@ -104,18 +104,19 @@ A searchable unit is indexed when:
 - the owner has a real writer in every business transaction that changes an indexed field or the record's
   visibility (writers come from business writes, never from list reads);
 - its visibility is expressible in the dimensions Core Access evaluates (`legal-entity`, `record-key`, `amount`,
-  `assigned`, `entrusted`, `team`, `unrecorded-legal-entity`), **or** it binds the owner's batched staff visibility
-  read (`ownerVisibility`) and is **owner-checked**.
+  `assigned`, `entrusted`, `team`, `unrecorded-legal-entity`), **or** it binds the owner's published staff visibility
+  function (`ownerVisibility: { sqlFunction }`) and is **owner-checked**.
 
 `unrecorded-legal-entity` names a unit whose read is decided in the selected company while its records name none
 (Inventory Reservations): its entries are `forbidden`-scoped and the read's company question admits them.
 
 An owner-checked unit is prefiltered by Core like any other (tenant, module state, the governed read's grant, the
-legal entity where recorded, row predicate, hidden field classes). Core's page is then a candidate set: the Shell asks
-each owning module's visibility read once per page, as the caller, which of its candidates the caller may see, and
-drops the rest before the answer is built. The page reads at most three Core pages to fill itself, answers no `total`
-for a population with an owner-checked unit, and keeps Core's continuation when it is short. An owner that cannot
-answer makes the discovery unavailable.
+legal entity where recorded, row predicate, hidden field classes) and, in the same page statement, admitted only where
+its owner's function names the record: `<schema>.<name>(principal uuid) returns setof text`, an owner-published read
+function (STABLE, read-only, granted to `ontos_runtime`, scoped to the session's Tenant and company), asked once per
+statement for the caller. The owner's rule runs in the page's own snapshot, so a hidden record never leaves
+PostgreSQL, `total` is exact and no owner is called. The owner keeps one PostgreSQL test that its function answers
+what its detail read's owner rule answers.
 
 A unit that meets none of these is `exact-lookup-only` when the owner serves a governed exact lookup, otherwise
 `blocked`, with the reason; it is never indexed as visible to everyone. The one admission decision is
@@ -167,6 +168,21 @@ sequential phases (`ontos-search/module.ts`):
 2. **Page**: one Core page (`CoreSearchStaffCorpusService.queryPage`) in its own REPEATABLE READ READ ONLY
    snapshot. The read's evidence is then settled in one set-based write under the admitted revision, before any
    answer is released. A failed settlement releases nothing.
+
+**Fast path** (`ontos-search/fast-path.ts`). The query-independent half of the admission, the _caller admission_
+(authorized units, row predicates, companies, hidden text and reports), is kept in the Shell process, keyed by the
+whole trusted principal context and the composition revision, with the **staff access fence** observed before it was
+decided (`core-runtime/search/foundation/staff-access-fence.ts`). The fence is one statement: the tenant's access
+intent generation (`core.access_intent_generations`, advanced by a statement trigger on every access intent table in
+the writer's own transaction), the revision and state of every access scope fence, the tenant's module states and
+legal entities, and the principal with its auth bindings, as one digest, plus the tenant's next time-bounded access
+edge. The caller's next request is answered from the kept admission: the one Core page, then one governed evidence
+transaction (fence, authority, scope install, read-back with the trusted time, the fence statement, the evidence row)
+that commits only while the digest is unchanged, every scope fence is Ready and the trusted time is before the memo's
+end (15 minutes or the next edge). Otherwise nothing is released or written, the memo is dropped and the request runs
+the governed read again, so revocation lag is zero. A warm request costs 2 transactions and no access engine call,
+mint or owner call (the hop gate in `search-hop-gates.test.ts` pins it within P-8's 23 round trips); concurrent first
+requests of one caller wait for one cold admission.
 
 The answer is `{ results, total, next?, reports, partial }`:
 

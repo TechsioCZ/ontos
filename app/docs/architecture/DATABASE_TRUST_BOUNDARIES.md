@@ -177,6 +177,13 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
 - Its Core Search policies exclude `source_module_key = 'party.registry'`.
 - It can only read `core.outbox_delivery_resolutions`, the operator ledger of dead-delivery redrives and releases. The migration administrator writes it.
 - `TEMPORARY` is revoked from PUBLIC on the application database and granted back to `ontos_runtime` only.
+- It executes the owners' staff search visibility functions (owner-published read functions, approved 11 December
+  2026, issue #1599): `commerce_customer_context.staff_search_visible_saved_addresses(uuid)`, a `SECURITY DEFINER`
+  function with a pinned `search_path` that answers only the Tenant and company of the session scope it reads, never
+  an argument, and exposes nothing but record ids. Core's staff page statement calls it
+  ([ADR-0040](../../../docs/adr/0040-staff-search-covers-every-record.md)).
+- It writes `core.access_intent_generations` only through the statement triggers on the access intent tables
+  (`core.advance_access_intent_generation()`, invoker rights), in the access writer's own transaction.
 - The new Core RLS gives it one `FOR ALL ... USING (true) WITH CHECK (true)` policy per table, so its behaviour does not change.
 - `auth.gateway_assertion_redemptions` (migration `20261120130017`, approved during the D20 implementation, see [Core Media, Recorded decisions](CORE_MEDIA.md#recorded-decisions)) is a Shell-private table of the `auth` schema: one row per redeemed gateway assertion `(issuer, audience, jti)`, kept until it expires. It holds no tenant data and no secret, has no RLS, and is covered by the existing `auth` blanket bootstrap of `ontos_runtime`; no grant, role or manifest entry was added and no other deployment can read it. It is the Shell's own sibling of the per-vertical `gateway_assertion_redemptions` tables.
 
