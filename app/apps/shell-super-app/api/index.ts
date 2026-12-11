@@ -507,7 +507,12 @@ import {
   hostedOperationProblems,
 } from './core-hosted-operations.ts';
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
-import { StorefrontAdmissionRequest, StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
+import {
+  StorefrontAdmissionRequest,
+  StorefrontClientAdmission,
+  storefrontRequestShare,
+  storefrontSearchReadShare,
+} from './auth/storefront-client/admission.ts';
 import { StorefrontClientAdmissionLive } from './auth/storefront-client/admission.service.ts';
 import { StorefrontClientRegistryBinding, readRegistryBinding } from './auth/storefront-client/registry-binding.ts';
 import { forwardStorefrontRegistryRelease } from './auth/storefront-client/registry-release-transport.ts';
@@ -587,7 +592,14 @@ const correlationFromRequest = (request: RequestWithHeaders): string =>
  * `@app/shared-contracts/storefront-request`; this composition root takes no value import beyond its reviewed ones).
  */
 const STOREFRONT_REQUEST_HEADER = 'x-ontos-storefront-request';
+/** `STOREFRONT_SEARCH_READ_HEADER` and its one value, of the same module. */
+const STOREFRONT_SEARCH_READ_HEADER = 'x-ontos-storefront-search-read';
+const STOREFRONT_SEARCH_READ = 'search';
 const generatedRequestIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** The edge states that the exchange serves a read-only storefront search (`STOREFRONT_SEARCH_READ_HEADER`). */
+const storefrontSearchReadOf = (request: RequestWithHeaders): boolean =>
+  headerValue(request.headers, STOREFRONT_SEARCH_READ_HEADER) === STOREFRONT_SEARCH_READ;
 
 /** The storefront request an edge exchange names (`STOREFRONT_REQUEST_HEADER`), when it names a generated one. */
 const storefrontRequestOf = (request: RequestWithHeaders): Option.Option<string> =>
@@ -3555,12 +3567,14 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
             // The exchanges of one storefront request share its client binding read: one caller, one request the
             // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
-            // it; an exchange that names no generated request shares nothing.
+            // it; an exchange that names no generated request shares nothing. A read-only storefront search shares
+            // the caller's binding reads across requests for five seconds (`storefrontSearchReadShare`).
             Effect.provideService(
               StorefrontAdmissionRequest,
-              Option.map(
-                storefrontRequestOf(request),
-                (storefrontRequest) => `${verified.providerKeyId}\u0000${storefrontRequest}`,
+              Option.map(storefrontRequestOf(request), (storefrontRequest) =>
+                storefrontSearchReadOf(request)
+                  ? storefrontSearchReadShare(verified.providerKeyId)
+                  : storefrontRequestShare(verified.providerKeyId, storefrontRequest),
               ),
             ),
             Effect.catchTags({
