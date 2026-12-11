@@ -1,5 +1,5 @@
 // Narrow registered Actions supply authority. This guard keeps the existing human-only protocol.
-import { Effect, Predicate, Schema } from 'effect';
+import { Config, Effect, Predicate, Schema } from 'effect';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import type { AccessDecision } from '@app/core-runtime/access/decision/contract';
 import { MerchandisePermissionDenied } from '../errors/merchandise-permission-denied.ts';
@@ -73,8 +73,20 @@ export const assertCommandAllowed = (
 export const AKROS_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000024';
 export const AKROS_PLAYGROUND_LEGAL_ENTITY_ID = 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7';
 export const ESHOP_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000023';
-export const isAkrosCutProfileCompany = (id: string | undefined, environment: string | undefined) =>
-  id === AKROS_PLAYGROUND_LEGAL_ENTITY_ID || (id === AKROS_LEGAL_ENTITY_ID && environment === 'development');
+export const akrosCutAvailability = Effect.fn('Merchandise.akrosCutAvailability')(function* akrosCutAvailability(
+  legalEntityId: string,
+) {
+  const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(Effect.orElseSucceed(() => ''));
+  const enabled = (yield* Config.String('ONTOS_AKROS_CUT_TO_LENGTH').pipe(Effect.orElseSucceed(() => ''))) === 'true';
+  const configuredCompany = enabled
+    ? (yield* Config.String('ONTOS_AKROS_CUT_TO_LENGTH_LEGAL_ENTITY_ID').pipe(Effect.orElseSucceed(() => ''))).trim()
+    : '';
+  const canConfirmWholeBars =
+    legalEntityId === AKROS_PLAYGROUND_LEGAL_ENTITY_ID ||
+    (legalEntityId === AKROS_LEGAL_ENTITY_ID && environment === 'development') ||
+    (configuredCompany !== '' && legalEntityId === configuredCompany);
+  return { canConfirmWholeBars, cutToLengthEnabled: canConfirmWholeBars && enabled, environment };
+});
 
 export const isAkrosCompany = (id: string | undefined) =>
   id === AKROS_LEGAL_ENTITY_ID || id === AKROS_PLAYGROUND_LEGAL_ENTITY_ID;

@@ -45,6 +45,19 @@ describe("storefront identity configuration", () => {
   );
 
   it.each([
+    ["true", "71000000-0000-4000-8000-000000000099", true],
+    ["true", "71000000-0000-4000-8000-000000000098", false],
+    ["false", "71000000-0000-4000-8000-000000000099", false],
+    ["true", "", false],
+  ])("scopes cutting with flag %s and configured company %s", (flag, cutCompany, expected) => {
+    vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", "stage");
+    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000099");
+    vi.stubEnv("ONTOS_AKROS_CUT_TO_LENGTH", flag);
+    vi.stubEnv("ONTOS_AKROS_CUT_TO_LENGTH_LEGAL_ENTITY_ID", cutCompany);
+    expect(getConfig().cutToLengthEnabled).toBe(expected);
+  });
+
+  it.each([
     ["ONTOS_STOREFRONT_APP_ID", "Šroub Shop"],
     ["ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "akros"],
   ])("fails loudly on an invalid %s", (name, value) => {
