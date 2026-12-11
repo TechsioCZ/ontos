@@ -160,6 +160,7 @@ import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-re
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
+import { staffSearchVisibilityRead } from './src/api/staff-search-visibility.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
 import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
 import { submitCounterpartyInvitationCommunicationRequestWorker } from './src/workers/submit-counterparty-invitation-communication-request.worker.ts';
@@ -384,6 +385,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'saved-address-list': () => import('./src/api/saved-address-list-client.ts'),
       'saved-address-source-receipt': () => import('./src/api/saved-address-source-receipt-client.ts'),
       'source-profile-subject': () => import('./src/api/source-profile-subject-client.ts'),
+      'staff-search-visibility': () => import('./src/api/staff-search-visibility-client.ts'),
       'storefront-purchasing-context': () => import('./src/api/storefront-purchasing-context-client.ts'),
       'verify-effective-customer-group-membership-set-v1': () =>
         import('./src/api/verify-effective-customer-group-membership-set-v1-client.ts'),
@@ -498,6 +500,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     retailPortalPermissionStatesRead,
     savedAddressSourceReceiptRead,
     sourceProfileSubjectRead,
+    staffSearchVisibilityRead,
     storefrontPurchasingContextRead,
     verifyEffectiveCustomerGroupMembershipSetV1Read,
     // </generated-module-registration-reads>

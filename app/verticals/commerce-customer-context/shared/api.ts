@@ -19,6 +19,7 @@ import { CommercePortalAuthStepUpApi } from './portal-auth/step-up-api.ts';
 import { CustomerOwnProfileReadApi, CustomerOwnProfileUpdateApi } from './portal-auth/profile-api.ts';
 
 // <generated-governed-http-api-imports>
+import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { AddSavedAddressActionApi } from './apis/add-saved-address-action.ts';
 import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-customer-group-membership-snapshot-action.ts';
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
@@ -37,7 +38,6 @@ import { ChangeCustomerProfileIcoActionApi } from './apis/change-customer-profil
 import { ChangeOrganizationCustomerProfileIcoActionApi } from './apis/change-organization-customer-profile-ico-action.ts';
 import { ChangePrincipalPurchaseLimitOverrideActionApi } from './apis/change-principal-purchase-limit-override-action.ts';
 import { ChangeRetailPaymentTermPreferenceActionApi } from './apis/change-retail-payment-term-preference-action.ts';
-import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { ClaimCounterpartyAccessInvitationActionApi } from './apis/claim-counterparty-access-invitation-action.ts';
 import { ClaimPortalEnrollmentTransitionActionApi } from './apis/claim-portal-enrollment-transition-action.ts';
 import { ClearDefaultBillingAddressActionApi } from './apis/clear-default-billing-address-action.ts';
@@ -178,6 +178,7 @@ import { SavedAddressSourceReceiptApi } from './apis/saved-address-source-receip
 import { SetDefaultBillingAddressActionApi } from './apis/set-default-billing-address-action.ts';
 import { SetDefaultDeliveryDestinationActionApi } from './apis/set-default-delivery-destination-action.ts';
 import { SourceProfileSubjectApi } from './apis/source-profile-subject.ts';
+import { StaffSearchVisibilityApi } from './apis/staff-search-visibility.ts';
 import { StartPortalEnrollmentActionApi } from './apis/start-portal-enrollment-action.ts';
 import { StorefrontPurchasingContextApi } from './apis/storefront-purchasing-context.ts';
 import { SubmitPurchaseApprovalRequestActionApi } from './apis/submit-purchase-approval-request-action.ts';
@@ -391,6 +392,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CustomerProfileReadApi
   | typeof CustomerProfileSourceApi
   | typeof SourceProfileSubjectApi
+  | typeof StaffSearchVisibilityApi
   | typeof CustomerProfileSourcePageApi
   | typeof CustomerProfileSourcePartiesApi
   | typeof CustomerProfileTradingGateApi
@@ -520,6 +522,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CustomerOwnProfileUpdateApi)
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(AddSavedAddressActionApi)
   .addHttpApi(AdmitCustomerGroupMembershipSnapshotActionApi)
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
@@ -538,7 +541,6 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ChangeOrganizationCustomerProfileIcoActionApi)
   .addHttpApi(ChangePrincipalPurchaseLimitOverrideActionApi)
   .addHttpApi(ChangeRetailPaymentTermPreferenceActionApi)
-  .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(ClaimCounterpartyAccessInvitationActionApi)
   .addHttpApi(ClaimPortalEnrollmentTransitionActionApi)
   .addHttpApi(ClearDefaultBillingAddressActionApi)
@@ -679,6 +681,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(SetDefaultBillingAddressActionApi)
   .addHttpApi(SetDefaultDeliveryDestinationActionApi)
   .addHttpApi(SourceProfileSubjectApi)
+  .addHttpApi(StaffSearchVisibilityApi)
   .addHttpApi(StartPortalEnrollmentActionApi)
   .addHttpApi(StorefrontPurchasingContextApi)
   .addHttpApi(SubmitPurchaseApprovalRequestActionApi)

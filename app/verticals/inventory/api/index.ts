@@ -8,6 +8,10 @@ import type { OwnerActionApprovals } from '@app/core-runtime/access/approvals/ow
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { inventoryRegistration } from '../vertical.registration.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { stockLocationStaffIndexUnit } from '../src/search/stock-location.staff-index.ts';
+import { InventoryStaffFirstBuildLive } from '../src/services/inventory-staff-index.service.ts';
+import { inventoryStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
@@ -95,6 +99,7 @@ import { selectInventoryBackendActionApiLive } from './select-inventory-backend-
 import { sourceStockItemProvisioningReceiptReadApiLive } from './source-stock-item-provisioning-receipt-read-server.ts';
 import { sourceStockPositionResolutionReadApiLive } from './source-stock-position-resolution-read-server.ts';
 import { stockIssueActionApiLive } from './stock-issue-action-server.ts';
+import { stockLocationDetailReadApiLive } from './stock-location-detail-read-server.ts';
 import { stockReceiptActionApiLive } from './stock-receipt-action-server.ts';
 import { stockSharingEligibilityResolutionReadApiLive } from './stock-sharing-eligibility-resolution-read-server.ts';
 // </generated-governed-http-handler-imports>
@@ -228,6 +233,21 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
   Layer.provide(DatabaseConfigLive),
 );
 
+/**
+ * Inventory's OntOS Search staff writers: its Actions write the Stock Location and Source Conflict entries in their
+ * own transactions, and the first builds fill every Inventory unit Core provisioned, each as Inventory's own writer.
+ */
+const inventoryStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: inventoryStaffSearchDeployment,
+  writerModuleKey: stockLocationStaffIndexUnit.writerModuleKey,
+});
+
+/** The first builds of the Inventory staff units for every Tenant Core provisioned them in. */
+const inventoryStaffFirstBuildLive = InventoryStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, inventoryStaffWritersLive, databaseIdentitiesLive)),
+  Layer.provide(DatabaseConfigLive),
+);
+
 type InventoryApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof inventoryReadRuntimeLive>>,
   actionRuntime: Layer.Layer<ActionRuntime | OwnerActionApprovals, Layer.Error<typeof inventoryActionRuntimeLive>>,
@@ -235,6 +255,8 @@ type InventoryApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The first builds of the Inventory staff units; production runs them, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof inventoryStaffFirstBuildLive>>,
 ];
 
 type InventoryApiGroups = (typeof inventoryApi.groups)[keyof typeof inventoryApi.groups];
@@ -242,7 +264,7 @@ type InventoryApiGroups = (typeof inventoryApi.groups)[keyof typeof inventoryApi
 export const makeInventoryApiRuntime = (
   ...args: InventoryApiRuntimeArguments
 ): EffectBffDefinition<typeof inventoryApi> & EffectBffRuntime<typeof inventoryApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild] = args;
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
@@ -297,10 +319,14 @@ export const makeInventoryApiRuntime = (
     sourceStockItemProvisioningReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceStockPositionResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     stockIssueActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    stockLocationDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     stockReceiptActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     stockSharingEligibilityResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(
+    Layer.provide(inventoryStaffWritersLive),
+    // The first builds of the staff units run for the lifetime of the handler layer; they serve no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
     Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
     Layer.provide(compositionSourceLive),
   );
@@ -331,6 +357,7 @@ const apiRuntime: EffectBffDefinition<typeof inventoryApi> & EffectBffRuntime<ty
     inventoryReadRuntimeLive,
     inventoryActionRuntimeLive,
     productionGatewayAssertionRedemptionLive,
+    inventoryStaffFirstBuildLive,
   );
 
 export default apiRuntime;

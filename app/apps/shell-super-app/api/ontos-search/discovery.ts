@@ -17,6 +17,8 @@ import {
   coreSearchStaffRegistrationFingerprint,
   coreSearchStaffUnitKey,
 } from '@app/core-runtime/search/foundation/contracts';
+import { coreSearchStaffVisibilityKey } from '@app/core-runtime/search/foundation/staff-visibility';
+import type { CoreSearchStaffVisibilityRefInput } from '@app/core-runtime/search/foundation/staff-visibility';
 import {
   ontosSearchCorpusUnit,
   ontosSearchLexicalScope,
@@ -56,6 +58,7 @@ import type {
   OntosSearchAdoption,
   OntosSearchAdoptionReport,
   OntosSearchIndexedUnit,
+  OntosSearchOwnerCheck,
   OntosSearchVisibility,
 } from './adoption.ts';
 import {
@@ -86,7 +89,8 @@ import { ShellProviderUnavailableError } from './provider-contracts.ts';
  *    units, row predicates, legal entities and hidden title and weight classes decide the visible
  *    population before matching, typo statistics, ordering, counting and limiting.
  *
- * No owner is called. A unit the caller may not list is not searched and not reported. A report
+ * An owner is called only for an owner-checked unit: its batched visibility read admits the page's
+ * candidates of that unit before release. A unit the caller may not list is not searched and not reported. A report
  * names only coverage the caller has: a unit of a module readable in the tenant whose records the
  * caller's own list access shows, but that discovery cannot (fully) search for this caller.
  */
@@ -129,12 +133,20 @@ export interface OntosSearchOperation {
   readonly scope: OperationalScope;
 }
 
+/** An authorized owner-checked unit: its candidates are released only as its owner's visibility read admits them. */
+export interface OntosSearchOwnerCheckedUnit extends OntosSearchOwnerCheck {
+  readonly moduleId: string;
+  readonly resourceType: string;
+}
+
 /** An admitted request whose answer needs one Core page. Immutable data only. */
 export interface OntosSearchPageAdmission {
   readonly authorization: CoreSearchStaffAuthorization;
   /** The installed composition the admission classified the units under. */
   readonly compositionRevision: string;
   readonly kind: 'page';
+  /** The authorized owner-checked units; empty when Core decides every candidate. */
+  readonly ownerChecked: readonly OntosSearchOwnerCheckedUnit[];
   /** The caller's coverage reports, decided in the admission. */
   readonly reports: readonly OntosSearchUnitReportInput[];
   readonly request: CoreSearchStructuredPageRequestInput;
@@ -322,8 +334,17 @@ interface UnitQuestion extends ScopeQuestion {
   readonly indexed: OntosSearchReleaseUnit;
 }
 
+/**
+ * The questions of one indexed unit. A unit whose entries name no company while its read is decided
+ * in the selected company (`unrecordedLegalEntity`) asks that company question, and its admission
+ * covers the entries without a company.
+ */
 const unitQuestions = (indexed: OntosSearchReleaseUnit, scope: OperationalScope): readonly UnitQuestion[] =>
-  scopeQuestions(indexed.carrier.legalEntityScope, scope).map((question) => ({ ...question, indexed }));
+  scopeQuestions(indexed.carrier.legalEntityScope, scope).map((question) => ({
+    ...question,
+    indexed,
+    tenantWide: question.tenantWide || indexed.carrier.unrecordedLegalEntity,
+  }));
 
 /** One question's answers: its row admission and the whole answer of each of its unit's field read gates. */
 interface QuestionAnswers {
@@ -604,11 +625,15 @@ const releasedHits = (
 
 const decodeResponse = Schema.decodeUnknownEffect(OntosSearchResponseSchema, { onExcessProperty: 'error' });
 
-/** A page of released hits: the results, the exact total and the continuation after the last hit. */
+/**
+ * A page of released hits: the results, the continuation after the last hit and the exact total. The
+ * total is absent when the population holds an owner-checked unit: Core counts its candidates, and
+ * only the owner knows how many of them the caller may see.
+ */
 interface ReleasedPage {
   readonly next: Option.Option<string>;
   readonly results: OntosSearchResponseInput['results'];
-  readonly total: number;
+  readonly total?: number;
 }
 
 const NO_PAGE: ReleasedPage = { next: Option.none(), results: [], total: 0 };
@@ -618,20 +643,22 @@ const respond = (
   reports: readonly OntosSearchUnitReportInput[],
   page: ReleasedPage,
 ): Effect.Effect<OntosSearchResponse, ShellProviderUnavailableError> => {
-  const answer: OntosSearchResponseInput = {
+  const counted: OntosSearchResponseInput = {
     partial: reports.some(({ state }) => state !== NOTHING_TO_SEARCH),
     reports,
     results: page.results,
-    total: page.total,
   };
+  const answer = page.total === undefined ? counted : { ...counted, total: page.total };
   return decodeResponse(
     Option.match(page.next, { onNone: () => answer, onSome: (next) => ({ ...answer, next }) }),
   ).pipe(Effect.mapError((failure) => unavailable(failure._tag)));
 };
 
 /** The authorized units Core reports as serving nothing yet: not ready, never an empty match. */
-const notReadyReports = (page: CoreSearchStaffPage): readonly OntosSearchUnitReportInput[] =>
-  page.unavailableUnits.map((unit) => ({
+const notReadyReports = (
+  unavailableUnits: CoreSearchStaffPage['unavailableUnits'],
+): readonly OntosSearchUnitReportInput[] =>
+  [...new Map(unavailableUnits.map((unit) => [coreSearchStaffUnitKey(unit), unit])).values()].map((unit) => ({
     moduleId: unit.moduleId,
     reason: NOT_READY_REASON,
     resourceType: unit.resourceType,
@@ -689,10 +716,17 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
   if (authorized.length === 0) {
     return yield* noPopulation(reports);
   }
+  const authorizedKeys = new Set(authorized.map(({ unit }) => coreSearchStaffUnitKey(unit)));
+  const ownerChecked = active.flatMap(({ moduleId, ownerCheck, unit, unitKey }): OntosSearchOwnerCheckedUnit[] =>
+    ownerCheck === undefined || !authorizedKeys.has(unitKey)
+      ? []
+      : [{ ...ownerCheck, moduleId, resourceType: unit.resourceType }],
+  );
   return {
     authorization: { units: authorized },
     compositionRevision,
     kind: 'page',
+    ownerChecked,
     reports,
     request: pageRequest(admitted, adoption.profileFingerprint, scope.tenantId),
     scope,
@@ -731,28 +765,171 @@ const queryCorePage = Effect.fn('OntosSearch.queryCorePage')(function* queryCore
 });
 
 /**
- * The one Core page of an admitted discovery, run after the admission's transaction ended, in the
- * corpus's own snapshot: the released hits, the exact total, the continuation and every report.
+ * The owners' batched staff visibility reads, asked as the searching caller after Core's page: one
+ * question per owner read per page, naming only that page's candidates of the owner's owner-checked
+ * units. The answer is the visibility keys (`coreSearchStaffVisibilityKey`) of the asked records the
+ * caller may see; an owner that cannot answer makes the discovery unavailable, never a wider page.
  */
-type PageArguments = readonly [corpusService: OntosSearchCorpusService, admission: OntosSearchPageAdmission];
+export interface OntosSearchOwnerVisibility {
+  readonly visible: (request: {
+    readonly appId: string;
+    readonly compositionRevision: string;
+    readonly path: string;
+    readonly refs: readonly CoreSearchStaffVisibilityRefInput[];
+    readonly scope: OperationalScope;
+  }) => Effect.Effect<ReadonlySet<string>, ShellProviderUnavailableError>;
+}
+
+/** Core pages one discovery reads at most to fill its page with owner-admitted hits. */
+const OWNER_CHECK_ROUNDS = 3;
+/** Owner visibility questions of one Core page asked at once. */
+const OWNER_CHECK_CONCURRENCY = 4;
+
+type Results = OntosSearchResponseInput['results'];
+
+const ownerCheckKey = (moduleId: string, resourceType: string): string => `${moduleId}\u0000${resourceType}`;
+
+/**
+ * The released hits the owners admit: every hit of an owner-checked unit is asked of its owner's
+ * visibility read (one question per owner read), and only an admitted one is kept. Hits of units
+ * Core decides alone pass unchanged, in Core's order.
+ */
+const ownerAdmitted = Effect.fn('OntosSearch.ownerAdmitted')(function* ownerAdmitted(
+  owners: OntosSearchOwnerVisibility,
+  admission: OntosSearchPageAdmission,
+  results: Results,
+): Effect.fn.Return<Results, ShellProviderUnavailableError> {
+  const checks = new Map(
+    admission.ownerChecked.map((unit) => [ownerCheckKey(unit.moduleId, unit.resourceType), unit] as const),
+  );
+  const asked = new Map<
+    string,
+    { readonly check: OntosSearchOwnerCheck; readonly refs: CoreSearchStaffVisibilityRefInput[] }
+  >();
+  for (const { ref } of results) {
+    const check = checks.get(ownerCheckKey(ref.moduleId, ref.resourceType));
+    if (check !== undefined) {
+      const owner = coreSearchStableJson([check.appId, check.path]);
+      const question = asked.get(owner) ?? { check, refs: [] };
+      question.refs.push({ resourceId: ref.resourceId, resourceType: ref.resourceType });
+      asked.set(owner, question);
+    }
+  }
+  if (asked.size === 0) {
+    return results;
+  }
+  const answers = yield* Effect.forEach(
+    [...asked.values()],
+    ({ check, refs }) =>
+      owners.visible({
+        appId: check.appId,
+        compositionRevision: admission.compositionRevision,
+        path: check.path,
+        refs,
+        scope: admission.scope,
+      }),
+    // One question per owner read of the page: a handful of owner modules at most.
+    { concurrency: OWNER_CHECK_CONCURRENCY },
+  );
+  const visible = new Set(answers.flatMap((keys) => [...keys]));
+  return results.filter(
+    ({ ref }) =>
+      !checks.has(ownerCheckKey(ref.moduleId, ref.resourceType)) ||
+      visible.has(coreSearchStaffVisibilityKey({ resourceId: ref.resourceId, resourceType: ref.resourceType })),
+  );
+});
+
+/** What the Core pages of one answer gathered: the owner-admitted hits, the last Core page and every unit not ready. */
+interface Gathered {
+  readonly last: CoreSearchStaffPage;
+  readonly results: Results;
+  readonly unavailableUnits: CoreSearchStaffPage['unavailableUnits'];
+}
+
+type GatherArguments = readonly [
+  corpusService: OntosSearchCorpusService,
+  owners: OntosSearchOwnerVisibility,
+  admission: OntosSearchPageAdmission,
+  request: CoreSearchStructuredPageRequestInput,
+  wanted: number,
+];
+
+/**
+ * The owner-admitted hits of an admitted request. Without an owner-checked unit this is exactly one
+ * Core page. With one, Core's pages are candidate sets: the next Core page is read after the last
+ * (its continuation) until `wanted` hits are admitted, Core has no further page or
+ * `OWNER_CHECK_ROUNDS` pages were read; a short answer then keeps Core's continuation, so more hits
+ * may follow on the next page, and no hidden candidate is counted or shown.
+ */
+const gatherPages = (
+  ...[corpusService, owners, admission, request, wanted]: GatherArguments
+): Effect.Effect<Gathered, OntosSearchRequestRejected | ShellProviderUnavailableError> => {
+  const round = (
+    roundRequest: CoreSearchStructuredPageRequestInput,
+    index: number,
+    before: Omit<Gathered, 'last'>,
+  ): Effect.Effect<Gathered, OntosSearchRequestRejected | ShellProviderUnavailableError> =>
+    queryCorePage(corpusService, admission, roundRequest).pipe(
+      Effect.flatMap((corePage) =>
+        releasedHits(corePage, admission.authorization.units, admission.scope.tenantId).pipe(
+          Effect.flatMap((released) => ownerAdmitted(owners, admission, released)),
+          Effect.map((admitted): Gathered => ({
+            last: corePage,
+            results: [...before.results, ...admitted],
+            unavailableUnits: [...before.unavailableUnits, ...corePage.unavailableUnits],
+          })),
+        ),
+      ),
+      Effect.flatMap((gathered) =>
+        admission.ownerChecked.length === 0 ||
+        gathered.results.length >= wanted ||
+        gathered.last.next === undefined ||
+        index + 1 >= OWNER_CHECK_ROUNDS
+          ? Effect.succeed(gathered)
+          : round({ ...roundRequest, after: gathered.last.next }, index + 1, gathered),
+      ),
+    );
+  return round(request, 0, { results: [], unavailableUnits: [] });
+};
+
+/**
+ * The page of an admitted discovery, run after the admission's transaction ended, in the corpus's own
+ * snapshot: the released hits, the continuation, every report and, when Core decides every candidate,
+ * the exact total. A population with an owner-checked unit asks Core for no total and answers none.
+ */
+type PageArguments = readonly [
+  corpusService: OntosSearchCorpusService,
+  owners: OntosSearchOwnerVisibility,
+  admission: OntosSearchPageAdmission,
+];
 
 export const pageOntosSearch = Effect.fn('OntosSearch.page')(function* page(
-  ...[corpusService, admission]: PageArguments
+  ...[corpusService, owners, admission]: PageArguments
 ): Effect.fn.Return<OntosSearchResponse, OntosSearchRequestRejected | ShellProviderUnavailableError> {
-  const { authorization, reports, request, scope } = admission;
-  const corePage = yield* queryCorePage(corpusService, admission, request);
-  if (corePage.total === undefined) {
+  const { reports, request } = admission;
+  const ownerChecked = admission.ownerChecked.length > 0;
+  const gathered = yield* gatherPages(
+    corpusService,
+    owners,
+    admission,
+    ownerChecked ? { ...request, include: { ...request.include, total: false } } : request,
+    ONTOS_SEARCH_PAGE_SIZE,
+  );
+  const { total } = gathered.last;
+  if (!ownerChecked && total === undefined) {
     return yield* unavailable('total');
   }
-  const { total } = corePage;
-  const results = yield* releasedHits(corePage, authorization.units, scope.tenantId);
   const next =
-    corePage.next === undefined
+    gathered.last.next === undefined
       ? Option.none()
       : Option.some(
-          yield* encodeContinuation(corePage.next).pipe(Effect.mapError((failure) => unavailable(failure._tag))),
+          yield* encodeContinuation(gathered.last.next).pipe(Effect.mapError((failure) => unavailable(failure._tag))),
         );
-  return yield* respond([...reports, ...notReadyReports(corePage)], { next, results, total });
+  const released: ReleasedPage = { next, results: gathered.results };
+  return yield* respond(
+    [...reports, ...notReadyReports(gathered.unavailableUnits)],
+    ownerChecked || total === undefined ? released : { ...released, total },
+  );
 });
 
 const decodeSuggestions = Schema.decodeUnknownEffect(OntosSearchSuggestionsResponseSchema, {
@@ -772,14 +949,15 @@ export const ontosSearchSuggestions = (
  * the coverage reports a discovery page carries. A typeahead request has no continuation.
  */
 export const suggestOntosSearch = Effect.fn('OntosSearch.suggest')(function* suggest(
-  ...[corpusService, admission]: PageArguments
+  ...[corpusService, owners, admission]: PageArguments
 ): Effect.fn.Return<OntosSearchSuggestionsResponse, OntosSearchRequestRejected | ShellProviderUnavailableError> {
-  const { authorization, request, scope } = admission;
-  const { after: _after, ...first } = request;
-  const corePage = yield* queryCorePage(corpusService, admission, {
-    ...first,
-    include: { matchedMembers: 0, total: false },
-    pageSize: ONTOS_SEARCH_MAX_SUGGESTIONS,
-  });
-  return yield* ontosSearchSuggestions(yield* releasedHits(corePage, authorization.units, scope.tenantId));
+  const { after: _after, ...first } = admission.request;
+  const gathered = yield* gatherPages(
+    corpusService,
+    owners,
+    admission,
+    { ...first, include: { matchedMembers: 0, total: false }, pageSize: ONTOS_SEARCH_MAX_SUGGESTIONS },
+    ONTOS_SEARCH_MAX_SUGGESTIONS,
+  );
+  return yield* ontosSearchSuggestions(gathered.results.slice(0, ONTOS_SEARCH_MAX_SUGGESTIONS));
 });

@@ -60,14 +60,30 @@ export interface OntosSearchUnitCarrier {
   readonly accessDeclaration: AccessDeclaration;
   /** Every field read gate governing indexed text, once each. */
   readonly fieldGates: readonly OntosSearchFieldGate[];
-  /** The company scope of the list read and of the unit's entries (F-8). */
+  /** The company scope the unit's governed read is decided in (F-8). */
   readonly legalEntityScope: LegalEntityScope;
+  /**
+   * The read is decided in the selected company while the unit's entries name no company
+   * (`unrecorded-legal-entity`): the company question admits the entries without a company.
+   */
+  readonly unrecordedLegalEntity: boolean;
 }
 
-/** An indexed unit: searched for a caller its list declaration admits. */
+/**
+ * The owner's batched visibility read of an owner-checked unit: the owner deployment it is served by
+ * and its path there. Every Core candidate of the unit is released only when this read admits it.
+ */
+export interface OntosSearchOwnerCheck {
+  readonly appId: string;
+  readonly path: string;
+}
+
+/** An indexed unit: searched for a caller its governed read declaration admits. */
 export interface OntosSearchIndexedUnit {
   readonly carrier: OntosSearchUnitCarrier;
   readonly moduleId: string;
+  /** Present exactly for an owner-checked unit. */
+  readonly ownerCheck?: OntosSearchOwnerCheck;
   /** The row dimensions the unit's entries project: the declared ones Core Access evaluates. */
   readonly projectedDimensions: readonly ListAccessDimension[];
   /** The owner registration the unit is indexed under; its fingerprint binds every decision taken for it. */
@@ -214,7 +230,7 @@ const visibilityOf = (
     ? undefined
     : {
         accessDeclaration: listRead.accessDeclaration,
-        legalEntityScope: registration.declaration.legalEntityScope,
+        legalEntityScope: listRead.legalEntityScope ?? registration.declaration.legalEntityScope,
         projectedDimensions: projectedDimensionsOf(registration),
       };
 };
@@ -280,19 +296,25 @@ const adoptUnit = (
   if (fieldGates.kind === 'inexpressible') {
     return exactOrBlocked(moduleId, registration, INEXPRESSIBLE_FIELD_GATES);
   }
-  return {
-    indexed: {
-      carrier: {
-        accessDeclaration: listRead.accessDeclaration,
-        fieldGates: fieldGates.gates,
-        legalEntityScope: declaration.legalEntityScope,
-      },
-      moduleId,
-      projectedDimensions: projectedDimensionsOf(registration),
-      registration,
-      unit,
-      unitKey: coreSearchStaffUnitKey(unit),
+  const indexed: OntosSearchIndexedUnit = {
+    carrier: {
+      accessDeclaration: listRead.accessDeclaration,
+      fieldGates: fieldGates.gates,
+      legalEntityScope: listRead.legalEntityScope ?? declaration.legalEntityScope,
+      unrecordedLegalEntity: listRead.legalEntityScope !== undefined,
     },
+    moduleId,
+    projectedDimensions: projectedDimensionsOf(registration),
+    registration,
+    unit,
+    unitKey: coreSearchStaffUnitKey(unit),
+  };
+  const { ownerVisibility } = registration;
+  return {
+    indexed:
+      ownerVisibility === undefined
+        ? indexed
+        : { ...indexed, ownerCheck: { appId: contract.deployment.appId, path: ownerVisibility.path } },
     kind: 'indexed',
   };
 };

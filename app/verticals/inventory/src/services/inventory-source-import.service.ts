@@ -45,7 +45,7 @@ import { makeInventorySourceAssertionEvaluator } from '../domain/inventory-sourc
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
-import { inventorySourceConflictPersistenceForScope } from '../persistence/inventory-source-conflict-repository.ts';
+import type { InventorySourceConflictPersistence } from './inventory-source-conflict.service.ts';
 import { inventorySourceImportLedgerPersistenceForScope } from '../persistence/inventory-source-import-ledger-repository.ts';
 import { inventoryPhysicalStockEffects } from '../persistence/physical-stock-effect-table.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
@@ -284,8 +284,15 @@ const sourceAssertionUnavailable = (cause: unknown) => {
   return failure;
 };
 
-/** Core calls this factory only after installing the trusted transaction-local Inventory scope. */
-export const inventorySourceImportService = (transaction: ScopedTransaction, scope: OperationalScope) => {
+/**
+ * Core calls this factory only after installing the trusted transaction-local Inventory scope. `owned.conflicts` is the
+ * conflict persistence of the transaction, whose appended conflicts also write their staff search entries.
+ */
+export const inventorySourceImportService = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  owned: { readonly conflicts: InventorySourceConflictPersistence },
+) => {
   const correlations = makeExternalStockCorrelationResolver(
     externalStockCorrelationPersistenceForScope(transaction, scope),
   );
@@ -337,7 +344,7 @@ export const inventorySourceImportService = (transaction: ScopedTransaction, sco
     conflicts: makeInventorySourceConflictService({
       assertions,
       backendConfigurations: configurations,
-      conflicts: inventorySourceConflictPersistenceForScope(transaction, scope),
+      conflicts: owned.conflicts,
       correlations,
       positions,
     }),

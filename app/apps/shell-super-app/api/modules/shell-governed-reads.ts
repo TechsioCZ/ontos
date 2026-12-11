@@ -321,7 +321,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
         }),
       ),
     );
-  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages);
+  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages(assertionIssuer));
   // Catalog and SpiceDB decisions run before and after the governed-read transaction; it holds tenant data only. The
   // frame's search box is decided with the search read's own carrier, so it is offered exactly to who may search.
   const compositionAccess = compositionFactory.access({ ...dependencies, search: search.descriptor });
