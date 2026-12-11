@@ -227,3 +227,6 @@ export {
   OntosRegisteredWorkloadCallSchema,
   registeredWorkloadCallReceiverIssue,
 } from '../modules/registered-workload-calls.ts';
+
+/** An owner read in a worker bundle may take the owner overlay from its read runtime (OntOS Search visibility). */
+export { OwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';

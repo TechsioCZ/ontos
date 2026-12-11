@@ -10,18 +10,15 @@ import { inventoryManifest } from '../../vertical.manifest.ts';
 
 /*
  * OntOS Search adoption of Inventory (F-3, F-4, F-8), from the registrations exactly as the deployment
- * contract publishes them. No unit binds a governed LIST read, so none is indexed: the Source Conflict
- * and the Reservation are exact lookup only, the Stock Location is blocked, the rest have nothing to
- * search; each keeps its reason.
+ * contract publishes them. Staff search covers every Inventory record a staff member may open: the
+ * Reservation, the Stock Location and the Source Conflict are indexed under Inventory's governed staff
+ * detail read of one record; the rest have nothing to search.
  */
 
 const moduleId = inventoryManifest.module.id;
-const NOT_EVALUATED = 'Core Access does not evaluate the visibility dimension';
 const registrations = projectOntosStaffSearchRegistrations(inventoryManifest) ?? [];
-const adoptionOf = (resourceType: string) =>
-  admitCoreSearchStaffRegistration(
-    Option.getOrThrow(Option.fromNullishOr(registrations.find(({ unit }) => unit.resourceType === resourceType))),
-  );
+const registrationOf = (resourceType: string) =>
+  Option.getOrThrow(Option.fromNullishOr(registrations.find(({ unit }) => unit.resourceType === resourceType)));
 
 describe('Inventory OntOS Search adoption', () => {
   it('registers every resource type of the module, each owned and written by Inventory', () => {
@@ -30,28 +27,34 @@ describe('Inventory OntOS Search adoption', () => {
     expect(registrations.every(({ unit }) => unit.moduleId === moduleId && unit.writerModuleKey === moduleId)).toBe(
       true,
     );
-    expect(registrations.map(({ listRead }) => listRead).filter((listRead) => listRead !== undefined)).toStrictEqual(
-      [],
-    );
   });
 
-  it('keeps the Source Conflict and the Reservation to exact lookup and blocks the Stock Location, with reasons', () => {
-    expect(adoptionOf(inventorySourceConflictResourceDescriptor.key)).toStrictEqual({
-      kind: 'exact-lookup-only',
-      reason: 'the unit binds no governed list read',
-    });
-    expect(adoptionOf(inventoryReservationResourceDescriptor.key)).toStrictEqual({
-      kind: 'exact-lookup-only',
-      reason: `${NOT_EVALUATED} unrecorded-legal-entity`,
-    });
-    expect(adoptionOf(stockLocationResourceDescriptor.key)).toStrictEqual({
-      kind: 'blocked',
-      reason: `${NOT_EVALUATED} no-staff-read`,
-    });
+  it('indexes the Reservation, the Stock Location and the Source Conflict under their governed detail reads', () => {
+    for (const descriptor of [
+      inventoryReservationResourceDescriptor,
+      inventorySourceConflictResourceDescriptor,
+      stockLocationResourceDescriptor,
+    ]) {
+      expect(admitCoreSearchStaffRegistration(registrationOf(descriptor.key))).toStrictEqual({ kind: 'indexed' });
+    }
+    expect(registrationOf(stockLocationResourceDescriptor.key).listRead?.readKey).toBe(
+      'commerce.inventory.api.stock-location-detail',
+    );
+    expect(registrationOf(inventorySourceConflictResourceDescriptor.key).listRead?.readKey).toBe(
+      'commerce.inventory.api.inventory-source-conflict-detail',
+    );
     const technical = registrations.filter(({ declaration }) => !declaration.searchable);
     expect(technical).toHaveLength(10);
     expect(technical.every((registration) => admitCoreSearchStaffRegistration(registration).kind !== 'indexed')).toBe(
       true,
     );
+  });
+
+  it('decides a Reservation in the selected company while its entries name no company', () => {
+    const reservation = registrationOf(inventoryReservationResourceDescriptor.key);
+    expect(reservation.declaration.legalEntityScope).toBe('forbidden');
+    expect(reservation.declaration.dimensions).toContain('unrecorded-legal-entity');
+    expect(reservation.listRead?.legalEntityScope).toBe('required');
+    expect(reservation.listRead?.readKey).toBe('commerce.inventory.api.inventory-reservation-detail');
   });
 });
