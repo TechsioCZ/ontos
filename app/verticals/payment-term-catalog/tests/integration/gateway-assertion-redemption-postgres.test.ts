@@ -62,6 +62,7 @@ const fixture = Effect.fn('payment-term-catalog.RedemptionNative.fixture')(funct
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(Layer.succeed(PgClient.PgClient, runtime)),
         Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
       ),
     );

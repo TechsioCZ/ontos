@@ -58,6 +58,7 @@ const fixture = Effect.fn('commerce-market-catalog.RedemptionNative.fixture')(fu
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(Layer.succeed(PgClient.PgClient, runtime)),
         Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
       ),
     );
