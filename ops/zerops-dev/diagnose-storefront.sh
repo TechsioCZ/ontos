@@ -142,7 +142,9 @@ profile() { # profile PID NAME
   echo "cat /tmp/ontos-$2.cpuprofile && rm -f /tmp/ontos-$2.cpuprofile /tmp/ontos-shell-profile.mjs /tmp/ontos-profile-stop" |
     remote >"$OUT/$2.cpuprofile" 2>/dev/null || true
   echo "### CPU profile of $2 (pid $1, ${WINDOW} s)"
-  sed -n '/^profile /,$p' "$OUT/profile-$2.txt" | head -n 75
+  # The summary is cut at 75 lines; the source of the busiest frames follows it in full.
+  sed -n '/^profile /,/^--- source of the busiest/p' "$OUT/profile-$2.txt" | head -n 75 || true
+  sed -n '/^--- source of the busiest/,$p' "$OUT/profile-$2.txt" || true
 }
 other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
 relay_pid="$(awk '$4 == "app-host.mts" {print $1}' "$OUT/procs.txt" | head -n 1)"
