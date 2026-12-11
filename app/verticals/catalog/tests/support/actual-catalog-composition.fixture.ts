@@ -4,7 +4,6 @@ import { Config, Context, Effect, FileSystem, Layer, Schema, Stream } from 'effe
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 
-import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 
 class ActualCatalogCompositionUnavailable extends Schema.TaggedError<ActualCatalogCompositionUnavailable>()(
@@ -102,10 +101,6 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
       declaredExposes.add(match.groups['key']);
     }
   }
-  const contract = yield* deriveOntosModuleDeploymentContract({ vertical: 'catalog', workspaceRoot: appRoot });
-  const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
-    contract,
-  );
   const federationSchema = Schema.Struct({
     exposes: Schema.Array(Schema.Struct({ path: Schema.String })),
     name: Schema.String,
@@ -156,14 +151,12 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
   const origin = `http://127.0.0.1:${address.port}`;
   const bridgeInputSchema = Schema.Struct({
     catalogFederationDocument: Schema.String,
-    contractDocument: Schema.String,
     shellFederationDocument: Schema.String,
   });
   // The real built documents can exceed the operating system's limit for a single argument.
   const inputPath = yield* fs.makeTempFileScoped({ prefix: 'ontos-catalog-composition-', suffix: '.json' });
   const inputDocument = yield* Schema.encodeEffect(Schema.fromJsonString(bridgeInputSchema))({
     catalogFederationDocument,
-    contractDocument,
     shellFederationDocument,
   });
   yield* fs.writeFileString(inputPath, inputDocument);
@@ -173,6 +166,7 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
     import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
     import { createShellRuntimeContract } from './scripts/generate-ontos-shell-runtime-contract.mts';
     import { deriveActiveApplicationCompositionSnapshot } from './scripts/active-application-composition.mts';
+    import { deriveOntosModuleDeploymentContract } from './scripts/generate-ontos-module-contract.mts';
     import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
     import { ActiveApplicationCompositionSnapshotSchema, OntosModuleDeploymentContractSchema, OntosShellRuntimeContractSchema } from '@app/core-runtime';
     const runtime = ManagedRuntime.make(NodeServices.layer);
@@ -186,12 +180,14 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
         generationBuildMarker: topology.shell.deliveryUnit.buildMarker,
         unitId: topology.shell.deliveryUnit.unitId, workspaceRoot: process.cwd()
       }));
-      const { catalogFederationDocument, contractDocument, shellFederationDocument } = yield* Schema.decodeUnknownEffect(
+      const { catalogFederationDocument, shellFederationDocument } = yield* Schema.decodeUnknownEffect(
         Schema.fromJsonString(Schema.Struct({
-          catalogFederationDocument: Schema.String, contractDocument: Schema.String, shellFederationDocument: Schema.String
+          catalogFederationDocument: Schema.String, shellFederationDocument: Schema.String
         })), {onExcessProperty: 'error'}
       )(yield* fs.readFileString(process.argv.at(-1) ?? ''));
-      const contract = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(contractDocument);
+      // The generator and owner share this native module graph, including Core's private registration brand.
+      const contract = yield* deriveOntosModuleDeploymentContract({vertical:'catalog', workspaceRoot:process.cwd()});
+      const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(contract);
       const shellRuntime = createShellRuntimeContract(shellIdentity.buildMarker);
       const initial = yield* makeApplicationCompositionSnapshotFixture(['catalog'], contract.deployment.buildMarker);
       const [placement] = initial.composition.modules;
@@ -208,7 +204,9 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
           federationManifest: artifact(${JSON.stringify(`${origin}/shell-super-app/source-native-mf-fixture.json`)}, shellFederationDocument)},
         validity: Duration.millis(DateTime.toEpochMillis(initial.validUntil) - DateTime.toEpochMillis(initial.observedAt))
       });
-      return yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(composition);
+      return yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Struct({
+        contractDocument: Schema.String, snapshot: ActiveApplicationCompositionSnapshotSchema
+      })))({contractDocument, snapshot:composition});
     })); process.stdout.write(text); } finally { await runtime.dispose(); }`;
   const child = yield* catalogSourceObservationProcess(program, appRoot, environment, [inputPath]);
   const [output, code, diagnostics] = yield* Effect.all(
@@ -222,8 +220,16 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
   if (code !== 0) {
     return yield* unavailable('publisher-source-observation', diagnostics);
   }
-  const snapshot = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
-    output.join(''),
+  const { contractDocument, snapshot } = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.Struct({
+        contractDocument: Schema.String,
+        snapshot: ActiveApplicationCompositionSnapshotSchema,
+      }),
+    ),
+  )(output.join(''));
+  const contract = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
+    contractDocument,
   );
   const selected = snapshot.composition.modules.find(({ moduleId }) => moduleId === contract.manifest.module.id);
   if (
