@@ -1,6 +1,9 @@
 import type { ApplicationComposition } from '@app/core-runtime';
 import { OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  trustStorefrontSearchReadPrincipalContext,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import type {
   RegisteredGatewayRouteScope,
   RegisteredGatewayPrivacyDispatch,
@@ -33,6 +36,7 @@ import {
 import type {
   GatewayOperation,
   STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_SEARCH_READ_USE,
   SupportedGatewayContextClaims,
 } from '@app/shared-contracts';
 import {
@@ -334,6 +338,8 @@ interface VerifiedGatewayPrincipal {
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead | undefined;
   readonly principal: TrustedPrincipalContext;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
+  /** Set only for a storefront search read, the one assertion accepted more than once within its life. */
+  readonly readUse?: typeof STOREFRONT_SEARCH_READ_USE | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
   /** Set only for a storefront access token, which is never an ordinary assertion. */
   readonly tokenUse?: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
@@ -500,6 +506,15 @@ const organizationGovernanceSourceIsApproved = (
   signedSourceBuildIsApproved(deployment, sourceBuildMarker) &&
   organizationGovernanceReadOperationContract(read.target).appId === audience;
 
+/** A storefront search read may be presented again within its life, so no clock skew extends that life. */
+const refuseExpiredStorefrontSearchRead = (
+  claims: { readonly exp: number; readonly readUse?: typeof STOREFRONT_SEARCH_READ_USE },
+  now: number,
+): Effect.Effect<void, ActionPrincipalExpiredError> =>
+  claims.readUse === undefined || now < claims.exp
+    ? Effect.void
+    : Effect.fail(ActionPrincipalExpiredErrorSchema.make({ reason: 'The Bearer assertion has expired' }));
+
 const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthenticatedToken')(
   function* verifyAuthenticatedTokenEffect(
     expectedAudience: string,
@@ -595,6 +610,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
     let organizationGovernanceRead: RegisteredGatewayOrganizationGovernanceRead | undefined;
     let privacyDispatch: RegisteredGatewayPrivacyDispatch | undefined;
     let tokenUse: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
+    let readUse: typeof STOREFRONT_SEARCH_READ_USE | undefined;
     let principalFromClaims: TrustedPrincipalContext;
     if (claims.ver === GATEWAY_ASSERTION_VERSION) {
       // Mapping occurs only after jwtVerify and claim decoding.  The mapping
@@ -683,7 +699,9 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
           }),
         );
       }
+      yield* refuseExpiredStorefrontSearchRead(claims, now);
       principalFromClaims = claims.principal;
+      ({ readUse } = claims);
       actor = {
         appId: claims.act.appId,
         buildMarker: claims.act.buildMarker,
@@ -704,6 +722,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
       organizationGovernanceRead,
       principal: principalFromClaims,
       privacyDispatch,
+      readUse,
       routeScope,
       tokenUse,
       workload,
@@ -867,33 +886,39 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   > {
     return verifyPrincipal(authorization, options).pipe(
       Effect.flatMap(refuseStorefrontAccessToken),
-      Effect.tap(({ expiresAtEpochSeconds, issuer, jti }) =>
-        options.redemption
-          .consume({
-            audience: expectedAudience,
-            expiresAtEpochSeconds,
-            issuer,
-            jti,
-          })
-          .pipe(
-            Effect.catchTags({
-              GatewayAssertionRedemptionUnavailableError: mapRedemptionUnavailable,
-              GatewayAssertionReplayError: mapRedemptionReplay,
-            }),
-          ),
+      // A storefront search read is accepted again within its life; every other assertion is redeemed exactly once.
+      Effect.tap(({ expiresAtEpochSeconds, issuer, jti, readUse }) =>
+        readUse === undefined
+          ? options.redemption
+              .consume({
+                audience: expectedAudience,
+                expiresAtEpochSeconds,
+                issuer,
+                jti,
+              })
+              .pipe(
+                Effect.catchTags({
+                  GatewayAssertionRedemptionUnavailableError: mapRedemptionUnavailable,
+                  GatewayAssertionReplayError: mapRedemptionReplay,
+                }),
+              )
+          : Effect.void,
       ),
       Effect.map(
         ({
           actor,
           assertion,
           compositionRevision,
+          expiresAtEpochSeconds,
+          jti,
           organizationGovernanceRead,
           principal,
           privacyDispatch,
+          readUse,
           routeScope,
           workload,
-        }) =>
-          trustVerifiedGatewayPrincipalContext(
+        }) => {
+          const trusted = trustVerifiedGatewayPrincipalContext(
             principal,
             compositionRevision,
             { assertion, audience: expectedAudience },
@@ -902,7 +927,11 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
             routeScope,
             privacyDispatch,
             organizationGovernanceRead,
-          ),
+          );
+          return readUse === undefined
+            ? trusted
+            : trustStorefrontSearchReadPrincipalContext(trusted, { expiresAtEpochSeconds, jti });
+        },
       ),
     );
   }

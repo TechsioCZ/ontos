@@ -1,11 +1,17 @@
 import { Cause, Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { constVoid } from 'effect/Function';
 import { expect, it } from 'effect-rstest';
 import { AuthorizationError, SqlError } from 'effect/sql/SqlError';
 
 import type { OwnerAuthorizationDecision } from '../../src/access/enforcement/owner-overlay.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
-import { trustVerifiedGatewayPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
+import {
+  trustStorefrontSearchReadPrincipalContext,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
+import { validatePrincipal } from '../../src/actions/runtime.ts';
+import { makeTestBoundAccessGate } from '../../src/testing/access-gate.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import type { ScopedTransactionExecutor } from '../../src/db/scoped-transaction.ts';
 import type { OwnerBinding, TransactionRequest } from '../../src/execution/contract.ts';
@@ -984,4 +990,135 @@ it.effect(
         expect(model.statements.at(-1)).toMatch(ROLLBACK);
       }),
     ),
+);
+
+const fences = (statements: readonly string[]) =>
+  statements.filter((statement) => statement.includes(FENCE_LOCK)).length;
+
+/** A scope resolver that counts how often a read resolved its scope. */
+const countingResolver = (resolved: { count: number }) => ({
+  resolve: () =>
+    Effect.sync(() => {
+      resolved.count += 1;
+      return sessionScope;
+    }),
+});
+
+/** The storefront edge's search read of a Storefront Client: one assertion, presented again within its 5 s life. */
+const storefrontSearchRead = trustStorefrontSearchReadPrincipalContext(
+  trustVerifiedGatewayPrincipalContext(sessionScope, activeRevision, undefined, {
+    appId: 'commerce-storefront-api',
+    buildMarker: 'storefront-edge-release',
+    principalId: '10000000-0000-4000-8000-00000000000d',
+  }),
+  { expiresAtEpochSeconds: 5, jti: '10000000-0000-4000-8000-00000000000e' },
+);
+
+/** A `{ run }` read the storefront edge makes for its Storefront Client, decided by the access gate. */
+const storefrontRead = (ran: { count: number }) =>
+  defineRead(
+    {
+      accessActor: {
+        callers: ['commerce-storefront-api'],
+        reason: 'The storefront edge relays an anonymous visitor of its Storefront Client.',
+        subject: 'rights',
+        subjectWorkloads: ['commerce.storefront-client'],
+      },
+      accessDeclaration: fixtureReadAccess(readModuleKey),
+      accessKind: 'detail',
+      entrypoint: defineSystemModuleEntrypoint({
+        access: 'read',
+        authorization: { kind: 'protected' },
+        entrypointKey: 'core.shell.storefront-items',
+        moduleKey: readModuleKey,
+        role: 'api',
+      }),
+      evidencePolicy: { captureMode: 'metadata_only', policyKey: 'core.shell.storefront-items.v1' },
+      inputSchema: Schema.Struct({}),
+      legalEntityScope: 'forbidden',
+      owningModuleKey: readModuleKey,
+      policies: [],
+      readKey: 'core.shell.storefront-items',
+      resultSchema: Schema.Array(Schema.String),
+      schemaVersion: '1',
+    },
+    {
+      run: (_input, context) =>
+        context.transaction(() =>
+          Effect.sync(() => {
+            ran.count += 1;
+            return readAnswer(['owner-row'], { resultCount: 1 });
+          }),
+        ),
+    },
+    () => Effect.succeed({}),
+  );
+
+it.effect('a storefront search read is admitted once per process and reused until it expires', () =>
+  Effect.scoped(
+    Effect.gen(function* reuseStorefrontSearchReadAdmission() {
+      const model = yield* makeModel({ role: sessionRole });
+      const resolved = { count: 0 };
+      const ran = { count: 0 };
+      const registration = storefrontRead(ran);
+      const runtime = makeReadRuntime(
+        { executor: model.executor },
+        openModuleEntrypointGateway,
+        countingResolver(resolved),
+        allowAllContextAccess,
+        {
+          accessDecision: makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } }).bound,
+          ownerAuthorizationOverlay: { authorize: () => Effect.succeed('allowed') },
+          ownerRegistration: readOwner,
+        },
+      );
+      const read = runtime.runRead({
+        input: {},
+        principal: storefrontSearchRead,
+        registration,
+        transport: { correlationId: sessionScope.correlationId },
+      });
+      expect(yield* read).toEqual(['owner-row']);
+      const admittedAfter = model.statements.length;
+      expect(yield* read).toEqual(['owner-row']);
+      expect(ran.count).toBe(2);
+      // The second request resolved no scope, decided no gate and opened no admission transaction: only the module's
+      // own transaction and its evidence remain.
+      expect(resolved.count).toBe(1);
+      expect(fences(model.statements.slice(admittedAfter))).toBe(fences(model.statements.slice(0, admittedAfter)) - 1);
+      // Once the assertion expired its admission is never used again.
+      yield* TestClock.adjust('5 seconds');
+      expect(yield* read).toEqual(['owner-row']);
+      expect(resolved.count).toBe(2);
+    }),
+  ),
+);
+
+it.effect('a storefront search read admits no other read and no Action', () =>
+  Effect.scoped(
+    Effect.gen(function* refuseStorefrontSearchReadElsewhere() {
+      const model = yield* makeModel({ role: sessionRole });
+      const resolved = { count: 0 };
+      const ran = { count: 0 };
+      const exit = yield* Effect.exit(
+        makeReadRuntime(
+          { executor: model.executor },
+          openModuleEntrypointGateway,
+          countingResolver(resolved),
+          allowAllContextAccess,
+          { ownerRegistration: readOwner },
+        ).runRead({
+          input: {},
+          principal: storefrontSearchRead,
+          registration: runFormRead(ran),
+          transport: { correlationId: sessionScope.correlationId },
+        }),
+      );
+      expect(Exit.isFailure(exit) && Schema.is(ReadPermissionDenied)(Cause.squash(exit.cause))).toBe(true);
+      expect([resolved.count, ran.count, model.statements]).toEqual([0, 0, []]);
+
+      const action = yield* Effect.flip(validatePrincipal(storefrontSearchRead));
+      expect(action.reason).toBe('The trusted principal context is incomplete or invalid');
+    }),
+  ),
 );

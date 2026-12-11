@@ -2544,9 +2544,11 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             ),
           );
           const requestCorrelation = correlationFromRequest(request);
+          const storefrontSearchRead = storefrontSearchReadOf(request);
           return yield* issueDelegatedGatewayContextAssertion({
             payload,
             requestCorrelation,
+            storefrontSearchRead,
             verifiedProviderKeyId: verified.providerKeyId,
           }).pipe(
             Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
@@ -2557,7 +2559,7 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             Effect.provideService(
               StorefrontAdmissionRequest,
               Option.map(storefrontRequestOf(request), (storefrontRequest) =>
-                storefrontSearchReadOf(request)
+                storefrontSearchRead
                   ? storefrontSearchReadShare(verified.providerKeyId)
                   : storefrontRequestShare(verified.providerKeyId, storefrontRequest),
               ),

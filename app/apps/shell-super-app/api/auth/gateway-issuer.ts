@@ -32,6 +32,9 @@ import {
   privacyDispatchOperationContract,
   STOREFRONT_ACCESS_TOKEN_USE,
   STOREFRONT_API_AUDIENCE,
+  STOREFRONT_SEARCH_READ_AUDIENCE,
+  STOREFRONT_SEARCH_READ_TTL_SECONDS,
+  STOREFRONT_SEARCH_READ_USE,
 } from '@app/shared-contracts';
 import type {
   GatewayActorClaim,
@@ -90,6 +93,7 @@ const organizationGovernanceReadIssuance = Symbol('Verified organization governa
 const organizationProcessingReadIssuance = Symbol('Verified organization processing Read issuance');
 const storefrontAccessTokenIssuance = Symbol('Authenticated storefront client token issuance');
 const operationRestrictedIssuance = Symbol('Customer context restricted to one owner operation');
+const storefrontSearchReadIssuance = Symbol('Storefront search read delegated to Commerce Search');
 
 const GatewayIssuerFailureCauseSchema = Schema.Defect();
 type GatewayIssuerFailureCause = Schema.Schema.Type<typeof GatewayIssuerFailureCauseSchema>;
@@ -127,6 +131,8 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   /** Delegated paths keep the requester's exact signing interval; fresh issuance uses the default window. */
   readonly sourceValidity?: { readonly expiresAt: number; readonly issuedAt: number } | undefined;
   readonly [storefrontAccessTokenIssuance]?: true;
+  /** A storefront search read assertion (`STOREFRONT_SEARCH_READ_USE`); only the delegated wrapper below sets it. */
+  readonly [storefrontSearchReadIssuance]?: true;
   readonly [symmyIngressIssuance]?: true;
   readonly workload?: RegisteredGatewayWorkload;
 }
@@ -457,6 +463,39 @@ const validateProcessingIssuance = Effect.fn('GatewayIssuer.validateProcessingIs
   return yield* Effect.void;
 });
 
+/**
+ * A storefront search read is the storefront edge's delegated read of Commerce Search for one Storefront Client, one
+ * selling company and one Storefront, for at most `STOREFRONT_SEARCH_READ_TTL_SECONDS`, and carries nothing that widens
+ * it. Only `issueStorefrontSearchReadGatewayContextAssertion` asks for one.
+ */
+const decodeStorefrontSearchRead = <Principal>(
+  input: IssueGatewayAssertionInput<Principal>,
+  principal: GatewayTrustedPrincipalContext,
+) => {
+  if (input[storefrontSearchReadIssuance] !== true) {
+    return Effect.succeed(Option.none<typeof STOREFRONT_SEARCH_READ_USE>());
+  }
+  const validity = input.sourceValidity;
+  if (
+    input.audience !== STOREFRONT_SEARCH_READ_AUDIENCE ||
+    input.actor?.appId !== STOREFRONT_API_AUDIENCE ||
+    validity === undefined ||
+    validity.expiresAt - validity.issuedAt > STOREFRONT_SEARCH_READ_TTL_SECONDS ||
+    input.operation !== undefined ||
+    input.workload !== undefined ||
+    input.routeScope !== undefined ||
+    input.privacyDispatch !== undefined ||
+    input.organizationGovernanceRead !== undefined ||
+    input[storefrontAccessTokenIssuance] === true ||
+    principal.authMethod !== 'api_key' ||
+    principal.legalEntityId === undefined ||
+    principal.trustedStorefrontId === undefined
+  ) {
+    return Effect.fail(unavailable('principal'));
+  }
+  return Effect.succeed(Option.some(STOREFRONT_SEARCH_READ_USE));
+};
+
 const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(function* decodeIdentity<Principal>(
   input: IssueGatewayAssertionInput<Principal>,
 ) {
@@ -503,7 +542,8 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
     return yield* unavailable('principal');
   }
   const operation = Option.getOrUndefined(yield* decodeOperationRestriction(input, principal));
-  return { actor, operation, organizationGovernanceRead, principal, privacyDispatch, routeScope, workload };
+  const readUse = Option.getOrUndefined(yield* decodeStorefrontSearchRead(input, principal));
+  return { actor, operation, organizationGovernanceRead, principal, privacyDispatch, readUse, routeScope, workload };
 });
 
 const issuanceWindow = (now: number, validity: IssueGatewayAssertionInput['sourceValidity']) => {
@@ -515,7 +555,8 @@ const issuanceWindow = (now: number, validity: IssueGatewayAssertionInput['sourc
     Number.isSafeInteger(expiresAt) &&
     issuedAt <= now &&
     expiresAt > now &&
-    expiresAt - issuedAt === GATEWAY_ASSERTION_TTL_SECONDS
+    (expiresAt - issuedAt === GATEWAY_ASSERTION_TTL_SECONDS ||
+      (validity !== undefined && expiresAt - issuedAt <= STOREFRONT_SEARCH_READ_TTL_SECONDS))
     ? Effect.succeed({ expiresAt, issuedAt })
     : Effect.fail(unavailable('clock'));
 };
@@ -570,7 +611,7 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
     input: IssueGatewayAssertionInput<Principal>,
     mint?: GatewayDelegatedMint<ReservationError>,
   ) {
-    const { actor, operation, organizationGovernanceRead, principal, privacyDispatch, routeScope, workload } =
+    const { actor, operation, organizationGovernanceRead, principal, privacyDispatch, readUse, routeScope, workload } =
       yield* decodeIssuanceIdentity(input);
     const delegated = mint === undefined ? undefined : takeDelegatedMint(mint);
     if (mint !== undefined && delegated === undefined) {
@@ -626,11 +667,19 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       kid: configuration.privateJwk.kid,
     };
     const claimsBase = withOptionalProperty(
-      { compositionRevision: admission.revision },
-      operation !== undefined,
-      'operation',
-      operation,
-      { principal, targetBuildMarker },
+      withOptionalProperty(
+        { compositionRevision: admission.revision },
+        operation !== undefined,
+        'operation',
+        operation,
+        {
+          principal,
+        },
+      ),
+      readUse !== undefined,
+      'readUse',
+      readUse,
+      { targetBuildMarker },
     );
     const signer = new SignJWT(
       withOptionalProperty(
@@ -765,6 +814,19 @@ export const issueReservedGatewayContextAssertion = <Principal, ReservationError
   delegation: GatewayDelegatedMint<ReservationError>,
 ): Effect.Effect<GatewayContextResponse, GatewayIssuerError | ReservationError, GatewayIssuer> =>
   GatewayIssuer.pipe(Effect.flatMap((issuer) => issuer.issue(input, delegation)));
+
+/**
+ * Shell-private: the storefront edge's delegated read of Commerce Search for its Storefront Client, accepted more than
+ * once within its life (`STOREFRONT_SEARCH_READ_USE`). The delegation decided the subject and the interval.
+ */
+export const issueStorefrontSearchReadGatewayContextAssertion = <ReservationError>(
+  input: Pick<
+    IssueGatewayAssertionInput,
+    'actor' | 'audience' | 'compositionRevision' | 'principal' | 'sourceValidity'
+  >,
+  delegation: GatewayDelegatedMint<ReservationError>,
+): Effect.Effect<GatewayContextResponse, GatewayIssuerError | ReservationError, GatewayIssuer> =>
+  issueReservedGatewayContextAssertion({ ...input, [storefrontSearchReadIssuance]: true }, delegation);
 
 export const issueGatewayContextAssertion = Effect.fn('GatewayIssuer.issueGatewayContextAssertion')(
   function* issueGatewayContextAssertionEffect<Principal>(input: IssueGatewayAssertionInput<Principal>) {
