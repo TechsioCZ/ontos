@@ -13,6 +13,7 @@ import { CreateApplicabilityBindingActionApi } from './apis/create-applicability
 import { CreateClosedAssortmentBoundaryActionApi } from './apis/create-closed-assortment-boundary-action.ts';
 import { CreateRuleActionApi } from './apis/create-rule-action.ts';
 import { CreateRuleRevisionActionApi } from './apis/create-rule-revision-action.ts';
+import { DecideGuestDiscoveryNowApi } from '@app/assortment-contracts/decide-guest-discovery-now';
 import { DecisionExplanationApi } from './apis/decision-explanation.ts';
 import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
 import { EndApplicabilityBindingActionApi } from './apis/end-applicability-binding-action.ts';
@@ -61,6 +62,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(CreateClosedAssortmentBoundaryActionApi)
   .addHttpApi(CreateRuleActionApi)
   .addHttpApi(CreateRuleRevisionActionApi)
+  .addHttpApi(DecideGuestDiscoveryNowApi)
   .addHttpApi(DecisionExplanationApi)
   .addHttpApi(DiscoveryDisclosureApi)
   .addHttpApi(EndApplicabilityBindingActionApi)

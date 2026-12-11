@@ -329,6 +329,20 @@ and the complete reader use this value. There is no second pipeline and no extra
 proposed revision to a verified lane of the same Guest admission and runs the same bound pipeline without a
 continuation.
 
+### Groups and live policy decisions on the fast path
+
+- **Category and Content groups** (Full Search and suggestions) are read through the owners' published SQL reads
+  `catalog.public_category_search` and `content.published_content_search`, inside Search's own transaction
+  (`storefrontGroupRoutineReaders`). They answer exactly what the owners' `public-category-search` and
+  `published-content-search` reads answer: current publication, exact scope and language, the owner's grants. See
+  [Database Trust Boundaries, Owner-published read functions](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions).
+- **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
+  Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
+  read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal
+  and decides each Product with the same evaluator a coverage build seals by. A Product it does not admit is dropped;
+  a decision at another generation than the one Search observed, or `UNVERIFIABLE`, sends the request to the full
+  path. The release must end before the policy's next scheduled boundary.
+
 ## Performance budgets
 
 These are p99 budgets, uncached, at 50 requests in flight, with the worst case included (1,000 Variants and 4,000

@@ -24,6 +24,7 @@ import {
   discoveryDisclosureRequirementKeys,
 } from '../../src/adapters/discovery-disclosure-calls.ts';
 import { configurationRead } from '../../src/api/configuration.read.ts';
+import { decideGuestDiscoveryNowRead } from '../../src/api/decide-guest-discovery-now.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
@@ -151,6 +152,7 @@ it.effect('requires one exact owner resource and trusted tenant for configuratio
 it('publishes exactly the governed Assortment reads, each seller-scoped', () => {
   const reads = [
     configurationRead,
+    decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
     purchaseRead,
@@ -165,6 +167,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
   expect(reads.map(({ descriptor }) => [descriptor.readKey, descriptor.legalEntityScope])).toStrictEqual(
     [
       'commerce.assortment.api.configuration',
+      'commerce.assortment.api.decide-guest-discovery-now',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
       'commerce.assortment.api.purchase',
@@ -178,6 +181,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
   const { api, operationContracts } = assortmentManifest.publicSurface;
   expect(Object.keys(api)).toStrictEqual([
     'configuration',
+    'decide-guest-discovery-now',
     'decision-explanation',
     'discovery-disclosure',
     'import-symmy-rule-action',
@@ -189,6 +193,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'visibility',
   ]);
   expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
+    ['decide-guest-discovery-now', decideGuestDiscoveryNowRead],
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
