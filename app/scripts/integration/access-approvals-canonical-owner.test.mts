@@ -2,6 +2,8 @@ import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
 import { Context, DateTime, Effect, Layer, Result, Schema } from 'effect';
@@ -611,8 +613,8 @@ const boundOf = (evidence: GrantedAuthorityEvidence): BoundWitness => ({
 const codeOf = <Failure,>(failure: Failure): string =>
   Schema.is(Schema.Struct({ code: Schema.String }))(failure) ? failure.code : 'untyped_failure';
 
-const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
-  Effect.result(effect).pipe(
+const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure, CoreSearchStaffWriters>) =>
+  Effect.result(effect.pipe(Effect.provide(UnrecordedStaffWritersLive))).pipe(
     Effect.flatMap(
       Result.match({
         onFailure: (failure) => Effect.succeed(codeOf(failure)),
@@ -892,7 +894,7 @@ it.layer(approvalNativeServices)('access approvals canonical owner over live int
         expect(yield* refusalOf(runtime.runAction(mandateRequest(eva, mandateId)))).toBe('action_already_committed');
         expect(yield* brandCount(admin)).toBe(1);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   /*
