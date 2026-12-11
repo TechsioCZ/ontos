@@ -18,8 +18,13 @@ import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusa
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import { admitIntegrationCredential, ModuleCredentialEnrolmentSourceLive } from './auth/gateway-delegation-policy.ts';
+import {
+  admitIntegrationCredential,
+  ModuleCredentialEnrolmentSourceLive,
+  loadGatewayModuleBindings,
+} from './auth/gateway-delegation-policy.ts';
 import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
+import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
   acquireSymmyRouteScopeProof,
   readSymmyRouteScope,
@@ -3002,6 +3007,93 @@ const resolveApiKeyLiveChangeScope = Effect.fn('Shell.resolveApiKeyLiveChangeSco
   },
 );
 
+/** The demo storefront access token the Storefront API edge relays a live-changes connection with. */
+const LIVE_STOREFRONT_ACCESS_HEADER = 'x-ontos-storefront-access-token';
+/** The only module whose credential relays a storefront's live-changes connection. */
+const STOREFRONT_EDGE_APP_ID = 'commerce-storefront-api';
+/** The owners a demo storefront shares answers of, and so may hear about. */
+const STOREFRONT_LIVE_AUDIENCES: ReadonlySet<string> = new Set(['catalog', 'commerce-market-catalog', 'merchandise']);
+
+const storefrontLiveRefusal = (error: { readonly code: string }) =>
+  Match.value(error.code).pipe(
+    Match.when('authentication_required', () => gatewayAuthenticationRequiredProblem()),
+    Match.when('unavailable', () => gatewayAuthenticationUnavailableProblem()),
+    Match.orElse(() => gatewayForbiddenProblem()),
+  );
+
+/**
+ * Demo divergence: a demo storefront's live-changes connection, relayed by the Storefront API edge once the edge has
+ * admitted it like any storefront request (access token, module state, Channel, current application, registered
+ * origin). The edge calls with its own module credential (`x-api-key`) and the storefront's access token; Shell checks
+ * the token as the subject of that module's delegation (signature, release, the client still admitted) and scopes the
+ * stream to the token's company and the storefront owners it names.
+ */
+const resolveStorefrontLiveChangeScope = Effect.fn('Shell.resolveStorefrontLiveChangeScope')(
+  function* resolveStorefrontLiveChangeScopeEffect(
+    rawKey: string,
+    accessToken: Redacted.Redacted,
+    headers: RequestHeaders,
+  ) {
+    const audiences = [...new Set((headerValue(headers, LIVE_AUDIENCES_HEADER) ?? '').split(','))].filter((audience) =>
+      STOREFRONT_LIVE_AUDIENCES.has(audience),
+    );
+    if (audiences.length === 0) {
+      return Option.none<LiveScope>();
+    }
+    const verified = yield* (yield* ApiKeyService)
+      .verify(rawKey)
+      .pipe(Effect.catch((error) => failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))));
+    const bindings = yield* loadGatewayModuleBindings.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning('Storefront live changes: the module bindings are unavailable', error).pipe(
+          Effect.andThen(failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
+        ),
+      ),
+    );
+    const binding = bindings.find((candidate) => candidate.providerKeyId === verified.providerKeyId);
+    if (binding?.sourceAppId !== STOREFRONT_EDGE_APP_ID) {
+      return yield* failApiKeyGatewayProblem(gatewayForbiddenProblem());
+    }
+    const [catalog, namespaces] = yield* Effect.all(
+      [
+        captureShellRelease(),
+        delegationNamespaceRegistryEffect.pipe(
+          Effect.catch((error) =>
+            Effect.logWarning('Storefront live changes: the authentication namespaces are unavailable', error).pipe(
+              Effect.andThen(failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
+            ),
+          ),
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    const currentDate = DateTime.toDateUtc(yield* DateTime.now);
+    const admitted = yield* admitAssertionSubject({
+      assertion: accessToken,
+      binding,
+      currentDate,
+      now: Math.floor(currentDate.getTime() / 1000),
+      requestedCompositionRevision: catalog.composition.revision,
+    }).pipe(
+      Effect.provideService(AuthenticationNamespaceRegistry, namespaces),
+      Effect.catchTag('GatewayDelegationError', (error) => error.pipe(storefrontLiveRefusal, failApiKeyGatewayProblem)),
+    );
+    const { legalEntityId, principalId, tenantId } = admitted.principal;
+    if (legalEntityId === undefined) {
+      return Option.none<LiveScope>();
+    }
+    return Option.some<LiveScope>({
+      allowedApps: new Set(audiences),
+      legalEntityId,
+      moduleApps: new Map(
+        catalog.contracts.map((contract) => [contract.manifest.module.id, contract.deployment.appId]),
+      ),
+      principalId,
+      tenantId,
+    });
+  },
+);
+
 /**
  * What one live-changes connection may hear about: the session's tenant and selected legal entity, and the module
  * APIs its composition admits (the same gateway audiences the document gets); a storefront server's API key instead
@@ -3011,6 +3103,10 @@ const resolveApiKeyLiveChangeScope = Effect.fn('Shell.resolveApiKeyLiveChangeSco
 const resolveLiveChangeScopeOrProblem = Effect.fn('Shell.resolveLiveChangeScope')(
   function* resolveLiveChangeScopeEffect(request: RequestWithHeaders) {
     const rawKey = headerValue(request.headers, 'x-api-key');
+    const storefrontAccessToken = headerValue(request.headers, LIVE_STOREFRONT_ACCESS_HEADER);
+    if (rawKey !== undefined && storefrontAccessToken !== undefined) {
+      return yield* resolveStorefrontLiveChangeScope(rawKey, Redacted.make(storefrontAccessToken), request.headers);
+    }
     if (rawKey !== undefined) {
       return yield* resolveApiKeyLiveChangeScope(rawKey, request.headers);
     }

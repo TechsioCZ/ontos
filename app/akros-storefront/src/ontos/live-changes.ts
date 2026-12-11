@@ -6,12 +6,13 @@ import { storefrontRuntime } from "./runtime";
 import { shellFetch } from "./shell-fetch";
 
 // The Shell pushes one invalidation for every owner Action that commits for this storefront's company: the app ids of
-// the owners it changed, never data (apps/shell-super-app/api/live-changes). A shared owner answer (fresh-read.ts) stays
+// the owners it changed, never data (apps/shell-super-app/api/live-changes). The Storefront API edge admits the stream
+// like every owner request (access token, Channel, current application) and relays it. A shared owner answer (fresh-read.ts) stays
 // current until the Shell names one of its owners, so an admin save is read again within a second of its commit and a
 // visit between saves reads no owner at all. One stream per process, opened with the first shared read: a (re)connect
 // counts as a change of every owner, since nothing tells what changed while there was no stream, and while there is none
 // a shared answer is trusted only for its time bound.
-const LIVE_CHANGES_PATH = "/shell-super-app-api/live-changes";
+const LIVE_CHANGES_PATH = "/commerce-storefront-api-api/storefront-demo/v1/live-changes";
 /** The hub pings every 25 s: a stream silent for longer is gone. */
 const SILENCE_MS = 60_000;
 const RETRY_MIN_MS = 1000;
@@ -144,18 +145,19 @@ const pause = async (ms: number) => {
 
 /** One stream until it ends: resolves when the hub closes it, rejects when it cannot be opened or goes silent. */
 export const followLiveChanges = async (owners: readonly string[]) => {
-  const { legalEntityId, shellUrl } = getConfig();
+  const { shellUrl } = getConfig();
   const token = await storefrontAccessToken();
   const abort = new AbortController();
   let silence = setTimeout(() => abort.abort(), SILENCE_MS);
   try {
-    const response = await shellFetch(`${shellUrl}${LIVE_CHANGES_PATH}`, {
+    const url = new URL(`${shellUrl}${LIVE_CHANGES_PATH}`);
+    url.searchParams.set("owners", owners.join(","));
+    const response = await shellFetch(url.href, {
       cache: "no-store",
       headers: {
         accept: "text/event-stream",
         authorization: `Bearer ${token}`,
-        "x-ontos-legal-entity-id": legalEntityId,
-        "x-ontos-live-audiences": owners.join(","),
+        "ontos-channel": "B2C",
       },
       redirect: "manual",
       signal: abort.signal,
