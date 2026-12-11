@@ -415,32 +415,51 @@ const canonicalEmptyRequirements = { coreCapabilities: [], intrinsic: [], operat
 const requirementsJson = Schema.fromJsonString(OntosModuleRequirementsSchema);
 const operationsJson = Schema.fromJsonString(Schema.Array(OntosOperationContractSchema));
 
-const validateOwnerContractProjection = Effect.fn('ModuleOperation.validateOwnerContractProjection')(
-  function* validateOwnerProjection(
-    owner: ReturnType<typeof extractVerticalRuntimeSafeDescriptors>,
-    catalog: InstalledModuleCatalog,
-  ) {
-    const observed = catalog.getByModuleId(owner.moduleId);
-    if (observed === undefined) {
-      return yield* unavailable();
-    }
+type OwnerDescriptors = ReturnType<typeof extractVerticalRuntimeSafeDescriptors>;
+type ObservedOwnerManifest = NonNullable<ReturnType<InstalledModuleCatalog['getByModuleId']>>['manifest'];
+
+const compareOwnerContractProjection = Effect.fn('ModuleOperation.compareOwnerContractProjection')(
+  function* compareOwnerProjection(owner: OwnerDescriptors, observedManifest: ObservedOwnerManifest) {
     const authoredRequirements = yield* Schema.encodeEffect(requirementsJson)(
       copyOntosModuleRequirements(owner.requirements ?? canonicalEmptyRequirements),
     ).pipe(Effect.mapError(unavailable));
     const observedRequirements = yield* Schema.encodeEffect(requirementsJson)(
-      copyOntosModuleRequirements(observed.manifest.requirements ?? canonicalEmptyRequirements),
+      copyOntosModuleRequirements(observedManifest.requirements ?? canonicalEmptyRequirements),
     ).pipe(Effect.mapError(unavailable));
     const authoredOperations = yield* Schema.encodeEffect(operationsJson)(
       owner.operationContracts.toSorted((a, b) => a.entrypoint.entrypointKey.localeCompare(b.entrypoint.entrypointKey)),
     ).pipe(Effect.mapError(unavailable));
     const observedOperations = yield* Schema.encodeEffect(operationsJson)(
-      (observed.manifest.publicSurface.operationContracts ?? []).toSorted((a, b) =>
+      (observedManifest.publicSurface.operationContracts ?? []).toSorted((a, b) =>
         a.entrypoint.entrypointKey.localeCompare(b.entrypoint.entrypointKey),
       ),
     ).pipe(Effect.mapError(unavailable));
     if (authoredRequirements !== observedRequirements || authoredOperations !== observedOperations) {
       return yield* unavailable();
     }
+    return yield* Effect.void;
+  },
+);
+
+/*
+ * The installed manifest each owner's projection last matched. Both are frozen and never change: the owner's
+ * descriptors are one value per registration and a new release is a new manifest object, so a match proven once holds
+ * for every later owner call of that pair. Only a match is kept; a mismatch is compared again every time.
+ */
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by the owner's frozen descriptors: an entry lives exactly as long as that registration.
+const matchedOwnerManifest = new WeakMap<OwnerDescriptors, ObservedOwnerManifest>();
+
+const validateOwnerContractProjection = Effect.fn('ModuleOperation.validateOwnerContractProjection')(
+  function* validateOwnerProjection(owner: OwnerDescriptors, catalog: InstalledModuleCatalog) {
+    const observed = catalog.getByModuleId(owner.moduleId);
+    if (observed === undefined) {
+      return yield* unavailable();
+    }
+    if (matchedOwnerManifest.get(owner) === observed.manifest) {
+      return yield* Effect.void;
+    }
+    yield* compareOwnerContractProjection(owner, observed.manifest);
+    matchedOwnerManifest.set(owner, observed.manifest);
     return yield* Effect.void;
   },
 );
