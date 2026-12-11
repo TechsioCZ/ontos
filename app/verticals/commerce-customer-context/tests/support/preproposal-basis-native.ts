@@ -2453,7 +2453,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       principalId: core.manager.principalId,
       snapshot,
       tenantId: core.tenantId,
-    });
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT));
     yield* Effect.logInfo('Preproposal native: Core operation fixture ready');
     yield* requireProtocol(
       matchesAllocatedPermissionEnvironment(allocatedPermissionEnvironment, core.permissionEnvironment),

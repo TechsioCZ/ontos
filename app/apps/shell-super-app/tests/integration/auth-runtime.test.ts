@@ -1,4 +1,4 @@
-import { CoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 import { shellTestAuthentication } from '../support/shell-authentication.ts';
@@ -2884,6 +2884,7 @@ const prepareTenantPartyCase = Effect.fn('TenantPartyGatewayTest.prepareCase')(f
   const resolverContext = yield* Layer.build(
     PrincipalResolverLive({ authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }).pipe(
       Layer.provideMerge(CorePersistenceLive),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
       Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
     ),
   );

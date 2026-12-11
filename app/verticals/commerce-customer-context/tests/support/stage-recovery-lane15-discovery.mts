@@ -1,4 +1,10 @@
-import { CorePersistenceLive, DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
+import {
+  CoreDatabasePool,
+  CorePersistenceLive,
+  DATABASE_POOLS,
+  DatabaseConfig,
+  parseDatabaseConfig,
+} from '@app/core-runtime';
 import { NodeRuntime } from '@effect/platform-node';
 import { Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';
 
@@ -31,7 +37,16 @@ const database = Layer.effect(
   ),
 );
 const runner = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
-  Layer.provide(fixturePreflightDatabaseLive.pipe(Layer.provide(CorePersistenceLive.pipe(Layer.provide(database))))),
+  Layer.provide(
+    fixturePreflightDatabaseLive.pipe(
+      Layer.provide(
+        CorePersistenceLive.pipe(
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+          Layer.provide(database),
+        ),
+      ),
+    ),
+  ),
 );
 const nativeChild = Effect.gen(function* lane15NativeChild() {
   const input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(InputSchema))(process.argv[2]);

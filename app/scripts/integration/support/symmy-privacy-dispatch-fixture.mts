@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
@@ -110,6 +111,7 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
   const { contracts, snapshot } = yield* productComposition(backends);
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
+    databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
     mode: 'schema-only',
     purpose: 'implementation-1096-registered-workload-gateway',
   });

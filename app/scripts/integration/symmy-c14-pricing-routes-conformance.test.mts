@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 
 import { bootstrapInternalC14PricingSourceAuthority } from '@app/pricing/testing/c14-source-authority-bootstrap';
 import { makeOwnedSystemPriceGroupReaderWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
@@ -36,6 +39,7 @@ const waitUntil = Effect.fn('InternalC14PricingRoutes.waitUntil')(function* wait
   }
 });
 const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(Reactivity.layer),
@@ -412,7 +416,14 @@ it.live(
           'accepted_change',
           'accepted_change',
         ]);
-        const inputs = yield* bootstrapInternalC14PricingRouteInputs(fixture);
+        const inputs = yield* bootstrapInternalC14PricingRouteInputs(fixture).pipe(
+          Effect.provide(
+            CoreSearchStaffWritersLive({
+              registrations: fixture.catalogContract.manifest.publicSurface.staffSearch ?? [],
+              writerModuleKey: fixture.catalogContract.manifest.module.id,
+            }),
+          ),
+        );
         yield* Effect.logInfo({ phase: 'pricing-groups-and-inputs-ready' });
         expect(inputs.readiness.evidence).toBeDefined();
         yield* waitUntil(DateTime.makeUnsafe(fixture.at));
