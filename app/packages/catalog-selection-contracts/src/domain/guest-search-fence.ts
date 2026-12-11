@@ -19,16 +19,13 @@ import {
  */
 export const CATALOG_GUEST_SEARCH_FENCE_FUNCTION = '"catalog"."guest_search_fence"';
 
-/** Most impacts one suffix may hold and still drop Products instead of refusing the basis. */
-export const GUEST_SEARCH_FENCE_IMPACT_LIMIT = 1000;
-
 const PendingImpactsSchema = Schema.Struct({
   oldestImpactAt: Schema.Int,
   productIds: GuestFenceProductIdsSchema,
 });
 
 /** The jsonb object the function returns; the function returns null when the session names no Tenant. */
-export const GuestSearchFenceRowSchema = Schema.Struct({
+const GuestSearchFenceRowSchema = Schema.Struct({
   fence: Schema.OptionFromNullOr(DiscoveryClassificationRevisionSchema),
   impacts: Schema.OptionFromNullOr(PendingImpactsSchema),
   incarnation: Schema.String,
@@ -36,10 +33,10 @@ export const GuestSearchFenceRowSchema = Schema.Struct({
   nextBoundary: Schema.OptionFromNullOr(Schema.String),
   sourceEpoch: Schema.String,
 });
-export type GuestSearchFenceRow = typeof GuestSearchFenceRowSchema.Type;
+type GuestSearchFenceRow = typeof GuestSearchFenceRowSchema.Type;
 
 /** Catalog's fence and its verdict on the presented basis. */
-export interface GuestSearchFenceVerdict {
+interface GuestSearchFenceVerdict {
   /**
    * Present only for a STALE basis whose unapplied impact suffix is complete and keyed: `productIds` are the
    * presented Products the suffix touches, `oldestImpactAt` the oldest change Search has not applied yet.

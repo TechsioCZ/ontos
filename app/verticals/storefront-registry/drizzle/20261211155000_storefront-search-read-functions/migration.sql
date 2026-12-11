@@ -2,12 +2,13 @@
 -- functions"): the Storefront Registry generation of the session Tenant. Every write of a storefront application or
 -- its revision advances it in the same transaction (advance_generation), so a Guest admission made under one
 -- generation still holds while the generation is unchanged. A Tenant without a write has generation zero.
--- Invoker rights: the runtime role reads its own Tenant's row under tenant RLS.
+-- Definer rights, as every routine of this owner: the runtime role has no grant on the owner's tables, and the
+-- explicit session predicate keeps the answer to the session Tenant.
 CREATE FUNCTION "storefront_registry"."registry_generation"()
 RETURNS integer
 LANGUAGE sql
 STABLE
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $function$
   SELECT coalesce(own."generation", 0)
