@@ -327,10 +327,10 @@ export interface DiscoveryQueryBinding {
 }
 
 // These observations contain value records and UTC instants, plus the original callbacks.
-// Copy both at ingress and on read; in particular DateTime can lazily cache its calendar parts.
-// A copy this function made that holds no instant is frozen all the way down, so it is never copied again: most of
-// the memoized configuration and of a verified page is copied once, not on every request and every read. An instant
-// stays mutable (its lazy calendar cache), so it and everything holding one is copied every time.
+// Copy both at ingress and on read. A copy this function made is frozen all the way down, so it is never copied
+// again: the memoized lane, configuration and verified page are copied once, not on every request and every read. An
+// instant is copied as a frozen UTC instant too; effect keeps the calendar parts a frozen instant computes lazily
+// beside it (its `sealedCaches`), so freezing one changes nothing it answers.
 const sharedCopy = Symbol('frozen observation copy');
 const isSharedCopy = <A>(member: A): boolean => !Predicate.isObject(member) || Object.hasOwn(member, sharedCopy);
 const frozenCopy = <A extends object, Member>(copy: A, members: readonly Member[]): A => {
@@ -351,7 +351,7 @@ const copyObservation = <A>(value: A): A => {
     const entries = Object.entries(value).map(([key, member]) => [key, copyObservation(member)] as const);
     const copy = { ...value, ...Object.fromEntries(entries) };
     if (DateTime.isDateTime(value)) {
-      return Object.assign(DateTime.toUtc(value), copy);
+      return frozenCopy(Object.assign(DateTime.toUtc(value), copy), []);
     }
     return frozenCopy(
       copy,
@@ -359,6 +359,40 @@ const copyObservation = <A>(value: A): A => {
     );
   }
   return value;
+};
+
+/**
+ * The canonical JSON and digest of an observation. A shared copy is frozen all the way down, so each is computed once:
+ * the memoized lane's bindings and the configuration's lexicon are read by every request of their slice.
+ */
+type Observation = EffectiveSearchConfiguration['lexicon'] | DiscoveryContext['lane']['attributeRoleBindings'];
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Text of a frozen copy; it goes with its copy.
+const sharedJson = new WeakMap<Observation, string>();
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Digest of a frozen copy; it goes with its copy.
+const sharedDigests = new WeakMap<Observation, string>();
+const observationJson = (value: Observation): string => {
+  if (!Object.hasOwn(value, sharedCopy)) {
+    return coreSearchStableJson(value);
+  }
+  const known = sharedJson.get(value);
+  if (known !== undefined) {
+    return known;
+  }
+  const json = coreSearchStableJson(value);
+  sharedJson.set(value, json);
+  return json;
+};
+const observationDigest = (value: Observation): string => {
+  if (!Object.hasOwn(value, sharedCopy)) {
+    return coreSearchStableDigest(value);
+  }
+  const known = sharedDigests.get(value);
+  if (known !== undefined) {
+    return known;
+  }
+  const digest = coreSearchStableDigest(value);
+  sharedDigests.set(value, digest);
+  return digest;
 };
 
 const copyConfiguration = ({
@@ -487,7 +521,7 @@ const validateBoundProfile = Effect.fnUntraced(function* validateBoundProfile(
   }).pipe(Effect.catch(unavailable));
   if (
     coreSearchStructuredProfileFingerprint(profile) !== lane.profileFingerprint ||
-    attributeBindings !== coreSearchStableJson(lane.attributeRoleBindings)
+    attributeBindings !== observationJson(lane.attributeRoleBindings)
   ) {
     return yield* unavailable();
   }
@@ -629,7 +663,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   }).pipe(Effect.catch(unavailable));
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable), Effect.map(copyObservation));
   const configurationBasis = configuration.basis;
-  const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
+  const attributeBindings = observationJson(lane.attributeRoleBindings);
   /** The same publication as bound: every identity stamp, the seal and the lane's bindings. */
   const checkFresh = Effect.fnUntraced(function* checkFresh(
     fresh: DiscoveryContext,
@@ -639,7 +673,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     if (
       (freshIdentity.configurationGeneration === identity.configurationGeneration &&
         freshConfiguration.basis !== configurationBasis) ||
-      coreSearchStableJson(fresh.lane.attributeRoleBindings) !== attributeBindings ||
+      observationJson(fresh.lane.attributeRoleBindings) !== attributeBindings ||
       fresh.lane.sliceId !== lane.sliceId ||
       fresh.lane.classificationBasis !== seal.classificationBasis ||
       fresh.lane.coverageSetId !== seal.setId ||
@@ -826,7 +860,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     terms.analyzer,
   ).pipe(Effect.catchTags({ QueryUnsupported: unavailable }));
   const configGeneration = String(configuration.generation);
-  const lexiconRevision = coreSearchStableDigest(configuration.lexicon);
+  const lexiconRevision = observationDigest(configuration.lexicon);
   const sealDigest = coreSearchStableDigest({ seal: seal.digest, sealRevision: String(lane.sealRevision) });
   const plan: BuildCoreQueryInput = {
     ...terms,
