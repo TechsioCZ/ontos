@@ -5,7 +5,6 @@ import { recoverSqlTransactionError } from '../../actions/repository.ts';
 import { CoreDatabase } from '../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
-import type { CoreTransaction } from '../../db/types.ts';
 import { accessDecisionLogs } from '../../db/schema.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
@@ -19,14 +18,7 @@ import type { AccessDecisionLogDatabase, AccessDecisionLogEntry } from './decisi
  * is, and a failure is UNAVAILABLE, so a batch whose evidence was not kept is not answered.
  */
 export interface AccessDecisionLogBatchWriter {
-  /**
-   * `transaction` is a transaction the caller already owns (O75), exactly as `AccessDecisionLog.record` takes it: the
-   * rows commit or roll back with it. A caller with no transaction leaves it out and the batch opens its own.
-   */
-  readonly recordAll: (
-    entries: readonly AccessDecisionLogEntry[],
-    transaction?: CoreTransaction,
-  ) => Effect.Effect<void, AccessDecisionUnavailable>;
+  readonly recordAll: (entries: readonly AccessDecisionLogEntry[]) => Effect.Effect<void, AccessDecisionUnavailable>;
 }
 
 export class AccessDecisionLogBatch extends Context.Service<AccessDecisionLogBatch, AccessDecisionLogBatchWriter>()(
@@ -41,7 +33,6 @@ const recordAllEffect = Effect.fn('AccessDecisionLog.recordAll')(function* recor
   database: AccessDecisionLogDatabase,
   crypto: SecureRandom.SecureRandom['Service'],
   entries: readonly AccessDecisionLogEntry[],
-  transaction?: CoreTransaction,
 ) {
   const [first] = entries;
   if (first === undefined) {
@@ -59,7 +50,7 @@ const recordAllEffect = Effect.fn('AccessDecisionLog.recordAll')(function* recor
     rows.slice(index * DECISION_LOG_ROWS_PER_INSERT, (index + 1) * DECISION_LOG_ROWS_PER_INSERT),
   );
   // One connection holds the transaction, so its inserts run one after another.
-  const insert = (opened: CoreTransaction) =>
+  return yield* database.executor.transaction((opened) =>
     installOperationalScope(opened, first.scope, database.enrollment).pipe(
       Effect.andThen(() =>
         Effect.forEach(chunks, (chunk) => opened.insert(accessDecisionLogs).values(chunk), {
@@ -67,16 +58,16 @@ const recordAllEffect = Effect.fn('AccessDecisionLog.recordAll')(function* recor
           discard: true,
         }),
       ),
-    );
-  return yield* transaction === undefined ? database.executor.transaction(insert) : insert(transaction);
+    ),
+  );
 });
 
 export const makeDrizzleAccessDecisionLogBatch = (
   database: AccessDecisionLogDatabase,
   crypto: SecureRandom.SecureRandom['Service'],
 ): AccessDecisionLogBatchWriter => ({
-  recordAll: (entries, transaction) =>
-    recordAllEffect(database, crypto, entries, transaction).pipe(
+  recordAll: (entries) =>
+    recordAllEffect(database, crypto, entries).pipe(
       recoverSqlTransactionError,
       Effect.mapError(logUnavailable),
       Effect.asVoid,

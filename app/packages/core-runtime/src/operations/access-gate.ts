@@ -7,8 +7,6 @@ import { AccessPrincipalKindSource } from '../access/enforcement/actor.ts';
 import type { AccessPrincipalKinds, PrincipalKindQuery } from '../access/enforcement/actor.ts';
 import { AccessDecisionLog } from '../access/enforcement/decision-log.ts';
 import type { AccessDecisionLogEntry, AccessDecisionLogWriter } from '../access/enforcement/decision-log.ts';
-import { AccessDecisionLogBatch } from '../access/enforcement/decision-log-batch.ts';
-import type { AccessDecisionLogBatchWriter } from '../access/enforcement/decision-log-batch.ts';
 import { LegalEntityCandidates } from '../access/enforcement/legal-entities.ts';
 import type { AccessLegalEntityCandidates } from '../access/enforcement/legal-entities.ts';
 import { AccessWorkloadBindingSource } from '../access/enforcement/workload-port.ts';
@@ -152,8 +150,6 @@ export interface AccessEnforcementPorts {
   readonly check: DecisionCheckPort;
   readonly currentness?: AccessAuthorityCurrentness;
   readonly decisionLog: AccessDecisionLogWriter;
-  /** The batch evidence writer, when the composition binds one; without it a batch records one row at a time. */
-  readonly decisionLogBatch?: AccessDecisionLogBatchWriter;
   /**
    * The intent source, not a resolved authority: the gate asks it for one port per request scope
    * (O66), which is exactly what the seam's service reads.
@@ -177,11 +173,10 @@ export const AccessEnforcementPortsLive = Effect.gen(function* resolveAccessEnfo
   // The registry is optional: a composition that binds none admits no workload and fails closed (O73).
   const workloadBindings = yield* Effect.serviceOption(AccessWorkloadBindingSource);
   const privacyDispatchLiveness = Option.getOrUndefined(yield* Effect.serviceOption(PrivacyDispatchLivenessSource));
-  const decisionLogBatch = Option.getOrUndefined(yield* Effect.serviceOption(AccessDecisionLogBatch));
   return Object.freeze(
     withOptional(
       withOptional(
-        withOptional({ candidates, check, decisionLog, intent, principalKinds }, 'decisionLogBatch', decisionLogBatch),
+        { candidates, check, decisionLog, intent, principalKinds },
         'privacyDispatchLiveness',
         privacyDispatchLiveness,
       ),
@@ -210,7 +205,7 @@ export const joinAccessEnforcementPorts = (
   transaction: CoreTransaction,
   operationAt?: DateTime.Utc,
 ): AccessEnforcementPorts => {
-  const { decisionLogBatch, privacyDispatchLiveness, workloadBindings } = ports;
+  const { privacyDispatchLiveness, workloadBindings } = ports;
   const joined = {
     candidates: Object.freeze({
       listCandidateIds: (scope: OperationalScope) => ports.candidates.listCandidateIds(scope, transaction),
@@ -227,15 +222,7 @@ export const joinAccessEnforcementPorts = (
     }),
   };
   const withLiveness = withOptional(
-    withOptional(
-      joined,
-      'decisionLogBatch',
-      decisionLogBatch === undefined
-        ? undefined
-        : Object.freeze({
-            recordAll: (entries: readonly AccessDecisionLogEntry[]) => decisionLogBatch.recordAll(entries, transaction),
-          }),
-    ),
+    joined,
     'privacyDispatchLiveness',
     privacyDispatchLiveness === undefined
       ? undefined
@@ -275,17 +262,13 @@ const contextOf = (ports: AccessEnforcementPorts) => {
 const decisionPortsOf = (ports: AccessEnforcementPorts): AccessDecisionPorts =>
   withOptional(
     withOptional(
-      withOptional(
-        {
-          authorityFor: ports.intent.authorityFor,
-          check: ports.check,
-          decisionLog: ports.decisionLog,
-          legalEntities: ports.candidates,
-          principalKinds: ports.principalKinds,
-        },
-        'decisionLogBatch',
-        ports.decisionLogBatch,
-      ),
+      {
+        authorityFor: ports.intent.authorityFor,
+        check: ports.check,
+        decisionLog: ports.decisionLog,
+        legalEntities: ports.candidates,
+        principalKinds: ports.principalKinds,
+      },
       'privacyDispatchLiveness',
       ports.privacyDispatchLiveness,
     ),
