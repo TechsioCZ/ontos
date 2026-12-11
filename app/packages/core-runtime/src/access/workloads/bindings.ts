@@ -7,6 +7,7 @@ import { installOperationalScope } from '../../db/scoped-transaction.ts';
 import { accessWorkloadBindings } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
+import { rememberedAdmissionRead } from '../enforcement/admission-reads.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import { AccessWorkloadBindingSource } from '../enforcement/workload-port.ts';
 import type { AccessWorkloadBindings, WorkloadBindingQuery } from '../enforcement/workload-port.ts';
@@ -82,8 +83,37 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
               ),
           ),
         );
-      const keys = yield* (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
-        Effect.mapError(readUnavailable),
+      // One admission asks this once (`rememberedAdmissionRead`): the answer depends on the queried principal, the
+      // scope its rows are read in and the verified workload its assertion names.
+      const memoKey = [
+        'workload-keys',
+        query.tenantId,
+        query.principalId,
+        query.scope.tenantId,
+        query.scope.legalEntityId ?? '',
+        ...(workload === undefined
+          ? ['no-workload']
+          : [
+              workload.sourceMode,
+              workload.workloadKey,
+              workload.bindingIncarnation,
+              workload.runReference,
+              workload.claimId ?? '',
+              workload.workerKey ?? '',
+              workload.workerModuleKey ?? '',
+              workload.originalPrincipalId ?? '',
+              workload.originalWorkloadKey ?? '',
+              workload.originalWorkloadBindingIncarnation ?? '',
+              workload.originalOwnerBindingIncarnation ?? '',
+              workload.recovery === undefined ? 'original' : 'recovery',
+            ]),
+      ].join('\u0000');
+      const keys = yield* rememberedAdmissionRead(
+        memoKey,
+        transaction !== undefined,
+        (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
+          Effect.mapError(readUnavailable),
+        ),
       );
       return new Set(keys.map(({ workloadKey }) => workloadKey));
     },

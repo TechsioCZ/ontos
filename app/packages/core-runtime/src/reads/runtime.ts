@@ -8,6 +8,7 @@ import {
   isTrustedSupportRecoveryPrincipalContext,
   readVerifiedGatewayCompositionRevision,
 } from '../auth/system-principal-context-provenance.ts';
+import { withAdmissionReads } from '../access/enforcement/admission-reads.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   loadModuleOperationAdmission,
@@ -2388,10 +2389,10 @@ const readRuntimeFromDependencies = <
     // evidence) in the same fenced governed transaction as any other governed read, and that transaction
     // ends before `run` starts: no transaction or composition lock is held across its module code, whose
     // kernel transactions, evidence write and module route each check the admitted revision again.
-    const outcome =
-      compositionRevision === undefined
-        ? yield* executeTrustedRead(database.executor)
-        : yield* governedRead(compositionRevision);
+    // The admission asks each Core identity question once (`withAdmissionReads`); module code runs after it, outside.
+    const outcome = yield* withAdmissionReads(
+      compositionRevision === undefined ? executeTrustedRead(database.executor) : governedRead(compositionRevision),
+    );
     return yield* Match.valueTags(outcome, {
       AdmittedRun: ({ admittedRun }) => admittedRun,
       Released: ({ released }) => Effect.succeed(released),
