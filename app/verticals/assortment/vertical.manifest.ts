@@ -35,6 +35,8 @@ import { createApplicabilityBindingAction } from './src/actions/create-applicabi
 import { createClosedAssortmentBoundaryAction } from './src/actions/create-closed-assortment-boundary.action.ts';
 import { createRuleAction } from './src/actions/create-rule.action.ts';
 import { createRuleRevisionAction } from './src/actions/create-rule-revision.action.ts';
+import { DecideGuestDiscoveryNowApi } from '@app/assortment-contracts/decide-guest-discovery-now';
+import { decideGuestDiscoveryNowRead } from './src/api/decide-guest-discovery-now.read.ts';
 import { DecisionExplanationApi } from './shared/apis/decision-explanation.ts';
 import { decisionSetProofResourceDescriptor } from './shared/resources/decision-set-proof.ts';
 import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
@@ -198,6 +200,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'applicability-binding-detail': ApplicabilityBindingDetailApi,
       'closed-assortment-boundary-detail': ClosedAssortmentBoundaryDetailApi,
       configuration: ConfigurationApi,
+      'decide-guest-discovery-now': DecideGuestDiscoveryNowApi,
       'decision-explanation': DecisionExplanationApi,
       'discovery-disclosure': DiscoveryDisclosureApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
@@ -241,6 +244,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'closed-assortment-boundary-detail',
         operationKey: 'closedAssortmentBoundaryDetail.execute',
         registration: closedAssortmentBoundaryDetailRead,
+      },
+      {
+        apiKey: 'decide-guest-discovery-now',
+        operationKey: 'decideGuestDiscoveryNow.execute',
+        registration: decideGuestDiscoveryNowRead,
       },
       {
         apiKey: 'discovery-disclosure',

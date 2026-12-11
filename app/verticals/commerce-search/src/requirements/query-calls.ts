@@ -1,3 +1,4 @@
+import { decideGuestDiscoveryNowOperation } from '@app/assortment-contracts/decide-guest-discovery-now';
 import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { publicCategorySearchOperation } from '@app/catalog-selection-contracts/public-category-search';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
@@ -13,6 +14,7 @@ export const discoveryQueryCalls = (entrypointKey: DiscoveryQueryEntrypointKey) 
     verifyGuestDiscoveryCoverageOperation,
     `${entrypointKey}.requirement.verify-guest-discovery-coverage`,
   ),
+  decideNow: declaredCall(decideGuestDiscoveryNowOperation, `${entrypointKey}.requirement.decide-guest-discovery-now`),
   guest: declaredCall(guestStorefrontDiscoveryContextOperation, `${entrypointKey}.requirement.guest-discovery-context`),
 });
 
@@ -39,6 +41,14 @@ export const discoveryQueryRequirements = (entrypointKey: DiscoveryQueryEntrypoi
       evidence: ['commerce.assortment.evidence.guest-discovery-coverage-current'],
       key: calls.coverage.requirementKey,
       provider: calls.coverage.operation.provider,
+    },
+    {
+      callers: storefrontCaller,
+      condition: 'commerce.search.condition.decide-guest-discovery-now-required',
+      entrypointKey,
+      evidence: ['commerce.assortment.evidence.guest-discovery-decision-current'],
+      key: calls.decideNow.requirementKey,
+      provider: calls.decideNow.operation.provider,
     },
     {
       callers: storefrontCaller,

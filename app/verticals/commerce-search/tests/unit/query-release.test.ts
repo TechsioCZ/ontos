@@ -202,7 +202,7 @@ describe('discovery release', () => {
     }),
   );
 
-  it('declares exactly the Guest and combined coverage calls with distinct requirements for every storefront read', () => {
+  it('declares exactly the Guest, combined coverage and live decision calls with distinct requirements for every storefront read', () => {
     const operations = entrypoints.flatMap(discoveryQueryRequirements);
     const requirements = Schema.decodeUnknownSync(OntosModuleRequirementsSchema)({
       coreCapabilities: [],
@@ -218,7 +218,7 @@ describe('discovery release', () => {
         requirements,
       }),
     ).toBeUndefined();
-    expect(new Set(operations.map(({ key }) => key)).size).toBe(6);
+    expect(new Set(operations.map(({ key }) => key)).size).toBe(9);
     for (const consumerEntrypointKey of entrypoints) {
       const declared = discoveryQueryCalls(consumerEntrypointKey);
       expect(
@@ -241,6 +241,11 @@ describe('discovery release', () => {
         [
           'coverage',
           'commerce.assortment.api.verify-guest-discovery-coverage',
+          [{ kind: 'person', legalEntityScope: 'subject' }],
+        ],
+        [
+          'decideNow',
+          'commerce.assortment.api.decide-guest-discovery-now',
           [{ kind: 'person', legalEntityScope: 'subject' }],
         ],
         [

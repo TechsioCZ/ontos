@@ -11,6 +11,7 @@ import { createApplicabilityBindingAction } from './src/actions/create-applicabi
 import { createClosedAssortmentBoundaryAction } from './src/actions/create-closed-assortment-boundary.action.ts';
 import { createRuleAction } from './src/actions/create-rule.action.ts';
 import { createRuleRevisionAction } from './src/actions/create-rule-revision.action.ts';
+import { decideGuestDiscoveryNowRead } from './src/api/decide-guest-discovery-now.read.ts';
 import { decisionExplanationRead } from './src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from './src/api/discovery-disclosure.read.ts';
 import { endApplicabilityBindingAction } from './src/actions/end-applicability-binding.action.ts';
@@ -52,6 +53,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
       'applicability-binding-detail': () => import('./src/api/applicability-binding-detail-client.ts'),
       'closed-assortment-boundary-detail': () => import('./src/api/closed-assortment-boundary-detail-client.ts'),
       configuration: () => import('./src/api/configuration-client.ts'),
+      'decide-guest-discovery-now': () => import('@app/assortment-contracts/decide-guest-discovery-now/client'),
       'decision-explanation': () => import('./src/api/decision-explanation-client.ts'),
       'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
       purchase: () => import('./src/api/purchase-client.ts'),
@@ -94,6 +96,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     applicabilityBindingDetailRead,
     closedAssortmentBoundaryDetailRead,
     configurationRead,
+    decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
     purchaseRead,

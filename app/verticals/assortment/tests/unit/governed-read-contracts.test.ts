@@ -28,6 +28,7 @@ import {
   discoveryDisclosureRequirementKeys,
 } from '../../src/adapters/discovery-disclosure-calls.ts';
 import { configurationRead } from '../../src/api/configuration.read.ts';
+import { decideGuestDiscoveryNowRead } from '../../src/api/decide-guest-discovery-now.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
@@ -157,6 +158,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     applicabilityBindingDetailRead,
     closedAssortmentBoundaryDetailRead,
     configurationRead,
+    decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
     purchaseRead,
@@ -175,6 +177,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
       'commerce.assortment.api.applicability-binding-detail',
       'commerce.assortment.api.closed-assortment-boundary-detail',
       'commerce.assortment.api.configuration',
+      'commerce.assortment.api.decide-guest-discovery-now',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
       'commerce.assortment.api.purchase',
@@ -192,6 +195,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'applicability-binding-detail',
     'closed-assortment-boundary-detail',
     'configuration',
+    'decide-guest-discovery-now',
     'decision-explanation',
     'discovery-disclosure',
     'import-symmy-rule-action',
@@ -207,6 +211,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
   expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
     ['applicability-binding-detail', applicabilityBindingDetailRead],
     ['closed-assortment-boundary-detail', closedAssortmentBoundaryDetailRead],
+    ['decide-guest-discovery-now', decideGuestDiscoveryNowRead],
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
     ['rule-revision-detail', ruleRevisionDetailRead],
