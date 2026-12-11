@@ -328,22 +328,35 @@ export interface DiscoveryQueryBinding {
 
 // These observations contain value records and UTC instants, plus the original callbacks.
 // Copy both at ingress and on read; in particular DateTime can lazily cache its calendar parts.
+// A copy this function made that holds no instant is frozen all the way down, so it is never copied again: most of
+// the memoized configuration and of a verified page is copied once, not on every request and every read. An instant
+// stays mutable (its lazy calendar cache), so it and everything holding one is copied every time.
+const sharedCopy = Symbol('frozen observation copy');
+const isSharedCopy = <A>(member: A): boolean => !Predicate.isObject(member) || Object.hasOwn(member, sharedCopy);
+const frozenCopy = <A extends object, Member>(copy: A, members: readonly Member[]): A => {
+  if (members.every(isSharedCopy)) {
+    Object.defineProperty(copy, sharedCopy, { value: true });
+  }
+  return Object.freeze(copy);
+};
 const copyObservation = <A>(value: A): A => {
+  if (Predicate.isObject(value) && Object.hasOwn(value, sharedCopy)) {
+    return value;
+  }
   if (Array.isArray(value)) {
-    const copy = Object.assign([], value, value.map(copyObservation));
-    Object.freeze(copy);
-    return copy;
+    const members = value.map(copyObservation);
+    return frozenCopy(Object.assign([], value, members), members);
   }
   if (Predicate.isObject(value)) {
-    const copy = {
-      ...value,
-      ...Object.fromEntries(Object.entries(value).map(([key, member]) => [key, copyObservation(member)])),
-    };
+    const entries = Object.entries(value).map(([key, member]) => [key, copyObservation(member)] as const);
+    const copy = { ...value, ...Object.fromEntries(entries) };
     if (DateTime.isDateTime(value)) {
       return Object.assign(DateTime.toUtc(value), copy);
     }
-    Object.freeze(copy);
-    return copy;
+    return frozenCopy(
+      copy,
+      entries.map(([, member]) => member),
+    );
   }
   return value;
 };
