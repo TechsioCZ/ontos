@@ -131,6 +131,7 @@ import {
   SubjectAccessInspectionLive,
   SubjectInspectionIdentitySourceLive,
 } from '@app/core-runtime/access/enforcement';
+import { STOREFRONT_REQUEST_HEADER } from '@app/shared-contracts/server/gateway-context-api-key';
 
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { runEffectRequest } from '@modern-js/bff-effect/effect-client';
@@ -580,6 +581,14 @@ const headerValue = (headers: RequestHeaders, name: string): string | undefined 
 
 const correlationFromRequest = (request: RequestWithHeaders): string =>
   headerValue(request.headers, 'x-correlation-id') ?? 'missing';
+
+const generatedRequestIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** The storefront request an edge exchange names (`STOREFRONT_REQUEST_HEADER`), when it names a generated one. */
+const storefrontRequestOf = (request: RequestWithHeaders): Option.Option<string> =>
+  Option.filter(Option.fromNullishOr(headerValue(request.headers, STOREFRONT_REQUEST_HEADER)), (value) =>
+    generatedRequestIdentifier.test(value),
+  );
 
 const requestLogAnnotations = (
   request: RequestWithHeaders,
@@ -3534,13 +3543,15 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
           verifiedProviderKeyId: verified.providerKeyId,
         }).pipe(
           Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
-          // The exchanges of one storefront request share its client binding read: one caller, one request
-          // correlation. A request that names no correlation shares nothing.
+          // The exchanges of one storefront request share its client binding read: one caller, one request the
+          // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
+          // it; an exchange that names no generated request shares nothing.
           Effect.provideService(
             StorefrontAdmissionRequest,
-            requestCorrelation === 'missing'
-              ? Option.none()
-              : Option.some(`${verified.providerKeyId}\u0000${requestCorrelation}`),
+            Option.map(
+              storefrontRequestOf(request),
+              (storefrontRequest) => `${verified.providerKeyId}\u0000${storefrontRequest}`,
+            ),
           ),
           Effect.catchTags({
             GatewayDelegationError: (error) =>

@@ -51,6 +51,7 @@
     "./auth/external-identity-provider": "./src/auth/external-identity-provider.ts",
     "./auth/managed-api-key-eligibility": "./src/auth/managed-api-key-eligibility.ts",
     "./execution/module-call-route": "./src/execution/module-call-route.ts",
+    "./execution/request-deadline": "./src/execution/request-deadline.ts",
     "./auth/external-identity-admission": "./src/auth/external-identity/verifier.ts",
     "./auth/external-identity-contracts": "./src/auth/external-identity-contracts.ts",
     "./auth/gateway-assertion-redemption": "./src/auth/gateway-assertion-redemption.ts",

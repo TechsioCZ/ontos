@@ -16,15 +16,25 @@ import { HttpClient, HttpClientRequest } from 'effect/http';
 
 import { refuseRedirects, withoutFollowingRedirects } from './key-transport.ts';
 
+/**
+ * Names the one storefront request a delegated exchange belongs to: an identifier the storefront edge generated for
+ * that request alone, never a value its client supplied. Shell shares a storefront client's binding read only between
+ * exchanges naming the same request.
+ */
+export const STOREFRONT_REQUEST_HEADER = 'x-ontos-storefront-request';
+
 export interface ApiKeyGatewayContextClientOptions {
   readonly apiKey: Redacted.Redacted;
   readonly baseUrl: string | URL;
   readonly requestCorrelation: string;
+  /** The edge-generated identifier of the storefront request this exchange serves (`STOREFRONT_REQUEST_HEADER`). */
+  readonly storefrontRequest?: string;
 }
 
 interface ApiKeyGatewayContextTransportOptions {
   readonly baseUrl: string | URL;
   readonly requestCorrelation: string;
+  readonly storefrontRequest?: string;
 }
 
 const ApiKeyGatewayContextTransport = Context.Reference<Option.Option<ApiKeyGatewayContextTransportOptions>>(
@@ -39,12 +49,16 @@ const attachTransport = HttpClient.mapRequestEffect((request) =>
     Effect.map(
       Option.match({
         onNone: () => request,
-        onSome: (options) =>
-          HttpClientRequest.setHeader(
+        onSome: (options) => {
+          const correlated = HttpClientRequest.setHeader(
             HttpClientRequest.prependUrl(request, options.baseUrl.toString()),
             'x-correlation-id',
             options.requestCorrelation,
-          ),
+          );
+          return options.storefrontRequest === undefined
+            ? correlated
+            : HttpClientRequest.setHeader(correlated, STOREFRONT_REQUEST_HEADER, options.storefrontRequest);
+        },
       }),
     ),
   ),
