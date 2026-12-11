@@ -1596,6 +1596,9 @@ const relay = Effect.fn('AppHost.relay')(function* relay(
     Effect.raceFirst(
       stopping.pipe(Effect.andThen(Effect.fail(new RelayFailure({ code: 'HOST_STOPPING', stage: 'request' })))),
     ),
+    // The server runs a request's handler uninterruptibly. While the unit still owes the answer, a client that left
+    // interrupts it here: the relayed request is aborted, so the unit stops working for nobody.
+    Effect.interruptible,
   );
   if (target.drainPeer === true && response.headers[DRAIN_REFUSED_HEADER] !== undefined) {
     response.body.resume();
