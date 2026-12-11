@@ -104,7 +104,8 @@ interface EvidenceDatabase {
 }
 
 const settle = Effect.fn('ReadRunEvidence.settle')(function* settle(database: EvidenceDatabase, input: SettleInput) {
-  const { rows } = input;
+  // A read declared without evidence (`captureMode: 'none'`) opens no evidence transaction at all.
+  const rows = input.rows.filter(({ captureMode }) => captureMode !== 'none');
   if (!Arr.isReadonlyArrayNonEmpty(rows)) {
     return;
   }

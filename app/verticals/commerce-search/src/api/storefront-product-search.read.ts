@@ -81,7 +81,7 @@ export const storefrontProductSearchRead = defineRead(
     calls: storefrontProductSearchCalls,
     entrypoint: storefrontProductSearchEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
+      captureMode: 'none',
       policyKey: 'commerce.search.api.storefront-product-search.evidence.v1',
     },
     inputSchema: StorefrontProductSearchRequestSchema,
