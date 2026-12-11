@@ -173,7 +173,7 @@ const fixture = (missing?: MissingAuthority) =>
             return yield* (unavailable ? makeCheck({ authority: spec, failure: true }).port : check).checkBulk(items);
           }),
       },
-      decisionLog: { record: () => Effect.void },
+      decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       intent: { authorityFor: () => authority, joined: () => ({ authorityFor: () => authority }) },
       principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
     };

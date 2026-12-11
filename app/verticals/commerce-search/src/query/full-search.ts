@@ -12,6 +12,7 @@ import {
   readVerifiedDiscoveryPage,
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
+  withPublicationRestart,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
@@ -176,5 +177,7 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       yield* ensureGroupRelease(observation);
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, search);
+    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+      withPublicationRestart(runContext, search),
+    );
   });

@@ -130,6 +130,13 @@ const logWriter = (fail = false) => {
       state.entries.push(entry);
       return Effect.void;
     },
+    recordAll: (entries) => {
+      if (fail) {
+        return Effect.fail(accessDecisionUnavailable('the evidence store is unavailable'));
+      }
+      state.entries.push(...entries);
+      return Effect.void;
+    },
   };
   return { log, state };
 };
@@ -232,7 +239,8 @@ const harness = (options: RunOptions = {}) => {
       ? ports
       : {
           ...ports,
-          decisionLogBatch: {
+          decisionLog: {
+            ...ports.decisionLog,
             recordAll: (entries: readonly AccessDecisionLogEntry[]) =>
               options.batchLog === 'fails'
                 ? Effect.fail(accessDecisionUnavailable('the evidence batch could not be written'))

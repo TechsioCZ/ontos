@@ -74,7 +74,7 @@ const gateFor = (input: {
   const ports = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: check.port,
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => authority.port },
     principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
   };

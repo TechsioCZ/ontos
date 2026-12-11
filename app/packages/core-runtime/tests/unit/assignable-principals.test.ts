@@ -197,6 +197,10 @@ const fixture = (
         Effect.sync(() => {
           entries.push(entry);
         }),
+      recordAll: (batch) =>
+        Effect.sync(() => {
+          entries.push(...batch);
+        }),
     },
     intent: {
       authorityFor: (scope) => {

@@ -57,6 +57,7 @@ import {
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
   runDiscoveryQuery,
+  withPublicationRestart,
   withBoundOptionalGroupRelease,
 } from '../../src/query/discovery-pipeline.ts';
 import type { DiscoveryQueryInput } from '../../src/query/discovery-pipeline.ts';
@@ -187,11 +188,19 @@ interface Settings {
   readonly recheckDelay?: boolean;
   readonly releaseAfter?: number;
   readonly requestedMarketId?: typeof GuestStorefrontDiscoveryContextSchema.Type.marketId;
+  /** A catch-up re-seals the lane once, after the first Catalog answer. */
+  readonly reseal?: boolean;
+  /** Serve the query as storefront reads do: again when its publication moved under it. */
+  readonly restart?: boolean;
   /** The installed sealer itself fails: its encryption key cannot encrypt. */
   readonly sealFailure?: boolean;
   readonly staleContinuation?: 'catalog' | 'coverage';
   readonly unavailableOwner?: 'admit' | 'catalog' | 'coverage';
 }
+
+/** The first re-seal of a catch-up moves the lane to its next seal revision; later answers leave it there. */
+const resealOnce = <Lane extends { readonly sealRevision: bigint }>(lane: Lane, reseal = false): Lane =>
+  reseal && lane.sealRevision === 1n ? { ...lane, sealRevision: 2n } : lane;
 
 const measuredFacet = (resourceId: string, revision: number, unitTenantId: string) =>
   Schema.decodeUnknownSync(DiscoveryFacetValueSchema)({
@@ -725,7 +734,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             yield* invalidate.pipe(Effect.orDie);
           }
           catalogAnswered = true;
-          lane = applyChangedDeadline(lane, now, settings.changedDeadline);
+          lane = resealOnce(applyChangedDeadline(lane, now, settings.changedDeadline), settings.reseal);
           return yield* record(catalogStep, {
             _tag: 'Ok' as const,
             value: basisChanged
@@ -1008,7 +1017,12 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     });
     return provideQuery(
       Effect.gen(function* executeQuery() {
-        return settings.proposed === undefined ? yield* runDiscoveryQuery(request, context) : yield* runProposed;
+        if (settings.proposed !== undefined) {
+          return yield* runProposed;
+        }
+        return settings.restart === true
+          ? yield* withPublicationRestart(context, (attempt) => runDiscoveryQuery(request, attempt))
+          : yield* runDiscoveryQuery(request, context);
       }),
     );
   };
@@ -1662,6 +1676,27 @@ describe('shared discovery pipeline', () => {
         }),
       { discard: true },
     ),
+  );
+
+  it.effect('answers from the new publication when a catch-up re-seals the lane during the read', () =>
+    Effect.gen(function* checkRestart() {
+      const resealed = yield* fixture({ reseal: true, restart: true });
+      expect(yield* resealed.run(resealed.intent)).toMatchObject({ kind: 'page', total: 2 });
+      // The first attempt is refused at its recheck, the moved seal is observed, and the second attempt is released.
+      expect(resealed.steps.filter((step) => step === 'admit')).toHaveLength(2);
+      const refused = [...prefix, coverageStep, catalogStep, ...recheck, 'recheck', 'lane', 'admit'];
+      expect(resealed.steps.slice(0, refused.length)).toEqual(refused);
+
+      // A refusal on an unchanged publication is answered as it is.
+      const profile = yield* fixture({ afterCatalog: 'profile', restart: true });
+      expectUnavailable(yield* Effect.flip(profile.run(profile.intent)));
+      expect(profile.steps.filter((step) => step === 'admit')).toHaveLength(1);
+
+      // Core ahead of the lane is a publication in progress; the read is retried a bounded number of times.
+      const window = yield* fixture({ publication: 'window', restart: true });
+      expectUnavailable(yield* Effect.flip(window.run(window.intent)));
+      expect(window.steps.filter((step) => step === 'admit')).toHaveLength(3);
+    }),
   );
 
   it.effect('withholds a nonterminal page after a coherent configuration activation', () =>

@@ -135,6 +135,10 @@ const harness = (options: {
         entries.push(entry);
         return Effect.void;
       },
+      recordAll: (batch) => {
+        entries.push(...batch);
+        return Effect.void;
+      },
     },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: kinds,
@@ -231,7 +235,7 @@ it.effect('is unavailable, not allowed, when the workload registry cannot be rea
     const gate = makeAccessDecisionService({
       authorityFor: () => authority.port,
       check: makeCheck({ authority: { cells: [] } }).port,
-      decisionLog: { record: () => Effect.void },
+      decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       legalEntities: { listCandidateIds: () => Effect.succeed([]) },
       principalKinds: { readKind: () => Effect.succeed(Option.some('system' as const)) },
       privacyDispatchLiveness: { read: () => Effect.succeed(false) },

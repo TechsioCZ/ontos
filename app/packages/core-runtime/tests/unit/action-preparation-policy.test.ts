@@ -91,7 +91,7 @@ const canonicalGate = (allowed = true) => {
   const ports = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: makeCheck({ authority: spec }).port,
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent,
     principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
   };

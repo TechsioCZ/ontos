@@ -110,7 +110,7 @@ const makeFixture = (phase: 'approver' | 'requester', withPreparation = false) =
           return yield* check.checkBulk(items);
         }),
       },
-      decisionLog: { record: () => Effect.void },
+      decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       intent,
       principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
     };
@@ -638,43 +638,39 @@ it.effect('rechecks every durable bound question through the canonical planner a
   }),
 );
 
-for (const batchReads of [false, true]) {
-  const reads = batchReads ? 'batched cell reads' : 'single cell reads';
-  for (const capability of [
-    `${ownerKey}.record.change`,
-    `${ownerKey}.record.write-salary`,
-    `${ownerKey}.record.read`,
-    `${ownerKey}.record.read-salary`,
-  ]) {
-    it.effect(`a different live grant never rescues the lost bound ${capability} authority (${reads})`, () =>
-      Effect.gen(function* originalIncarnationRequired() {
-        const fixture = yield* makeFixture('approver');
-        const original = fixture.spec.cells.find((candidate) => candidate.capabilityKey === capability);
-        const replacement = cell({ capability, mode: original?.mode ?? 'approve' });
-        const authority = makeAuthority({
-          ...fixture.spec,
-          batchReads,
-          cells: [...fixture.spec.cells.filter((candidate) => candidate.capabilityKey !== capability), replacement],
-        }).port;
-        const failure = yield* recheckActionAuthorityV2({
-          authority,
-          check: fixture.check,
-          command: fixture.command,
-          expectation: fixture.expectation,
-          now,
-          proof: fixture.proof,
-          scope,
-        }).pipe(Effect.flip);
-        expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
-      }),
-    );
-  }
+for (const capability of [
+  `${ownerKey}.record.change`,
+  `${ownerKey}.record.write-salary`,
+  `${ownerKey}.record.read`,
+  `${ownerKey}.record.read-salary`,
+]) {
+  it.effect(`a different live grant never rescues the lost bound ${capability} authority`, () =>
+    Effect.gen(function* originalIncarnationRequired() {
+      const fixture = yield* makeFixture('approver');
+      const original = fixture.spec.cells.find((candidate) => candidate.capabilityKey === capability);
+      const replacement = cell({ capability, mode: original?.mode ?? 'approve' });
+      const authority = makeAuthority({
+        ...fixture.spec,
+        cells: [...fixture.spec.cells.filter((candidate) => candidate.capabilityKey !== capability), replacement],
+      }).port;
+      const failure = yield* recheckActionAuthorityV2({
+        authority,
+        check: fixture.check,
+        command: fixture.command,
+        expectation: fixture.expectation,
+        now,
+        proof: fixture.proof,
+        scope,
+      }).pipe(Effect.flip);
+      expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
+    }),
+  );
 }
 
 it.effect('keeps the batched cell read of an approval recheck and still proves the intact saved authority', () =>
   Effect.gen(function* batchedRecheck() {
     const fixture = yield* makeFixture('approver');
-    const authority = makeAuthority({ ...fixture.spec, batchReads: true });
+    const authority = makeAuthority(fixture.spec);
     const live = yield* recheckActionAuthorityV2({
       authority: authority.port,
       check: fixture.check,
@@ -742,6 +738,7 @@ it.effect('distinguishes lost membership, expired deadlines, foreign scope and u
     const unavailable = {
       ...fixture.authority,
       readCells: () => Effect.fail(accessDecisionUnavailable('Intent is unavailable')),
+      readCellsMany: () => Effect.fail(accessDecisionUnavailable('Intent is unavailable')),
     };
     expect(
       Schema.is(ActionPermissionCheckError)(
@@ -799,21 +796,16 @@ const countedInFlight = (
           counter.now -= 1;
         }),
     );
-  const { readCellsMany, readConfigureBases } = port;
+  const { readConfigureBases } = port;
   return withOptional(
-    withOptional(
-      {
-        readCells: (query) => counted(port.readCells(query)),
-        readCompanyOwnership: (query) => counted(port.readCompanyOwnership(query)),
-        readConnection: (query) => counted(port.readConnection(query)),
-        readScope: (query) => counted(port.readScope(query)),
-        readTeamIds: (query) => counted(port.readTeamIds(query)),
-      },
-      'readCellsMany',
-      readCellsMany === undefined
-        ? undefined
-        : (queries: Parameters<typeof readCellsMany>[0]) => counted(readCellsMany(queries)),
-    ),
+    {
+      readCells: (query) => counted(port.readCells(query)),
+      readCellsMany: (queries) => counted(port.readCellsMany(queries)),
+      readCompanyOwnership: (query) => counted(port.readCompanyOwnership(query)),
+      readConnection: (query) => counted(port.readConnection(query)),
+      readScope: (query) => counted(port.readScope(query)),
+      readTeamIds: (query) => counted(port.readTeamIds(query)),
+    },
     'readConfigureBases',
     readConfigureBases === undefined
       ? undefined

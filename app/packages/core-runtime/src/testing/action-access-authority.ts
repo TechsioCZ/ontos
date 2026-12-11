@@ -246,7 +246,7 @@ export const makeTestActionAccessPorts = (
   return Object.freeze({
     candidates: Object.freeze({ listCandidateIds: () => Effect.succeed(companies) }),
     check,
-    decisionLog: Object.freeze({ record: () => Effect.void }),
+    decisionLog: Object.freeze({ record: () => Effect.void, recordAll: () => Effect.void }),
     intent: Object.freeze({
       authorityFor,
       // The same scripted authority over a transaction the caller already owns (O75): it reads no

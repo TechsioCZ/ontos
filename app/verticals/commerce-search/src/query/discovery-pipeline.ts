@@ -20,7 +20,7 @@ import type {
   CoreSearchStructuredPageBasis,
   CoreSearchStructuredPageRequest,
 } from '@app/core-runtime/search/structured/contracts';
-import { Context, DateTime, Effect, Option, Predicate, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Option, Predicate, Ref, Schema } from 'effect';
 import assert from 'node:assert/strict';
 import {
   FacetGroupSchema,
@@ -60,7 +60,7 @@ import type {
   VerifiedDiscoveryRelease,
 } from './release.ts';
 import { QUERY_PARSE_OPTIONS } from './request.ts';
-import type { QueryUnavailable } from './outcome.ts';
+import { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
 import type { BoundLaneState } from './slice-directory.ts';
 
@@ -399,7 +399,11 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
         : {
             kind: 'read',
             run: (discovery, services: DiscoveryQueryServices) =>
-              readEffectiveConfiguration(discovery, services.configuration, context.scope).pipe(
+              (context.servedPublication === undefined
+                ? Effect.void
+                : Ref.set(context.servedPublication, Option.some(discovery))
+              ).pipe(
+                Effect.andThen(readEffectiveConfiguration(discovery, services.configuration, context.scope)),
                 Effect.map((configuration): DiscoveryQueryBinding => ({
                   configuration,
                   configurationSelector: activeSelector,
@@ -891,6 +895,67 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     verifiedPage,
   } as const;
 });
+
+/** At most this many fresh attempts follow a read that failed while its publication moved. */
+const publicationRestarts = 2;
+
+/**
+ * Whether the serving publication moved since `bound` was read: another lane or seal now serves the slice, or Core
+ * already committed past the bound lane (a catch-up commits Core first and seals the lane right after).
+ */
+const publicationMoved = (bound: DiscoveryContext, context: QueryContext) =>
+  context
+    .transaction(
+      Effect.fn('CommerceSearch.publicationMoved')(function* observeServingPublication(
+        services: DiscoveryQueryServices,
+      ) {
+        const lane = Option.getOrUndefined(yield* services.directory.lookup(bound.guest))?.lane;
+        if (lane === null || lane === undefined) {
+          return false;
+        }
+        if (
+          lane.laneId !== bound.lane.laneId ||
+          String(lane.sealRevision) !== String(bound.lane.sealRevision) ||
+          String(lane.coreActiveRevision) !== bound.lane.coreActiveRevision ||
+          String(lane.coreInvalidationRevision) !== bound.lane.coreInvalidationRevision
+        ) {
+          return true;
+        }
+        const unit = yield* discoveryProjectionUnit(bound.lane);
+        const generation = yield* (yield* CoreSearchProjectionStore).readGeneration(unit, context.scope);
+        return !matchesPublication(generation, bound.lane);
+      }),
+    )
+    .pipe(Effect.orElseSucceed(() => false));
+
+/**
+ * Run a storefront read again when it was refused because the serving publication moved under it. A catch-up advances
+ * Core and re-seals the lane while reads are in flight; such a read never releases its page, and the next attempt
+ * binds the new publication instead of answering unavailable.
+ */
+export const withPublicationRestart = <A, E, R>(
+  context: QueryContext,
+  attempt: (context: QueryContext) => Effect.Effect<A, E, R>,
+) => {
+  const run = Effect.fnUntraced(function* runAttempt(
+    restarts: number,
+  ): Effect.fn.Return<A, E, R | CoreSearchProjectionStore> {
+    const servedPublication = yield* Ref.make(Option.none<DiscoveryContext>());
+    const exit = yield* Effect.exit(attempt({ ...context, servedPublication }));
+    const bound = yield* Ref.get(servedPublication);
+    if (
+      Exit.isSuccess(exit) ||
+      restarts === publicationRestarts ||
+      Option.isNone(bound) ||
+      !Option.exists(Exit.findErrorOption(exit), Schema.is(QueryUnavailable)) ||
+      !(yield* publicationMoved(bound.value, context))
+    ) {
+      return yield* exit;
+    }
+    return yield* run(restarts + 1);
+  });
+  return run(0);
+};
 
 export const runDiscoveryQuery = Effect.fnUntraced(function* runDiscoveryQuery<E, R>(
   input: DiscoveryQueryInput<E, R>,

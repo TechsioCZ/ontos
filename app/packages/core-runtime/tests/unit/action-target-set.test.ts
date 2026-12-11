@@ -191,6 +191,10 @@ const canonicalGate = (
         Effect.sync(() => {
           logs.push(entry);
         }),
+      recordAll: (batch) =>
+        Effect.sync(() => {
+          logs.push(...batch);
+        }),
     },
     intent,
     principalKinds: { readKind: () => Effect.succeed(Option.some('human')) },

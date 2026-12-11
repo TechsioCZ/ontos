@@ -268,6 +268,7 @@ const realScopeResolver = (registeredCompanies: readonly string[], companies: re
     makeAccessDecisionService({
       authorityFor: () => ({
         readCells: () => Effect.die('A workload subject reads no authority cells'),
+        readCellsMany: () => Effect.die('A workload subject reads no authority cells'),
         // This fixture's tenant owns every company it names, so the ownership fence admits and the
         // registration fence is the one under test here (O88, D6).
         readCompanyOwnership: () => Effect.succeed(true),
@@ -276,7 +277,7 @@ const realScopeResolver = (registeredCompanies: readonly string[], companies: re
         readTeamIds: () => Effect.die('A workload subject reads no teams'),
       }),
       check: { checkBulk: () => Effect.die('A workload subject never asks the engine') },
-      decisionLog: { record: () => Effect.void },
+      decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       legalEntities: {
         listCandidateIds: () => Effect.succeed(companies.map((company) => LegalEntityIdSchema.make(company))),
       },

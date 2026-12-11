@@ -59,6 +59,15 @@ export interface AccessDecisionLogWriter {
     entry: AccessDecisionLogEntry,
     transaction?: CoreTransaction,
   ) => Effect.Effect<void, AccessDecisionUnavailable>;
+  /**
+   * Every row of one batch, each exactly as `record` writes it, written together: one scope installation and
+   * multi-row inserts, in `transaction` when the caller owns one, otherwise in one transaction of their own. Every
+   * entry names the same request scope object; either every row is kept or none is.
+   */
+  readonly recordAll: (
+    entries: readonly AccessDecisionLogEntry[],
+    transaction?: CoreTransaction,
+  ) => Effect.Effect<void, AccessDecisionUnavailable>;
 }
 
 /** The runtime binds the evidence writer through this service tag. */
@@ -97,11 +106,8 @@ export interface AccessDecisionLogDatabase {
 export const logUnavailable = (cause: unknown) =>
   accessDecisionUnavailable('The decision could not be recorded as evidence', cause);
 
-/** A fresh id for one decision row from the native secure generator's infallible typed channel. */
-export const decisionLogIdOf = (crypto: SecureRandom.SecureRandom['Service']): Effect.Effect<string> => crypto.uuidV4();
-
-/** The stored row of one entry under its minted id. */
-export const decisionLogRowOf = (entry: AccessDecisionLogEntry, decisionLogId: string) => ({
+/** The stored row of one entry under the id minted for it. */
+const decisionLogRowOf = (entry: AccessDecisionLogEntry, decisionLogId: string) => ({
   actorJson: entry.actor,
   actorPrincipalId: entry.actor.principalId,
   admissionDeadline: entry.admissionDeadline ?? null,
@@ -120,32 +126,56 @@ export const decisionLogRowOf = (entry: AccessDecisionLogEntry, decisionLogId: s
   tenantId: entry.scope.tenantId,
 });
 
-/** One evidence row, written in the scope the decision was taken in; the id is minted here. */
-const recordEffect = Effect.fn('AccessDecisionLog.record')(function* recordDecisionLog(
+/** Rows per INSERT: 16 columns each keeps one statement far below PostgreSQL's 65 535 bind parameters. */
+const DECISION_LOG_ROWS_PER_INSERT = 500;
+
+/** Every row of one batch under the one scope all of them were decided in; the ids are minted here. */
+const recordAllEffect = Effect.fn('AccessDecisionLog.recordAll')(function* recordAllDecisionLogs(
   database: AccessDecisionLogDatabase,
   crypto: SecureRandom.SecureRandom['Service'],
-  entry: AccessDecisionLogEntry,
+  entries: readonly AccessDecisionLogEntry[],
   transaction?: CoreTransaction,
 ) {
-  const decisionLogId = yield* decisionLogIdOf(crypto);
+  const [first] = entries;
+  if (first === undefined) {
+    return yield* Effect.void;
+  }
+  if (entries.some((entry) => entry.scope !== first.scope)) {
+    return yield* accessDecisionUnavailable('A decision record batch must name exactly one request scope');
+  }
+  const rows = yield* Effect.forEach(
+    entries,
+    (entry) => crypto.uuidV4().pipe(Effect.map((decisionLogId) => decisionLogRowOf(entry, decisionLogId))),
+    { concurrency: 1 },
+  );
+  const chunks = Array.from({ length: Math.ceil(rows.length / DECISION_LOG_ROWS_PER_INSERT) }, (_, index) =>
+    rows.slice(index * DECISION_LOG_ROWS_PER_INSERT, (index + 1) * DECISION_LOG_ROWS_PER_INSERT),
+  );
+  // One connection holds the transaction, so its inserts run one after another.
   const insert = (opened: CoreTransaction) =>
-    installOperationalScope(opened, entry.scope, database.enrollment).pipe(
-      Effect.andThen(() => opened.insert(accessDecisionLogs).values(decisionLogRowOf(entry, decisionLogId))),
+    installOperationalScope(opened, first.scope, database.enrollment).pipe(
+      Effect.andThen(() =>
+        Effect.forEach(chunks, (chunk) => opened.insert(accessDecisionLogs).values(chunk), {
+          concurrency: 1,
+          discard: true,
+        }),
+      ),
     );
-  yield* transaction === undefined ? database.executor.transaction(insert) : insert(transaction);
+  return yield* transaction === undefined ? database.executor.transaction(insert) : insert(transaction);
 });
 
 export const makeDrizzleAccessDecisionLog = (
   database: AccessDecisionLogDatabase,
   crypto: SecureRandom.SecureRandom['Service'],
-): AccessDecisionLogWriter => ({
-  record: (entry, transaction) =>
-    recordEffect(database, crypto, entry, transaction).pipe(
+): AccessDecisionLogWriter => {
+  const recordAll: AccessDecisionLogWriter['recordAll'] = (entries, transaction) =>
+    recordAllEffect(database, crypto, entries, transaction).pipe(
       recoverSqlTransactionError,
       Effect.mapError(logUnavailable),
       Effect.asVoid,
-    ),
-});
+    );
+  return { record: (entry, transaction) => recordAll([entry], transaction), recordAll };
+};
 
 export const AccessDecisionLogLive: Layer.Layer<
   AccessDecisionLog,

@@ -6,7 +6,7 @@ import type {
 } from '@app/core-runtime';
 import { ONTOS_SHELL_CONTRIBUTION_ABI, OntosModuleIdSchema, TenantModuleStateService } from '@app/core-runtime';
 import {
-  AccessDecisionLogBatch,
+  AccessDecisionLog,
   AccessIntent,
   AccessPrincipalKindSource,
   DecisionCheck,
@@ -204,7 +204,7 @@ export const subjectInspectionFixture = (input: {
   const intent: (typeof AccessIntent)['Service'] = {
     authorityFor: (requesterScope) => {
       requesterScopes.push(requesterScope);
-      return {
+      const port: ReturnType<(typeof AccessIntent)['Service']['authorityFor']> = {
         readCells: (query) =>
           Effect.sync(() => {
             reads.cells += 1;
@@ -216,6 +216,7 @@ export const subjectInspectionFixture = (input: {
               ),
             ),
           ),
+        readCellsMany: (queries) => Effect.forEach(queries, (query) => port.readCells(query), { concurrency: 1 }),
         readConfigureBases: ({ actor }) =>
           Effect.succeed(input.owners?.includes(actor) === true ? [{ _tag: 'Owner' as const }] : []),
         // The fixture's one tenant owns every company its requester names.
@@ -261,6 +262,7 @@ export const subjectInspectionFixture = (input: {
         },
         readTeamIds: () => Effect.succeed([]),
       };
+      return port;
     },
   };
   const installed = new Set(
@@ -333,7 +335,8 @@ export const subjectInspectionFixture = (input: {
               return checks.map(() => ({ permissionship: 'has' as const }));
             }),
         }),
-        Layer.succeed(AccessDecisionLogBatch, {
+        Layer.succeed(AccessDecisionLog, {
+          record: () => Effect.die('subject inspection writes its rows together'),
           recordAll: (entries) =>
             Effect.suspend(() => {
               writeAttempts += 1;

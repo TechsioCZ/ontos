@@ -203,6 +203,7 @@ interface LinkRow {
 
 const unavailableAuthority: DecisionAuthorityPort = {
   readCells: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
+  readCellsMany: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readCompanyOwnership: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readConfigureBases: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readConnection: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
@@ -244,7 +245,7 @@ const openHarness = Effect.fn('CoreMediaAcceptance.harness')(function* openHarne
   const enforcementPorts: AccessEnforcementPorts = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: { checkBulk: () => Effect.fail(accessDecisionUnavailable('no engine in this suite')) },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => unavailableAuthority },
     principalKinds: makeDrizzleAccessPrincipalKinds({
       enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,

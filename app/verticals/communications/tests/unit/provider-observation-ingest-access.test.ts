@@ -48,13 +48,14 @@ const gateWith = (
   const ports: AccessDecisionPorts = {
     authorityFor: () => ({
       readCells: () => neverAsked('the grant cells'),
+      readCellsMany: () => neverAsked('the grant cells'),
       readCompanyOwnership: () => neverAsked('company ownership'),
       readConnection: () => neverAsked('a connection'),
       readScope: () => neverAsked('the scope'),
       readTeamIds: () => neverAsked('the teams'),
     }),
     check: { checkBulk: () => neverAsked('the grant engine') },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
     workloadBindings: {

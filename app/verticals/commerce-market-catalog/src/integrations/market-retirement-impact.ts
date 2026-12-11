@@ -213,8 +213,13 @@ const hasCompleteCurrentSourceEvidence = (
   return true;
 };
 
+/**
+ * Customer Context's evidence is current as of its evaluation instant, which can never lie in its future; the
+ * assessment it supports is for the retirement's own effective instant, which may.
+ */
 const verifiedAssessment = (
   response: Extract<MarketAffectedUseAssessmentResponse, { readonly outcome: 'VERIFIED' }>,
+  effectiveAt: string,
 ): Effect.Effect<
   MarketRetirementImpactAssessment,
   MarketRetirementImpactAssessmentStale | MarketRetirementImpactAssessmentUnavailable
@@ -230,7 +235,7 @@ const verifiedAssessment = (
   const providerWithoutBoundary = {
     completenessEvidenceReference: `customer-context:market-affected-use:${response.assessmentDigest}`,
     currentnessEvidenceReference: `customer-context:market-affected-use:${response.observedAt}:${response.assessmentDigest}`,
-    effectiveAt: response.evaluatedAt,
+    effectiveAt,
     liveBlockingReferences: {
       count: liveReferenceCount,
       evidenceReference: `customer-context:market-live-references:${response.assessmentDigest}`,
@@ -252,7 +257,7 @@ const verifiedAssessment = (
     assessedMarketRef: response.marketRef,
     assessedMarketRevision: response.marketRevision,
     assessmentDigest: response.assessmentDigest,
-    effectiveAt: response.evaluatedAt,
+    effectiveAt,
     providers: [provider],
     requiredProviderModuleKeys: [CUSTOMER_CONTEXT_MODULE_KEY],
   });
@@ -261,6 +266,7 @@ const verifiedAssessment = (
 const toVerifiedAssessment = (
   request: MarketAffectedUseAssessmentRequest,
   response: MarketAffectedUseAssessmentResponse,
+  effectiveAt: string,
 ) => {
   if (!identityMatches(request, response)) {
     return Effect.fail(
@@ -272,22 +278,30 @@ const toVerifiedAssessment = (
     Match.discriminator('outcome')('STALE', ({ reason }) => Effect.fail(stale(reason))),
     Match.discriminator('outcome')('UNAVAILABLE', ({ reason }) => Effect.fail(unavailable(reason))),
     Match.discriminator('outcome')('VERIFIED', (verified) =>
-      verifiedAssessment(verified).pipe(Effect.map((assessment) => ({ assessment, response: verified }))),
+      verifiedAssessment(verified, effectiveAt).pipe(Effect.map((assessment) => ({ assessment, response: verified }))),
     ),
     Match.exhaustive,
   );
 };
 
+/**
+ * Customer Context assesses affected use as of an instant it has already reached: the retirement's effective instant
+ * when that has passed, otherwise now. Its live references include every scheduled use, and the reservation that
+ * follows fences new ones, so an assessment as of now covers a retirement effective later.
+ */
 const requestFor = (input: {
   readonly effectiveAt: string;
   readonly expectedMarketRevision: number;
   readonly marketRef: MarketAffectedUseAssessmentRequest['marketRef'];
-}): MarketAffectedUseAssessmentRequest => ({
-  evaluatedAt: input.effectiveAt,
-  marketRef: input.marketRef,
-  marketRevision: input.expectedMarketRevision,
-  tenantId: input.marketRef.tenantId,
-});
+}) =>
+  DateTime.now.pipe(
+    Effect.map((now): MarketAffectedUseAssessmentRequest => ({
+      evaluatedAt: DateTime.formatIso(DateTime.min(DateTime.makeUnsafe(input.effectiveAt), now)),
+      marketRef: input.marketRef,
+      marketRevision: input.expectedMarketRevision,
+      tenantId: input.marketRef.tenantId,
+    })),
+  );
 
 const reservationResultMatches = (
   result: ReserveMarketRetirementResult,
@@ -325,19 +339,21 @@ export const makeMarketRetirementImpactAuthority = <AssessmentFailure, Reservati
     readonly expectedMarketRevision: number;
     readonly legalEntityId: string;
     readonly marketRef: MarketAffectedUseAssessmentRequest['marketRef'];
-  }) => {
-    const request = requestFor(input);
-    return executeAssessment(request, {
-      compositionRevision: input.compositionRevision,
-      legalEntityId: input.legalEntityId,
-      requestCorrelation: input.actionInvocationId,
-    }).pipe(
-      Effect.mapError((cause) =>
-        unavailable('The Customer Context Market retirement-impact authority is unavailable', cause),
+  }) =>
+    requestFor(input).pipe(
+      Effect.flatMap((request) =>
+        executeAssessment(request, {
+          compositionRevision: input.compositionRevision,
+          legalEntityId: input.legalEntityId,
+          requestCorrelation: input.actionInvocationId,
+        }).pipe(
+          Effect.mapError((cause) =>
+            unavailable('The Customer Context Market retirement-impact authority is unavailable', cause),
+          ),
+          Effect.flatMap((response) => toVerifiedAssessment(request, response, input.effectiveAt)),
+        ),
       ),
-      Effect.flatMap((response) => toVerifiedAssessment(request, response)),
     );
-  };
   const finishReservation = (
     operation: 'COMMIT' | 'RELEASE',
     input: {
@@ -469,6 +485,11 @@ export const makeMarketRetirementImpactAuthorityFromPublishedClient = ({
     (beforeGateway?.(operationKey) ?? Effect.void).pipe(
       Effect.andThen(acquireMarketOwnerDelegation(scope, crypto, 'commerce-customer-context', compositionRevision)),
     );
+  // The original assessment instant is the prepared basis's; it never follows the retirement's effective instant.
+  const isOriginalEvaluation = (evaluatedAt: string) =>
+    basis === undefined
+      ? evaluatedAt <= DateTime.formatIso(retirement.effectiveAt)
+      : evaluatedAt === basis.reserve.evaluatedAt;
   const recover = () =>
     Effect.gen(function* recoverOriginalReservation() {
       const credential = yield* gateway('commerce.customer-context.api.market-retirement-reservation-recovery');
@@ -503,7 +524,7 @@ export const makeMarketRetirementImpactAuthorityFromPublishedClient = ({
           response.originalReason !== retirement.reason ||
           response.marketRevision !== retirement.expectedRevision ||
           response.releaseGuardHash !== releaseGuardHash ||
-          response.evaluatedAt !== DateTime.formatIso(retirement.effectiveAt) ||
+          !isOriginalEvaluation(response.evaluatedAt) ||
           response.originalReservationVersion !== 1)
       ) {
         return yield* unavailable('Recovered reservation does not match its immutable original source effect');
@@ -738,8 +759,9 @@ export const MarketRetirementImpactAuthorityLive = Layer.effect(
           'commerce-customer-context',
           compositionRevision,
         ).pipe(Effect.mapError((cause) => unavailable('The original retirement gateway is unavailable', cause)));
-        const request = requestFor({
-          effectiveAt: DateTime.formatIso(retirement.effectiveAt),
+        const effectiveAt = DateTime.formatIso(retirement.effectiveAt);
+        const request = yield* requestFor({
+          effectiveAt,
           expectedMarketRevision: retirement.expectedRevision,
           marketRef: retirement.marketRef,
         });
@@ -749,7 +771,7 @@ export const MarketRetirementImpactAuthorityLive = Layer.effect(
           scope.correlationId,
           { baseUrl: new URL(credential.apiBaseUrl), compositionRevision },
         ).pipe(Effect.mapError((cause) => unavailable('The original retirement basis is unavailable', cause)));
-        const verified = yield* toVerifiedAssessment(request, response);
+        const verified = yield* toVerifiedAssessment(request, response, effectiveAt);
         const reserve = yield* Schema.encodeEffect(MarketRetirementReserveBasisSchema)(verified.response).pipe(
           Effect.mapError((cause) => unavailable('The original retirement basis cannot be retained', cause)),
         );

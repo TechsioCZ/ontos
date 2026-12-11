@@ -679,59 +679,47 @@ it.effect('answers a marked surface in one batch exactly as one request on its o
   }),
 );
 
-for (const batchReads of [false, true]) {
-  it.effect(
-    `a defect in the cell read of a structurally decided request never touches the rest of the batch (${batchReads ? 'batched' : 'single'} reads)`,
-    () =>
-      Effect.gen(function* containedSpeculativeRead() {
-        // The owner's admin key is decided structurally; the routine key needs its role cell.
-        const granted = cell({ capability: otherKey });
-        const spec = withOptional(
-          { batchReads, cells: [granted], legalEntityScope: companyScopeOf(companyA) },
-          'configureBases',
-          [owner] as const,
-        );
-        const routine: DecisionCapabilityPolicy = {
-          ...policy,
-          capabilityKey: otherKey,
-          kind: 'action',
-          risk: 'routine',
-        };
-        const requests = [policy, routine].map((one) => ({
-          actor: actorIn(companyA),
-          now,
-          request: { capability: one, mode: 'run' as const },
-        }));
-        // Reading the admin key's cells dies: only a read of every guarded request's cells asks for them.
-        const base = makeAuthority(spec).port;
-        const { readCellsMany } = base;
-        const dying = withOptional(
-          {
-            ...base,
-            readCells: (query: Parameters<typeof base.readCells>[0]) =>
-              query.capabilityKey === adminKey ? Effect.die('cell read of the admin key') : base.readCells(query),
-          },
-          'readCellsMany',
-          readCellsMany === undefined
-            ? undefined
-            : (queries: Parameters<typeof readCellsMany>[0]) =>
-                queries.some((query) => query.capabilityKey === adminKey)
-                  ? Effect.die('cell read of the admin key')
-                  : readCellsMany(queries),
-        );
-        const [answers] = yield* decideAccessMany(makeCheck({ authority: spec }).port, [
-          { authority: dying, inputs: requests },
-        ]);
-        const single = yield* Effect.forEach(
-          requests,
-          (input) => decideAccess(makeAuthority(spec).port, makeCheck({ authority: spec }).port, input),
-          { concurrency: 1 },
-        );
-        expect(answers?.map(verdictOf)).toEqual(single.map(verdictOf));
-        expect(answers?.map(({ reasons }) => reasons[0]?.code)).toEqual(['structural.owner', 'allow.granted']);
-      }),
-  );
-}
+it.effect(`a defect in the cell read of a structurally decided request never touches the rest of the batch`, () =>
+  Effect.gen(function* containedSpeculativeRead() {
+    // The owner's admin key is decided structurally; the routine key needs its role cell.
+    const granted = cell({ capability: otherKey });
+    const spec = withOptional({ cells: [granted], legalEntityScope: companyScopeOf(companyA) }, 'configureBases', [
+      owner,
+    ] as const);
+    const routine: DecisionCapabilityPolicy = {
+      ...policy,
+      capabilityKey: otherKey,
+      kind: 'action',
+      risk: 'routine',
+    };
+    const requests = [policy, routine].map((one) => ({
+      actor: actorIn(companyA),
+      now,
+      request: { capability: one, mode: 'run' as const },
+    }));
+    // Reading the admin key's cells dies: only a read of every guarded request's cells asks for them.
+    const base = makeAuthority(spec).port;
+    const dying = {
+      ...base,
+      readCells: (query: Parameters<typeof base.readCells>[0]) =>
+        query.capabilityKey === adminKey ? Effect.die('cell read of the admin key') : base.readCells(query),
+      readCellsMany: (queries: Parameters<typeof base.readCellsMany>[0]) =>
+        queries.some((query) => query.capabilityKey === adminKey)
+          ? Effect.die('cell read of the admin key')
+          : base.readCellsMany(queries),
+    };
+    const [answers] = yield* decideAccessMany(makeCheck({ authority: spec }).port, [
+      { authority: dying, inputs: requests },
+    ]);
+    const single = yield* Effect.forEach(
+      requests,
+      (input) => decideAccess(makeAuthority(spec).port, makeCheck({ authority: spec }).port, input),
+      { concurrency: 1 },
+    );
+    expect(answers?.map(verdictOf)).toEqual(single.map(verdictOf));
+    expect(answers?.map(({ reasons }) => reasons[0]?.code)).toEqual(['structural.owner', 'allow.granted']);
+  }),
+);
 
 /** The port with every read counted while it is in flight; each read yields so concurrent reads can overlap. */
 const inFlightCounted = (port: ReturnType<typeof makeAuthority>['port'], counter: { now: number; peak: number }) => {
@@ -748,22 +736,17 @@ const inFlightCounted = (port: ReturnType<typeof makeAuthority>['port'], counter
           counter.now -= 1;
         }),
     );
-  const { readCellsMany, readConfigureBases } = port;
+  const { readConfigureBases } = port;
   return withOptional(
-    withOptional(
-      {
-        readCells: (query: Parameters<typeof port.readCells>[0]) => counted(port.readCells(query)),
-        readCompanyOwnership: (query: Parameters<typeof port.readCompanyOwnership>[0]) =>
-          counted(port.readCompanyOwnership(query)),
-        readConnection: (query: Parameters<typeof port.readConnection>[0]) => counted(port.readConnection(query)),
-        readScope: (query: Parameters<typeof port.readScope>[0]) => counted(port.readScope(query)),
-        readTeamIds: (query: Parameters<typeof port.readTeamIds>[0]) => counted(port.readTeamIds(query)),
-      },
-      'readCellsMany',
-      readCellsMany === undefined
-        ? undefined
-        : (queries: Parameters<typeof readCellsMany>[0]) => counted(readCellsMany(queries)),
-    ),
+    {
+      readCells: (query: Parameters<typeof port.readCells>[0]) => counted(port.readCells(query)),
+      readCellsMany: (queries: Parameters<typeof port.readCellsMany>[0]) => counted(port.readCellsMany(queries)),
+      readCompanyOwnership: (query: Parameters<typeof port.readCompanyOwnership>[0]) =>
+        counted(port.readCompanyOwnership(query)),
+      readConnection: (query: Parameters<typeof port.readConnection>[0]) => counted(port.readConnection(query)),
+      readScope: (query: Parameters<typeof port.readScope>[0]) => counted(port.readScope(query)),
+      readTeamIds: (query: Parameters<typeof port.readTeamIds>[0]) => counted(port.readTeamIds(query)),
+    },
     'readConfigureBases',
     readConfigureBases === undefined
       ? undefined
@@ -924,57 +907,51 @@ const routineCase = () => {
   return { requests, spec };
 };
 
-it.effect('re-reads only the cell set the read ahead could not read, and keeps the ones it did', () =>
+it.effect('re-reads each cell set on its own after the batched read ahead could not read them', () =>
   Effect.gen(function* partialReRead() {
     const { requests, spec } = routineCase();
     const base = makeAuthority(spec).port;
     const reads = new Map<string, number>();
-    // The read ahead fails (an unreadable intent, not a defect) for one key only; a second read of it succeeds.
+    let batches = 0;
+    // The read ahead fails (an unreadable intent, not a defect); each set read on its own afterwards succeeds.
     const flaky = {
       ...base,
       readCells: (query: Parameters<typeof base.readCells>[0]) =>
         Effect.suspend(() => {
-          const count = (reads.get(query.capabilityKey) ?? 0) + 1;
-          reads.set(query.capabilityKey, count);
-          return query.capabilityKey === otherKey && count === 1
-            ? Effect.fail(accessDecisionUnavailable('first read of one key'))
-            : base.readCells(query);
+          reads.set(query.capabilityKey, (reads.get(query.capabilityKey) ?? 0) + 1);
+          return base.readCells(query);
+        }),
+      readCellsMany: () =>
+        Effect.suspend(() => {
+          batches += 1;
+          return Effect.fail(accessDecisionUnavailable('the batched read ahead'));
         }),
     };
     const [answers] = yield* decideAccessMany(makeCheck({ authority: spec }).port, [
       { authority: flaky, inputs: requests },
     ]);
     expect(answers?.map(({ reasons }) => reasons[0]?.code)).toEqual(['allow.granted', 'allow.granted']);
-    expect(Object.fromEntries(reads)).toEqual({ [archiveKey]: 1, [otherKey]: 2 });
+    expect(batches).toBe(1);
+    expect(Object.fromEntries(reads)).toEqual({ [archiveKey]: 1, [otherKey]: 1 });
   }),
 );
 
-for (const batchReads of [false, true]) {
-  it.effect(
-    `raises a defect in a cell set a request needs, on the read ahead and the re-read alike (${batchReads ? 'batched' : 'single'} reads)`,
-    () =>
-      Effect.gen(function* neededDefect() {
-        const { requests, spec } = routineCase();
-        const base = makeAuthority({ ...spec, batchReads }).port;
-        const { readCellsMany } = base;
-        const dying = withOptional(
-          {
-            ...base,
-            readCells: (query: Parameters<typeof base.readCells>[0]) =>
-              query.capabilityKey === otherKey ? Effect.die('cell read of a needed key') : base.readCells(query),
-          },
-          'readCellsMany',
-          readCellsMany === undefined
-            ? undefined
-            : (queries: Parameters<typeof readCellsMany>[0]) =>
-                queries.some((query) => query.capabilityKey === otherKey)
-                  ? Effect.die('cell read of a needed key')
-                  : readCellsMany(queries),
-        );
-        const exit = yield* Effect.exit(
-          decideAccessMany(makeCheck({ authority: spec }).port, [{ authority: dying, inputs: requests }]),
-        );
-        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
-      }),
-  );
-}
+it.effect(`raises a defect in a cell set a request needs, on the read ahead and the re-read alike`, () =>
+  Effect.gen(function* neededDefect() {
+    const { requests, spec } = routineCase();
+    const base = makeAuthority(spec).port;
+    const dying = {
+      ...base,
+      readCells: (query: Parameters<typeof base.readCells>[0]) =>
+        query.capabilityKey === otherKey ? Effect.die('cell read of a needed key') : base.readCells(query),
+      readCellsMany: (queries: Parameters<typeof base.readCellsMany>[0]) =>
+        queries.some((query) => query.capabilityKey === otherKey)
+          ? Effect.die('cell read of a needed key')
+          : base.readCellsMany(queries),
+    };
+    const exit = yield* Effect.exit(
+      decideAccessMany(makeCheck({ authority: spec }).port, [{ authority: dying, inputs: requests }]),
+    );
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+  }),
+);
