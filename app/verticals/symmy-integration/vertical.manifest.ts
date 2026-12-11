@@ -9,6 +9,9 @@ import { admitSymmyJobAction } from './src/actions/admit-symmy-job.action.ts';
 import { admitSymmySyncAction } from './src/actions/admit-symmy-sync.action.ts';
 import { executeSymmyRetentionAction } from './src/actions/execute-symmy-retention.action.ts';
 import { importJobResourceDescriptor } from './shared/resources/import-job.ts';
+import { symmyIntegrationStaffSearchRegistrations } from './src/staff-search.registrations.ts';
+import { SymmyJobDetailApi } from './shared/apis/symmy-job-detail.ts';
+import { symmyJobDetailRead } from './src/api/symmy-job-detail.read.ts';
 import { SymmyJobPrivacyExecutionApi } from './shared/apis/symmy-job-privacy-execution.ts';
 import { symmyJobPrivacyExecutionRead } from './src/api/symmy-job-privacy-execution.read.ts';
 import { SymmyJobStatusApi } from './shared/apis/symmy-job-status.ts';
@@ -18,6 +21,8 @@ import { symmyRouteContextRead } from './src/api/symmy-route-context.read.ts';
 import { SymmySourceOrganizationFactsApi } from './shared/apis/symmy-source-organization-facts.ts';
 import { symmySourceOrganizationFactsRead } from './src/api/symmy-source-organization-facts.read.ts';
 import { SymmySyncAdmissionApi } from './shared/apis/symmy-sync-admission.ts';
+import { SymmySyncAdmissionDetailApi } from './shared/apis/symmy-sync-admission-detail.ts';
+import { symmySyncAdmissionDetailRead } from './src/api/symmy-sync-admission-detail.read.ts';
 import { symmySyncAdmissionRead } from './src/api/symmy-sync-admission.read.ts';
 import { syncAdmissionResourceDescriptor } from './shared/resources/sync-admission.ts';
 // </generated-module-manifest-imports>
@@ -211,11 +216,13 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
     ],
     api: {
       // <generated-module-manifest-apis>
+      'symmy-job-detail': SymmyJobDetailApi,
       'symmy-job-privacy-execution': SymmyJobPrivacyExecutionApi,
       'symmy-job-status': SymmyJobStatusApi,
       'symmy-route-context': SymmyRouteContextApi,
       'symmy-source-organization-facts': SymmySourceOrganizationFactsApi,
       'symmy-sync-admission': SymmySyncAdmissionApi,
+      'symmy-sync-admission-detail': SymmySyncAdmissionDetailApi,
       // </generated-module-manifest-apis>
     },
     components: {
@@ -225,6 +232,7 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      { apiKey: 'symmy-job-detail', operationKey: 'symmyJobDetail.execute', registration: symmyJobDetailRead },
       {
         apiKey: 'symmy-job-privacy-execution',
         operationKey: 'symmyJobPrivacyExecution.execute',
@@ -236,6 +244,11 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
         apiKey: 'symmy-source-organization-facts',
         operationKey: 'symmySourceOrganizationFacts.execute',
         registration: symmySourceOrganizationFactsRead,
+      },
+      {
+        apiKey: 'symmy-sync-admission-detail',
+        operationKey: 'symmySyncAdmissionDetail.execute',
+        registration: symmySyncAdmissionDetailRead,
       },
       {
         apiKey: 'symmy-sync-admission',
@@ -285,38 +298,7 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
     },
     // OntOS Search adoption (F-4): blocked. Import jobs and sync admissions are readable only by the enrolled
     // integration principal that owns them, a visibility Core Access does not evaluate; no staff read exists.
-    staffSearch: [
-      {
-        declaration: {
-          dimensions: ['integration-principal', 'legal-entity', 'record-key'],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'optional',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['route-code', 'fixture-id'], secondary: [], title: 'job-id' },
-        unit: {
-          moduleId: importJobResourceDescriptor.owningModuleId,
-          resourceType: importJobResourceDescriptor.key,
-          writerModuleKey: importJobResourceDescriptor.owningModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: ['integration-principal', 'legal-entity', 'record-key'],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'optional',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['route-key'], secondary: [], title: 'admission-id' },
-        unit: {
-          moduleId: syncAdmissionResourceDescriptor.owningModuleId,
-          resourceType: syncAdmissionResourceDescriptor.key,
-          writerModuleKey: syncAdmissionResourceDescriptor.owningModuleId,
-        },
-      },
-    ],
+    staffSearch: [...symmyIntegrationStaffSearchRegistrations],
   },
   registeredWorkloadCalls: symmyIntegrationRegisteredWorkloadCalls,
   requirements: {
