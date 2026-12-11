@@ -1,5 +1,5 @@
 import { CurrentStorefrontApplicationCurrentSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeSearchReadShares } from '../../api/ingress/search-read-shares.ts';
@@ -61,32 +61,23 @@ it.effect('mints one storefront search read per client and selling company, and 
   }),
 );
 
-it.effect('shares a Current application until the Registry generation moves, so a suspension stops searching', () =>
+it.effect('shares a Current application five seconds at most and never a refusal', () =>
   Effect.gen(function* shareCurrentApplication() {
-    let generation = 7;
-    const shares = makeSearchReadShares((tenantId) =>
-      Effect.succeed(tenantId === current.tenantId ? Option.some(generation) : Option.none()),
-    );
+    const shares = makeSearchReadShares();
     let asked = 0;
     const ask = Effect.sync(() => {
       asked += 1;
       return current;
     });
-    yield* shares.currentApplication(scope, 1000, ask);
-    yield* shares.currentApplication(scope, 2000, ask);
-    expect(asked).toBe(1);
-    // The Registry suspended or retired the Storefront: the next request asks again and is refused there.
-    generation = 8;
     const refused = yield* Effect.flip(
-      shares.currentApplication(scope, 2500, Effect.fail('STOREFRONT_NOT_CURRENT' as const)),
+      shares.currentApplication(scope, 500, Effect.fail('STOREFRONT_NOT_CURRENT' as const)),
     );
     expect(refused).toBe('STOREFRONT_NOT_CURRENT');
-    // A refusal is never kept.
-    yield* shares.currentApplication(scope, 2600, ask);
+    yield* shares.currentApplication(scope, 1000, ask);
+    yield* shares.currentApplication(scope, 5999, ask);
+    expect(asked).toBe(1);
+    yield* shares.currentApplication(scope, 6000, ask);
     expect(asked).toBe(2);
-    // Without any Registry change the answer is shared five seconds at most.
-    yield* shares.currentApplication(scope, 7600, ask);
-    expect(asked).toBe(3);
   }),
 );
 

@@ -4,10 +4,14 @@
  * Tenant, the Current application of the Storefront and the storefront search read assertion of the Storefront Client
  * and selling company. Each is kept at most five seconds and only as a success; a refusal or a failure is asked again
  * by the next request. Every other route reads each of them per request.
+ *
+ * A suspended or retired Storefront still stops searching at the next request: Commerce Search admits every search
+ * against Storefront Registry itself (its Guest admission, and the Registry generation it is admitted under), so only
+ * the origin list the edge checks may lag the Registry by up to five seconds.
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Context, DateTime, Duration, Effect, Layer, Option } from 'effect';
+import { Context, DateTime, Duration, Effect, Layer } from 'effect';
 
 /** The longest a search route serves on a shared answer; the owner-approved revocation lag. */
 const SEARCH_READ_SHARE_MILLIS = 5000;
@@ -49,16 +53,6 @@ const makeShelf = <Value>() => {
   };
 };
 
-/**
- * The Storefront Registry generation of a Tenant, which every Registry change advances (suspension and retirement
- * included). A Current application is shared only while the generation it was answered under is still the Tenant's,
- * so a suspended or retired Storefront stops searching at the next request. `None` while the Registry publishes no
- * generation read: the answer is then shared by time alone.
- */
-type RegistryGenerationRead = (tenantId: string) => Effect.Effect<Option.Option<number>>;
-
-const noRegistryGeneration: RegistryGenerationRead = () => Effect.succeedNone;
-
 const applicationKey = (tenantId: string, storefrontAppId: string, channel: string) =>
   `${tenantId}\u0000${storefrontAppId}\u0000${channel}`;
 
@@ -72,9 +66,9 @@ const applicableUntilMillis = (answer: CurrentApplication): number =>
   );
 
 /** The shared answers of one edge process, for the storefront search routes only. */
-export const makeSearchReadShares = (registryGeneration: RegistryGenerationRead = noRegistryGeneration) => {
+export const makeSearchReadShares = () => {
   const moduleStates = makeShelf<true>();
-  const applications = makeShelf<{ readonly answer: CurrentApplication; readonly generation: Option.Option<number> }>();
+  const applications = makeShelf<CurrentApplication>();
   const delegations = makeShelf<StorefrontOwnerDelegation>();
   return {
     /** The Tenant's module state check, shared after it admitted the route. */
@@ -93,23 +87,21 @@ export const makeSearchReadShares = (registryGeneration: RegistryGenerationRead 
           )
         : Effect.void;
     },
-    /** The Current application, shared while the Registry generation it was answered under holds. */
+    /** The Current application, shared until it stops being applicable on its own, five seconds at most. */
     currentApplication: Effect.fnUntraced(function* currentApplication<Failure, Requirements>(
       scope: { readonly channel: string; readonly storefrontAppId: string; readonly tenantId: string },
       nowMillis: number,
       ask: Effect.Effect<CurrentApplication, Failure, Requirements>,
     ) {
       const key = applicationKey(scope.tenantId, scope.storefrontAppId, scope.channel);
-      const generation = yield* registryGeneration(scope.tenantId);
       const held = applications.get(key, nowMillis);
-      if (held !== undefined && Option.getOrUndefined(held.generation) === Option.getOrUndefined(generation)) {
-        return held.answer;
+      if (held !== undefined) {
+        return held;
       }
-      applications.drop(key);
       const answer = yield* ask;
       applications.set(
         key,
-        { answer, generation },
+        answer,
         Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
         nowMillis,
       );
