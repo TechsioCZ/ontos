@@ -200,3 +200,6 @@ export const settleStaffSearchEvidence = Effect.fn('StaffAccessFence.settleStaff
       );
   },
 );
+
+/** The one evidence row of a search answered from a memoized admission, as the read's own row is written. */
+export type StaffSearchEvidenceRow = PersistReadEvidenceInput;

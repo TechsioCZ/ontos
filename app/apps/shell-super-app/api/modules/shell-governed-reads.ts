@@ -47,6 +47,7 @@ import type {
 import type { OntosSearchRequestRejected } from '../ontos-search/contracts.ts';
 import { defineOntosSearchRead } from '../ontos-search/module.ts';
 import type { OntosSearchReadServices } from '../ontos-search/module.ts';
+import type { OntosSearchFastRequest } from '../ontos-search/fast-path.ts';
 import { OntosSearchFactory } from '../ontos-search/service.ts';
 
 type MutableModuleTargetSelector = {
@@ -258,7 +259,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
       ),
     serviceFactory,
   );
-  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages);
+  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages, searchFactory.fastPath.sink);
   // Opening a resource runs the owner's transport only after the admission's transaction ended.
   const resourceOpener = resourceServicesFactory.createResourceOpener(assertionIssuer, gateways.resource);
 
@@ -421,63 +422,61 @@ export const createShellGovernedReadDefinitionsLayer = (
 export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRegistrationSet) =>
   Layer.effect(
     ShellGovernedReads,
-    ReadRuntime.pipe(
-      Effect.map((runtime) => ({
-        composition: (request) =>
+    Effect.all([ReadRuntime, OntosSearchFactory], { concurrency: 1 }).pipe(
+      Effect.map(([runtime, searchFactory]) => {
+        const coldSearch = (request: OntosSearchFastRequest) =>
           runtime.runRead({
-            input: {},
+            input: Struct.omit(request, ['correlationId', 'principal']),
             principal: request.principal,
-            registration: registrations.composition,
+            registration: registrations.search,
             transport: { correlationId: request.correlationId },
-          }),
-        moduleTarget: (request) => {
-          const input: MutableModuleTargetSelector = { compositionRevision: request.compositionRevision };
-          if (request.canonicalPath !== undefined) {
-            input.canonicalPath = request.canonicalPath;
-          }
-          if (request.entrypointKey !== undefined) {
-            input.entrypointKey = request.entrypointKey;
-          }
-          if (request.moduleId !== undefined) {
-            input.moduleId = request.moduleId;
-          }
-          const transport =
-            request.moduleId === undefined
-              ? { correlationId: request.correlationId }
-              : { correlationId: request.correlationId, targetModuleKey: request.moduleId };
-          return runtime.runRead({
-            input,
-            principal: request.principal,
-            registration: registrations.moduleTarget,
-            transport,
           });
-        },
-        resourceDetail: (request) =>
-          runtime.runRead({
-            input: request.ref,
-            principal: request.principal,
-            registration: registrations.resourceDetail,
-            transport: {
-              correlationId: request.correlationId,
-              targetModuleKey: request.ref.moduleId,
-              targetResourceId: request.ref.resourceId,
-              targetResourceType: request.ref.resourceType,
-            },
-          }),
-        search: (request) =>
-          runtime.runRead({
-            input: Struct.omit(request, ['correlationId', 'principal']),
-            principal: request.principal,
-            registration: registrations.search,
-            transport: { correlationId: request.correlationId },
-          }),
-        suggestions: (request) =>
-          runtime.runRead({
-            input: Struct.omit(request, ['correlationId', 'principal']),
-            principal: request.principal,
-            registration: registrations.search,
-            transport: { correlationId: request.correlationId },
-          }),
-      })),
+        return {
+          composition: (request) =>
+            runtime.runRead({
+              input: {},
+              principal: request.principal,
+              registration: registrations.composition,
+              transport: { correlationId: request.correlationId },
+            }),
+          moduleTarget: (request) => {
+            const input: MutableModuleTargetSelector = { compositionRevision: request.compositionRevision };
+            if (request.canonicalPath !== undefined) {
+              input.canonicalPath = request.canonicalPath;
+            }
+            if (request.entrypointKey !== undefined) {
+              input.entrypointKey = request.entrypointKey;
+            }
+            if (request.moduleId !== undefined) {
+              input.moduleId = request.moduleId;
+            }
+            const transport =
+              request.moduleId === undefined
+                ? { correlationId: request.correlationId }
+                : { correlationId: request.correlationId, targetModuleKey: request.moduleId };
+            return runtime.runRead({
+              input,
+              principal: request.principal,
+              registration: registrations.moduleTarget,
+              transport,
+            });
+          },
+          resourceDetail: (request) =>
+            runtime.runRead({
+              input: request.ref,
+              principal: request.principal,
+              registration: registrations.resourceDetail,
+              transport: {
+                correlationId: request.correlationId,
+                targetModuleKey: request.ref.moduleId,
+                targetResourceId: request.ref.resourceId,
+                targetResourceType: request.ref.resourceType,
+              },
+            }),
+          // The governed read is the cold path; a caller's next searches are answered from its kept admission.
+          search: (request) => searchFactory.fastPath.search(request, coldSearch),
+          suggestions: (request) => searchFactory.fastPath.search(request, coldSearch),
+        };
+      }),
     ),
   );
