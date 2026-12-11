@@ -1481,7 +1481,8 @@ describe('storefront reads on the discovery pipeline', () => {
         state: 'results',
       });
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
-      expect(pipeline.calls()).toEqual(['categories', 'content', 'coverage']);
+      // The group owners are asked beside Assortment's coverage call, which is issued first.
+      expect(pipeline.calls()).toEqual(['coverage', 'categories', 'content']);
     }),
   );
 
@@ -1495,7 +1496,7 @@ describe('storefront reads on the discovery pipeline', () => {
         const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
         expect(pipeline.inputs('categories')).toEqual([expect.objectContaining({ query: 'table', wordPrefix: false })]);
         expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
-        expect(pipeline.calls()).toEqual(['categories', 'coverage']);
+        expect(pipeline.calls()).toEqual(['coverage', 'categories']);
       }),
   );
 
@@ -1510,7 +1511,7 @@ describe('storefront reads on the discovery pipeline', () => {
           { group: 'CONTENT', hits: [expect.objectContaining({ title: 'Table care' })] },
         ],
       });
-      expect(pipeline.calls()).toEqual(['categories', 'content', 'coverage']);
+      expect(pipeline.calls()).toEqual(['coverage', 'categories', 'content']);
     }),
   );
 
