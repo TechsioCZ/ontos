@@ -608,16 +608,16 @@ describe('ownerEntrySource', () => {
     '',
   ].join('\n');
 
-  it('exports start(port, configureServer) without the trailing main call', () => {
+  it('exports start(port, configureServer, reusePort) without the trailing main call', () => {
     const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain('export async function start(port, configureServer) {');
+    expect(source).toContain('export async function start(port, configureServer, reusePort = false) {');
     expect(source).not.toContain('main();');
     expect(source).not.toContain('const port = process.env.PORT');
   });
 
-  it('binds the loopback host only', () => {
+  it('binds the loopback host only, sharing the port only when the host asks', () => {
     const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain("app.listen({ host: '127.0.0.1',");
+    expect(source).toContain("app.listen({ host: '127.0.0.1', reusePort,");
   });
 
   it('rewrites imports relative to the dist directory', () => {
@@ -654,7 +654,7 @@ describe('ownerEntrySource', () => {
       "const { createProdServer } = require('@modern-js/prod-server');",
     );
     const source = ownerEntrySource(commonJs, DIST, resolvePackage) ?? '';
-    expect(source).toContain('async function start(port, configureServer) {');
+    expect(source).toContain('async function start(port, configureServer, reusePort = false) {');
     expect(source.trimEnd().endsWith('await listening;\n}\nmodule.exports = { start };')).toBe(true);
   });
 

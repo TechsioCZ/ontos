@@ -247,9 +247,11 @@ zerops:
         ONTOS_APP_HOST_BOOT_MARKER: /tmp/ontos-app-host-first-boot
         # The cap bounds every pool of a process (packages/core-runtime/src/db/pool-configuration.ts): the Shell's
         # runtime pool and Commerce Search's request pool (40 each by design) get 20, every other pool keeps its own
-        # smaller size. DEV's db18 holds 8 to 15 GiB, so Zerops gives it 400 max_connections
-        # (ops/zerops-dev/resources.mjs). One release opens at most about 180 at its pools' maxima, idle ones close
-        # after a minute: a serving and a candidate release, SpiceDB's 30, the migrator and 7 reserved stay inside.
+        # smaller size. The app host serves the owners and the Shell from several processes each and divides this cap
+        # between the processes of a set (scripts/zerops/http-processes.mts), so the release total stays the same.
+        # DEV's db18 holds 8 to 15 GiB, so Zerops gives it 400 max_connections (ops/zerops-dev/resources.mjs). One
+        # release opens at most about 180 at its pools' maxima, idle ones close after a minute: a serving and a
+        # candidate release, SpiceDB's 30, the migrator and 7 reserved stay inside.
         ONTOS_DATABASE_POOL_IDLE_TIMEOUT_MILLIS: '60000'
         ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '20'
         ONTOS_DATABASE_POOL_MIN_CONNECTIONS: '2'

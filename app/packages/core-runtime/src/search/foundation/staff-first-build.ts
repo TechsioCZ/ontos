@@ -17,6 +17,7 @@ import { CoreSearchStaffWriters } from './contracts.ts';
 import type { CoreSearchStaffUnitInput, CoreSearchStaffWriterTransaction } from './contracts.ts';
 import type { CoreSearchStaffNotProvisioned } from './staff-not-provisioned.ts';
 import { CoreSearchStaffWriter } from './staff-writer.ts';
+import { forkBackgroundWork } from '../../runtime/background-work.ts';
 
 /*
  * The first build of an owner's OntOS Search staff units (F-8). Core provisions a contributing
@@ -120,7 +121,7 @@ export const staffFirstBuildSweep = <Failure, Requirements>(
         onSuccess: () => Effect.void,
       }),
       Effect.repeat(Schedule.spaced(CORE_SEARCH_STAFF_FIRST_BUILD_INTERVAL)),
-      Effect.forkScoped,
+      forkBackgroundWork,
     ),
   );
 

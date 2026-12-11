@@ -2,6 +2,7 @@ import { Clock, DateTime, Duration, Effect, Option, Schedule } from 'effect';
 import type { Scope } from 'effect';
 
 import { observeRuntimeJob } from '../observability/runtime-jobs.ts';
+import { forkBackgroundWork } from '../runtime/background-work.ts';
 
 import type { GatewayAssertionRedemptionUnavailableError } from './gateway-assertion-redemption-unavailable-error.ts';
 
@@ -31,10 +32,8 @@ export const startGatewayAssertionRedemptionCleanup = Effect.fn('GatewayAssertio
       observeRuntimeJob('gateway-assertion-cleanup', owner, 50),
     );
     // Delay the first cleanup too. Layer acquisition and the first request do no pruning.
-    yield* tick.pipe(
-      Effect.repeat(Schedule.spaced(Duration.minutes(1))),
-      Effect.delay(Duration.minutes(1)),
-      Effect.forkScoped,
+    yield* forkBackgroundWork(
+      tick.pipe(Effect.repeat(Schedule.spaced(Duration.minutes(1))), Effect.delay(Duration.minutes(1))),
     );
   },
 );

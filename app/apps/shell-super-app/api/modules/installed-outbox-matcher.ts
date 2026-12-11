@@ -1,4 +1,5 @@
 import { observeRuntimeJob } from '@app/core-runtime/observability/runtime-jobs';
+import { forkBackgroundWork } from '@app/core-runtime/runtime/background-work';
 import { matchOutboxMessages, repeatWithIdleBackoff } from '@app/core-runtime';
 import type {
   ApplicationCompositionAuthorityError,
@@ -77,4 +78,4 @@ const installedOutboxMatcherLoop = repeatWithIdleBackoff(
 );
 
 export const InstalledOutboxMatcherLive: Layer.Layer<never, never, OutboxRuntime | ShellInstalledModuleCatalog> =
-  Layer.effectDiscard(installedOutboxMatcherLoop.pipe(Effect.forkScoped, Effect.asVoid));
+  Layer.effectDiscard(forkBackgroundWork(installedOutboxMatcherLoop));

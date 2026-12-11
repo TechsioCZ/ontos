@@ -117,9 +117,30 @@ window_start="$(date +%s.%N)"
 cpu_before="$(cpu_stat)"
 snapshot start
 
+# The host serves the Shell and the owners from several processes each (app/scripts/zerops/http-processes.mts); the
+# traces and profiles below follow the first Shell process and the busiest other one, the CPU per role counts them all.
 shell_pid="$(printf '%s\n' "ps -o pid,args | awk '/serve-units[.]mts shell-super-app\$/ {print \"SHELL_PID=\" \$1}'" |
-  remote | sed -n 's/^SHELL_PID=//p')"
-[[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no single Shell process: $shell_pid" >&2; exit 1; }
+  remote | sed -n 's/^SHELL_PID=//p' | head -n 1)"
+[[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no Shell process: $shell_pid" >&2; exit 1; }
+# CPU ticks (USER_HZ, 100 a second) of every app process by role: role, processes, ticks.
+role_ticks() {
+  cat <<'SH' | remote
+for p in /proc/[0-9]*; do
+  cmd="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" || continue
+  case "$cmd" in
+    *serve-units.mts\ shell-super-app\ ) role=shell ;;
+    *serve-units.mts*) role=owners ;;
+    *app-host.mts*) role=host ;;
+    *worker.mjs*) role=outbox ;;
+    *) continue ;;
+  esac
+  set -- $(cut -d' ' -f14,15 "$p/stat" 2>/dev/null)
+  echo "$role $(( ${1:-0} + ${2:-0} ))"
+done | awk '{n[$1]++; t[$1] += $2} END {for (r in n) print r, n[r], t[r]}' | sort
+SH
+}
+roles_before="$(role_ticks)"
+roles_before_at="$(date +%s.%N)"
 # Node processes of the app container by cumulative CPU ticks: pid, ticks, RSS MB, the program's own name only.
 procs() {
   cat <<'SH' | remote
@@ -172,6 +193,11 @@ sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120
 fi
 
 window_end="$(date +%s.%N)"
+roles_after="$(role_ticks)"
+roles_after_at="$(date +%s.%N)"
+echo "### CPU per role in the window (epoch $roles_before_at to $roles_after_at; divide by the requests driven then)"
+join <(printf '%s\n' "$roles_before" | sort) <(printf '%s\n' "$roles_after" | sort) |
+  awk '{printf "  %-7s %d processes  %8.1f s CPU\n", $1, $4, ($5 - $3) / 100}'
 snapshot window
 cpu_after="$(cpu_stat)"
 sessions_after="$(psqlq -c "select sessions from pg_stat_database where datname = current_database()")"

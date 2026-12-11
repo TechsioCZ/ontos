@@ -17,6 +17,7 @@ import {
   readContainerMemoryBytes,
 } from './heap-limits.mts';
 import { withKeepAlive } from './http-keep-alive.mts';
+import { httpProcessesFor, readContainerCores, sharedPoolCap } from './http-processes.mts';
 import { compositionSnapshotResponse } from './composition-source-response.mts';
 import {
   HOST_REFUSAL_LOG_WINDOW,
@@ -2395,9 +2396,25 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ),
     );
 
-  // Two processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), and every
-  // owner together, so their shared dependencies load once.
+  // Two sets of processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), and
+  // every owner together, so their shared dependencies load once. Each set has one process per two cores
+  // (http-processes.mts); its processes share the units' loopback ports, and only the first runs background work.
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
+  const cores = yield* readContainerCores;
+  const httpProcesses = httpProcessesFor(cores);
+  const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
+  const replicas = Array.from({ length: httpProcesses }, (_, replica) => replica);
+  const replicaEnvironment = (replica: number): ChildEnvironment => ({
+    ONTOS_BACKGROUND_WORK: replica === 0 ? 'true' : 'false',
+    ONTOS_HTTP_PROCESSES: String(httpProcesses),
+    ...Option.match(containerPoolCap, {
+      onNone: () => ({}),
+      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, httpProcesses)) }),
+    }),
+  });
+  yield* Console.log(
+    `[app-host] ${String(cores)} cores: ${String(httpProcesses)} owner and ${String(httpProcesses)} Shell processes`,
+  );
   const shellEnvironment = processEnvironment([SHELL_ID], ownerSecrets, {
     ...derived,
     MODERN_SERVER_RENDER_RESOURCES: 'eager',
@@ -2417,17 +2434,36 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const callers = moduleCredentialCallersOf(ownerIds);
   // Recorded before any key is issued, so even a boot that fails right after issuing is named by the next one.
   const earlierBoots = yield* recordHostBoot(HOST_BOOT_RECORD, BOOT_ID);
-  const owners = yield* makeCredentialHolder((channel) =>
-    startUnitProcess(ownerIds, runtime, ownersEnvironment.environment, memoryBytes, channel),
+  const owners = yield* Effect.forEach(
+    replicas,
+    (replica) =>
+      makeCredentialHolder((channel) =>
+        startUnitProcess(
+          ownerIds,
+          runtime,
+          { ...ownersEnvironment.environment, ...replicaEnvironment(replica) },
+          memoryBytes,
+          channel,
+        ),
+      ),
+    { concurrency: 1 },
   );
   // The owners run in the host's scope, as the Shell does, so a stop closes the public port and lets its requests in
   // flight finish before they stop. Raced with the boot instead, they stopped at the stop signal itself (stage
   // 2026-11-27 02:52:24: HANDOVER CHANNEL LOST 0.6 ms after SIGTERM, half a second before the port began to close).
-  const ownersRunning = yield* Effect.forkScoped(owners.exit);
-  const exits = [
-    yield* startUnitProcess([SHELL_ID], runtime, shellEnvironment.environment, memoryBytes),
-    Fiber.join(ownersRunning),
-  ];
+  const ownersRunning = yield* Effect.forEach(owners, (holder) => Effect.forkScoped(holder.exit), { concurrency: 1 });
+  const shells = yield* Effect.forEach(
+    replicas,
+    (replica) =>
+      startUnitProcess(
+        [SHELL_ID],
+        runtime,
+        { ...shellEnvironment.environment, ...replicaEnvironment(replica) },
+        memoryBytes,
+      ),
+    { concurrency: 1 },
+  );
+  const exits = [...shells, ...ownersRunning.map((running) => Fiber.join(running))];
   // Registered after the units started, so it runs before they are stopped: on a stop signal (or any end) the
   // public port first ends this release's event streams, lets in-flight requests finish and closes; then the
   // units stop.
@@ -2439,7 +2475,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       Effect.andThen(Console.log('[app-host] public port closed; stopping the units')),
     ),
   );
-  const credentialHolders = yield* Ref.make<readonly Pick<CredentialHolder, 'handOver'>[]>([owners]);
+  const credentialHolders = yield* Ref.make<readonly Pick<CredentialHolder, 'handOver'>[]>(owners);
   const replacedKeys = yield* makeReplacedKeyLedger;
   const heldCredentials = yield* Ref.make(noProvisionedCredentials(callers));
   const renewal = yield* Ref.make(false);
@@ -2460,7 +2496,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         callers,
         provisioned.workloadCredentials,
       ).pipe(Effect.mapError((problem) => failure(problem.reason)));
-      yield* owners.handOver(message);
+      yield* Effect.forEach(owners, (holder) => holder.handOver(message), { discard: true });
       return provisioned;
     });
   /** After the grace period, retires this host's own other keys and, when it holds the authority, superseded ones. */
