@@ -160,7 +160,7 @@ const undecidedOwners: OwnerDecision = { kind: 'undecided' };
  * is the seal's policy epoch (members cannot change without a new seal); Catalog decides with the same function and
  * verdict Assortment's coverage verification observes, including the catch-up drop list and its 5-minute bound.
  */
-export const decideStorefrontFence = (
+const decideStorefrontFence = (
   fence: StorefrontFenceObservation,
   admission: AdmissionMemo,
   { catalogBasis, guest, productRefs, seal }: DiscoveryReleaseEvidence,
