@@ -17,7 +17,13 @@ The binding of a client Principal to its Tenant, Storefront application and Sell
 **Storefront Registry record**, not deployment configuration: adding or removing an e-shop is the command below, and
 needs no deployment. One Principal has one binding, an application has at most one active client, and a revoked
 binding is final, so a client that is ended is replaced by a **new** Principal, never bound again. Shell reads the
-record on every token request and every exchange. If Registry cannot answer, the token endpoint and every exchange
+record on every token request and every exchange; read-only storefront searches (`search.list`, `search.full`,
+`search.suggestions`) share one read per calling credential and client for up to five seconds, and read Commerce
+Search with a *storefront search read* assertion that lives at most five seconds and is reused by the edge and
+Search within that life ([ADR-0034](../adr/0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read),
+amended 11 December 2026). So a revoked credential or binding may keep serving searches for up to five seconds;
+every other route stops at its next request. Suspending or retiring the Storefront application stops searches at
+the next request too; a changed origin list reaches the search routes within five seconds. If Registry cannot answer, the token endpoint and every exchange
 answer 503; a Principal Registry does not bind is refused as `unauthorized_client`. So is one that lacks an
 active storefront-client workload. A Principal that **does** hold that workload while Registry refuses its binding
 Read (the lookup workload, a Registry grant or the Registry release is missing or misconfigured) is a deployment

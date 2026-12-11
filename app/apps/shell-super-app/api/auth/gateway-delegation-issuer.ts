@@ -41,6 +41,9 @@ import {
   SymmyGatewayRouteScopeSchema,
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
+  STOREFRONT_API_AUDIENCE,
+  STOREFRONT_SEARCH_READ_AUDIENCE,
+  STOREFRONT_SEARCH_READ_TTL_SECONDS,
 } from '@app/shared-contracts';
 import { DateTime, Effect, Match, Option, Predicate, Ref, Schema, Struct } from 'effect';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -56,6 +59,7 @@ import {
   issueOrganizationGovernanceReadGatewayContextAssertion,
   issueOrganizationProcessingReadGatewayContextAssertion,
   issueNativeRouteReadGatewayContextAssertion,
+  issueStorefrontSearchReadGatewayContextAssertion,
 } from './gateway-issuer.ts';
 import { admitNativeRouteRead, readAdmittedNativeRouteRead } from './gateway-native-route-read.ts';
 import {
@@ -126,6 +130,8 @@ export type GatewayDelegationRequestPayload = Schema.Schema.Type<typeof GatewayD
 interface GatewayDelegationIssueInput {
   readonly payload: GatewayDelegationRequestPayload;
   readonly requestCorrelation: string;
+  /** The storefront edge asks for its storefront search read of Commerce Search (`STOREFRONT_SEARCH_READ_USE`). */
+  readonly storefrontSearchRead?: boolean | undefined;
   readonly verifiedProviderKeyId: string;
 }
 
@@ -335,22 +341,36 @@ export const admitOriginatorSubject = Effect.fn('GatewayDelegation.admitOriginat
   },
 );
 
+/** The storefront edge's read of Commerce Search for its Storefront Client of one company and Storefront. */
+const isStorefrontSearchRead = (
+  payload: GatewayDelegationRequestPayload,
+  actor: GatewayActorClaim,
+  principal: TrustedPrincipalContext,
+): boolean =>
+  Predicate.isTagged(payload.subject, 'Assertion') &&
+  payload.audience === STOREFRONT_SEARCH_READ_AUDIENCE &&
+  actor.appId === STOREFRONT_API_AUDIENCE &&
+  principal.legalEntityId !== undefined &&
+  principal.trustedStorefrontId !== undefined;
+
 /** The steps after the subject is admitted: scope, module states, replay ledger and issuance. */
 const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function* issueForSubject(
   input: {
     readonly payload: GatewayDelegationRequestPayload;
     readonly requestCorrelation: string;
+    readonly storefrontSearchRead?: boolean | undefined;
   },
   admitted: {
     readonly actor: GatewayActorClaim;
     readonly caller: { readonly principalId: string };
     readonly destinationModules: readonly string[];
+    readonly now: number;
     readonly sourceContract: { readonly manifest: { readonly module: { readonly id: string } } };
     readonly subject: AdmittedSubject;
   },
 ) {
   const { payload } = input;
-  const { actor, caller, destinationModules, sourceContract, subject } = admitted;
+  const { actor, caller, destinationModules, now, sourceContract, subject } = admitted;
   // `tenant` names no Legal Entity, so the context and its scope are issued for the tenant alone.
   const tenantOnly = payload.legalEntityScope === 'tenant';
   const principal = tenantOnly ? tenantScopedPrincipal(subject.principal) : subject.principal;
@@ -411,6 +431,24 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
       requestCorrelation: input.requestCorrelation,
     },
   );
+  // The storefront edge's search read of Commerce Search for a Storefront Client of one company and Storefront lives
+  // at most five seconds and may be presented again within them (owner decision of 11 December 2026).
+  if (input.storefrontSearchRead === true && isStorefrontSearchRead(payload, actor, principal)) {
+    const expiresAt = Math.min(now + STOREFRONT_SEARCH_READ_TTL_SECONDS, subject.expiresAtEpochSeconds);
+    yield* reserveExchange({
+      exchangeId: payload.exchangeId,
+      expiresAtEpochSeconds: expiresAt,
+      requestFingerprint,
+      sourceJti: subject.sourceKey,
+    });
+    return yield* issueStorefrontSearchReadGatewayContextAssertion({
+      actor,
+      audience: payload.audience,
+      compositionRevision: payload.compositionRevision,
+      principal,
+      sourceValidity: { expiresAt, issuedAt: now },
+    });
+  }
   yield* reserveExchange({
     exchangeId: payload.exchangeId,
     expiresAtEpochSeconds: subject.expiresAtEpochSeconds,
@@ -878,7 +916,7 @@ const issueForBinding = Effect.fn('GatewayDelegation.issueForBinding')(function*
   if (destinationModules.length === 0) {
     return yield* delegationForbidden('audience_not_installed')();
   }
-  return yield* issueForSubject(input, { actor, caller, destinationModules, sourceContract, subject });
+  return yield* issueForSubject(input, { actor, caller, destinationModules, now, sourceContract, subject });
 });
 
 /**

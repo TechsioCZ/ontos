@@ -4,6 +4,7 @@ import {
   readVerifiedGatewayWorkload,
   readVerifiedGatewayRouteScope,
   readVerifiedGatewayRecovery,
+  readVerifiedStorefrontSearchRead,
   RegisteredGatewayWorkloadSchema,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type {
@@ -32,6 +33,7 @@ import {
   GATEWAY_ASSERTION_VERSION,
   REFERENCE_GATEWAY_CREDENTIALS_HEADER,
   STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_SEARCH_READ_USE,
 } from '@app/shared-contracts';
 
 import {
@@ -52,6 +54,7 @@ const GATEWAY_FIXTURE_BUILD_MARKER = 'gateway-test-release';
 const fixtureAppIds = [
   'billing',
   'commerce-customer-context',
+  'commerce-search',
   'commerce-storefront-api',
   'external-operation',
   'party-registry',
@@ -134,6 +137,8 @@ const makeFixture = (
   releaseClaims: {
     readonly act?: { readonly appId: string; readonly buildMarker: string; readonly principalId: string };
     readonly compositionRevision?: string;
+    readonly expiresAt?: number;
+    readonly readUse?: string;
     readonly routeScope?: unknown;
     readonly targetBuildMarker?: string;
     readonly tokenUse?: string;
@@ -154,6 +159,7 @@ const makeFixture = (
         act: releaseClaims.act,
         compositionRevision: releaseClaims.compositionRevision ?? snapshot.composition.revision,
         principal: fixturePrincipal,
+        readUse: releaseClaims.readUse,
         routeScope: releaseClaims.routeScope,
         targetBuildMarker: releaseClaims.targetBuildMarker ?? GATEWAY_FIXTURE_BUILD_MARKER,
         tokenUse: releaseClaims.tokenUse,
@@ -169,7 +175,7 @@ const makeFixture = (
         .setAudience(audience)
         .setSubject(fixturePrincipal.principalId)
         .setIssuedAt(1_700_000_000)
-        .setExpirationTime(1_700_000_300)
+        .setExpirationTime(releaseClaims.expiresAt ?? 1_700_000_300)
         .setJti('60000000-0000-4000-8000-000000000001')
         .sign(privateKey),
     );
@@ -1593,5 +1599,45 @@ it.effect('applies the audience, expiry, issuer, signature and release checks of
       expect(refusal.refusedAs(failure)).toBe(true);
       expect(failure).toStrictEqual(reference);
     }
+  }).pipe(withGatewayComposition),
+);
+
+it.effect('accepts a storefront search read again within its life without redeeming it, and never after it', () =>
+  Effect.gen(function* verifyStorefrontSearchRead() {
+    const fixture = yield* makeFixture(
+      'commerce-search',
+      DELEGATED_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+      {
+        act: { ...calledBy, appId: 'commerce-storefront-api' },
+        expiresAt: 1_700_000_005,
+        readUse: STOREFRONT_SEARCH_READ_USE,
+      },
+    );
+    const verifier = bindGatewayPrincipalVerifier('commerce-search', {
+      appId: 'commerce-search',
+      buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+    });
+    const authorization = Redacted.make(`Bearer ${fixture.token}`);
+    const redemptions = makeRedemptionCounter();
+    const at = (seconds: number) => ({
+      currentTimeSeconds: Effect.succeed(seconds),
+      environment: fixture.environment,
+      redemption: { consume: redemptions.consume },
+    });
+
+    const first = yield* verifier.verifyAndRedeem(authorization, at(1_700_000_001));
+    const again = yield* verifier.verifyAndRedeem(authorization, at(1_700_000_004));
+    expect(redemptions.count()).toBe(0);
+    expect(readVerifiedStorefrontSearchRead(first)).toStrictEqual({
+      expiresAtEpochSeconds: 1_700_000_005,
+      jti: '60000000-0000-4000-8000-000000000001',
+    });
+    expect(readVerifiedStorefrontSearchRead(again)).toStrictEqual(readVerifiedStorefrontSearchRead(first));
+    expect(readVerifiedStorefrontSearchRead({ ...first })).toBeUndefined();
+
+    // Every other assertion is accepted within the clock skew after it expires; a storefront search read is not.
+    const expired = yield* verifier.verifyAndRedeem(authorization, at(1_700_000_005)).pipe(Effect.flip);
+    expect(Schema.is(ActionPrincipalExpiredErrorSchema)(expired)).toBe(true);
   }).pipe(withGatewayComposition),
 );

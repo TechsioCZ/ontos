@@ -39,6 +39,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
+import { SearchReadSharesLive } from '../../api/ingress/search-read-shares.ts';
 import {
   callStorefrontOwner,
   markIdempotentReplay,
@@ -365,7 +366,9 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
       HttpRouter.toWebHandler(
         HttpApiBuilder.layer(probeApi).pipe(
           // As in the runtime: every route group shares the one count of requests in flight.
-          Layer.provide(groupsLive.pipe(Layer.provide(Layer.mergeAll(hostLive, ChannelClientSlotsLive)))),
+          Layer.provide(
+            groupsLive.pipe(Layer.provide(Layer.mergeAll(hostLive, ChannelClientSlotsLive, SearchReadSharesLive))),
+          ),
           Layer.provide(HttpServer.layerServices),
           Layer.provide(nodeCryptoLayer),
         ),
