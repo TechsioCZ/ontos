@@ -6,7 +6,7 @@ import type {
   ScopedRoutineInvocationError,
   ScopedRoutineParameter,
 } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { ProfileReconciliationActionRejected } from '../../shared/actions/open-profile-reconciliation.ts';
 import type { EndReconciliationAddressFactsServices } from '../actions/end-reconciliation-address-facts.action.ts';
 import type { RecordAddressBookReconciliationDecisionServices } from '../actions/record-address-book-reconciliation-decision.action.ts';
@@ -57,6 +57,7 @@ import type {
   ProfileReconciliationOwnerVerificationContext,
 } from '../profile-reconciliation-owner-verifier.ts';
 import { ProfileReconciliationOwnerVerificationFailure } from '../profile-reconciliation-owner-verifier-error.ts';
+import type { SavedAddressStaffFacts } from './saved-address-staff-search.ts';
 
 /* oxlint-disable effect-native/no-nullable-schema-field -- PostgreSQL object rows intentionally encode SQL NULL as null and are decoded before they enter public address contracts; expires: 2027-03-31. */
 const AddressRowSchema = Schema.Struct({
@@ -522,6 +523,36 @@ const addressFailureFromRow = (row: AddressRow | undefined): AddressDomainError 
 const mapAddressFailure = (row: AddressRow | undefined): Effect.Effect<never, AddressDomainError> =>
   Effect.fail(addressFailureFromRow(row));
 
+/**
+ * What an address Action does with a Saved Address its own routine changed, in the same transaction: the facts the
+ * routine returned, so the address's staff search entry is written from exactly what was committed.
+ */
+export type SavedAddressWritten = (facts: SavedAddressStaffFacts) => Effect.Effect<void, AddressBookUnavailable>;
+
+const noStaffWrite: SavedAddressWritten = () => Effect.void;
+
+/** The staff facts of a Saved Address a write routine changed (not one it replayed) in the selected Legal Entity. */
+const changedAddressFacts = (
+  row: AddressRow,
+  legalEntityId: string | undefined,
+): Option.Option<SavedAddressStaffFacts> =>
+  row.saved_address_id === null || row.lifecycle === null || legalEntityId === undefined
+    ? Option.none()
+    : Option.some({
+        address_line_1: Option.fromNullOr(row.address_line_1),
+        city: Option.fromNullOr(row.city),
+        country_code: Option.fromNullOr(row.country_code),
+        label: Option.fromNullOr(row.label),
+        legal_entity_id: legalEntityId,
+        lifecycle: row.lifecycle,
+        postal_code: Option.fromNullOr(row.postal_code),
+        revision: row.revision,
+        saved_address_id: row.saved_address_id,
+      });
+
+const announceWrite = (written: SavedAddressWritten, row: AddressRow, legalEntityId: string | undefined) =>
+  Option.match(changedAddressFacts(row, legalEntityId), { onNone: () => Effect.void, onSome: written });
+
 export interface AddressPersistenceAttribution {
   readonly actionInvocationId: string;
   readonly principalId: string;
@@ -542,6 +573,8 @@ export const addSavedAddress = (
   transaction: CustomerContextAddressRoutineInvoker,
   payload: AddSavedAddressPayload,
   attribution: AddressPersistenceAttribution,
+  written: SavedAddressWritten = noStaffWrite,
+  legalEntityId?: string,
 ) => {
   const source = sourceFields(payload.origin);
   return transaction
@@ -561,7 +594,12 @@ export const addSavedAddress = (
     .pipe(
       Effect.mapError(unavailable),
       Effect.flatMap(([row]) => {
-        if (row?.outcome === 'ADDED' || row?.outcome === 'REUSED') {
+        if (row?.outcome === 'ADDED') {
+          return announceWrite(written, row, legalEntityId).pipe(
+            Effect.andThen(addedAddressFromRow(payload.profile, row, row.outcome)),
+          );
+        }
+        if (row?.outcome === 'REUSED') {
           return addedAddressFromRow(payload.profile, row, row.outcome);
         }
         return mapAddressFailure(row);
@@ -573,6 +611,8 @@ export const updateSavedAddress = (
   transaction: CustomerContextAddressRoutineInvoker,
   payload: UpdateSavedAddressPayload,
   attribution: AddressPersistenceAttribution,
+  written: SavedAddressWritten = noStaffWrite,
+  legalEntityId?: string,
 ) => {
   const source = sourceFields(payload.origin);
   return transaction
@@ -601,7 +641,8 @@ export const updateSavedAddress = (
       Effect.mapError(unavailable),
       Effect.flatMap(([row]) =>
         row?.outcome === 'UPDATED' || row?.outcome === 'UNCHANGED'
-          ? addressFromRow(payload.profile, row).pipe(
+          ? (row.outcome === 'UPDATED' ? announceWrite(written, row, legalEntityId) : Effect.void).pipe(
+              Effect.andThen(addressFromRow(payload.profile, row)),
               Effect.map((address) =>
                 row.outcome === 'UPDATED'
                   ? ({
@@ -625,6 +666,8 @@ export const removeSavedAddress = (
   transaction: CustomerContextAddressRoutineInvoker,
   payload: RemoveSavedAddressPayload,
   attribution: AddressPersistenceAttribution,
+  written: SavedAddressWritten = noStaffWrite,
+  legalEntityId?: string,
 ) =>
   transaction
     .invoke(removeSavedAddressRoutine, [
@@ -639,7 +682,8 @@ export const removeSavedAddress = (
       Effect.mapError(unavailable),
       Effect.flatMap(([row]) =>
         row?.outcome === 'REMOVED' || row?.outcome === 'ALREADY_REMOVED'
-          ? addressFromRow(payload.profile, row).pipe(
+          ? (row.outcome === 'REMOVED' ? announceWrite(written, row, legalEntityId) : Effect.void).pipe(
+              Effect.andThen(addressFromRow(payload.profile, row)),
               Effect.map((address) =>
                 row.outcome === 'REMOVED'
                   ? ({
@@ -1319,10 +1363,11 @@ export const addressActionPersistenceForTransaction = (
   validatePartySource: (
     payload: AddSavedAddressPayload | UpdateSavedAddressPayload,
   ) => Effect.Effect<void, typeof AddressBookDomainErrorSchema.Type> = () => Effect.fail(unavailable('party-registry')),
+  written: SavedAddressWritten = noStaffWrite,
 ) => ({
   add: (payload: AddSavedAddressPayload, attribution: AddressPersistenceAttribution) =>
     validateTenant(scope, payload.profile) && validateOriginTenant(scope, payload.origin)
-      ? addSavedAddress(transaction, payload, attribution)
+      ? addSavedAddress(transaction, payload, attribution, written, scope.legalEntityId)
       : Effect.fail(notFoundError(profileAnotherTenantReason)),
   clear: (
     payload: ClearAddressDefaultPayload,
@@ -1334,7 +1379,7 @@ export const addressActionPersistenceForTransaction = (
       : Effect.fail(notFoundError(profileAnotherTenantReason)),
   remove: (payload: RemoveSavedAddressPayload, attribution: AddressPersistenceAttribution) =>
     validateSavedAddressTenant(scope, payload.profile, payload.savedAddressRef.tenantId)
-      ? removeSavedAddress(transaction, payload, attribution)
+      ? removeSavedAddress(transaction, payload, attribution, written, scope.legalEntityId)
       : Effect.fail(notFoundError(profileAnotherTenantReason)),
   set: (
     payload: SetAddressDefaultPayload,
@@ -1347,7 +1392,7 @@ export const addressActionPersistenceForTransaction = (
   update: (payload: UpdateSavedAddressPayload, attribution: AddressPersistenceAttribution) =>
     validateSavedAddressTenant(scope, payload.profile, payload.savedAddressRef.tenantId) &&
     validateOriginTenant(scope, payload.origin)
-      ? updateSavedAddress(transaction, payload, attribution)
+      ? updateSavedAddress(transaction, payload, attribution, written, scope.legalEntityId)
       : Effect.fail(notFoundError(profileAnotherTenantReason)),
   validatePartySource,
 });
