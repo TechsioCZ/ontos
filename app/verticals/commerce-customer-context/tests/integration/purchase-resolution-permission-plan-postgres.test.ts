@@ -11,6 +11,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantOwnerAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
@@ -659,7 +660,7 @@ const nativePurchasePermissionPlans = Effect.gen(function* nativePurchasePermiss
 it.layer(nativeServices, { excludeTestServices: true })('native purchase permission plans', (suite) => {
   suite.effect(
     'guards the native purchase Reads and returns declared invoice identifiers with current owner evidence',
-    () => nativePurchasePermissionPlans,
+    () => nativePurchasePermissionPlans.pipe(Effect.provide(UnrecordedStaffWritersLive)),
     // Two receiver processes and the Tenant's v2 access bootstrap and projection.
     120_000,
   );

@@ -1,6 +1,6 @@
 import { Option } from 'effect';
 
-import type { SavedAddressStaffRow } from '../persistence/saved-address-staff-search.ts';
+import type { SavedAddressStaffFacts } from '../persistence/saved-address-staff-search.ts';
 import type { SavedAddressStaffIndexEntry } from '../search/saved-address.staff-index.ts';
 
 /*
@@ -11,27 +11,28 @@ import type { SavedAddressStaffIndexEntry } from '../search/saved-address.staff-
  * address-book grant or the Retail Portal profile's binding), which Core Access does not evaluate, so the unit is
  * owner-checked: the batched staff visibility read admits each candidate by the same owner rule as the detail read,
  * and admits only an address that is still active, so a removed address never leaves the server. The first build
- * indexes the module's addresses; the address Actions do not yet write entries in their own transactions.
+ * indexes the module's addresses; the address Actions write each entry in their own transaction
+ * (`saved-address-staff-writes.service.ts`).
  */
 
 /** The address texts are shown to every caller the detail read and its personal-data field group admit. */
 const SHOWN = { display: true, match: true } as const;
 
 /** The postal address of a Saved Address as one text, when it has one. */
-const postalAddressText = (row: SavedAddressStaffRow): string =>
+const postalAddressText = (row: SavedAddressStaffFacts): string =>
   [row.address_line_1, row.postal_code, row.city, row.country_code]
     .flatMap(Option.toArray)
     .filter((part) => part !== '')
     .join(', ');
 
 /** The hit title of a Saved Address: its label, its postal address, or the kind of entry it is. */
-const savedAddressTitle = (row: SavedAddressStaffRow): string => {
+const savedAddressTitle = (row: SavedAddressStaffFacts): string => {
   const postal = postalAddressText(row);
   return Option.getOrElse(row.label, () => (postal === '' ? 'Saved address' : postal));
 };
 
-/** The staff entry of one active Saved Address. */
-export const savedAddressStaffIndexEntry = (row: SavedAddressStaffRow): SavedAddressStaffIndexEntry => {
+/** The staff entry of one active Saved Address, from a staff read's row or the facts of the write that changed it. */
+export const savedAddressStaffIndexEntry = (row: SavedAddressStaffFacts): SavedAddressStaffIndexEntry => {
   const postal = postalAddressText(row);
   const title = savedAddressTitle(row);
   return {

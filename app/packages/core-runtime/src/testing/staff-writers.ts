@@ -1,4 +1,4 @@
-import { Effect, Option } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 
 import { CoreSearchStaffWriters } from '../search/foundation/contracts.ts';
 import type { CoreSearchStaffWritersService } from '../search/foundation/contracts.ts';
@@ -30,3 +30,9 @@ export const withFixtureStaffWriters = <Value, Failure, Requirements>(
       ),
     ),
   );
+
+/**
+ * Unrecorded staff writers for a test that runs an owner's Actions outside a provisioned staff corpus: every staff
+ * write the Actions make is accepted and recorded nowhere. A test that proves staff search provides its own writers.
+ */
+export const UnrecordedStaffWritersLive = Layer.succeed(CoreSearchStaffWriters, unrecordedStaffWriters);
