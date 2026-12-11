@@ -1,4 +1,5 @@
 import { inventoryRegistration } from '../../vertical.registration.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { NodeCrypto } from '@effect/platform-node';
 import { Context, Effect, Match, Ref, Schema } from 'effect';
@@ -638,5 +639,5 @@ it.live('repairs physical and reservation owner state before terminal recovery w
       expect(ledgerRows).toHaveLength(2);
       expect(ledgerRows.every(({ currentState }) => currentState === 'SUCCEEDED')).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide([NodeCrypto.layer, UnrecordedStaffWritersLive])),
 );
