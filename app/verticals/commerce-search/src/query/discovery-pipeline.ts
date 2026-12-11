@@ -361,40 +361,6 @@ const copyObservation = <A>(value: A): A => {
   return value;
 };
 
-/**
- * The canonical JSON and digest of an observation. A shared copy is frozen all the way down, so each is computed once:
- * the memoized lane's bindings and the configuration's lexicon are read by every request of their slice.
- */
-type Observation = EffectiveSearchConfiguration['lexicon'] | DiscoveryContext['lane']['attributeRoleBindings'];
-// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Text of a frozen copy; it goes with its copy.
-const sharedJson = new WeakMap<Observation, string>();
-// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Digest of a frozen copy; it goes with its copy.
-const sharedDigests = new WeakMap<Observation, string>();
-const observationJson = (value: Observation): string => {
-  if (!Object.hasOwn(value, sharedCopy)) {
-    return coreSearchStableJson(value);
-  }
-  const known = sharedJson.get(value);
-  if (known !== undefined) {
-    return known;
-  }
-  const json = coreSearchStableJson(value);
-  sharedJson.set(value, json);
-  return json;
-};
-const observationDigest = (value: Observation): string => {
-  if (!Object.hasOwn(value, sharedCopy)) {
-    return coreSearchStableDigest(value);
-  }
-  const known = sharedDigests.get(value);
-  if (known !== undefined) {
-    return known;
-  }
-  const digest = coreSearchStableDigest(value);
-  sharedDigests.set(value, digest);
-  return digest;
-};
-
 const copyConfiguration = ({
   provenance,
   ...configuration
@@ -521,7 +487,7 @@ const validateBoundProfile = Effect.fnUntraced(function* validateBoundProfile(
   }).pipe(Effect.catch(unavailable));
   if (
     coreSearchStructuredProfileFingerprint(profile) !== lane.profileFingerprint ||
-    attributeBindings !== observationJson(lane.attributeRoleBindings)
+    attributeBindings !== coreSearchStableJson(lane.attributeRoleBindings)
   ) {
     return yield* unavailable();
   }
@@ -663,7 +629,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   }).pipe(Effect.catch(unavailable));
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable), Effect.map(copyObservation));
   const configurationBasis = configuration.basis;
-  const attributeBindings = observationJson(lane.attributeRoleBindings);
+  const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
   /** The same publication as bound: every identity stamp, the seal and the lane's bindings. */
   const checkFresh = Effect.fnUntraced(function* checkFresh(
     fresh: DiscoveryContext,
@@ -673,7 +639,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     if (
       (freshIdentity.configurationGeneration === identity.configurationGeneration &&
         freshConfiguration.basis !== configurationBasis) ||
-      observationJson(fresh.lane.attributeRoleBindings) !== attributeBindings ||
+      coreSearchStableJson(fresh.lane.attributeRoleBindings) !== attributeBindings ||
       fresh.lane.sliceId !== lane.sliceId ||
       fresh.lane.classificationBasis !== seal.classificationBasis ||
       fresh.lane.coverageSetId !== seal.setId ||
@@ -860,7 +826,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     terms.analyzer,
   ).pipe(Effect.catchTags({ QueryUnsupported: unavailable }));
   const configGeneration = String(configuration.generation);
-  const lexiconRevision = observationDigest(configuration.lexicon);
+  const { lexiconRevision } = configuration;
   const sealDigest = coreSearchStableDigest({ seal: seal.digest, sealRevision: String(lane.sealRevision) });
   const plan: BuildCoreQueryInput = {
     ...terms,
