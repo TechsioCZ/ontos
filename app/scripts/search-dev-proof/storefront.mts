@@ -20,6 +20,7 @@ import { executeSetProductLocalizedFactsWithAuthorization } from '../../vertical
 import { describeFailure, ownerRefused } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
+import { ownerCallContext } from '../search-local/session.mts';
 import type { OwnerCallContext, StaffSession } from '../search-local/session.mts';
 import { activateProduct } from '../search-local/storefront-setup.mts';
 import type { DevProofConfig, StorefrontClient } from './config.mts';
@@ -176,7 +177,11 @@ const tenantRef = (session: StaffSession, moduleId: string, resourceType: string
   tenantId: session.tenantId,
 });
 
-/** Assortment: one VISIBILITY ALLOW rule for the Product and one shared Binding over the storefront's scope. */
+/**
+ * Assortment: one VISIBILITY ALLOW rule for the Product, in the Tenant context of demo-owner's API key, and one shared
+ * Binding over the storefront's scope from demo-owner's signed-in session in the selling company, as a staff member
+ * creates it: Storefront Registry admits a staff Binding proof only relayed from a session.
+ */
 const publishOnStorefront = (
   runId: string,
   session: StaffSession,
@@ -237,7 +242,7 @@ const publishOnStorefront = (
         reason: reason(run),
         ruleRevisionRef: rule.initialRuleRevisionRef,
       },
-      context: tenantContext(session, apiKey, ASSORTMENT, BINDING_STEP),
+      context: ownerCallContext(session, PHASE, BINDING_STEP, ASSORTMENT),
       execute: executeCreateApplicabilityBindingWithAuthorization,
       idempotencyKey: idempotencyKey(run, BINDING_STEP),
       phase: PHASE,
