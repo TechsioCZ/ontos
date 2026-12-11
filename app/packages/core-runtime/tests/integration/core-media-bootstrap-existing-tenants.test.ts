@@ -314,11 +314,11 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
       project: (scope) =>
         projectionWriter.reconcileTenant({ scope }).pipe(Effect.mapError(asStageFailure), Effect.provide(context)),
       reconcile: (input, release) =>
-        reconcileStageContextBootstraps(input, { authenticationNamespaceId: 'staff', modules: release }).pipe(
-          Effect.mapError(asStageFailure),
-          Effect.asVoid,
-          Effect.provide(context),
-        ),
+        reconcileStageContextBootstraps(input, {
+          authenticationNamespaceId: 'staff',
+          composition: { contracts: [] },
+          modules: release,
+        }).pipe(Effect.mapError(asStageFailure), Effect.asVoid, Effect.provide(context)),
       tenantId: yield* crypto.uuidV4(),
     });
   }).pipe(Effect.scoped);

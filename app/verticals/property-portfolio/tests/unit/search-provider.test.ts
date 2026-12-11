@@ -26,6 +26,9 @@ import type { PropertyState } from '../../shared/apis/records.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { propertyPortfolioRegistration } from '../../vertical.registration.ts';
 
+/** Owner search reads hits only; a page read from its doubles is a defect. */
+const ownerSearchReadsNoPages = () => Effect.die('Owner search reads no search pages');
+
 const compositionRevision = 'a'.repeat(64);
 const operationTime = DateTime.toDateUtc(DateTime.makeUnsafe('2026-11-01T09:00:00Z'));
 const scope = trustVerifiedGatewayPrincipalContext(
@@ -179,6 +182,7 @@ const run = (resource: Resource, options: Scenario = {}) =>
                       )
                     : Effect.succeed([hitFor(resource, 1)]);
                 },
+                searchPage: ownerSearchReadsNoPages,
               }),
             ),
       );

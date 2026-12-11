@@ -5,7 +5,7 @@ import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Base64 } from 'effect/encoding';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
@@ -51,7 +51,7 @@ const mediaFixture = Effect.gen(function* mediaFixtureEffect() {
   const principalId = yield* crypto.uuidV4();
   const actionInvocationId = yield* crypto.uuidV4();
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-  const database = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
+  const database = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
   const { executor } = database;
   yield* Effect.addFinalizer(() =>
     purgeFixtureRows([
