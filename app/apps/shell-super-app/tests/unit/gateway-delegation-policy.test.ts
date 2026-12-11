@@ -297,6 +297,7 @@ const unreadable = Effect.fail(new GatewayDelegationPolicyUnavailable({ cause: '
 const unavailableEnrolment = Layer.succeed(ModuleCredentialEnrolmentSource, {
   load: unreadable,
   loadAttested: unreadable,
+  loadAttestedOf: () => unreadable,
 });
 const orderEnrolment = {
   appId: 'commerce-order',
@@ -305,9 +306,12 @@ const orderEnrolment = {
   principalId: '20000000-0000-4000-8000-000000000001',
   providerKeyId: 'order-module-key',
 };
+const attestedOrder = { ...orderEnrolment, attestation: orderCredential.attestation };
 const enrolledOrder = Layer.succeed(ModuleCredentialEnrolmentSource, {
   load: Effect.succeed([orderEnrolment]),
-  loadAttested: Effect.succeed([{ ...orderEnrolment, attestation: orderCredential.attestation }]),
+  loadAttested: Effect.succeed([attestedOrder]),
+  loadAttestedOf: (providerKeyId: string) =>
+    Effect.succeed(providerKeyId === attestedOrder.providerKeyId ? [attestedOrder] : []),
 });
 
 it.effect('derives the bindings of the live release from the enrolment and the installed catalog', () =>

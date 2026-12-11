@@ -23,7 +23,10 @@ import {
   ModuleCredentialEnrolmentSourceLive,
   loadGatewayModuleBindings,
 } from './auth/gateway-delegation-policy.ts';
-import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
+import {
+  delegationNamespaceRegistryEffect,
+  delegationNamespaceRegistryOf,
+} from './auth/gateway-delegation-namespaces.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
   acquireSymmyRouteScopeProof,
@@ -3521,7 +3524,7 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
           }),
         );
         yield* refuseStorefrontClientCaller(verified.providerKeyId);
-        const delegationNamespaceRegistry = yield* delegationNamespaceRegistryEffect.pipe(
+        const delegationNamespaceRegistry = yield* delegationNamespaceRegistryOf(verified.providerKeyId).pipe(
           Effect.catchTag('GatewayDelegationError', (error) =>
             refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
           ),

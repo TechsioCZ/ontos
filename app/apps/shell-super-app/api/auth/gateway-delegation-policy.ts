@@ -157,6 +157,20 @@ export const loadGatewayModuleBindings = Effect.gen(function* loadDerivedGateway
   return yield* deriveGatewayModuleBindings(enrolment, installed);
 });
 
+/**
+ * The binding of one verified key for this request, derived exactly as `loadGatewayModuleBindings` derives every
+ * binding but from that key's own enrolment: none when the key is no active, attested module credential of the
+ * installed release. A delegated mint needs only its caller's binding.
+ */
+export const loadGatewayModuleBindingOf = Effect.fn('GatewayDelegationPolicy.loadBindingOf')(function* loadBindingOf(
+  providerKeyId: string,
+) {
+  const enrolment = yield* (yield* ModuleCredentialEnrolmentSource).loadAttestedOf(providerKeyId);
+  const installed = yield* (yield* ShellInstalledModuleCatalog).load;
+  const bindings = yield* deriveGatewayModuleBindings(enrolment, installed);
+  return Option.fromUndefinedOr(bindings.find((binding) => binding.providerKeyId === providerKeyId));
+});
+
 /** Whether the verified credential is a module credential, which may never issue a subject's context. */
 export const isGatewayModuleCredential = (
   enrolment: readonly Pick<ModuleCredentialEnrolment, 'providerKeyId'>[],
