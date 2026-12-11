@@ -16,6 +16,7 @@ import {
   isTrustedSupportRecoveryPrincipalContext,
   readVerifiedGatewayCompositionRevision,
 } from '../auth/system-principal-context-provenance.ts';
+import { withAdmissionReads } from '../access/enforcement/admission-reads.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   loadModuleOperationAdmission,
@@ -2523,7 +2524,8 @@ const readRuntimeFromDependencies = <
           ),
         );
     }
-    return yield* executeTrustedRead(database.executor);
+    // The admission asks each Core identity question once (`withAdmissionReads`).
+    return yield* withAdmissionReads(executeTrustedRead(database.executor));
   }, withoutModuleOperationExecution);
 
   return Object.freeze({ runRead });
