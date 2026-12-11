@@ -93,8 +93,9 @@ suggest() { printf '{"compositionRevision":"%s","purpose":"suggestions","query":
 snapshot start
 host_stats before
 shell_pid="$(printf '%s\n' "ps -o pid,args | awk '/serve-units[.]mts shell-super-app\$/ {print \"SHELL_PID=\" \$1}'" |
-  remote | sed -n 's/^SHELL_PID=//p')"
-[[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no single Shell process: $shell_pid" >&2; exit 1; }
+  remote | sed -n 's/^SHELL_PID=//p' | head -n 1)"
+# The host serves the Shell from several processes (app/scripts/zerops/http-processes.mts); the trace follows the first.
+[[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no Shell process: $shell_pid" >&2; exit 1; }
 # The SQL the Shell itself sends for each of 15 spaced sequential full searches.
 { printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
   printf 'rm -f /tmp/ontos-trace-stop\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$shell_pid"

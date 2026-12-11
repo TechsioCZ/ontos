@@ -186,7 +186,7 @@ echo "### SQL the Shell sent per storefront request (${WINDOW} s)"
 { printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
   printf 'rm -f /tmp/ontos-trace-stop\n(sleep %s; touch /tmp/ontos-trace-stop) &\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$WINDOW" "$shell_pid"
 } | remote >"$OUT/trace.txt" 2>&1 || true
-sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120
+sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120 || true
 
   profile "$shell_pid" shell
   if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
