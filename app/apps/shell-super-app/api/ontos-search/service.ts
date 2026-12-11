@@ -11,6 +11,8 @@ import type {
 } from '../../shared/browser-api.ts';
 import type { OntosSearchRequestRejected } from './contracts.ts';
 import { OntosSearchCorpus } from './corpus.ts';
+import { ontosSearchAccessFenceOver, ontosSearchFastPathOver } from './fast-path.ts';
+import type { OntosSearchFastPath } from './fast-path.ts';
 import type { OntosSearchCorpusService } from './corpus.ts';
 import { ontosSearchRelease, pageOntosSearch, prepareOntosSearch, suggestOntosSearch } from './discovery.ts';
 import type {
@@ -85,6 +87,8 @@ export class OntosSearchFactory extends Context.Service<
   OntosSearchFactory,
   {
     readonly admission: (...[dependencies]: FactoryAdmissionArguments) => OntosSearchAdmissionService;
+    /** The staff search fast path over the same pages: caller admissions kept per process, fenced per search. */
+    readonly fastPath: OntosSearchFastPath;
     /** The pages over the live corpus. */
     readonly pages: OntosSearchPages;
   }
@@ -120,11 +124,15 @@ export const OntosSearchFactoryLive = Layer.effect(
   OntosSearchFactory,
   Effect.gen(function* makeOntosSearchFactory() {
     const corpus = yield* OntosSearchCorpus;
+    const database = yield* CoreDatabase;
+    const enrollment = yield* DatabaseIdentityEnrollmentContext;
     const release = yield* makeOntosSearchReleases;
+    const pages = makeOntosSearchPages(corpus);
     return {
       admission: (...[dependencies]: FactoryAdmissionArguments) =>
         makeOntosSearchAdmission({ ...dependencies, release }),
-      pages: makeOntosSearchPages(corpus),
+      fastPath: ontosSearchFastPathOver(ontosSearchAccessFenceOver(database.executor, enrollment), pages),
+      pages,
     };
   }),
 );

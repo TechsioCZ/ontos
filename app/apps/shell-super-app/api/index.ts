@@ -5488,9 +5488,8 @@ export const makeShellAuthenticationApiRuntime = (
   // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; an owner-checked
   // unit's owner visibility function runs inside Core's page statement, so no owner is called.
   const ontosSearchFactoryLayer = OntosSearchFactoryLive.pipe(
-    Layer.provide(
-      OntosSearchCorpusLive.pipe(Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, databaseIdentitiesLive))),
-    ),
+    Layer.provide(OntosSearchCorpusLive),
+    Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, databaseIdentitiesLive)),
   );
   const shellGovernedReadsLayer = Layer.unwrap(
     GatewayIssuer.pipe(

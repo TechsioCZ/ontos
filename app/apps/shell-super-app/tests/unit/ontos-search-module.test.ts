@@ -1,5 +1,7 @@
 import { AccessDeclarationSchema, AccessFieldGroupSchema, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { StaffAccessFenceRefused } from '@app/core-runtime/search/foundation/staff-access-fence';
+import type { StaffSearchEvidenceRow } from '@app/core-runtime/search/foundation/staff-access-fence';
 import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
@@ -15,7 +17,7 @@ import { compareCoreSearchText } from '@app/core-runtime/search/structured/contr
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { InMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { TransactionAborted, TransactionFacts } from '@app/core-runtime/sdk';
-import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Schema } from 'effect';
+import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -29,6 +31,8 @@ import { NARROWER_FIELD_REASON, ontosSearchRelease } from '../../api/ontos-searc
 import type { OntosSearchAdmissionDependencies, OntosSearchOperation } from '../../api/ontos-search/discovery.ts';
 import { runOntosSearch } from '../../api/ontos-search/module.ts';
 import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-contracts.ts';
+import { ontosSearchFastPathOver } from '../../api/ontos-search/fast-path.ts';
+import type { OntosSearchAccessFence, OntosSearchFastRequest } from '../../api/ontos-search/fast-path.ts';
 import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
@@ -1124,6 +1128,8 @@ it.effect('a hidden addition changes no page, total, coverage or continuation of
 /* ------------------------------------------------------------------------------------------------ */
 
 const ADMITTED_REVISION = 'a'.repeat(64);
+/** No caller admission is kept: the governed read alone. */
+const NO_SINK = { admitted: () => Effect.void };
 
 /** A run context whose one governed transaction records whether it is open; the page asserts it is not. */
 const runWorld = (store: InMemoryCoreSearchStaffCorpus, executionRevision: string | undefined) => {
@@ -1178,7 +1184,7 @@ it.effect('the governed read admits in one transaction and reads its one page on
     const catalog = yield* installedCatalog;
     const { revision } = catalog.composition;
     const { context, pages, state } = runWorld(store, revision);
-    const answer = yield* runOntosSearch(pages)({ compositionRevision: revision, query: QUERY }, context);
+    const answer = yield* runOntosSearch(pages, NO_SINK)({ compositionRevision: revision, query: QUERY }, context);
     expect(hitIds(resultsOf(answer.result))).toEqual(['party-mine', 'product-visible']);
     expect('total' in answer.result && answer.result.total).toBe(2);
     expect(answer.evidence).toEqual({ resultCount: 2 });
@@ -1190,7 +1196,7 @@ it.effect('an admission under another composition than the execution’s is unav
   Effect.gen(function* staleAdmission() {
     const store = yield* staffCorpus;
     const { context, pages, state } = runWorld(store, ADMITTED_REVISION);
-    const failure = yield* runOntosSearch(pages)(
+    const failure = yield* runOntosSearch(pages, NO_SINK)(
       { compositionRevision: ADMITTED_REVISION, query: QUERY },
       context,
     ).pipe(Effect.flip);
@@ -1205,7 +1211,7 @@ it.effect('a request under another composition than the admitted one is unavaila
     const { revision } = (yield* installedCatalog).composition;
     // The catalog and the execution agree; only the caller asked under another composition.
     const { context, pages, state } = runWorld(store, revision);
-    const read = runOntosSearch(pages);
+    const read = runOntosSearch(pages, NO_SINK);
     const stalePage = yield* read({ compositionRevision: ADMITTED_REVISION, query: QUERY }, context).pipe(Effect.flip);
     expect(Schema.is(ReadHandlerUnavailable)(stalePage)).toBe(true);
     const staleBlank = yield* read({ compositionRevision: ADMITTED_REVISION, query: '  ' }, context).pipe(Effect.flip);
@@ -1271,7 +1277,7 @@ it.effect('the governed typeahead read admits like discovery and answers a blank
     const store = yield* staffCorpus;
     const { revision } = (yield* installedCatalog).composition;
     const { context, pages, state } = runWorld(store, revision);
-    const read = runOntosSearch(pages);
+    const read = runOntosSearch(pages, NO_SINK);
     const answer = yield* read({ compositionRevision: revision, purpose: 'suggestions', query: 'kanc' }, context);
     expect(hitIds(resultsOf(answer.result))).toEqual(['party-mine', 'product-visible']);
     expect('total' in answer.result).toBe(false);
@@ -1360,5 +1366,154 @@ it.effect('an owner-checked unit admits only the records its owner function name
     const hidden = yield* discover(denied, scope, 'Ostrava');
     expect(hidden.results).toEqual([]);
     expect(hidden.total).toBe(0);
+  }),
+);
+
+/* ------------------------------------------------------------------------------------------------ */
+/* The staff search fast path: a kept caller admission, fenced per search                           */
+/* ------------------------------------------------------------------------------------------------ */
+
+/**
+ * A world of the fast path over the in-memory corpus: the access gate's answers and the tenant's access intent
+ * generation can change between searches, as an access write changes both in one commit. The fence port observes the
+ * generation and refuses a warm settlement under any other; the governed read is the module's own `{ run }` read.
+ */
+/** What a fast path world records and lets a test change between searches. */
+interface FastWorldState {
+  answers: GateAnswers;
+  decisions: number;
+  readonly evidence: StaffSearchEvidenceRow[];
+  generation: number;
+}
+
+type GateAnswers = NonNullable<NonNullable<Parameters<typeof makeTestAccessDecision>[0]>['answers']>;
+
+/** The runtime's own answer to an aborted transaction is a retryable unavailable read. */
+const unavailableRead = () => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'aborted' });
+
+const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
+  const evidence: StaffSearchEvidenceRow[] = [];
+  const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1 };
+  const access: Pick<AccessDecisionService, 'listMany'> = {
+    listMany: (input) =>
+      Effect.suspend(() => {
+        state.decisions += 1;
+        return makeTestAccessDecision({ answers: state.answers }).listMany(input);
+      }),
+  };
+  const admission = makeOntosSearchAdmission({
+    access,
+    catalog: installedCatalog,
+    moduleStates: allActive,
+    release: ontosSearchRelease,
+  });
+  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(store) });
+  const fence: OntosSearchAccessFence = {
+    read: () =>
+      Effect.sync(() => ({
+        digest: String(state.generation),
+        nextEdge: Option.none(),
+        observedAt: DateTime.fromDateUnsafe(now),
+        ready: true,
+      })),
+    settle: ({ basis, row }) =>
+      basis.digest === String(state.generation)
+        ? Effect.sync(() => {
+            state.evidence.push(row);
+          })
+        : Effect.fail(new StaffAccessFenceRefused({ reason: 'stale' })),
+  };
+  const fast = ontosSearchFastPathOver(fence, pages);
+  const governed = (request: OntosSearchFastRequest, sink: Parameters<typeof runOntosSearch>[1]) => {
+    const { correlationId, principal: _principal, ...input } = request;
+    const context = {
+      execution: {
+        compositionRevision: revision,
+        identity: { _tag: 'Request', via: 'person' } as const,
+        operationKey: 'core.shell.search',
+        owningModuleKey: 'core.shell',
+      },
+      scope: { ...scope, correlationId },
+      transaction: <A, E, R>(
+        body: (
+          services: { readonly admission: typeof admission; readonly now: Date },
+          facts: TransactionFacts,
+        ) => Effect.Effect<A, E, R>,
+      ): Effect.Effect<A, E | TransactionAborted, R> =>
+        body({ admission, now }, { operationAt: DateTime.fromDateUnsafe(now), sequence: 1 }),
+    };
+    return runOntosSearch(pages, sink)(input, context).pipe(
+      Effect.map(({ result }) => result),
+      Effect.catchTag('TransactionAborted', () => Effect.fail(unavailableRead())),
+    );
+  };
+  let sequence = 0;
+  const request = (input: { readonly purpose?: 'suggestions'; readonly query: string }): OntosSearchFastRequest => {
+    sequence += 1;
+    const caller = { compositionRevision: revision, correlationId: `fast-path-${String(sequence)}`, principal: scope };
+    return input.purpose === undefined
+      ? { ...caller, query: input.query }
+      : { ...caller, purpose: input.purpose, query: input.query };
+  };
+  return {
+    /** The answer the governed read alone gives now, keeping nothing. */
+    cold: (input: Parameters<typeof request>[0]) => governed(request(input), NO_SINK),
+    /** The answer through the fast path. */
+    search: (input: Parameters<typeof request>[0]) => fast.search(request(input), (cold) => governed(cold, fast.sink)),
+    state,
+  };
+};
+
+it.effect('a warm search answers what the cold read answers, without asking the access engine', () =>
+  Effect.gen(function* warmEqualsCold() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+
+    const first = yield* world.search({ query: QUERY });
+    expect(world.state.decisions).toBe(1);
+    const warm = yield* world.search({ query: QUERY });
+    const warmSuggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
+    // Kept: the warm searches asked the engine nothing and wrote one evidence row each.
+    expect(world.state.decisions).toBe(1);
+    expect(world.state.evidence.map(({ resultCount }) => resultCount)).toEqual([
+      resultsOf(warm).length,
+      resultsOf(warmSuggestions).length,
+    ]);
+    expect(warm).toEqual(first);
+    expect(warm).toEqual(yield* world.cold({ query: QUERY }));
+    expect(warmSuggestions).toEqual(yield* world.cold({ purpose: 'suggestions', query: 'kanc' }));
+  }),
+);
+
+it.effect('an access write is honored by the very next search: a revoked or removed role finds nothing it lost', () =>
+  Effect.gen(function* revocationSeenNext() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const before = yield* world.search({ query: QUERY });
+    yield* world.search({ query: QUERY });
+    expect(hitIds(resultsOf(before))).toEqual(['party-mine', 'product-visible']);
+
+    // The Party list read is revoked: the write advances the generation in its own commit.
+    world.state.answers = { [CATALOG_LIST]: { outcome: 'ALLOWED' } };
+    world.state.generation += 1;
+    const evidenceBefore = world.state.evidence.length;
+    const revoked = yield* world.search({ query: QUERY });
+    expect(hitIds(resultsOf(revoked))).toEqual(['product-visible']);
+    expect('total' in revoked && revoked.total).toBe(1);
+    expect(revoked).toEqual(yield* world.cold({ query: QUERY }));
+    // The stale warm attempt released and wrote nothing; the cold read decided again.
+    expect(world.state.evidence).toHaveLength(evidenceBefore);
+    expect(world.state.decisions).toBe(3);
+
+    // The role is removed entirely: nothing is found, and nothing is counted.
+    world.state.answers = {};
+    world.state.generation += 1;
+    const removed = yield* world.search({ query: QUERY });
+    expect(resultsOf(removed)).toEqual([]);
+    expect('total' in removed && removed.total).toBe(0);
+    const suggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
+    expect(resultsOf(suggestions)).toEqual([]);
   }),
 );

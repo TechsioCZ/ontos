@@ -144,13 +144,17 @@ export interface OntosSearchPageAdmission {
 }
 
 /** The admission's result: a complete short answer, or the one page it admits. */
-export type OntosSearchAdmission =
+export type OntosSearchAdmission = (
   | {
       readonly compositionRevision: string;
       readonly kind: 'answered';
       readonly response: OntosSearchResponse;
     }
-  | OntosSearchPageAdmission;
+  | OntosSearchPageAdmission
+) & {
+  /** The caller admission the request was admitted from, when the caller's access was decided for it. */
+  readonly caller?: OntosSearchCallerAdmission;
+};
 
 const unavailable = (kind?: string): ShellProviderUnavailableError =>
   new ShellProviderUnavailableError(kind === undefined ? {} : { cause: { kind } });
@@ -653,6 +657,94 @@ const notReadyReports = (
     state: 'not-ready' as const,
   }));
 
+/**
+ * The query-independent half of a discovery admission: everything the caller's access decides (the
+ * authorized units with their predicates, companies and hidden text, and the caller's reports), under
+ * one composition revision and index profile. A request of the same caller is admitted from it by
+ * `admitOntosSearchRequest` alone, so a process may keep it while nothing it was decided from changed.
+ */
+export interface OntosSearchCallerAdmission {
+  readonly authorization: CoreSearchStaffAuthorization;
+  readonly compositionRevision: string;
+  readonly profileFingerprint: string;
+  readonly reports: readonly OntosSearchUnitReportInput[];
+}
+
+const NO_CALLER = (compositionRevision: string): OntosSearchCallerAdmission => ({
+  authorization: { units: [] },
+  compositionRevision,
+  profileFingerprint: '',
+  reports: [],
+});
+
+type CallerArguments = readonly [
+  dependencies: OntosSearchAdmissionDependencies,
+  catalog: Pick<ShellInstalledCatalog, 'composition' | 'contracts'>,
+  operation: OntosSearchOperation,
+];
+
+/** The caller admission: the module states and the one batched access decision of every unit (`decideUnits`). */
+const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
+  ...[dependencies, catalog, operation]: CallerArguments
+): Effect.fn.Return<OntosSearchCallerAdmission, ShellProviderUnavailableError> {
+  const compositionRevision = catalog.composition.revision;
+  const adoption = yield* dependencies.release(catalog);
+  const visible = adoption.reports.flatMap((report): VisibleReport[] =>
+    report.visibility === undefined ? [] : [{ report, visibility: report.visibility }],
+  );
+  const none = { ...NO_CALLER(compositionRevision), profileFingerprint: adoption.profileFingerprint };
+  if (adoption.indexed.length === 0 && visible.length === 0) {
+    return none;
+  }
+  const readable = yield* readableModules(
+    dependencies.moduleStates,
+    [...adoption.indexed.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
+    operation.scope.tenantId,
+  );
+  const active = adoption.indexed.filter(({ moduleId }) => readable.has(moduleId));
+  const activeReports = visible.filter(({ report }) => readable.has(report.moduleId));
+  if (active.length === 0 && activeReports.length === 0) {
+    return none;
+  }
+  const { authorized, reports } = yield* decideUnits(dependencies.access, active, activeReports, operation);
+  return { ...none, authorization: { units: authorized }, reports };
+});
+
+/** A validated request of a caller whose admission is decided: a complete short answer, or its one page. */
+const admitWithCaller = (
+  admitted: AdmittedRequest,
+  caller: OntosSearchCallerAdmission,
+  scope: OperationalScope,
+): Effect.Effect<OntosSearchAdmission, OntosSearchRequestRejected | ShellProviderUnavailableError> => {
+  const { compositionRevision } = caller;
+  const blank = admitted.terms.length === 0 && Option.isNone(admitted.code);
+  if (blank || caller.authorization.units.length === 0) {
+    const reports = blank ? [] : caller.reports;
+    return Option.isSome(admitted.after)
+      ? reject('cursor')
+      : respond(reports, NO_PAGE).pipe(
+          Effect.map((response): OntosSearchAdmission => ({ compositionRevision, kind: 'answered', response })),
+        );
+  }
+  return Effect.succeed({
+    authorization: caller.authorization,
+    compositionRevision,
+    kind: 'page',
+    reports: caller.reports,
+    request: pageRequest(admitted, caller.profileFingerprint, scope.tenantId),
+    scope,
+  });
+};
+
+/** One request of a caller admitted earlier (`OntosSearchCallerAdmission`): no module state or access decision is asked. */
+export const admitOntosSearchRequest = Effect.fn('OntosSearch.admitRequestOfCaller')(function* admitRequestOfCaller(
+  caller: OntosSearchCallerAdmission,
+  scope: OperationalScope,
+  request: OntosSearchRequest,
+): Effect.fn.Return<OntosSearchAdmission, OntosSearchRequestRejected | ShellProviderUnavailableError> {
+  return yield* admitWithCaller(yield* admitRequest(request), caller, scope);
+});
+
 type PrepareArguments = readonly [
   dependencies: OntosSearchAdmissionDependencies,
   operation: OntosSearchOperation,
@@ -670,48 +762,14 @@ type PrepareArguments = readonly [
 export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* prepare(
   ...[dependencies, operation, request]: PrepareArguments
 ): Effect.fn.Return<OntosSearchAdmission, OntosSearchRequestRejected | ShellProviderUnavailableError> {
-  const { scope } = operation;
   const admitted = yield* admitRequest(request);
   const catalog = yield* dependencies.catalog.pipe(Effect.mapError((failure) => unavailable(failure._tag)));
-  const compositionRevision = catalog.composition.revision;
-  const noPopulation = (reports: readonly OntosSearchUnitReportInput[]) =>
-    Option.isSome(admitted.after)
-      ? reject('cursor')
-      : respond(reports, NO_PAGE).pipe(
-          Effect.map((response): OntosSearchAdmission => ({ compositionRevision, kind: 'answered', response })),
-        );
   if (admitted.terms.length === 0 && Option.isNone(admitted.code)) {
-    return yield* noPopulation([]);
+    return yield* admitWithCaller(admitted, NO_CALLER(catalog.composition.revision), operation.scope);
   }
-  const adoption = yield* dependencies.release(catalog);
-  const visible = adoption.reports.flatMap((report): VisibleReport[] =>
-    report.visibility === undefined ? [] : [{ report, visibility: report.visibility }],
-  );
-  if (adoption.indexed.length === 0 && visible.length === 0) {
-    return yield* noPopulation([]);
-  }
-  const readable = yield* readableModules(
-    dependencies.moduleStates,
-    [...adoption.indexed.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
-    scope.tenantId,
-  );
-  const active = adoption.indexed.filter(({ moduleId }) => readable.has(moduleId));
-  const activeReports = visible.filter(({ report }) => readable.has(report.moduleId));
-  if (active.length === 0 && activeReports.length === 0) {
-    return yield* noPopulation([]);
-  }
-  const { authorized, reports } = yield* decideUnits(dependencies.access, active, activeReports, operation);
-  if (authorized.length === 0) {
-    return yield* noPopulation(reports);
-  }
-  return {
-    authorization: { units: authorized },
-    compositionRevision,
-    kind: 'page',
-    reports,
-    request: pageRequest(admitted, adoption.profileFingerprint, scope.tenantId),
-    scope,
-  };
+  const caller = yield* admitCaller(dependencies, catalog, operation);
+  const admission = yield* admitWithCaller(admitted, caller, operation.scope);
+  return { ...admission, caller };
 });
 
 /** Core's page of an admitted request, its refusals mapped to the module's, and checked for foreign units. */
