@@ -52,6 +52,7 @@ interface ProofOptions {
   readonly freshnessTimeoutSeconds: number;
   readonly out: string;
   readonly samples: number;
+  readonly sealAgeSeconds: number;
   readonly storefrontApi: Option.Option<string>;
   readonly storefrontClient: string;
 }
@@ -86,7 +87,9 @@ const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRun
       config,
       freshnessTimeout: Duration.seconds(options.freshnessTimeoutSeconds),
       product: staff.pipe(Option.flatMap(({ product }) => product)),
+      renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
       runId,
+      sealAge: Duration.seconds(options.sealAgeSeconds),
       token,
     });
     const owner = staff.pipe(
@@ -195,6 +198,10 @@ const cli = Command.make(
     ),
     out: Flag.String('out').pipe(Flag.withDescription('Where the JSON report is written')),
     samples: Flag.Int('samples').pipe(Flag.withDescription('Sequential requests per timed kind'), Flag.withDefault(20)),
+    sealAgeSeconds: Flag.Int('seal-age-seconds').pipe(
+      Flag.withDescription('Seconds the served lane is left alone before the rename (330: older than catch-up)'),
+      Flag.withDefault(0),
+    ),
     storefrontApi: Flag.String('storefront-api').pipe(
       Flag.withDescription(
         'Base URL of the Commerce Storefront API edge (default <shell>/commerce-storefront-api-api)',
@@ -218,6 +225,7 @@ const cli = Command.make(
         freshnessTimeoutSeconds: Math.max(1, flags.freshnessTimeoutSeconds),
         out: flags.out,
         samples: Math.max(1, flags.samples),
+        sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
         storefrontApi: flags.storefrontApi,
         storefrontClient: yield* orHome(flags.storefrontClient, '.config/ontos-dev/storefront-search-client.json'),
       });

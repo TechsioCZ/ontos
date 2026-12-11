@@ -18,15 +18,16 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 
 ## Inputs (read inside the run, never printed)
 
-| Input                         | Default                                             | What                                                                                                       |
-| ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `--dev-config`                | `~/.config/ontos-zerops/dev-config.json`            | DEV ids and origins; a config whose `projectId` is STABLE's (`demoProjectId`) is refused.                  |
-| `--accounts`                  | `~/.config/ontos-dev/accounts.json` (mode 600)      | The DEV service accounts and their passwords; a group- or world-readable file is refused.                  |
-| `--storefront-client`         | `~/.config/ontos-dev/storefront-search-client.json` | `{clientId, secret, storefrontAppId, storefrontApplicationId, marketId, sellingLegalEntityId}` (mode 600). |
-| `--storefront-api`            | `<shell>/commerce-storefront-api-api`               | Base URL of the Commerce Storefront API edge.                                                              |
-| `--existing-query`            | none                                                | A word that finds a record already in the OntOS Demo tenant; repeat for each.                              |
-| `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                        |
-| `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                  |
+| Input                         | Default                                             | What                                                                                                        |
+| ----------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--dev-config`                | `~/.config/ontos-zerops/dev-config.json`            | DEV ids and origins; a config whose `projectId` is STABLE's (`demoProjectId`) is refused.                   |
+| `--accounts`                  | `~/.config/ontos-dev/accounts.json` (mode 600)      | The DEV service accounts and their passwords; a group- or world-readable file is refused.                   |
+| `--storefront-client`         | `~/.config/ontos-dev/storefront-search-client.json` | `{clientId, secret, storefrontAppId, storefrontApplicationId, marketId, sellingLegalEntityId}` (mode 600).  |
+| `--storefront-api`            | `<shell>/commerce-storefront-api-api`               | Base URL of the Commerce Storefront API edge.                                                               |
+| `--existing-query`            | none                                                | A word that finds a record already in the OntOS Demo tenant; repeat for each.                               |
+| `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                         |
+| `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                   |
+| `--seal-age-seconds`          | 0                                                   | How long the served lane is left alone before the rename; 330 makes its seal older than the catch-up bound. |
 
 ## What one run proves
 
@@ -52,7 +53,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
    then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name
    it. A Catalog rename of its `cs-CZ` name must reach the serving lane (new word finds it, old word no longer does).
-   Each poll reports its attempts and elapsed time.
+   Each poll reports its attempts, elapsed time and non-200 answers. Then the run Category is renamed, a shared
+   Catalog change that no Product-local catch-up serves; the next poll measures how long the listing is unavailable
+   until the runner rebuilds and re-seals the lane.
 6. **Timings** (`timing.mts`): `--samples` sequential requests per kind (staff full and suggestions, storefront
    listing, full and suggestions), p50, p95 and max against the budgets of `rulings-perf.md` (800 ms, suggestions
    300 ms); a kind passes when no request failed and even the slowest met the budget. Times are wall clock from this
