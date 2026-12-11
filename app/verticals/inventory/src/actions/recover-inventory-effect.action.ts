@@ -34,6 +34,8 @@ import {
 import { commitmentProtectionPersistenceForScope } from '../persistence/commitment-protection-repository.ts';
 import { inventoryEffectLedgerPersistenceForScope } from '../persistence/inventory-effect-ledger-repository.ts';
 import { inventoryObligationPersistenceForScope } from '../persistence/inventory-obligation-repository.ts';
+import { reservationStaffSearchedObligations } from '../services/inventory-staff-index.service.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { physicalStockEffectPersistenceForScope } from '../persistence/physical-stock-effect-repository.ts';
 import { reservationCreateEffectPersistenceForScope } from '../persistence/reservation-create-effect-repository.ts';
 import { reservationReleaseEffectPersistenceForScope } from '../persistence/reservation-release-effect-repository.ts';
@@ -229,7 +231,8 @@ export const recoverInventoryEffectAction: ActionRegistration<
   typeof RecoverInventoryEffectErrorSchema,
   typeof domainEvents,
   'commerce.inventory',
-  RecoverInventoryEffectServices
+  RecoverInventoryEffectServices,
+  CoreSearchStaffWriters
 > = defineAction(
   {
     accessDeclaration: {
@@ -266,14 +269,24 @@ export const recoverInventoryEffectAction: ActionRegistration<
   handleRecoverInventoryEffect,
   (transaction, scope) => {
     const records = inventoryEffectLedgerPersistenceForScope(transaction, scope);
-    return InventoryEffectRecoveryAuthorityPort.pipe(
-      Effect.flatMap((authority) =>
+    return Effect.all(
+      {
+        authority: InventoryEffectRecoveryAuthorityPort,
+        obligations: reservationStaffSearchedObligations(
+          transaction,
+          scope,
+          inventoryObligationPersistenceForScope(transaction, scope),
+        ),
+      },
+      { concurrency: 1 },
+    ).pipe(
+      Effect.flatMap(({ authority, obligations }) =>
         makeInventoryEffectRecoveryService({
           authority,
           ledger: makeInventoryEffectLedgerService(records, DateTime.now.pipe(Effect.map(DateTime.formatIso))),
           owners: makeInventoryEffectRecoveryOwnerPersistence({
             creates: reservationCreateEffectPersistenceForScope(transaction, scope),
-            obligations: inventoryObligationPersistenceForScope(transaction, scope),
+            obligations,
             physicalEffects: physicalStockEffectPersistenceForScope(transaction, scope),
             protections: commitmentProtectionPersistenceForScope(transaction, scope),
             releases: reservationReleaseEffectPersistenceForScope(transaction, scope),

@@ -1,7 +1,12 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
-import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import {
+  staffFirstBuildScope,
+  staffOwnerFirstBuildSweep,
+  withStaffWriterOf,
+} from '@app/core-runtime/search/foundation/staff-first-build';
+import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import { Context, Effect, Layer, Schema } from 'effect';
 
@@ -16,9 +21,15 @@ import { inventoryObligations } from '../persistence/inventory-obligation-table.
 import { inventorySourceConflictRevisions } from '../persistence/inventory-source-conflict-table.ts';
 import { listStockLocationPage } from '../persistence/stock-location-repository.ts';
 import type { StockLocationPersistence } from '../persistence/stock-location-repository.ts';
+import type { InventoryObligationPersistence } from '../persistence/inventory-obligation-repository.ts';
+import type {
+  ProvisionalInventoryReservation,
+  RuntimeCommittedInventoryObligation,
+} from '../../shared/domain/inventory-obligation.ts';
 import {
   backfillInventoryReservationStaffIndexEntry,
   inventoryReservationStaffIndexUnit,
+  upsertInventoryReservationStaffIndexEntry,
 } from '../search/inventory-reservation.staff-index.ts';
 import type { InventoryReservationStaffIndexEntry } from '../search/inventory-reservation.staff-index.ts';
 import {
@@ -50,7 +61,8 @@ import type { InventorySourceConflictPersistence } from './inventory-source-conf
  * - Inventory Reservation (`commerce.inventory.inventory-reservation`, read
  *   `commerce.inventory.inventory-reservation.read`, decided in the selected company although a reservation records
  *   none): its accepted order (title; the commitment attempt or source order before an order is accepted) and its
- *   source order and obligation (exact codes).
+ *   source order and obligation (exact codes). The reservation create worker writes the entry in the transaction that
+ *   establishes the reservation, and the effect recovery Action in the transaction that recovers one.
  *
  * Every unit is built for the first time from Inventory's own tables, Tenant by Tenant.
  */
@@ -122,6 +134,20 @@ export const inventoryReservationStaffIndexEntry = (row: ObligationRow): Invento
     version: row.lifecycleMeaning === 'COMMITTED_OBLIGATION' ? '2' : '1',
   };
 };
+
+/** The staff entry of a reservation Inventory established or committed for an order commitment attempt. */
+export const runtimeReservationStaffIndexEntry = (
+  reservation: ProvisionalInventoryReservation | RuntimeCommittedInventoryObligation,
+): InventoryReservationStaffIndexEntry =>
+  inventoryReservationStaffIndexEntry({
+    acceptedOrderId:
+      reservation.lifecycleMeaning === 'COMMITTED_OBLIGATION' ? reservation.orderProof.acceptedOrderId : null,
+    attemptId: reservation.origin.attemptId,
+    lifecycleMeaning: reservation.lifecycleMeaning,
+    obligationId: reservation.ref.resourceId,
+    sourceObligationId: null,
+    sourceOrderId: null,
+  });
 
 const unavailable = () =>
   new StockLocationPersistenceUnavailable({
@@ -295,4 +321,79 @@ export const InventoryStaffFirstBuildLive = Layer.mergeAll(
   StockLocationStaffFirstBuildLive,
   InventorySourceConflictStaffFirstBuildLive,
   InventoryReservationStaffFirstBuildLive,
+);
+
+/** The system principal Inventory's outbox workers write staff entries as; it names no person. */
+const WORKER_PRINCIPAL = '7c000000-0000-4000-8000-00000000c003';
+
+/**
+ * Writes the staff entry of a reservation an Inventory outbox worker established, through the worker's own scoped
+ * routines: the entry commits or rolls back with the worker transaction that established the reservation.
+ */
+export const writeReservationStaffEntryForWorker = Effect.fn('InventoryStaffIndex.reservationForWorker')(
+  function* writeReservationStaffEntryForWorker(
+    scope: Pick<OutboxWorkerLegalEntityScope, 'legalEntityId' | 'routineInvoker' | 'tenantId'>,
+    reservation: ProvisionalInventoryReservation | RuntimeCommittedInventoryObligation,
+  ) {
+    const system = yield* staffFirstBuildScope(
+      inventoryReservationStaffIndexUnit.moduleId,
+      WORKER_PRINCIPAL,
+      scope.tenantId,
+    );
+    const operational: OperationalScope = {
+      ...system,
+      correlationId: `${inventoryReservationStaffIndexUnit.moduleId}:reservation-staff-entry:${reservation.ref.resourceId}`,
+      legalEntityId: scope.legalEntityId,
+    };
+    return yield* withStaffWriterOf(
+      {
+        invoke: scope.routineInvoker.invoke,
+        scope: { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
+      },
+      upsertInventoryReservationStaffIndexEntry(runtimeReservationStaffIndexEntry(reservation), operational),
+    );
+  },
+);
+
+/** Writes the staff entry of a reservation a business transaction established or committed, in that transaction. */
+export const writeReservationStaffEntry = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  reservation: ProvisionalInventoryReservation | RuntimeCommittedInventoryObligation,
+) =>
+  withStaffWriterOf(
+    transaction,
+    upsertInventoryReservationStaffIndexEntry(runtimeReservationStaffIndexEntry(reservation), scope),
+  );
+
+/**
+ * The obligation persistence of the effect recovery Action: a reservation it establishes also writes its staff entry
+ * in the same transaction, on the staff writers the Action runtime provides.
+ */
+export const reservationStaffSearchedObligations = Effect.fn('InventoryStaffIndex.reservationObligations')(
+  function* reservationStaffSearchedObligations(
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+    persistence: InventoryObligationPersistence,
+  ): Effect.fn.Return<InventoryObligationPersistence, never, CoreSearchStaffWriters> {
+    const writers = yield* CoreSearchStaffWriters;
+    const searched: InventoryObligationPersistence = {
+      ...persistence,
+      establishReservation: (obligation) =>
+        persistence
+          .establishReservation(obligation)
+          .pipe(
+            Effect.tap(({ obligation: established, outcome }) =>
+              outcome === 'ESTABLISHED'
+                ? writeReservationStaffEntry(transaction, scope, established).pipe(
+                    Effect.catchTags({ ...coreRefusals, InventoryReservationStaffIndexContradictoryGrants: refused }),
+                    Effect.orDie,
+                    Effect.provideContext(Context.make(CoreSearchStaffWriters, writers)),
+                  )
+                : Effect.void,
+            ),
+          ),
+    };
+    return Object.freeze(searched);
+  },
 );

@@ -16,6 +16,7 @@ import type {
   RunOutboxCycleInput,
 } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { defineOutboxWorkerEntry, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { PgInsertValue } from 'drizzle-orm/pg-core';
@@ -1057,7 +1058,7 @@ it.live(
           expect(yield* Ref.get(scenario.protectionAuthorityCalls)).toBe(1);
         }),
       ),
-    ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
 );
 
 it.live(
@@ -1225,7 +1226,7 @@ it.live(
           expect(yield* Ref.get(scenario.protectionAuthorityCalls)).toBe(1);
         }),
       ),
-    ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
 );
 
 it.live(
@@ -1286,7 +1287,7 @@ it.live(
           expect(yield* Ref.get(scenario.reservationBackendCalls)).toBe(0);
         }),
       ),
-    ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
 );
 
 const runContextAction = (
@@ -1694,5 +1695,5 @@ it.live(
           });
         }),
       ),
-    ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
 );
