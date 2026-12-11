@@ -12323,6 +12323,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.staff-search-visibility.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "address-book",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.staff-search-visibility",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.storefront-purchasing-context.read",
             "kind": "read",
             "modes": [
@@ -13166,6 +13192,32 @@
             "entrypointKey": "commerce.inventory.create-stock-location",
             "moduleKey": "commerce.inventory",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.inventory.stock-location.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "stock-locations",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.inventory.api.stock-location-detail",
+            "moduleKey": "commerce.inventory",
+            "role": "api",
             "scope": "tenant"
           }
         },

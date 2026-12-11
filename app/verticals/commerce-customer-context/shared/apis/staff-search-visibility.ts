@@ -3,7 +3,6 @@ import {
   CoreSearchStaffVisibilityRequestSchema,
   CoreSearchStaffVisibilityResponseSchema,
 } from '@app/core-runtime/search/foundation/staff-visibility';
-import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
@@ -14,19 +13,6 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 export const StaffSearchVisibilityRequestSchema = CoreSearchStaffVisibilityRequestSchema;
 export type StaffSearchVisibilityRequest = typeof StaffSearchVisibilityRequestSchema.Type;
 export const StaffSearchVisibilityResponseSchema = CoreSearchStaffVisibilityResponseSchema;
-
-/** The typed operation reference a consumer passes to the Core SDK's `call`. */
-export const staffSearchVisibilityOperation = moduleOperation({
-  kind: 'read',
-  path: '/reads/staff-search-visibility',
-  provider: {
-    entrypointKey: 'commerce.customer-context.api.staff-search-visibility',
-    moduleId: 'commerce.customer-context',
-    schemaVersion: '1',
-  },
-  request: StaffSearchVisibilityRequestSchema,
-  response: StaffSearchVisibilityResponseSchema,
-});
 
 export const StaffSearchVisibilityAuthenticationProblemSchema = makeProblemDetailsSchema(
   'StaffSearchVisibilityAuthenticationProblem',

@@ -173,3 +173,6 @@ export type { WorkerExecutionContextFact } from '../modules/module-operation-exe
 
 export { readScopedCurrentActionInvocation } from '../actions/current-invocation.ts';
 export type { ScopedCurrentActionInvocationFact } from '../actions/current-invocation.ts';
+
+/** An owner read in a worker bundle may take the owner overlay from its read runtime (OntOS Search visibility). */
+export { OwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
