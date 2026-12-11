@@ -264,6 +264,8 @@ it('an unknown form and a connector-bearing code receive no morphology lexeme', 
 });
 
 const lexemeQuery = (text: string, prefix: boolean): TsQueryLexemeNode => ({ kind: 'lexeme', prefix, text });
+const wordToken = (normalized: string) => ({ expandable: true, normalized });
+const codeToken = (normalized: string) => ({ expandable: false, normalized });
 const weighted = (text: string): TsQueryNode => ({ kind: 'lexeme', prefix: false, text, weights: 'ABC' });
 const noVector: LexemeVector = new Map();
 
@@ -285,7 +287,8 @@ it('a code or a number in a field matches its equality probe and is out of reach
     items: [lexemeQuery('t:tr-001', false), lexemeQuery('x:tr-001', false)],
     kind: 'or',
   });
-  expect(structuredPrefixProbe('tr')).toEqual(lexemeQuery('t:tr', true));
+  expect(structuredPrefixProbe(wordToken('tr'))).toEqual(lexemeQuery('t:tr', true));
+  expect(structuredPrefixProbe(codeToken('tr-00'))).toEqual(lexemeQuery('x:tr-00', true));
   expect(structuredMemberProbe(structuredEqualityProbe('tr-002'))).toEqual({
     items: [lexemeQuery('u:tr-002', false), lexemeQuery('y:tr-002', false)],
     kind: 'or',
@@ -309,8 +312,8 @@ it('a code or a number in a field matches its equality probe and is out of reach
   // Equality is equality: a part of the code is not the code.
   expect(evaluateTsQuery(structuredEqualityProbe('tr'), index.full)).toBe(false);
   expect(evaluateTsQuery(structuredEqualityProbe('001'), index.full)).toBe(false);
-  // The prefix query "tr" reaches the word but not the code, in every vector; "us" and "12" likewise.
-  const prefix = structuredPrefixProbe('tr');
+  // The word prefix "tr" reaches the word but not the code, in every vector; "us" likewise.
+  const prefix = structuredPrefixProbe(wordToken('tr'));
   const memberPrefix = structuredMemberProbe(prefix);
   expect(memberPrefix).toEqual(lexemeQuery('u:tr', true));
   expect([...documentVectors, memberVector].map((vector) => evaluateTsQuery(prefix, vector))).toEqual([
@@ -319,11 +322,19 @@ it('a code or a number in a field matches its equality probe and is out of reach
     false,
   ]);
   expect(documentVectors.map((vector) => evaluateTsQuery(memberPrefix, vector))).toEqual([false, false]);
-  expect(['us', '12'].map((token) => evaluateTsQuery(structuredPrefixProbe(token), index.full))).toEqual([
-    false,
-    false,
+  expect(evaluateTsQuery(structuredPrefixProbe(wordToken('us')), index.full)).toBe(false);
+  expect(evaluateTsQuery(structuredPrefixProbe(wordToken('kab')), index.full)).toBe(true);
+  // A code-like prefix reaches the codes and numbers it starts, in the document and as a member: "tr-00", "12".
+  expect(
+    ['tr-00', '12'].map((token) =>
+      documentVectors.map((vector) => evaluateTsQuery(structuredPrefixProbe(codeToken(token)), vector)),
+    ),
+  ).toEqual([
+    [true, true],
+    [true, true],
   ]);
-  expect(evaluateTsQuery(structuredPrefixProbe('kab'), index.full)).toBe(true);
+  expect(evaluateTsQuery(structuredMemberProbe(structuredPrefixProbe(codeToken('tr-00'))), index.full)).toBe(true);
+  expect(evaluateTsQuery(structuredPrefixProbe(codeToken('tr-01')), index.full)).toBe(false);
   expect([word.full, word.short].map((vector) => evaluateTsQuery(prefix, vector))).toEqual([true, true]);
   expect(evaluateTsQuery(prefix, word.members[0].lexemes ?? noVector)).toBe(true);
   expect([word.full, word.short].map((vector) => evaluateTsQuery(memberPrefix, vector))).toEqual([true, true]);
