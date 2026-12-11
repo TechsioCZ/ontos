@@ -1,10 +1,10 @@
 /// <reference types="node" />
 
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Array as EffectArray, Effect, FileSystem, Order, Schema } from 'effect';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { Effect, FileSystem, Schema } from 'effect';
 import { parse } from 'libpg-query';
 import type { AlterDefaultPrivilegesStmt, Node } from 'libpg-query';
 
@@ -225,9 +225,8 @@ const isEmptyFragment = (fragment: string): boolean => {
 
 /** PostgreSQL 18 resolves quoting, comments and statement boundaries before we inspect role-bearing clauses. */
 export const migrationRuntimeIdentityIds = Effect.fn('ApplicationMigrationInventory.runtimeIdentities')(
-  function* migrationRuntimeIdentityIdsEffect(sql: string, source: string) {
-    // Drizzle sends each breakpoint fragment separately, even when the preceding statement has no semicolon.
-    const names = yield* Effect.forEach(sql.split('--> statement-breakpoint'), (fragment, index) => {
+  function* migrationRuntimeIdentityIdsEffect(fragments: readonly string[], source: string) {
+    const names = yield* Effect.forEach(fragments.entries(), ([index, fragment]) => {
       if (isEmptyFragment(fragment)) {
         return Effect.succeed([]);
       }
@@ -245,6 +244,36 @@ export const migrationRuntimeIdentityIds = Effect.fn('ApplicationMigrationInvent
   },
 );
 
+export const readApplicationMigrationFiles = Effect.fn('ApplicationMigrationInventory.readFiles')(
+  function* readApplicationMigrationFilesEffect(migrationsFolder: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const expectedNames = new Set(
+      (yield* fs.readDirectory(migrationsFolder)).filter((name) => migrationName.test(name)),
+    );
+    const migrations = yield* Effect.try({
+      catch: () => invalid(`Cannot read Drizzle migrations: ${migrationsFolder}`),
+      try: () => readMigrationFiles({ migrationsFolder }),
+    });
+    for (const { name } of migrations) {
+      if (!expectedNames.delete(name)) {
+        return yield* invalid(`Invalid migration folder name: ${path.join(migrationsFolder, name)}`);
+      }
+    }
+    const [missing] = expectedNames;
+    if (missing !== undefined) {
+      return yield* invalid(`Missing migration.sql: ${path.join(migrationsFolder, missing)}`);
+    }
+    return yield* Effect.forEach(
+      migrations,
+      ({ hash, name, sql }) =>
+        migrationRuntimeIdentityIds(sql, path.join(migrationsFolder, name)).pipe(
+          Effect.map((runtimeIdentityIds) => ({ hash, name, runtimeIdentityIds })),
+        ),
+      { concurrency: 4 },
+    );
+  },
+);
+
 const readStream = Effect.fn('ApplicationMigrationInventory.readStream')(function* readStreamEffect(
   source: OwnerStreamSource,
   root: string,
@@ -257,26 +286,7 @@ const readStream = Effect.fn('ApplicationMigrationInventory.readStream')(functio
     return yield* invalid(`Invalid source migration metadata for ${source.ownerId}`);
   }
   const migrationDirectory = path.join(source.directory, output);
-  const names = EffectArray.sort(
-    (yield* fs.readDirectory(path.join(root, migrationDirectory))).filter((name) => migrationName.test(name)),
-    Order.String,
-  );
-  const sourceMigrations = yield* Effect.forEach(
-    names,
-    (name) =>
-      fs.readFileString(path.join(root, migrationDirectory, name, 'migration.sql')).pipe(
-        Effect.flatMap((sql) =>
-          migrationRuntimeIdentityIds(sql, path.join(migrationDirectory, name)).pipe(
-            Effect.map((runtimeIdentityIds) => ({
-              hash: createHash('sha256').update(sql).digest('hex'),
-              name,
-              runtimeIdentityIds,
-            })),
-          ),
-        ),
-      ),
-    { concurrency: 4 },
-  );
+  const sourceMigrations = yield* readApplicationMigrationFiles(path.join(root, migrationDirectory));
   const migrations = sourceMigrations.map(({ hash, name }) => ({ hash, name }));
   const migrationRuntimeIdentityRequirements = sourceMigrations.flatMap((migration) => {
     const { name, runtimeIdentityIds } = migration;
