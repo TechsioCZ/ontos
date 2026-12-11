@@ -71,6 +71,7 @@ import type { OperationContext } from '../shared/api.ts';
 import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
 import { contentStaffIndexUnit } from '../src/search/content.staff-index.ts';
 import { ContentStaffFirstBuildLive } from '../src/services/content-staff-first-build.ts';
+import { ContentRevisionStaffFirstBuildLive } from '../src/services/content-revision-staff-index.service.ts';
 import { contentStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -184,7 +185,7 @@ const contentStaffWritersLive = CoreSearchStaffWritersLive({
 });
 
 /** The first build of Content's OntOS Search staff unit for every Tenant Core provisioned it in. */
-const contentStaffFirstBuildLive = ContentStaffFirstBuildLive.pipe(
+const contentStaffFirstBuildLive = Layer.mergeAll(ContentStaffFirstBuildLive, ContentRevisionStaffFirstBuildLive).pipe(
   GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, contentStaffWritersLive)),
 );
 
