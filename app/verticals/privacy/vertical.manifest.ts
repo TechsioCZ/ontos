@@ -5,11 +5,13 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { privacyMcpContributionWithoutConsentAuthorities } from './shared/mcp/contribution.ts';
 // <generated-module-manifest-imports>
+import { dsrCaseResourceDescriptor } from './shared/resources/dsr-case.ts';
 import { identityReconciliationResourceDescriptor } from './shared/resources/identity-reconciliation.ts';
 import { legalBasisAssignmentResourceDescriptor } from './shared/resources/legal-basis-assignment.ts';
 import { privacyNoticeAcknowledgementResourceDescriptor } from './shared/resources/privacy-notice-acknowledgement.ts';
 import { privacyNoticeVersionResourceDescriptor } from './shared/resources/privacy-notice-version.ts';
 import { privacyResponsibilityAssignmentResourceDescriptor } from './shared/resources/privacy-responsibility-assignment.ts';
+import { privacyStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { privacySubjectResourceDescriptor } from './shared/resources/privacy-subject.ts';
 import { processingActivityResourceDescriptor } from './shared/resources/processing-activity.ts';
 import { processingPurposeResourceDescriptor } from './shared/resources/processing-purpose.ts';
@@ -50,6 +52,7 @@ export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManife
     ],
     resourceTypes: [
       // <generated-module-manifest-resources>
+      dsrCaseResourceDescriptor,
       identityReconciliationResourceDescriptor,
       legalBasisAssignmentResourceDescriptor,
       privacyNoticeAcknowledgementResourceDescriptor,
@@ -64,10 +67,11 @@ export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManife
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
     ],
-    // OntOS Search adoption (F-4): Processing Purposes and Privacy Notice Versions are exact-lookup only, because
-    // the text a read answers is the version effective at the requested instant. Every other Privacy record carries
-    // only references and digests, no staff-searchable text. Privacy Subjects and Processing Activities are
-    // exact-lookup only through their governed reads by reference. Legal Basis and Responsibility Assignments are
+    // OntOS Search adoption (F-4): Data Subject Request Cases (case reference, status, requested rights), Processing
+    // Purposes (business code and lifecycle, which no effective date changes) and Privacy Notice Versions (each an
+    // immutable version: its content identity, language, version number and wording) are indexed under their governed
+    // reads in their Legal Entity. Every other Privacy record carries only references and digests, no staff-searchable
+    // text. Privacy Subjects and Processing Activities are exact-lookup only through their governed reads by reference. Legal Basis and Responsibility Assignments are
     // read by processing scope, never by their own reference, and Identity Reconciliations and Notice
     // Acknowledgements have no staff read: nothing to search. The registry reports each exact-lookup-only unit
     // blocked with its reason until a Shell resource detail binds its read.
@@ -119,21 +123,6 @@ export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManife
       },
       {
         declaration: {
-          dimensions: ['effective-period', ...privacyOwnRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'content-identity' },
-        unit: {
-          moduleId: privacyNoticeVersionResourceDescriptor.owningModuleId,
-          resourceType: privacyNoticeVersionResourceDescriptor.key,
-          writerModuleKey: privacyNoticeVersionResourceDescriptor.owningModuleId,
-        },
-      },
-      {
-        declaration: {
           dimensions: [...privacyOwnRecord],
           exactLookup: false,
           fieldGrantsInexpressible: false,
@@ -177,21 +166,7 @@ export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManife
           writerModuleKey: processingActivityResourceDescriptor.owningModuleId,
         },
       },
-      {
-        declaration: {
-          dimensions: ['effective-period', ...privacyOwnRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['business-code'], secondary: [], title: 'meaning' },
-        unit: {
-          moduleId: processingPurposeResourceDescriptor.owningModuleId,
-          resourceType: processingPurposeResourceDescriptor.key,
-          writerModuleKey: processingPurposeResourceDescriptor.owningModuleId,
-        },
-      },
+      ...privacyStaffSearchRegistrations,
     ],
   },
   registeredWorkloadCalls: privacyRegisteredWorkloadCalls,
