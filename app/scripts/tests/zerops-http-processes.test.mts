@@ -10,8 +10,9 @@ it('reads a cgroup v2 CPU quota as whole cores and treats `max` and malformed va
   expect(parseCgroupCpuMax('')).toEqual(Option.none());
 });
 
-it('runs one process per role per two cores, at least one and no more than memory allows', () => {
-  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores))).toEqual([1, 1, 1, 2, 2, 2]);
+it('gives the owners every core but one, at least one and no more than memory allows, and the Shell one', () => {
+  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores).owners)).toEqual([1, 1, 2, 3, 3, 3]);
+  expect([1, 4, 64].map((cores) => httpProcessesFor(cores).shell)).toEqual([1, 1, 1]);
 });
 
 it('divides the container pool cap between the processes of a set, keeping at least one connection', () => {

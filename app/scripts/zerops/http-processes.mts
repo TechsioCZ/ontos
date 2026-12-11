@@ -1,26 +1,27 @@
 /**
  * How many processes of the app host serve HTTP for the owners, and how many for the Shell.
  *
- * Measured on DEV (2026-12-11): one storefront search costs about 0.95 s of CPU in the owners process and 0.8 s in the
- * Shell, each a single Node event loop, so the container served about one search a second on any number of cores and
- * 50 in flight all met the 10 s edge deadline. Each role now runs on half the container's cores, at least one process:
- * four dedicated cores give two owner and two Shell processes. Each set shares its units' loopback ports
- * (`reusePort`), so the kernel spreads connections between them; the first process of each set alone runs the
- * background work (`ONTOS_BACKGROUND_WORK`, packages/core-runtime/src/runtime/background-work.ts).
+ * Measured on DEV (2026-12-11, before the storefront fast path): one storefront search cost about 0.95 s of CPU in the
+ * owners process and 0.8 s in the Shell, so each role ran on half the cores. The fast path (docs/architecture/search/
+ * OVERVIEW.md, "Release protocol") leaves the Shell nothing to do per warm storefront search: the edge and Commerce
+ * Search reuse one five-second storefront search read, so the Shell mints at most one per client and company every five
+ * seconds. The owners now take every core but one, and the Shell keeps one process. Each set shares its units'
+ * loopback ports (`reusePort`), so the kernel spreads connections between them; the first process of each set alone
+ * runs the background work (`ONTOS_BACKGROUND_WORK`, packages/core-runtime/src/runtime/background-work.ts).
  *
  * Every process opens its pools up to the process cap (`ONTOS_DATABASE_POOL_MAX_CONNECTIONS`), so the host divides the
  * container's cap between the processes of a set: a release opens no more connections than with one process each.
  *
  * Memory (2026-12-11, one process each): owners 2.0 GiB RSS, Shell 0.57 GiB, Outbox host 0.39 GiB, this host 0.18 GiB.
- * Two processes per role take about 5.8 GiB; the DEV container scales to 8 GiB (ops/zerops-dev/resources.mjs). More
- * than two per role does not fit, so a container that starts on more cores still runs two.
+ * Three owner processes and one Shell take about 7.1 GiB; the DEV container scales to 8 GiB (ops/zerops-dev/
+ * resources.mjs). More owner processes do not fit, so a container that starts on more cores still runs three.
  */
 import os from 'node:os';
 
 import { Effect, FileSystem, Option } from 'effect';
 
-/** Processes per role that fit the DEV container's memory ceiling (see above). */
-export const MAX_HTTP_PROCESSES = 2;
+/** Owner processes that fit the DEV container's memory ceiling (see above). */
+export const MAX_OWNER_PROCESSES = 3;
 
 /** cgroup v2 `cpu.max`: `<quota> <period>` in microseconds, or `max <period>` (no quota). */
 export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
@@ -30,9 +31,15 @@ export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
     : Option.none();
 };
 
-/** Half the cores, at least one and at most what memory allows. */
-export const httpProcessesFor = (cores: number): number =>
-  Math.min(MAX_HTTP_PROCESSES, Math.max(1, Math.floor(cores / 2)));
+/** The owner and Shell processes for `cores`: the owners every core but one, at least one and at most what fits. */
+export const httpProcessesFor = (cores: number) => ({
+  owners: Math.min(MAX_OWNER_PROCESSES, Math.max(1, cores - 1)),
+  shell: 1,
+});
+
+/** The replica indexes of a set of `processes`: the first (0) runs the background work. */
+export const replicasOf = (processes: number): readonly number[] =>
+  Array.from({ length: processes }, (_, replica) => replica);
 
 /** The per-process pool cap when `processes` share the container's cap; never below one connection. */
 export const sharedPoolCap = (containerCap: number, processes: number): number =>
