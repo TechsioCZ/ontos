@@ -106,7 +106,7 @@ test('power controls share the delivery queue and never build, deploy or reseed 
   assert.match(job.if, /workflow_dispatch/u);
   assert.match(job.if, /refs\/heads\/demo\/sales-crm/u);
   assert.equal(job.environment.name, 'sales-stable');
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.mode.options, ['build', 'deploy', 'verify', 'start', 'stop', 'accounts-plan', 'accounts', 'inspect', 'demo-modules', 'demo-storefront-client']);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.mode.options, ['build', 'deploy', 'verify', 'start', 'stop', 'accounts-plan', 'accounts', 'inspect']);
   assert.equal(workflow.on.workflow_dispatch.inputs.include_datastores.default, false);
   const script = job.steps.find((step) => step.env?.ACTION).run;
   assert.match(script, /ops\/zerops-dev\/lifecycle\.mjs/u);

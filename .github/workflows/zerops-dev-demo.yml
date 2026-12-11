@@ -1,0 +1,179 @@
+# The OntOS Demo tenant's search proof setup on DEV, outside the DEV delivery queue: it deploys nothing, so it
+# neither replaces a pending delivery nor waits behind one (a burst of demo pushes would otherwise cancel it).
+name: Zerops Dev Demo Setup
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: demo-modules activates OntOS Demo modules (and enables Commerce Search when listed); demo-storefront-client registers the Demo storefront client
+        type: choice
+        required: true
+        default: demo-modules
+        options:
+          - demo-modules
+          - demo-storefront-client
+      modules:
+        description: demo-modules only, the OntOS Demo module keys its owner activates, in order
+        type: string
+        required: false
+        default: party.registry,commerce.catalog,projects.core,commerce.storefront-registry,commerce.market-catalog,commerce.assortment,commerce.customer-context,commerce.storefront-api
+      redrive_search:
+        description: Redrive only dead OntOS Demo search deliveries after verifying discovery workload bindings (demo-modules only)
+        type: boolean
+        required: false
+        default: false
+      release_project_refresh:
+        description: Two reviewed dead OntOS Demo Projects refresh message IDs to release (comma separated; demo-modules only)
+        type: string
+        required: false
+      recipient:
+        description: demo-storefront-client only, the base64 of an RSA public key (PEM) the client credentials are sealed to
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: zerops-dev-demo-setup
+  cancel-in-progress: false
+jobs:
+  # The OntOS Demo tenant's search proof setup, by its owner through the governed paths (ops/zerops-dev/demo-storefront.mjs):
+  # demo-modules activates modules; demo-storefront-client registers the storefront, its market and its Storefront
+  # Client, and uploads the client credentials only sealed to the dispatcher's public key (logs are public).
+  demo:
+    name: Set up the OntOS Demo storefront
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The whole workspace: the storefront step imports the owners' contract packages.
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STABLE_CONFIG_JSON" ]]; then
+            echo '::error::The sales-stable environment has no STABLE_CONFIG_JSON secret.'
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/sales-stable"
+          config="$RUNNER_TEMP/sales-stable/config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          jq -e '.schemaVersion == 1 and .projectId == "TMULOfPyTFWAKabzFcvANQ"
+            and .projectId != "t1ljmn3DRDafgi8AuPvhdQ"
+            and .origins == {
+              shell: "https://ontos.web-revolution.cz",
+              storefront: "https://ontos-akros.web-revolution.cz",
+              shop: "https://ontos-shop.web-revolution.cz",
+              n1: "https://ontos-n1.web-revolution.cz"
+            }' "$config" >/dev/null
+          project="$(jq -er .projectId "$config")"
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
+          printf 'STABLE_CONFIG=%s\nZEROPS_PROJECT_ID=%s\nARTIFACTS=%s\n' "$config" "$project" "$RUNNER_TEMP/sales-stable/release" >>"$GITHUB_ENV"
+      - name: Wake deployed DEV services
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo systemctl start systemd-resolved
+          npm install --global @zerops/zcli@1.1.3
+          mise reshim
+          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$(npm root --global)/@zerops/zcli/lib/resolve.js")"
+          [[ -x "$cli_path" ]]
+          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
+          chmod 700 "$state_directory"
+          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
+          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
+            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+      - name: Reconcile the Assortment discovery identity grant on live DEV
+        if: inputs.mode == 'demo-modules' && contains(inputs.modules, 'commerce.search')
+        env:
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: |
+          set -euo pipefail
+          url="$(jq -er .databaseAdminUrl <<<"$STABLE_BOOTSTRAP_JSON")"
+          echo "::add-mask::$url"
+          psql "$url" --no-psqlrc --set ON_ERROR_STOP=1 --command \
+            'GRANT SELECT (platform_role) ON core.principals TO assortment_runtime'
+      - name: Run the OntOS Demo setup
+        env:
+          MODE: ${{ inputs.mode }}
+          MODULES: ${{ inputs.modules }}
+          RECIPIENT: ${{ inputs.recipient }}
+          REDRIVE_SEARCH: ${{ inputs.redrive_search }}
+          RELEASE_PROJECT_REFRESH: ${{ inputs.release_project_refresh }}
+          DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/demo"
+          if [[ "$MODE" == demo-modules ]]; then
+            args=(modules --config "$STABLE_CONFIG" --modules "$MODULES")
+            if [[ "$REDRIVE_SEARCH" == true ]]; then args+=(--redrive-search); fi
+            if [[ -n "$RELEASE_PROJECT_REFRESH" ]]; then args+=(--release-project-refresh "$RELEASE_PROJECT_REFRESH"); fi
+            node ops/zerops-dev/demo-storefront.mjs "${args[@]}" >"$RUNNER_TEMP/demo/result.json"
+          else
+            [[ -n "$RECIPIENT" ]] || { echo '::error::demo-storefront-client needs the recipient public key'; exit 1; }
+            base64 -d <<<"$RECIPIENT" >"$RUNNER_TEMP/demo/recipient.pem"
+            node ops/zerops-dev/demo-storefront.mjs storefront-client --config "$STABLE_CONFIG" \
+              --recipient-file "$RUNNER_TEMP/demo/recipient.pem" --output "$RUNNER_TEMP/demo/storefront-search-client.sealed.json" >"$RUNNER_TEMP/demo/result.json"
+          fi
+          { echo "### OntOS Demo: $MODE"; echo '~~~json'; cat "$RUNNER_TEMP/demo/result.json"; echo '~~~'; } >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the sealed Storefront Client credentials
+        # Also after a failed token proof: a key issued or rotated by this run is only ever delivered here.
+        if: always() && inputs.mode == 'demo-storefront-client'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: storefront-search-client-sealed
+          path: ${{ runner.temp }}/demo/storefront-search-client.sealed.json
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
+          VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
+        run: |
+          set -uo pipefail
+          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
+          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
+          cleanup_status=0
+          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
+          fi
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            echo 'The runner-owned Zerops VPN interface is still present.' >&2
+            cleanup_status=1
+          fi
+          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
+          exit "$cleanup_status"
