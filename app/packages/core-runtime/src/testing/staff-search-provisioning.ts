@@ -1,4 +1,6 @@
 import { Effect, Redacted } from 'effect';
+import { sql } from 'drizzle-orm';
+import { SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
 
 import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
@@ -28,12 +30,14 @@ export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconci
   },
 ) {
   const scope = yield* staffFirstBuildScope('core', input.principalId, input.tenantId);
-  return yield* executor.transaction((transaction) =>
-    installOperationalScope(transaction, scope, input.databaseIdentities).pipe(
-      Effect.flatMap((scoped) =>
-        reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: input.tenantId }),
-      ),
-    ),
+  return yield* executor.transaction(
+    Effect.fn('FixtureStaffSearch.provisionScopedCorpus')(function* provisionScopedFixtureCorpus(transaction) {
+      // The fixture administrator owns the clone but has no operational scope authority. Provision as the Core
+      // runtime identity so its real grants, tenant scope and staff routines apply to every statement below.
+      yield* transaction.execute(sql`set local role ${sql.identifier(SHARED_RUNTIME_IDENTITY.role)}`);
+      const scoped = yield* installOperationalScope(transaction, scope, input.databaseIdentities);
+      return yield* reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: input.tenantId });
+    }),
   );
 });
 
