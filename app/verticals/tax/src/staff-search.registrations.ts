@@ -19,13 +19,15 @@ const recordKeyDimension = 'record-key';
  */
 export const taxStaffSearchRegistrations: readonly OntosStaffSearchRegistrationInput[] = [
   // <generated-staff-search-registrations>
+  // An Order's tax finalization has no text of its own: its tax total is indexed in its Order's staff entry
+  // (`commerce.order.order`), so staff find it through its Order.
   {
     declaration: {
       dimensions: [legalEntityDimension, originatingBuyerDimension, recordKeyDimension],
       exactLookup: false,
       fieldGrantsInexpressible: false,
       legalEntityScope: 'required',
-      searchable: true,
+      searchable: false,
     },
     fields: { body: [], identifiers: [], secondary: [], title: 'submission-ref' },
     unit: { moduleId, resourceType: 'commerce.tax.order-tax-finalization', writerModuleKey: moduleId },
