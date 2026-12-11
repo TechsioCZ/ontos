@@ -194,9 +194,12 @@ other route, every write and staff search keep the decisions above unchanged.
   owner rule at admission) and reuses that admission for later requests carrying the same assertion until it
   expires. The module's own transactions still fence on the admitted release.
 - **Shared answers at the edge.** For the same routes the edge shares the Tenant's module state check and the
-  Current application for at most five seconds, never a refusal or a failure. The Current application is shared only
-  while the Storefront Registry generation it was answered under holds, so suspending or retiring a Storefront
-  application stops searching at the next request; only the origin list may lag.
+  Current application for at most five seconds (and never past its own applicability boundary), never a refusal or a
+  failure. Suspending or retiring a Storefront application still stops searching at the next request, because
+  Commerce Search admits every search against Storefront Registry itself (its Guest admission, and the Registry
+  generation it holds that admission under); only the origin list the edge checks may lag. The edge reads no Registry
+  generation of its own: `storefront_registry.registry_generation()` answers for the session Tenant, so reading it
+  would cost the edge a scoped transaction per request that Search's fence statement already pays.
 - **Revocation lag.** A revoked credential or client binding may keep serving storefront searches for up to five
   seconds. Nothing else lags.
 

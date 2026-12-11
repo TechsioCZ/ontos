@@ -637,7 +637,7 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
 
 /**
  * Storefront Registry's Current registration and Channel, asked on every request; a storefront search route shares a
- * Current answer for at most five seconds and only while the Registry generation it was answered under holds.
+ * Current answer for at most five seconds (`SearchReadShares`).
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
