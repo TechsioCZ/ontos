@@ -6688,12 +6688,20 @@ it.live(
           `import {\n  ${first},\n  ${second},\n  ${third},\n} from '${redemptionModule}';`;
         const databaseFirst = triple(database, live, pgClient);
         const databaseFirstRoot = source.replace(single, databaseFirst);
+        const nativeDatabase = databaseFirst.replace(`\n  ${pgClient},`, '');
+        const nativeRoot = source.replace(single, nativeDatabase);
+        expect(nativeRoot).not.toContain(pgClient);
+        yield* writeRoot(nativeRoot);
+        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.resourceDetail));
+        expect(readRedemptionTestSupportEntries(yield* readRoot())).toEqual(
+          readRedemptionTestSupportEntries(nativeRoot),
+        );
         yield* writeRoot(databaseFirstRoot);
         const databaseLine = `${database},`;
         const invalidImports = [
           databaseFirst.replace(alias, 'OtherGatewayAssertionRedemptionLive'),
           databaseFirst.replace(database, `${database} as RedemptionDatabaseLive`),
-          databaseFirst.replace(`\n  ${pgClient},`, ''),
+          databaseFirst.replace(databaseLine, ''),
           databaseFirst.replace(databaseLine, `${databaseLine}\n  ${database},`),
           databaseFirst.replace(redemptionModule, './auth/other-redemption.ts'),
           `${databaseFirst}\n${single}`,
