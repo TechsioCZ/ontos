@@ -41,11 +41,15 @@ staff member could open such a record but never find it.
   (the reservation create worker writes the entry in the finalizer's transaction), Stock Locations and Source
   Conflicts; Customer Context Saved Addresses (owner-checked) and Customer Groups; Catalog Brands (current-state read,
   `unrecorded-legal-entity`), Product Units, Attribute Definitions, Controlled Attribute Values and Product Types (each
-  under a new tenant detail read); Content revisions (preview read, variant as record key).
+  under a new tenant detail read); Content revisions (preview read, variant as record key); committed Commerce Orders
+  (under the new staff read `commerce.order.order.read` in the selling Legal Entity: number as title and code, state,
+  total and storefront, postal addresses; the commit writes the entry, the approval consumption updates its state).
+- Tax finalization is found through its Order: its only searchable fact, the tax total, is in the Order's entry, and
+  its own read stays the Order's actor read.
 - Not yet indexed, with the reason: the Customer Context profiles (no text of their own; their name is the Party's,
-  which is indexed), Commerce Order (no staff read: only the buyer opens an Order), Tax finalization (its read is the
-  Order's actor read), Assortment rules, bindings, boundaries and revisions (dated and foreign-owner currentness),
-  Symmy jobs and admissions (only the integration principal opens them).
+  which is indexed), the buyer's name on an Order (the Order freezes only the Counterparty reference; indexing the
+  name needs a Party Registry read in the commit), Assortment rules, bindings, boundaries and revisions (dated and
+  foreign-owner currentness), Symmy jobs and admissions (only the integration principal opens them).
 - An owner visibility read is a governed read with its own declaration; roles that search owner-checked units need
   its grant.
 - Latency of a page with owner-checked hits includes one owner round trip per owning module per Core page.
