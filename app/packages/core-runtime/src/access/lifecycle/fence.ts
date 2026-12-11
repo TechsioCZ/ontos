@@ -8,6 +8,7 @@ import {
   canAdvanceOperationPhase,
 } from '../model.ts';
 import type { OperationJournal, OperationPhase, ScopeFence } from '../model.ts';
+import { withOptional } from '../decision/optional.ts';
 import type { AccessLifecycleError } from './errors.ts';
 import { lifecycleRefusal } from './errors.ts';
 
@@ -136,6 +137,12 @@ export type FenceAcquireOutcome = typeof FenceAcquireOutcomeSchema.Type;
 export interface FenceReleaseCommand {
   readonly expectedRevision: ScopeFence['revision'];
   readonly operationId: AccessOperationId;
+  /**
+   * The engine token of the projection write this operation committed. The store publishes it as the
+   * tenant's projection token in the release's own transaction, while this operation still holds the
+   * fence, so a later write's token can never be overwritten by an earlier one.
+   */
+  readonly projectionToken?: string;
   readonly scopeId: AccessScopeId;
   /** The tenant the scope belongs to, so a store never binds itself to one tenant. */
   readonly tenantId: TenantId;
@@ -413,18 +420,38 @@ interface CommitRequest {
   readonly write: AccessWriteRequest;
 }
 
+const UNCHANGED_PROJECTION_PREFIX = 'intent:';
+
+/**
+ * The token a reconcile commits when the graph already equals intent: which intent was verified, so the
+ * journal distinguishes "projected these tuples" from "found them already there" without pretending an
+ * engine write happened that did not.
+ */
+export const unchangedProjectionToken = (digest: CommandDigest): string => `${UNCHANGED_PROJECTION_PREFIX}${digest}`;
+
+/** The engine token of a committed projection, or none when it wrote nothing (a ZedToken never holds `:`). */
+const engineTokenOf = (projectionToken: string): string | undefined =>
+  projectionToken.startsWith(UNCHANGED_PROJECTION_PREFIX) ? undefined : projectionToken;
+
 const releaseFence = Effect.fn('accessLifecycle.releaseFence')(function* releaseFenceEffect(
   fence: ScopeFence,
   operationId: AccessOperationId,
+  projectionToken?: string,
 ): Effect.fn.Return<void, AccessLifecycleError, AccessWriteJournalPort> {
   const port = yield* AccessWriteJournalPort;
   const released = yield* releaseScopeFence({ current: fence, operationId });
-  const outcome = yield* port.releaseFence({
-    expectedRevision: fence.revision,
-    operationId,
-    scopeId: released.scopeId,
-    tenantId: released.tenantId,
-  });
+  const outcome = yield* port.releaseFence(
+    withOptional(
+      {
+        expectedRevision: fence.revision,
+        operationId,
+        scopeId: released.scopeId,
+        tenantId: released.tenantId,
+      },
+      'projectionToken',
+      projectionToken,
+    ),
+  );
   yield* Match.value(outcome).pipe(
     Match.tag('Released', () => Effect.void),
     Match.tag('Conflict', ({ fence: observed }) =>
@@ -490,7 +517,7 @@ const commitProjection = Effect.fn('accessLifecycle.commitProjection')(function*
     updatedAt: now,
   });
   yield* port.writeJournal(committed);
-  yield* releaseFence(request.fence, request.write.operationId);
+  yield* releaseFence(request.fence, request.write.operationId, engineTokenOf(projection.success));
   return {
     operationId: request.write.operationId,
     phase: 'committed',

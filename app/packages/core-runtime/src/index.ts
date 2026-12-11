@@ -69,7 +69,12 @@ export type {
   DeclaredAccessCarrier,
 } from './authorization/access-declaration.ts';
 export { AccessEnforcementPortsLive, bindAccessGate, bindLiveAccessGate } from './operations/access-gate.ts';
-export type { AccessEnforcementPorts, BoundAccessGate } from './operations/access-gate.ts';
+export type {
+  AccessEnforcementPorts,
+  BoundAccessGate,
+  SelectAndListManyAnswer,
+  SelectAndListManyInput,
+} from './operations/access-gate.ts';
 export { ProtectedAuthorizationSchema } from './authorization/entrypoint-classification.ts';
 export type {
   CapabilityIssuanceAuthorization,
