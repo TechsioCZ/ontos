@@ -2311,9 +2311,6 @@ importers:
       '@app/commerce-customer-context-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-customer-context-contracts
-      '@app/commerce-market-catalog':
-        specifier: workspace:*
-        version: link:../commerce-market-catalog
       '@app/commerce-search-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-search-contracts
