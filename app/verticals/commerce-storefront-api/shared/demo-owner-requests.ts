@@ -51,6 +51,17 @@ export type DemoOwnerAnswer = typeof DemoOwnerAnswerSchema.Type;
 
 export const DEMO_OWNER_REQUESTS_PATH = '/storefront-demo/v1/owner-requests';
 
+/**
+ * The storefront's live-changes stream: Server-Sent Events naming the owners (`owners`, comma-separated) whose data
+ * changed for the storefront's company, never data. The edge admits it like every relayed request and relays the
+ * Shell's stream while it lasts; a storefront reconnects when the stream ends.
+ */
+export const DEMO_LIVE_CHANGES_PATH = '/storefront-demo/v1/live-changes';
+export const DemoLiveChangesQuerySchema = Schema.Struct({
+  owners: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,99}(?:,[a-z][a-z0-9-]{0,99}){0,7}$/u)),
+});
+export const DemoLiveChangesSchema = Schema.String.pipe(HttpApiSchema.asText({ contentType: 'text/event-stream' }));
+
 export const DemoOwnerRequestsApi = HttpApi.make('DemoOwnerRequestsApi').add(
   HttpApiGroup.make('demo-owner-requests')
     .add(
@@ -58,6 +69,11 @@ export const DemoOwnerRequestsApi = HttpApi.make('DemoOwnerRequestsApi').add(
         error: storefrontProblemSchemas,
         payload: DemoOwnerRequestSchema,
         success: DemoOwnerAnswerSchema,
+      }),
+      HttpApiEndpoint.get('live-changes', DEMO_LIVE_CHANGES_PATH, {
+        error: storefrontProblemSchemas,
+        query: DemoLiveChangesQuerySchema,
+        success: DemoLiveChangesSchema,
       }),
     )
     .middleware(StorefrontChannelBoundary),
