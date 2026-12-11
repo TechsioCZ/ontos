@@ -37,6 +37,7 @@ import type {
   StructuredIndexMember,
   StructuredIndexNumber,
   StructuredRoleSpan,
+  TsQueryLexemeNode,
   TsQueryNode,
   WeightClass,
 } from './model.ts';
@@ -55,16 +56,19 @@ type MorphologyLookup = (token: LexicalToken) => readonly number[];
  * A letter-only token (`LexicalToken.expandable`) is a `t:` lexeme. Every other token (a
  * connector-bearing code or URL-like term such as `TR-001`, or one with a digit such as `120`) is
  * an `x:` lexeme: morphology and typo never reach it, as in the lexical matcher, where both need an
- * expandable candidate. A prefix stays in the namespace of the query token: a letter-only prefix
- * (`t:tr:*`) reaches words only, never `TR-001`; a code-like prefix (`x:kvx20:*`, `x:tr-00:*`)
- * reaches the codes it starts, so codes, order numbers and identifiers are found as they are typed.
+ * expandable candidate. A prefix reaches every token it starts, so codes, order numbers and
+ * identifiers are found while they are typed: a letter-only prefix (`kvx`, also typed as `KVX-`)
+ * reaches words and codes (`t:kvx:* | x:kvx:*`), a code-like prefix (`kvx20`, `tr-00`, `12`) can
+ * only start a code or a number (`x:kvx20:*`). Folding is the lexical one (case and diacritics);
+ * a connector stays part of the code, as in exact code lookup, so `kvx-20` starts `KVX-2025`, not
+ * `KVX2025`.
  *
  * - equality of a query token: `structuredEqualityProbe` (`t:<norm> | x:<norm>`);
- * - prefix of a query token: `structuredPrefixProbe` (`t:<norm>:*` or `x:<norm>:*`);
+ * - prefix of a query token: `structuredPrefixProbes` (`t:<norm>:*`, `x:<norm>:*`);
  * - the member-level form of either inside the document vectors: `structuredMemberProbe`.
  */
 
-/** Surface token of a code or number: matched by an equal query token or by a code-like query prefix. */
+/** Surface token of a code or number: matched by an equal query token or by a query token that starts it. */
 export const STRUCTURED_LEXEME_EXACT_SURFACE = 'x:';
 /** Member-level form of an exact-only surface token inside the document vectors. */
 export const STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE = 'y:';
@@ -128,6 +132,7 @@ const surfaceLexeme = (token: LexicalToken): string =>
 
 const LEXEME = 'lexeme';
 const lexemeNode = (text: string, prefix: boolean): TsQueryNode => ({ kind: LEXEME, prefix, text });
+const prefixLexeme = (text: string): TsQueryLexemeNode => ({ kind: LEXEME, prefix: true, text });
 
 /**
  * Equality probe of a query token in a document or member vector: its folded form in both surface
@@ -142,14 +147,16 @@ export const structuredEqualityProbe = (normalized: string): TsQueryNode => ({
 });
 
 /**
- * Prefix probe of a query token in its own surface namespace: a letter-only token reaches words only, a code-like one
- * (a digit or a connector) reaches the codes and numbers it starts.
+ * Prefix probes of a query token: a letter-only token starts words and codes, a code-like one (a digit or a connector)
+ * only the codes and numbers it starts.
  */
-export const structuredPrefixProbe = ({
+export const structuredPrefixProbes = ({
   expandable,
   normalized,
-}: Pick<LexicalToken, 'expandable' | 'normalized'>): TsQueryNode =>
-  lexemeNode(`${expandable ? STRUCTURED_LEXEME_SURFACE : STRUCTURED_LEXEME_EXACT_SURFACE}${normalized}`, true);
+}: Pick<LexicalToken, 'expandable' | 'normalized'>): readonly TsQueryLexemeNode[] => [
+  ...(expandable ? [prefixLexeme(`${STRUCTURED_LEXEME_SURFACE}${normalized}`)] : []),
+  prefixLexeme(`${STRUCTURED_LEXEME_EXACT_SURFACE}${normalized}`),
+];
 
 const weightRank = (weight: WeightClass): number => WEIGHT_ORDER.indexOf(weight);
 
