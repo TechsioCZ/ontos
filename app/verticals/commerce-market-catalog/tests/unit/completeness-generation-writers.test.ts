@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Writer contract reads checked-in Market Catalog SQL; expires: 2027-03-31.
 import { readdirSync, readFileSync } from 'node:fs';
 import { expect, it } from 'effect-rstest';
-import { MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION } from '../../shared/apis/storefront-search-read-functions.ts';
+import { MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION } from '../../shared/domain/storefront-search-read-functions.ts';
 
 const drizzle = new URL('../../drizzle/', import.meta.url);
 const migrations = readdirSync(drizzle)
