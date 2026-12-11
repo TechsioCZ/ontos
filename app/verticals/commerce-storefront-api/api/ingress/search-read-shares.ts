@@ -10,12 +10,12 @@ import type { CurrentStorefrontApplicationResponse } from '@app/storefront-regis
 import { Context, DateTime, Duration, Effect, Layer, Option } from 'effect';
 
 /** The longest a search route serves on a shared answer; the owner-approved revocation lag. */
-export const SEARCH_READ_SHARE_MILLIS = 5000;
+const SEARCH_READ_SHARE_MILLIS = 5000;
 /**
  * The part of a storefront search read assertion's life the edge leaves to Commerce Search, which may present it to
  * Shell again for the owners it asks while it answers.
  */
-export const SEARCH_READ_ASSERTION_MARGIN_MILLIS = 2000;
+const SEARCH_READ_ASSERTION_MARGIN_MILLIS = 2000;
 /** How many shared answers one process keeps before it drops the expired ones. */
 const SWEEP_SIZE = 1024;
 
@@ -55,7 +55,7 @@ const makeShelf = <Value>() => {
  * so a suspended or retired Storefront stops searching at the next request. `None` while the Registry publishes no
  * generation read: the answer is then shared by time alone.
  */
-export type RegistryGenerationRead = (tenantId: string) => Effect.Effect<Option.Option<number>>;
+type RegistryGenerationRead = (tenantId: string) => Effect.Effect<Option.Option<number>>;
 
 const noRegistryGeneration: RegistryGenerationRead = () => Effect.succeedNone;
 
@@ -145,7 +145,7 @@ export const makeSearchReadShares = (registryGeneration: RegistryGenerationRead 
   };
 };
 
-export type SearchReadSharesService = ReturnType<typeof makeSearchReadShares>;
+type SearchReadSharesService = ReturnType<typeof makeSearchReadShares>;
 
 export class SearchReadShares extends Context.Service<SearchReadShares, SearchReadSharesService>()(
   '@app/commerce-storefront-api/api/ingress/search-read-shares/SearchReadShares',
