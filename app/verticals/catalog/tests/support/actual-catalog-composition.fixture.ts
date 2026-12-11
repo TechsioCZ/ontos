@@ -1,19 +1,10 @@
-import {
-  ActiveApplicationCompositionSnapshotSchema,
-  OntosModuleDeploymentContractSchema,
-  canonicalOntosPublicApiKey,
-  extractVerticalRuntimeSafeDescriptors,
-} from '@app/core-runtime';
+import { ActiveApplicationCompositionSnapshotSchema, OntosModuleDeploymentContractSchema } from '@app/core-runtime';
 import { NodeHttpServer } from '@effect/platform-node';
-import { Array as EffectArray, Config, Context, Effect, FileSystem, Layer, Schema, Stream } from 'effect';
-import { Digest } from 'effect/crypto';
-import { Hex } from 'effect/encoding';
-import { HttpApi } from 'effect/http-api';
+import { Config, Context, Effect, FileSystem, Layer, Schema, Stream } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 
-import { catalogManifest } from '../../vertical.manifest.ts';
-import { catalogRegistration } from '../../vertical.registration.ts';
+import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 
 class ActualCatalogCompositionUnavailable extends Schema.TaggedError<ActualCatalogCompositionUnavailable>()(
@@ -21,99 +12,6 @@ class ActualCatalogCompositionUnavailable extends Schema.TaggedError<ActualCatal
   { cause: Schema.optionalKey(Schema.Defect()), stage: Schema.String },
 ) {}
 const unavailable = (stage: string, cause?: unknown) => new ActualCatalogCompositionUnavailable({ cause, stage });
-const compareApiKeys = (left: string, right: string): -1 | 0 | 1 => {
-  const compared = left.localeCompare(right);
-  if (compared < 0) {
-    return -1;
-  }
-  return compared > 0 ? 1 : 0;
-};
-const digest = Effect.fn('ActualCatalogComposition.digest')(function* digest(document: string) {
-  const crypto = yield* Digest.Digest;
-  return Hex.encode(new Uint8Array(yield* crypto.digest(Digest.sha256, new TextEncoder().encode(document))));
-});
-
-/** Same-running SOURCE metadata, following the existing native owner-intent fixture projection. */
-const sourceContract = Effect.fn('ActualCatalogComposition.sourceContract')(function* sourceContract(
-  mfBoundaryId: string,
-  declaredExposes: ReadonlySet<string>,
-) {
-  const owner = yield* Effect.try({
-    catch: () => unavailable('owner-registration'),
-    try: () => extractVerticalRuntimeSafeDescriptors(catalogRegistration),
-  });
-  const events = yield* Effect.all(
-    catalogManifest.publicSurface.events.map((event) =>
-      Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }))(
-        Schema.toJsonSchemaDocument(event.payloadSchema),
-      ).pipe(
-        Effect.flatMap((document) => digest(`${document}\n`)),
-        Effect.map((payloadContract) => ({
-          key: event.key,
-          owningModuleId: event.owningModuleId,
-          payloadContract,
-          referencesResourceTypes: event.referencesResourceTypes,
-          tense: event.tense,
-          visibility: event.visibility,
-        })),
-      ),
-    ),
-  );
-  const apis = yield* Effect.forEach(Object.entries(catalogManifest.publicSurface.api), ([key, api]) => {
-    if (!HttpApi.isHttpApi(api)) {
-      return Effect.fail(unavailable('owner-api'));
-    }
-    return Effect.succeed({
-      key: canonicalOntosPublicApiKey(owner.moduleId, key),
-      operationKeys: EffectArray.sort(
-        Object.values(api.groups).flatMap((group) =>
-          Object.values(group.endpoints).map((endpoint) =>
-            group.topLevel ? endpoint.identifier : `${group.identifier}.${endpoint.identifier}`,
-          ),
-        ),
-        compareApiKeys,
-      ),
-    });
-  });
-  const bindings = [...owner.shellContributions.pages, ...owner.shellContributions.publicComponents];
-  const components = yield* Effect.forEach(Object.keys(catalogManifest.publicSurface.components), (localKey) => {
-    const key = canonicalOntosPublicApiKey(owner.moduleId, localKey);
-    const selectors = new Set(bindings.filter((binding) => binding.componentKey === key).map(({ expose }) => expose));
-    const [expose] = selectors;
-    if (selectors.size !== 1 || expose === undefined || !declaredExposes.has(expose)) {
-      return Effect.fail(unavailable('owner-component'));
-    }
-    return Effect.succeed({ expose, key, mfBoundaryId });
-  });
-  const manifest = {
-    activation: catalogManifest.activation,
-    module: catalogManifest.module,
-    publicSurface: {
-      actions: owner.actions,
-      api: apis,
-      businessPermissions: catalogManifest.publicSurface.businessPermissions ?? [],
-      components,
-      events,
-      mcp: catalogManifest.publicSurface.mcp,
-      operationContracts: owner.operationContracts,
-      reports: catalogManifest.publicSurface.reports,
-      resourceTypes: catalogManifest.publicSurface.resourceTypes,
-      search: catalogManifest.publicSurface.search,
-      shellContributions: owner.shellContributions,
-      staffSearch: catalogManifest.publicSurface.staffSearch,
-    },
-  };
-  if (owner.requirements !== undefined) {
-    Object.assign(manifest, { requirements: owner.requirements });
-  }
-  return yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema, { onExcessProperty: 'error' })({
-    deployment: { appId: ultramodernDeliveryUnit.appId, buildMarker: ultramodernDeliveryUnit.buildMarker },
-    manifest,
-    runtime: { outboxSubscriptions: owner.outboxSubscriptions },
-    schemaVersion: '2',
-  });
-});
-
 /** Stream source to Node so full owner contracts never become an OS-limited argv entry. */
 export const catalogSourceObservationProcess = (
   program: string,
@@ -204,7 +102,7 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
       declaredExposes.add(match.groups['key']);
     }
   }
-  const contract = yield* sourceContract(owner.moduleFederation.name, declaredExposes);
+  const contract = yield* deriveOntosModuleDeploymentContract({ vertical: 'catalog', workspaceRoot: appRoot });
   const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
     contract,
   );
