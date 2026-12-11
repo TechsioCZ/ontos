@@ -143,22 +143,33 @@ const harness = (options: HarnessOptions = {}) => {
   const authority = makeAuthority(spec);
   const check = makeCheck({ ...options.check, authority: spec });
   const entries: AccessDecisionLogEntry[] = [];
+  /** Evidence writes: one per `record`, one per `recordAll` however many rows it carries. */
+  const writes = { record: 0, recordAll: 0 };
   const gate = makeAccessDecisionService({
     authorityFor: () => authority.port,
     check: check.port,
     decisionLog: {
       record: (entry) => {
+        writes.record += 1;
         if (options.logFails === true) {
           return Effect.fail(accessDecisionUnavailable('the evidence store is unavailable'));
         }
         entries.push(entry);
         return Effect.void;
       },
+      recordAll: (batch) => {
+        writes.recordAll += 1;
+        if (options.logFails === true) {
+          return Effect.fail(accessDecisionUnavailable('the evidence store is unavailable'));
+        }
+        entries.push(...batch);
+        return Effect.void;
+      },
     },
     legalEntities: { listCandidateIds: () => Effect.succeed([companyId]) },
     principalKinds: options.kinds ?? kindSource(Option.some('human')),
   });
-  return { check, entries, gate };
+  return { authority, check, entries, gate, writes };
 };
 
 type Gate = ReturnType<typeof harness>['gate'];
@@ -266,6 +277,64 @@ it.effect('answers every unit exactly as list answers it alone, over one engine 
     expect(batched.entries.map(({ capability, outcome }) => [capability.capabilityKey, outcome])).toEqual(
       single.entries.map(({ capability, outcome }) => [capability.capabilityKey, outcome]),
     );
+  }),
+);
+
+/**
+ * `count` units of ONE request scope, as Search admission asks them: one scope object for every unit, cycling
+ * through allowed, team-scoped, amount-capped, explicit-record and cell-less authority.
+ */
+const searchUnits = (count: number): readonly ListManyInput[] => {
+  const scope = scopeOf();
+  const keys = [INVOICES, ORDERS, PROJECTS, CONTRACTS, RECEIPTS, NOTES];
+  return Array.from({ length: count }, (_, index) =>
+    unitOf(declared(keys[index % keys.length] ?? NOTES), ['assigned', 'record-key'], { scope }),
+  );
+};
+
+/** Every intent read, engine call and evidence write one `listMany` (or `list` per unit) made. */
+const costOf = (asked: ReturnType<typeof harness>) => ({
+  checkBulk: asked.check.calls.checkBulk,
+  readCells: asked.authority.calls.readCells,
+  readCellsMany: asked.authority.calls.readCellsMany,
+  readConnection: asked.authority.calls.readConnection,
+  readScope: asked.authority.calls.readScope,
+  readTeamIds: asked.authority.calls.readTeamIds,
+  record: asked.writes.record,
+  recordAll: asked.writes.recordAll,
+});
+
+it.effect('reads intent once and writes evidence once for one request scope, however many units it asks', () =>
+  Effect.gen(function* listManyCostIsConstant() {
+    const few = yield* listManyBesideList(searchUnits(6));
+    const many = yield* listManyBesideList(searchUnits(60));
+    // Two scope reads (the seam's company context and the engine's one actor), one cell read, one team read, one
+    // engine call and one evidence write for the whole request, whether it asks 6 units or 60.
+    const batched = { checkBulk: 1, readCells: 0, readCellsMany: 1, readConnection: 0, readScope: 2, readTeamIds: 1 };
+    expect(costOf(few.batched)).toEqual({ ...batched, record: 0, recordAll: 1 });
+    expect(costOf(many.batched)).toEqual(costOf(few.batched));
+    // The per-unit path pays every read and every write once per unit.
+    expect(costOf(many.single)).toEqual({
+      checkBulk: 50,
+      readCells: 60,
+      readCellsMany: 0,
+      readConnection: 0,
+      readScope: 120,
+      readTeamIds: 10,
+      record: 60,
+      recordAll: 0,
+    });
+    // The same rows, field for field and in the same order, as the per-unit decisions leave behind.
+    expect(many.batched.entries).toEqual(many.single.entries);
+    expect(many.batched.entries).toHaveLength(60);
+  }),
+);
+
+it.effect('writes the same evidence rows as list, field for field, for every outcome', () =>
+  Effect.gen(function* listManyEvidenceEqualsList() {
+    const { batched, single } = yield* listManyBesideList(units);
+    expect(batched.entries).toEqual(single.entries);
+    expect(batched.writes.record).toBe(0);
   }),
 );
 

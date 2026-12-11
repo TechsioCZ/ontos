@@ -184,6 +184,7 @@ export const joinAccessEnforcementPorts = (
     check: ports.check,
     decisionLog: Object.freeze({
       record: (entry: AccessDecisionLogEntry) => ports.decisionLog.record(entry, transaction),
+      recordAll: (entries: readonly AccessDecisionLogEntry[]) => ports.decisionLog.recordAll(entries, transaction),
     }),
     // The intent source joins through its own factory: a composition whose loader can join answers
     // over the transaction, and one whose loader cannot keeps the request source it already has.

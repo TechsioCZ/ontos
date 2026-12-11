@@ -141,6 +141,7 @@ export interface AuthoritySpec {
 
 export interface AuthorityCalls {
   readCells: number;
+  readCellsMany: number;
   readConfigureBases: number;
   readConnection: number;
   readScope: number;
@@ -152,22 +153,27 @@ export const holderId = (holder: Holder): string => holderIdOf(holder);
 export const makeAuthority = (spec: AuthoritySpec) => {
   const calls: AuthorityCalls = {
     readCells: 0,
+    readCellsMany: 0,
     readConfigureBases: 0,
     readConnection: 0,
     readScope: 0,
     readTeamIds: 0,
   };
+  const cellsOf = (query: AuthorityCellQuery) =>
+    spec.cells.filter(
+      (candidate) =>
+        holderId(candidate.holder) === holderId(query.holder) &&
+        candidate.capabilityKey === query.capabilityKey &&
+        candidate.mode === query.mode,
+    );
   const port: DecisionAuthorityPort = {
     readCells: (query: AuthorityCellQuery) => {
       calls.readCells += 1;
-      return Effect.succeed(
-        spec.cells.filter(
-          (candidate) =>
-            holderId(candidate.holder) === holderId(query.holder) &&
-            candidate.capabilityKey === query.capabilityKey &&
-            candidate.mode === query.mode,
-        ),
-      );
+      return Effect.succeed(cellsOf(query));
+    },
+    readCellsMany: (queries) => {
+      calls.readCellsMany += 1;
+      return Effect.succeed(queries.map(cellsOf));
     },
     readConfigureBases: () => {
       calls.readConfigureBases += 1;

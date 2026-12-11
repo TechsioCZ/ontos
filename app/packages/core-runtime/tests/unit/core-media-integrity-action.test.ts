@@ -73,7 +73,7 @@ const gateFor = (options: {
   return makeAccessDecisionService({
     authorityFor: () => makeAuthority(spec).port,
     check: makeCheck({ authority: spec }).port,
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: kinds,
     privacyDispatchLiveness: { read: () => Effect.succeed(false) },

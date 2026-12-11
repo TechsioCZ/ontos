@@ -12,7 +12,7 @@ import type { AccessDecisionPorts, GateInput, ListGateInput } from '../../src/ac
 import type { ListManyInput } from '../../src/access/enforcement/list-many.ts';
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
 import { decisionAuthorityOf } from '../../src/access/enforcement/intent-reader.ts';
-import type { AccessIntentSource } from '../../src/access/decision/authority.ts';
+import type { AccessIntentSource, AuthorityCell, AuthorityCellQuery } from '../../src/access/decision/authority.ts';
 import { makeDrizzleLegalEntityCandidates } from '../../src/access/enforcement/legal-entities.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import { makeJoinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
@@ -36,6 +36,10 @@ import { at, cell, makeAuthority, makeCheck, person, principalHolder, tenant } f
  * `set transaction isolation level repeatable read` inside the owner transaction, which PostgreSQL
  * refuses once a query has run.
  */
+
+/** An intent that holds no cell for any query. */
+const noCellsOf = (queries: readonly AuthorityCellQuery[]) =>
+  Effect.succeed(queries.map((): readonly AuthorityCell[] => []));
 
 const ACTION_OWNER = {
   access: 'write',
@@ -110,7 +114,7 @@ it.effect('a bound decision reads the request authority until a transaction is n
     const request = makeAuthority(spec);
     const joined = makeAuthority(spec);
     const check = makeCheck({ authority: spec });
-    const decisionLog = { record: () => Effect.void };
+    const decisionLog = { record: () => Effect.void, recordAll: () => Effect.void };
     const legalEntities = { listCandidateIds: () => Effect.succeed([]) };
     const principalKinds = { readKind: () => Effect.succeed(Option.some('human' as const)) };
     const intent: AccessIntentSource = {
@@ -203,6 +207,7 @@ it.layer(NodeCrypto.layer)(
           intent: {
             authorityFor: () => ({
               readCells: () => Effect.succeed([]),
+              readCellsMany: noCellsOf,
               readConfigureBases: () => Effect.succeed([]),
               readConnection: () => Effect.succeed(Option.none()),
               readScope: () => Effect.succeed(Option.none()),

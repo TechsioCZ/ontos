@@ -610,6 +610,7 @@ const currentnessDecision = (scope: OperationalScope, keys: readonly string[], k
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.succeed([]),
+      readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
       readConnection: () => Effect.succeedNone,
       readScope: (query) =>
         Effect.succeed(
@@ -626,7 +627,7 @@ const currentnessDecision = (scope: OperationalScope, keys: readonly string[], k
       readTeamIds: () => Effect.succeed([]),
     }),
     check: { checkBulk: () => Effect.die('A storefront client subject must not request human grants') },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
     workloadBindings: {

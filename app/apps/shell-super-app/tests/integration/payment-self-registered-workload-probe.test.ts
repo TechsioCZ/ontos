@@ -446,12 +446,13 @@ it.live(
         const gate = makeAccessDecisionService({
           authorityFor: () => ({
             readCells: unavailableHumanPort,
+            readCellsMany: unavailableHumanPort,
             readConnection: unavailableHumanPort,
             readScope: unavailableHumanPort,
             readTeamIds: unavailableHumanPort,
           }),
           check: { checkBulk: unavailableHumanPort },
-          decisionLog: { record: unavailableHumanPort },
+          decisionLog: { record: unavailableHumanPort, recordAll: unavailableHumanPort },
           legalEntities: { listCandidateIds: unavailableHumanPort },
           principalKinds: makeDrizzleAccessPrincipalKinds(runtime),
           workloadBindings: makeDrizzleAccessWorkloadBindings(runtime),
