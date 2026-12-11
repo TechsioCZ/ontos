@@ -143,7 +143,14 @@ for (const { handle, kind } of workers) {
       let replacements = 0;
       const store: CoreSearchProjectionStoreService = {
         apply: () => Effect.die('No incremental fallback'),
+        applyChange: () => Effect.die('No incremental change'),
+        checkpoint: () => Effect.die('No checkpoint after a source failure'),
+        invalidate: () => Effect.die('No invalidation after a source failure'),
         queryCandidates: () => Effect.die('Search is not a source'),
+        queryPage: () => Effect.die('Search is not a source'),
+        readGeneration: () => Effect.die('No generation read after a source failure'),
+        readGenerationForWorker: () => Effect.die('No generation read after a source failure'),
+        rebuildGeneration: () => Effect.die('No rebuild after a source failure'),
         replace: () =>
           Effect.sync(() => {
             replacements += 1;

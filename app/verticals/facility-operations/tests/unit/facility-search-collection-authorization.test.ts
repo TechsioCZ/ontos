@@ -27,16 +27,17 @@ const targets = (first: string, ...keys: string[]): ListAccessPredicate => ({
 it.layer(NodeCrypto.layer)('canonical Facility search reach', (suite) => {
   for (const resource of ['asset', 'device', 'document', 'meter'] as const) {
     suite.effect(
-      `${resource}: filters a denied first candidate without losing later permitted rows or relevance in owner SQL`,
+      `${resource}: filters a denied first candidate without losing later permitted rows or inventing relevance`,
       () =>
         Effect.gen(function* partial() {
           const predicate = targets(`${company}.${resource}-1`, `${company}.${resource}-2`);
           const outcome = yield* runFacilitySearchScenario(resource, { predicate });
           expect(Exit.isSuccess(outcome.exit), JSON.stringify(outcome.exit)).toBe(true);
           if (Exit.isSuccess(outcome.exit)) {
-            expect(outcome.exit.value.map((hit) => [hit.ref.resourceId, hit.relevance])).toEqual(
-              outcome.hits.slice(1).map((hit) => [hit.ref.resourceId, hit.relevance]),
+            expect(outcome.exit.value.map((hit) => hit.ref.resourceId)).toEqual(
+              outcome.hits.slice(1).map((hit) => hit.ref.resourceId),
             );
+            expect(outcome.exit.value.every((hit) => !Object.hasOwn(hit, 'relevance'))).toBe(true);
           }
           expect(outcome.snapshot.ownerQueries).toHaveLength(1);
           expect(outcome.snapshot.ownerQueries[0]?.sql).toContain(' in (');

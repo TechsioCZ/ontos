@@ -140,7 +140,14 @@ it.effect('source tenant/identity/schema failures never begin replacement or man
     let replacements = 0;
     const store: CoreSearchProjectionStoreService = {
       apply: () => Effect.die('No incremental write'),
+      applyChange: () => Effect.die('No incremental change'),
+      checkpoint: () => Effect.die('No checkpoint after a source failure'),
+      invalidate: () => Effect.die('No invalidation after a source failure'),
       queryCandidates: () => Effect.die('No query source'),
+      queryPage: () => Effect.die('No query source'),
+      readGeneration: () => Effect.die('No generation read after a source failure'),
+      readGenerationForWorker: () => Effect.die('No generation read after a source failure'),
+      rebuildGeneration: () => Effect.die('No rebuild after a source failure'),
       replace: () =>
         Effect.sync(() => {
           replacements += 1;
