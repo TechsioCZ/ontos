@@ -263,8 +263,12 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
   presented Products any of them touches: the Product itself, a Product assigned anywhere in a changed Category's
   subtree, assigned to a changed Brand, or with values of a changed Attribute Definition. Those are dropped; the
   sealed classification stands for the rest. A read refused because its publication moved runs again against the
-  new one. Unkeyed shared impacts (field grants, labels, unit bindings, product types, units), freshness gaps, or
-  changed admission or policy evidence still require a fresh seal. Bulk changes above 1,000 ledger impacts use the
+  new one. An Assortment policy write (a rule or Binding, such as the pair that publishes a Product) moves the
+  tenant's decision-set generation; while the runner reseals, Assortment decides every presented Product again under
+  the live policy and drops the ones it does not admit now (a Product a Category rule could decide is dropped, since
+  this decision reads no Catalog classification). A newly published Product appears once the runner indexes it.
+  Unkeyed shared impacts (field grants, labels, unit bindings, product types, units), freshness gaps, or changed
+  admission evidence still require a fresh seal. Bulk changes above 1,000 ledger impacts use the
   rebuild until an owner-certified bulk protocol exists.
 
 Configuration (merchandising, lexicon, facets) has revisions with explicit draft, active and pin states, changed by

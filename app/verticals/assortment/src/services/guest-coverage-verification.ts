@@ -20,7 +20,13 @@ import {
   GuestCoverageProductRefSchema,
   GuestCoverageSetSchema,
 } from '../../shared/domain/guest-coverage-set.ts';
-import type { GuestCoverageEquivalence } from '../../shared/domain/guest-coverage-set.ts';
+import type {
+  GuestCoverageEquivalence,
+  GuestCoverageLiveContext,
+  GuestCoverageMember,
+  GuestCoveragePresentedSeal,
+  GuestCoverageSet,
+} from '../../shared/domain/guest-coverage-set.ts';
 import type { readGuestCoverageVerificationSnapshot } from './guest-coverage-verification-snapshot.ts';
 
 export class GuestCoverageAdmissionUnavailable extends Schema.TaggedError<GuestCoverageAdmissionUnavailable>()(
@@ -29,6 +35,7 @@ export class GuestCoverageAdmissionUnavailable extends Schema.TaggedError<GuestC
 ) {}
 
 const UNVERIFIABLE: GuestCoverageEquivalence = { status: 'UNVERIFIABLE' };
+const STALE: GuestCoverageEquivalence = { status: 'STALE' };
 const guestApplicability = { decisionPurpose: 'VISIBILITY', subjectClass: 'GUEST' } as const;
 const ref = (tenantId: string, moduleId: string, resourceType: string, resourceId: string) => ({
   moduleId,
@@ -141,10 +148,26 @@ interface VerificationOwnerReads<E> {
     expectedBasis: CatalogSearchBasis,
     productIds: readonly GuestCoverageVerifyRequest['productRefs'][number]['resourceId'][],
   ) => Effect.Effect<CatalogFenceObservation, E>;
+  /**
+   * Which of `productRefs` the live Guest policy of the slice `basis` names admits at `operationTime`, and the
+   * committed policy generation that decided it (with the earliest later policy boundary, when one is scheduled).
+   */
+  readonly guestPolicy: (
+    basis: NonNullable<GuestStorefrontDiscoveryContext['materialBasis']>,
+    operationTime: DateTime.Utc,
+    productRefs: readonly ProductRef[],
+  ) => Effect.Effect<LiveGuestPolicy, E>;
   readonly snapshot: (
     seal: GuestCoverageVerifyRequest['seal'],
     productIds: readonly string[],
   ) => Effect.Effect<Snapshot, E>;
+}
+
+/** Assortment's own live Guest policy decision for presented Products. */
+export interface LiveGuestPolicy {
+  readonly eligibleProductIds: readonly string[];
+  readonly policyEpoch: string;
+  readonly validUntil: DateTime.Utc | undefined;
 }
 
 const decodeSet = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageSetSchema));
@@ -153,6 +176,90 @@ const decodeLive = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageLiveCon
 const decodePresented = Schema.decodeUnknownEffect(Schema.toType(GuestCoveragePresentedSealSchema));
 const decodeRequest = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageVerifyRequestSchema));
 const decodeAdmissionRequest = Schema.decodeUnknownEffect(Schema.toType(GuestStorefrontDiscoveryContextRequestSchema));
+
+type ProductRef = typeof GuestCoverageProductRefSchema.Type;
+
+/** What the live verification observed, beside the sealed set it is compared with. */
+interface CatchUpObservation {
+  readonly fence: CatalogFenceObservation;
+  readonly live: GuestCoverageLiveContext;
+  readonly members: readonly GuestCoverageMember[];
+  readonly presented: GuestCoveragePresentedSeal;
+  readonly productRefs: readonly ProductRef[];
+  /** The presented Products exactly as the request named them. */
+  readonly requested: GuestCoverageVerifyRequest['productRefs'];
+  readonly set: GuestCoverageSet;
+}
+
+/**
+ * The answer for a seal that is STALE only because owners moved after it while the runner catches up. Two owners may
+ * lag, each with its own way to tell which presented Products the unapplied change can touch. Those are dropped;
+ * everything else about every served Product (admission, the sealed member proof, the slice basis) is still checked.
+ */
+const servingWhileCatchingUp = Effect.fnUntraced(function* servingWhileCatchingUp<E>(
+  { fence, live, members, presented, productRefs, requested, set }: CatchUpObservation,
+  decideNow: (productRefs: readonly ProductRef[]) => Effect.Effect<LiveGuestPolicy, E>,
+) {
+  const catalogCatchingUp = fence.searchBasis === 'STALE' && fence.catchUp !== undefined;
+  const policyMoved = live.policyEpoch !== set.policyEpoch;
+  if (fence.searchBasis === 'STALE' ? !catalogCatchingUp : !policyMoved) {
+    return STALE;
+  }
+  // Catalog: its search basis and, through the keyed suffix, its classification counters. Every classification move
+  // since the seal is a ledger impact of that suffix, so the Products it touches are dropped and the others keep the
+  // sealed classification.
+  const rejected = new Set(fence.catchUp?.productIds);
+  // Assortment: any policy write moves the tenant's decision-set generation, for example the rule and Binding that
+  // publish a new Product. Each presented Product is decided again under the live policy; one it does not admit now
+  // is dropped, so no hit outlives a revocation, and a newly admitted Product appears once the runner indexes it.
+  const decided = policyMoved
+    ? yield* decideNow(productRefs.filter(({ resourceId }) => !rejected.has(resourceId)))
+    : undefined;
+  if (decided !== undefined) {
+    if (decided.policyEpoch !== live.policyEpoch) {
+      return STALE;
+    }
+    const eligible = new Set(decided.eligibleProductIds);
+    for (const { resourceId } of productRefs) {
+      if (!eligible.has(resourceId)) {
+        rejected.add(resourceId);
+      }
+    }
+  }
+  const sealedCatalog = {
+    catalogSearchBasis: { ...live.catalogSearchBasis, verdict: 'CURRENT' as const },
+    classificationBasis: set.classificationBasis,
+  };
+  const checked = checkCoverageEquivalence({
+    live: catalogCatchingUp
+      ? { ...live, ...sealedCatalog, policyEpoch: set.policyEpoch }
+      : { ...live, policyEpoch: set.policyEpoch },
+    members,
+    presented,
+    productRefs: productRefs.filter(({ resourceId }) => !rejected.has(resourceId)),
+    set: Option.some(set),
+  });
+  if (checked.status !== 'CURRENT') {
+    return checked;
+  }
+  // The Catalog window runs from the change Search has not applied yet, never from the (long-lived) seal. A Product
+  // served under a moved policy was decided live, so the policy adds only its own next boundary.
+  const catchUpEnd =
+    fence.catchUp === undefined ? undefined : DateTime.add(fence.catchUp.oldestImpactAt, CATCH_UP_BOUND);
+  if (catchUpEnd !== undefined && !DateTime.isLessThan(live.operationTime, catchUpEnd)) {
+    return STALE;
+  }
+  const validUntil = earlierBoundary(earlierBoundary(checked.validUntil, catchUpEnd), decided?.validUntil);
+  if (validUntil === undefined || !DateTime.isLessThan(checked.validFrom, validUntil)) {
+    return STALE;
+  }
+  return {
+    ...checked,
+    rejectedProductRefs: requested.filter(({ resourceId }) => rejected.has(resourceId)),
+    status: 'CATCHING_UP',
+    validUntil,
+  } as const;
+});
 
 /** Verify for the actual relayed actor; the only context accepted is a fresh Customer Context owner answer. */
 export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')(function* verify<E>(
@@ -295,37 +402,10 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
         },
   );
   const equivalence = checkCoverageEquivalence({ live, members, presented, productRefs, set: Option.some(set) });
-  if (equivalence.status !== 'STALE' || fence.searchBasis !== 'STALE' || fence.catchUp === undefined) {
-    return equivalence;
-  }
-  // Only Catalog may lag: its search basis and, through the keyed suffix, its classification counters. Every
-  // classification move since the seal is a ledger impact of that suffix, so the Products it touches are dropped
-  // below and the others keep the sealed classification. Admission, policy and sealed-member checks still apply to
-  // every Product that is served; a dropped Product needs no proof.
-  const rejected = new Set(fence.catchUp.productIds);
-  const checked = checkCoverageEquivalence({
-    live: {
-      ...live,
-      catalogSearchBasis: { ...live.catalogSearchBasis, verdict: 'CURRENT' },
-      classificationBasis: set.classificationBasis,
-    },
-    members,
-    presented,
-    productRefs: productRefs.filter(({ resourceId }) => !rejected.has(resourceId)),
-    set: Option.some(set),
-  });
-  if (checked.status !== 'CURRENT') {
-    return checked;
-  }
-  // The window runs from the change Search has not applied yet, never from the (long-lived) seal.
-  const catchUpEnd = DateTime.add(fence.catchUp.oldestImpactAt, CATCH_UP_BOUND);
-  if (!DateTime.isLessThan(operationTime, catchUpEnd)) {
-    return equivalence;
-  }
-  return {
-    ...checked,
-    rejectedProductRefs: input.productRefs.filter(({ resourceId }) => rejected.has(resourceId)),
-    status: 'CATCHING_UP',
-    validUntil: DateTime.min(checked.validUntil, catchUpEnd),
-  } as const;
+  return equivalence.status === 'STALE'
+    ? yield* servingWhileCatchingUp(
+        { fence, live, members, presented, productRefs, requested: input.productRefs, set },
+        (refs) => owners.guestPolicy(material, operationTime, refs),
+      )
+    : equivalence;
 });

@@ -22,6 +22,7 @@ import {
 } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import { decideSliceVisibilityNow } from '../services/guest-coverage-evaluator.ts';
 import { verifyGuestCoverage } from '../services/guest-coverage-verification.ts';
 import { readGuestCoverageVerificationSnapshot } from '../services/guest-coverage-verification-snapshot.ts';
 
@@ -90,6 +91,10 @@ const runVerifyGuestDiscoveryCoverage = Effect.fn('AssortmentVerifyGuestDiscover
                 : Effect.fail(unavailable()),
             ),
           ),
+      guestPolicy: (basis, operationTime, productRefs) =>
+        context
+          .transaction(({ transaction }) => decideSliceVisibilityNow(transaction, basis, operationTime, productRefs))
+          .pipe(Effect.mapError(unavailable)),
       snapshot: (seal, productIds) =>
         context
           .transaction(({ transaction }) => readGuestCoverageVerificationSnapshot(transaction, seal, productIds))
