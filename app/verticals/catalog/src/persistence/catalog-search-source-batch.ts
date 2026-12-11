@@ -35,7 +35,6 @@ import type {
   CatalogSearchSourceRequest,
   CatalogSearchSourceResponse,
 } from '@app/catalog-selection-contracts/catalog-search-source-contract';
-import { LEXICAL_MARK_PATTERN } from '@app/core-runtime/search/lexical/text';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
@@ -483,83 +482,6 @@ const labelStatement = (tenantId: string, locale: string, productIds: readonly s
   )}
   ${selectedLabels(tenantId)}`;
 
-/** `text` folded as `normalizeLexicalText` folds it, split into its word tokens; no empty token. */
-const foldedTokensSql = (text: SQL) => sql`array_remove(regexp_split_to_array(regexp_replace(
-    normalize(lower(regexp_replace(normalize(${text}, NFKD), ${LEXICAL_MARK_PATTERN}::text, '', 'g') collate pg_c_utf8), NFC),
-    '[^[:alnum:]]+', ' ', 'g'), ' '), '')`;
-
-interface CategorySearchRequest {
-  readonly limit: number;
-  readonly locale: CatalogSearchLocale;
-  readonly query: string;
-  readonly wordPrefix: boolean;
-}
-
-/** Exact, currently effective authored authority; identity is nonlocalized, label authority is locale-specific. */
-const categoryGrant = (
-  field: 'CATEGORY_IDENTITY' | 'CATEGORY_LABEL',
-  use: typeof display | typeof match,
-  locale: string,
-) => sql`
-  exists (
-    select 1 from ${discoveryFieldGrants} g
-    join ${discoveryFieldGrantRevisions} granted
-      on (granted.tenant_id, granted.grant_id, granted.revision) = (g.tenant_id, g.grant_id, g.current_revision)
-    where (g.tenant_id, g.resource_type, g.resource_id, g.scope, g.field, g."use") =
-      (c.tenant_id, ${categoryType}::text, c.category_id, ${DISCOVERY_SCOPE}::text, ${field}::text, ${use}::text)
-      and g.attribute_definition_id is null and g.member_variant_id is null
-      and ${field === 'CATEGORY_IDENTITY' ? sql`g.language is null` : sql`g.language = ${locale}::text`}
-      and granted.state = 'GRANTED'
-      and granted.effective_from <= statement_timestamp()
-      and (granted.effective_to is null or statement_timestamp() < granted.effective_to)
-  )`;
-
-/**
- * Public ACTIVE Categories whose APPROVED label in `locale` answers `query`, best first: rank 0 when the label
- * is the query, 1 when it begins with it, 2 when every query token is a label token; with `wordPrefix` a query token
- * may be a prefix of the label token it answers (of the last one only, for rank 1). Ties by label, then Category.
- */
-const categoryCandidatesStatement = (tenantId: string, request: CategorySearchRequest) => {
-  const prefix = sql`${request.wordPrefix}::boolean`;
-  return sql`
-  with query as (select ${foldedTokensSql(sql`${request.query}::text`)} as wanted),
-  labels as (
-    select c.category_id, r.label, ${foldedTokensSql(sql`r.label`)} as offered
-    from ${productCategories} c
-    join ${discoveryLocalizedLabels} l
-      on (l.tenant_id, l.resource_type, l.resource_id, l.locale) = (c.tenant_id, ${categoryType}::text, c.category_id, ${request.locale}::text)
-    join ${discoveryLocalizedLabelRevisions} r
-      on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)
-    where c.tenant_id = ${tenantId}::uuid and c.lifecycle_state = ${active} and r.state = 'APPROVED'
-      and ${categoryGrant('CATEGORY_IDENTITY', display, request.locale)}
-      and ${categoryGrant('CATEGORY_LABEL', display, request.locale)}
-      and ${categoryGrant('CATEGORY_LABEL', match, request.locale)}
-  ),
-  ranked as (
-    select l.category_id, l.label, case
-        when l.offered = q.wanted then 0
-        when cardinality(l.offered) >= cardinality(q.wanted) and not exists (
-          select 1 from unnest(q.wanted) with ordinality as w(token, ordinal)
-          where l.offered[w.ordinal] <> w.token and not (
-            w.ordinal = cardinality(q.wanted) and ${prefix} and starts_with(l.offered[w.ordinal], w.token))
-        ) then 1
-        else 2
-      end as rank
-    from labels l cross join query q
-    where cardinality(q.wanted) > 0 and not exists (
-      select 1 from unnest(q.wanted) as w(token)
-      where not exists (
-        select 1 from unnest(l.offered) as o(token)
-        where o.token = w.token or (${prefix} and starts_with(o.token, w.token))
-      )
-    )
-  )
-  select category_id as "categoryId", label as title
-  from ranked
-  order by rank, label collate "C", category_id
-  limit ${request.limit}`;
-};
-
 const OptionalText = Schema.OptionFromNullOr(Schema.String);
 const OptionalId = Schema.OptionFromNullOr(DiscoveryResourceIdSchema);
 const OptionalNumber = Schema.OptionFromNullOr(Schema.Number);
@@ -783,29 +705,6 @@ const categoryPublication = (
   tenantId: context.tenantId,
   ...optionalField('validUntil', cap),
 });
-
-// ---------------------------------------------------------------------------------------------
-// Public Category search
-
-const PublicCategoryMatchesSchema = Schema.Array(
-  Schema.Struct({ categoryId: DiscoveryResourceIdSchema, title: Schema.String }),
-);
-const isTargetLanguage = Schema.is(DiscoveryFieldTargetSchema.fields.language);
-
-/** Rank and return the very same approved label under all three public grants in one statement snapshot. */
-export const readPublicCategoryMatches = Effect.fn('Catalog.readPublicCategoryMatches')(
-  function* readPublicCategoryMatches(executor: CatalogSearchBasisExecutor, request: CategorySearchRequest) {
-    if (!isTargetLanguage(request.locale)) {
-      return [];
-    }
-    const rows = yield* sourceRows<unknown>(
-      executor,
-      'category-candidates',
-      categoryCandidatesStatement(executor.scope.tenantId, request),
-    );
-    return yield* Schema.decodeUnknownEffect(PublicCategoryMatchesSchema)(rows).pipe(Effect.mapError(inconsistent));
-  },
-);
 
 interface GrantRecord {
   readonly field: string;

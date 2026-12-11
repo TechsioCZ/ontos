@@ -47,10 +47,7 @@ import {
   readCatalogSearchBasis,
   readCatalogSearchCurrentness,
 } from '../../src/persistence/catalog-search-currentness.ts';
-import {
-  readCatalogSearchSource,
-  readPublicCategoryMatches,
-} from '../../src/persistence/catalog-search-source-batch.ts';
+import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
@@ -671,7 +668,7 @@ const seedPublicCategory = Effect.fn('CatalogSearchSourcePostgres.seedPublicCate
 });
 
 it.live(
-  'limits ranked public categories in one statement after checking all three grants and the current label',
+  'the public_category_search routine ranks and limits public categories after all three grants and the current label',
   () =>
     Effect.gen(function* publicCategorySearch() {
       const { admin, principalId, runtime } = yield* setup();
@@ -690,66 +687,16 @@ it.live(
       yield* seed('Židle', 'none', [['Židle', 'RETIRED']]);
       const shown = yield* seed('Židle dřevěné', 'none');
       yield* seed('Dřevěné židle', 'none');
-      const { statements, value } = yield* inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
-        recorded(readPublicCategoryMatches(transaction, { limit: 1, locale, query: 'zidl', wordPrefix: true })),
-      );
-      expect(value).toEqual([{ categoryId: shown, title: 'Židle dřevěné' }]);
-      expect(statements).toHaveLength(1);
-      expect(statements[0]?.sql).toMatch(/\blimit\s+\$\d+/iu);
-      expect(statements[0]?.sql).not.toMatch(/\boffset\b/iu);
-    }).pipe(Effect.scoped, Effect.provide(services)),
-  heavy,
-);
-
-it.live(
-  'the published public_category_search routine answers exactly what the public Category owner read answers',
-  () =>
-    Effect.gen(function* publicCategorySearchRoutineDifferential() {
-      const { admin, principalId, runtime } = yield* setup();
-      const tenant = yield* uuid;
-      const other = yield* uuid;
-      for (const omission of ['identity', 'display', 'match', 'future-match', 'wrong-language'] as const) {
-        yield* seedPublicCategory(admin, tenant, 'Židle', omission);
-      }
-      yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [
-        ['Židle', 'APPROVED'],
-        ['Stoly', 'APPROVED'],
-      ]);
-      yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [['Židle', 'RETIRED']]);
-      for (const title of ['Židle', 'Židle dřevěné', 'Dřevěné židle', 'Kancelářská židle černá', 'Stůl', 'ŽIDLE']) {
-        yield* seedPublicCategory(admin, tenant, title, 'none');
-      }
-      // Another Tenant's Category is never answered.
-      yield* seedPublicCategory(admin, other, 'Židle', 'none');
-      const requests = [
-        ['zidl', true, 24],
-        ['zidl', false, 24],
-        ['židle', false, 24],
-        ['Židle', true, 2],
-        ['dřevěné židle', true, 24],
-        ['zidle dre', true, 24],
-        ['stul', false, 24],
-        ['kancelarska cerna', true, 24],
-        ['nic', true, 24],
-      ] as const;
-      const answers = yield* inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
-        Effect.forEach(
-          requests,
-          ([query, wordPrefix, limit]) =>
-            Effect.all(
-              [
-                readPublicCategoryMatches(transaction, { limit, locale, query, wordPrefix }),
-                transaction.invoke(publicCategorySearchRoutine, [locale, query, wordPrefix, limit]),
-              ],
-              oneByOne,
-            ),
-          oneByOne,
-        ),
-      );
-      for (const [owner, routine] of answers) {
-        expect(routine).toEqual(owner);
-      }
-      expect(answers.some(([owner]) => owner.length > 1)).toBe(true);
+      // Another Tenant's fully granted Category is never answered.
+      yield* seedPublicCategory(admin, yield* uuid, 'Židle dřevěné', 'none');
+      const search = (query: string, wordPrefix: boolean, limit: number) =>
+        inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
+          transaction.invoke(publicCategorySearchRoutine, [locale, query, wordPrefix, limit]),
+        );
+      expect(yield* search('zidl', true, 1)).toEqual([{ categoryId: shown, title: 'Židle dřevěné' }]);
+      // Leading match first, then every token anywhere; ties by label.
+      expect((yield* search('zidle', false, 24)).map(({ title }) => title)).toEqual(['Židle dřevěné', 'Dřevěné židle']);
+      expect(yield* search('zidl', false, 24)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );

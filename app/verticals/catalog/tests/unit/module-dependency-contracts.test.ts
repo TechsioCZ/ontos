@@ -188,7 +188,6 @@ describe('Catalog owner-authored dependency contracts', () => {
         'govern-discovery-authority-recovery',
         'guest-product-classification',
         'product-detail',
-        'public-category-search',
         'list-product-categories',
         'list-products',
       ]

@@ -189,10 +189,10 @@ scoped transaction instead of calling the owner over HTTP. Rules:
   `app/scripts/postgres/runtime-role-grants.mts`); `scripts/tests/database-role-manifest.test.mts` checks each against
   its owner's migration.
 
-| Function                                                                         | Owner contract                                                    | Replaces                                     |
-| -------------------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------- |
-| `catalog.public_category_search(tenant, locale, query, word_prefix, limit)`      | `@app/catalog-selection-contracts/public-category-search-routine` | the Search hop to `public-category-search`   |
-| `content.published_content_search(tenant, language, tokens, word_prefix, limit)` | `@app/content-contracts/published-content-search-routine`         | the Search hop to `published-content-search` |
+| Function                                                                         | Owner contract                                                    | Replaces                                    |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------- |
+| `catalog.public_category_search(tenant, locale, query, word_prefix, limit)`      | `@app/catalog-selection-contracts/public-category-search-routine` | the removed `public-category-search` read   |
+| `content.published_content_search(tenant, language, tokens, word_prefix, limit)` | `@app/content-contracts/published-content-search-routine`         | the removed `published-content-search` read |
 
 The storefront fence statement (search `OVERVIEW.md`, "Release protocol") calls five session-scoped functions in one
 statement:

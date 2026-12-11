@@ -127,7 +127,6 @@ import { ProductSizeCurrentApi } from './apis/product-size-current.ts';
 import { ProductVariantSnapshotApi } from './apis/product-variant-snapshot.ts';
 import { PromotePackageDefinitionActionApi } from './apis/promote-package-definition-action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './apis/promote-package-definition-recovery.ts';
-import { PublicCategorySearchApi } from '@app/catalog-selection-contracts/public-category-search';
 import { PublishProductConfigurationActionApi } from './apis/publish-product-configuration-action.ts';
 import { PublishProductConfigurationRecoveryApi } from './apis/publish-product-configuration-recovery.ts';
 import { QuantityBasisCompatibilityApi } from './apis/quantity-basis-compatibility.ts';
@@ -376,7 +375,6 @@ type CatalogApiGroups = GroupsOf<
   | typeof ProductVariantSnapshotApi
   | typeof PromotePackageDefinitionActionApi
   | typeof PromotePackageDefinitionRecoveryApi
-  | typeof PublicCategorySearchApi
   | typeof PublishProductConfigurationActionApi
   | typeof PublishProductConfigurationRecoveryApi
   | typeof QuantityBasisCompatibilityApi
@@ -602,7 +600,6 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ProductVariantSnapshotApi)
   .addHttpApi(PromotePackageDefinitionActionApi)
   .addHttpApi(PromotePackageDefinitionRecoveryApi)
-  .addHttpApi(PublicCategorySearchApi)
   .addHttpApi(PublishProductConfigurationActionApi)
   .addHttpApi(PublishProductConfigurationRecoveryApi)
   .addHttpApi(QuantityBasisCompatibilityApi)
@@ -1426,14 +1423,6 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: packageDefinitionBusinessTarget,
     permission: 'commerce.catalog.read.promote-package-definition-recovery',
-    scope: 'tenant',
-    version: '1',
-  },
-  'commerce.catalog.api.public-category-search': {
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: productCategoryBusinessTarget,
-    permission: 'commerce.catalog.read.public-category-search',
     scope: 'tenant',
     version: '1',
   },
@@ -2657,7 +2646,6 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.gtin-current',
     'commerce.catalog.read.gtin-history',
     'commerce.catalog.read.guest-product-classification',
-    'commerce.catalog.read.public-category-search',
     'commerce.catalog.read.media',
     'commerce.catalog.read.manufacturer-relation-current',
     'commerce.catalog.read.manufacturer-relation-history',

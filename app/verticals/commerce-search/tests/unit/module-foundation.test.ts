@@ -89,8 +89,6 @@ import {
   GuestCoverageBuildResponseSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
-import { PublicCategorySearchResponseSchema } from '@app/catalog-selection-contracts/public-category-search';
-import { PublishedContentSearchResponseSchema } from '@app/content-contracts/published-content-search';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import {
   GuestStorefrontDiscoveryContextSchema,
@@ -990,26 +988,22 @@ const pipelineFamily = { digest: 'c'.repeat(64), state: 'PRESENT' };
 const pipelineEmpty = { ...pipelineFamily, state: 'ESTABLISHED_EMPTY' };
 const pipelineSection = { layers: [], schemaVersion: 1 } as const;
 
-const pipelineCategoryAnswer = Schema.decodeUnknownSync(PublicCategorySearchResponseSchema)({
-  hits: [{ categoryRef: pipelineCategories[0], title: 'Tables' }],
-});
-const pipelineContentAnswer = Schema.decodeUnknownSync(PublishedContentSearchResponseSchema)({
-  hits: [
+/** The rows Catalog's and Content's published group routines answer for the pipeline's query. */
+const pipelineRoutineRows = {
+  public_category_search: [{ categoryId: pipelineCategories[0]?.resourceId, title: 'Tables' }],
+  published_content_search: [
     {
-      contentRef: {
-        moduleId: 'commerce.content',
-        resourceId: pipelineId('7'),
-        resourceType: 'commerce.content.content',
-        tenantId: pipelineTenant,
-      },
-      language: pipelineLanguage,
+      contentId: pipelineId('7'),
       revisionId: pipelineId('8'),
       title: 'Table care',
       useKey: 'table-care',
       variantId: pipelineId('9'),
     },
   ],
-});
+} satisfies Readonly<Record<string, readonly unknown[]>>;
+
+const pipelineRowsOf = (name: string): readonly unknown[] =>
+  name === 'public_category_search' || name === 'published_content_search' ? pipelineRoutineRows[name] : [];
 
 const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   entrypointKey: (typeof storefrontReads)[number]['entrypointKey'],
@@ -1032,28 +1026,13 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   const until = DateTime.add(now, { minutes: 1 });
   // The Category and Content owners' routines, read in Search's own transaction: what each was asked, in order.
   const routineSteps: (readonly [string, readonly unknown[]])[] = [];
-  const routineRows = {
-    public_category_search: pipelineCategoryAnswer.hits.map(({ categoryRef, title }) => ({
-      categoryId: categoryRef.resourceId,
-      title,
-    })),
-    published_content_search: pipelineContentAnswer.hits.map((hit) => ({
-      contentId: hit.contentRef.resourceId,
-      revisionId: hit.revisionId,
-      title: hit.title,
-      useKey: hit.useKey,
-      variantId: hit.variantId,
-    })),
-  } satisfies Readonly<Record<string, readonly unknown[]>>;
-  const rowsOf = (name: string): readonly unknown[] =>
-    name === 'public_category_search' || name === 'published_content_search' ? routineRows[name] : [];
   const groups = storefrontGroupRoutineReads({
     invoke: <RowSchema extends Schema.ConstraintDecoder<object>>(
       routine: { readonly name: string; readonly resultSchema: RowSchema },
       values: readonly unknown[],
     ) =>
       Effect.sync(() => routineSteps.push([routine.name, values])).pipe(
-        Effect.andThen(Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rowsOf(routine.name))),
+        Effect.andThen(Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(pipelineRowsOf(routine.name))),
         Effect.orDie,
       ),
     scope: { tenantId: pipelineTenant },

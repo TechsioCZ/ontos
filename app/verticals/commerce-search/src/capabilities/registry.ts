@@ -1,6 +1,6 @@
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
-import { publicCategorySearchOperation } from '@app/catalog-selection-contracts/public-category-search';
-import { publishedContentSearchOperation } from '@app/content-contracts/published-content-search';
+import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
+import { publishedContentSearchRoutine } from '@app/content-contracts/published-content-search-routine';
 import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 
@@ -114,15 +114,23 @@ const catalogSearchSourceInstalled: CapabilityState = {
   kind: installedKind,
 };
 
-/** Full Search and suggestions read Categories from Catalog's public Category search. */
+/** An owner-published SQL read, named by its owner, schema and function. */
+const routineRevisionOf = ({
+  name,
+  ownerModuleKey,
+  schema,
+}: Pick<typeof publicCategorySearchRoutine, 'name' | 'ownerModuleKey' | 'schema'>) =>
+  `${ownerModuleKey}.${schema}.${name}`;
+
+/** Full Search and suggestions read Categories through Catalog's published `public_category_search`. */
 const categoryPublicInstalled: CapabilityState = {
-  adapterRevision: revisionOf(publicCategorySearchOperation.provider),
+  adapterRevision: routineRevisionOf(publicCategorySearchRoutine),
   kind: installedKind,
 };
 
-/** Full Search and suggestions read Content from Content's published page search. */
+/** Full Search and suggestions read Content through Content's published `published_content_search`. */
 const contentPublicationInstalled: CapabilityState = {
-  adapterRevision: revisionOf(publishedContentSearchOperation.provider),
+  adapterRevision: routineRevisionOf(publishedContentSearchRoutine),
   kind: installedKind,
 };
 
