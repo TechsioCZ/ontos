@@ -63,6 +63,65 @@ SQL
   grep -v '^\s*$' | sed 's/^/  /'
 fi
 
+# What the storefront fast path's one fence statement costs, part by part, on the Tenant with the most Products: each
+# owner function 50 times, then the plans of Catalog's next source boundary (twelve "next edge" reads) and of its Guest
+# search fence for 24 of the Tenant's Products. Admin rights, read-only, in a transaction that is rolled back.
+echo '### Storefront fence statement parts (Tenant with the most Products; 50 calls each)'
+fence_tenant="$(psqlq -c "select tenant_id from catalog.products group by 1 order by count(*) desc limit 1")" || true
+if [[ "$fence_tenant" =~ ^[0-9a-f-]{36}$ ]]; then
+  PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" --no-psqlrc -At -v t="$fence_tenant" <<'SQL' 2>&1 |
+begin;
+select 'scope ' || (set_config('ontos.tenant_id', :'t', true) <> '');
+select 'products ' || count(*) from catalog.products where tenant_id = :'t'::uuid;
+select 'source epoch ' || (select epoch from catalog.search_source_basis());
+\echo -- catalog.search_source_next_boundary x50
+explain (analyze, timing off, summary, costs off) select catalog.search_source_next_boundary(:'t'::uuid, clock_timestamp()) from generate_series(1, 50);
+\echo -- catalog.guest_search_fence (24 Products, 5 epochs back) x50
+explain (analyze, timing off, summary, costs off) select catalog.guest_search_fence((select epoch - 5 from catalog.search_source_basis()), (select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p)) from generate_series(1, 50);
+\echo -- catalog.search_source_basis x50
+explain (analyze, timing off, summary, costs off) select catalog.search_source_basis() from generate_series(1, 50);
+\echo -- assortment.decision_set_generation x50
+explain (analyze, timing off, summary, costs off) select assortment.decision_set_generation() from generate_series(1, 50);
+\echo -- commerce_customer_context.guest_admission_generation x50
+explain (analyze, timing off, summary, costs off) select commerce_customer_context.guest_admission_generation() from generate_series(1, 50);
+\echo -- commerce_market_catalog.completeness_generation x50
+explain (analyze, timing off, summary, costs off) select commerce_market_catalog.completeness_generation() from generate_series(1, 50);
+\echo -- storefront_registry.registry_generation x50
+explain (analyze, timing off, summary, costs off) select storefront_registry.registry_generation() from generate_series(1, 50);
+\echo -- the next source boundary as its function reads it
+explain (analyze, buffers, summary, costs off)
+select min(edges.edge) from (
+  select min(effective_at) as edge from catalog.attribute_definition_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.commercial_gtin_assignment_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.commercial_sku_assignment_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_from) from catalog.configuration_unit_revisions where tenant_id = :'t'::uuid and effective_from > clock_timestamp()
+  union all select min(effective_to) from catalog.configuration_unit_revisions where tenant_id = :'t'::uuid and effective_to > clock_timestamp()
+  union all select min(effective_at) from catalog.controlled_attribute_value_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_from) from catalog.discovery_field_grant_revisions where tenant_id = :'t'::uuid and effective_from > clock_timestamp()
+  union all select min(effective_to) from catalog.discovery_field_grant_revisions where tenant_id = :'t'::uuid and effective_to > clock_timestamp()
+  union all select min(effective_at) from catalog.package_content_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.package_option_role_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.product_type_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(retired_effective_at) from catalog.products where tenant_id = :'t'::uuid and retired_effective_at > clock_timestamp()
+) edges;
+\echo -- rows per Tenant of the next-boundary tables
+select 'rows ' || string_agg(t || '=' || n, ' ') from (
+  select 'attribute_definition_revisions' t, count(*) n from catalog.attribute_definition_revisions where tenant_id = :'t'::uuid
+  union all select 'commercial_gtin_assignment_revisions', count(*) from catalog.commercial_gtin_assignment_revisions where tenant_id = :'t'::uuid
+  union all select 'commercial_sku_assignment_revisions', count(*) from catalog.commercial_sku_assignment_revisions where tenant_id = :'t'::uuid
+  union all select 'configuration_unit_revisions', count(*) from catalog.configuration_unit_revisions where tenant_id = :'t'::uuid
+  union all select 'controlled_attribute_value_revisions', count(*) from catalog.controlled_attribute_value_revisions where tenant_id = :'t'::uuid
+  union all select 'discovery_field_grant_revisions', count(*) from catalog.discovery_field_grant_revisions where tenant_id = :'t'::uuid
+  union all select 'package_content_revisions', count(*) from catalog.package_content_revisions where tenant_id = :'t'::uuid
+  union all select 'package_option_role_revisions', count(*) from catalog.package_option_role_revisions where tenant_id = :'t'::uuid
+  union all select 'product_type_revisions', count(*) from catalog.product_type_revisions where tenant_id = :'t'::uuid
+  union all select 'search_source_impacts', count(*) from catalog.search_source_impacts where tenant_id = :'t'::uuid
+) c;
+rollback;
+SQL
+    grep -v '^\s*$' | sed 's/^/  /'
+fi
+
 echo '### Module credential enrolment read (every delegated mint reads it)'
 psqlq <<'SQL' 2>&1 | sed 's/^/  /'
 select b.status, (b.revoked_at is null) as unrevoked, count(*) from core.principal_auth_bindings b
