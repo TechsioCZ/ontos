@@ -1,4 +1,6 @@
 import { findPostgresFailure } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import type { ActionRuntime, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -157,14 +159,14 @@ export interface VariantPersistence {
   ) => Effect.Effect<
     FailureOutcome | typeof SelectionRevalidationRequiredSchema.Type | SuccessOutcome<'changed'>,
     CatalogPersistenceUnavailable | VariantCurrentBasisUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
   readonly recoverCreateVariant: (
     invocationId: string,
   ) => Effect.Effect<CatalogActionRecovery<CreateVariantResult>, never, ActionRuntime>;
   readonly retire: (
     input: VariantLifecyclePersistenceInput,
-  ) => Effect.Effect<FailureOutcome | SuccessOutcome<'retired'>, CatalogPersistenceUnavailable>;
+  ) => Effect.Effect<FailureOutcome | SuccessOutcome<'retired'>, CatalogPersistenceUnavailable, CoreSearchStaffWriters>;
 }
 
 const unavailable = (cause?: unknown): CatalogPersistenceUnavailable => {
@@ -511,6 +513,8 @@ export const variantPersistenceForScope = (
       return yield* unavailable();
     }
     yield* revision(updated, input, 'LIFECYCLE');
+    // A retired Variant leaves the staff corpus in this same transaction.
+    yield* writeSellableStaffEntries(transaction, scope, { variantIds: [updated.variantId] }, unavailable);
     return { _tag: 'retired', revision: updated.currentRevision, variant: variant(updated) };
   });
 
@@ -587,6 +591,8 @@ export const variantPersistenceForScope = (
         return { _tag: 'identity_conflict' };
       }
       yield* revision(written, input, 'LIFECYCLE');
+      // A reactivated Variant is found again from this same transaction.
+      yield* writeSellableStaffEntries(transaction, scope, { variantIds: [written.variantId] }, unavailable);
       return { _tag: 'changed', revision: written.currentRevision, variant: variant(written) };
     },
   );
