@@ -101,7 +101,8 @@ export const persistReadEvidenceRows = (
 export const persistReadEvidence = (
   executor: CoreDbExecutor,
   input: PersistReadEvidenceInput,
-): Effect.Effect<void, ReadEvidencePersistenceError> => persistReadEvidenceRows(executor, [input]);
+): Effect.Effect<void, ReadEvidencePersistenceError> =>
+  input.captureMode === 'none' ? Effect.void : persistReadEvidenceRows(executor, [input]);
 
 /**
  * Persists denial evidence written outside the governed read transaction. It installs the read's
@@ -112,16 +113,18 @@ export const persistScopedReadEvidence = (
   executor: Pick<CoreDatabaseExecutor, 'transaction'>,
   input: PersistReadEvidenceInput,
 ): Effect.Effect<void, ReadEvidencePersistenceError> =>
-  executor
-    .transaction((transaction) =>
-      installOperationalScope(transaction, input.scope).pipe(
-        Effect.andThen(() => persistReadEvidence(transaction, input)),
-      ),
-    )
-    .pipe(
-      recoverSqlTransactionError,
-      Effect.catchTags({
-        OperationContextUnavailable: (failure) => Effect.fail(readEvidencePersistenceFailure(failure)),
-        SqlError: (failure) => Effect.fail(readEvidencePersistenceFailure(failure)),
-      }),
-    );
+  input.captureMode === 'none'
+    ? Effect.void
+    : executor
+        .transaction((transaction) =>
+          installOperationalScope(transaction, input.scope).pipe(
+            Effect.andThen(() => persistReadEvidence(transaction, input)),
+          ),
+        )
+        .pipe(
+          recoverSqlTransactionError,
+          Effect.catchTags({
+            OperationContextUnavailable: (failure) => Effect.fail(readEvidencePersistenceFailure(failure)),
+            SqlError: (failure) => Effect.fail(readEvidencePersistenceFailure(failure)),
+          }),
+        );

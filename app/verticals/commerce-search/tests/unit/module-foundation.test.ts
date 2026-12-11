@@ -325,7 +325,8 @@ describe('native Commerce Search consumer module', () => {
         accessActor: storefrontActor,
         apiKey,
         authorization: 'protected',
-        evidence: 'metadata_only',
+        // Storefront Guest reads write no evidence row; the edge's request record stays theirs.
+        evidence: 'none',
         hasAccessWorkload: false,
         key: `commerce.search.${apiKey}.read`,
         legalEntityScope: 'required',
