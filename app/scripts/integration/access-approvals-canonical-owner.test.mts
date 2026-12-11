@@ -4,6 +4,8 @@ import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Array as EffectArray, Context, DateTime, Effect, FileSystem, Layer, Order, Result, Schema } from 'effect';
 import { Digest, SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
@@ -695,8 +697,8 @@ const boundOf = (evidence: GrantedAuthorityEvidence): BoundWitness => ({
 const codeOf = <Failure,>(failure: Failure): string =>
   Schema.is(Schema.Struct({ code: Schema.String }))(failure) ? failure.code : 'untyped_failure';
 
-const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
-  Effect.result(effect).pipe(
+const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure, CoreSearchStaffWriters>) =>
+  Effect.result(effect.pipe(Effect.provide(UnrecordedStaffWritersLive))).pipe(
     Effect.flatMap(
       Result.match({
         onFailure: (failure) => Effect.succeed(codeOf(failure)),
@@ -989,7 +991,7 @@ it.layer(approvalNativeServices)('access approvals canonical owner over live int
         expect(yield* refusalOf(runtime.runAction(mandateRequest(eva, mandateId)))).toBe('action_already_committed');
         expect(yield* brandCount(admin)).toBe(1);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   /*

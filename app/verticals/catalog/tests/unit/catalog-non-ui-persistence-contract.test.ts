@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   createActionCollector,
@@ -253,7 +254,7 @@ it.layer(NodeCrypto.layer)('Catalog non-UI scripted SQL contracts', (suite) => {
         expect(result.product.revision).toBe(1);
         expect(statements.filter((statement) => statement.startsWith('insert into "catalog".'))).toHaveLength(4);
         expect(statements.at(-1)).toBe('COMMIT');
-      }),
+      }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
     );
   }
 

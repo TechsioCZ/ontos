@@ -1,4 +1,5 @@
 import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
@@ -356,5 +357,7 @@ it.effect('keeps the source create immutable while Czech localized facts change 
           expect(writes).toEqual(['current', 'revision', 'current', 'revision']);
         }),
     );
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  })
+    .pipe(Effect.provide(NodeCrypto.layer))
+    .pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );

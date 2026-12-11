@@ -1,5 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -105,6 +106,8 @@ describe('Product update Variant activation', () => {
         })
         .pipe(Effect.flip);
       expect(Schema.is(CatalogPersistenceUnavailable)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    })
+      .pipe(Effect.provide(NodeCrypto.layer))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });

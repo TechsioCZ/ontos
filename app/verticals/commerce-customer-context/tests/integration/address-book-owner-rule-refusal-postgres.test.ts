@@ -7,6 +7,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Redacted, Result, Schema } from 'effect';
@@ -264,6 +265,8 @@ it.live(
         ]);
         return true;
       }),
-    ).pipe(Effect.provide(services)),
+    )
+      .pipe(Effect.provide(services))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   180_000,
 );

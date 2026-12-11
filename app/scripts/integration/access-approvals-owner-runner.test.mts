@@ -3,6 +3,8 @@ import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/s
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeScriptedBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { sql } from 'drizzle-orm';
 import {
@@ -1116,8 +1118,8 @@ const invocationStatusOf = (admin: PgClient.PgClient, idempotencyKey: string) =>
 const codeOf = <Failure,>(failure: Failure): string =>
   Schema.is(Schema.Struct({ code: Schema.String }))(failure) ? failure.code : 'untyped_failure';
 
-const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
-  Effect.result(effect).pipe(
+const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure, CoreSearchStaffWriters>) =>
+  Effect.result(effect.pipe(Effect.provide(UnrecordedStaffWritersLive))).pipe(
     Effect.flatMap(
       Result.match({
         onFailure: (failure) => Effect.succeed(codeOf(failure)),
@@ -1273,7 +1275,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         expect(yield* brandCount(admin)).toBe(1);
         expect((yield* proposalReceipt(admin, proposalId))?.status).toBe('executed');
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   suite.effect('rolls the owner write and the claim back together when commit fails, then retries once', () =>
@@ -1316,7 +1318,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         expect((yield* proposalReceipt(admin, proposalId))?.status).toBe('executed');
         expect((yield* invocationReceipt(admin, mandateId))?.status).toBe('succeeded');
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   suite.effect('refuses a run-only declaration, foreign bindings and a closed fence before any owner write', () =>
@@ -1382,7 +1384,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         expect(yield* brandCount(admin)).toBe(0);
         expect((yield* proposalReceipt(admin, proposalId))?.status).toBe('approved');
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   /*
@@ -1475,7 +1477,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
           state: 'Changing',
         });
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   /*
@@ -1568,7 +1570,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
           state: 'Changing',
         });
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   /*
@@ -1672,7 +1674,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         expect(yield* frozenCommandCount(admin)).toBe(1);
         expect(yield* brandCount(admin)).toBe(0);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   suite.effect('refuses a changed payload on a retried proposal key and preserves the parked binding', () =>
@@ -1718,7 +1720,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         expect((yield* frozenCommandOf(admin, first.proposalId))?.command_digest).toBe(expectedDigest);
         expect(yield* brandCount(admin)).toBe(0);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   suite.effect('rolls the proposal, frozen command and receipt back when the real park fails, then retries once', () =>
@@ -1762,7 +1764,7 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         expect(parked?.proposal_id).toBe(accepted.proposalId);
         expect(yield* brandCount(admin)).toBe(0);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   suite.effect('refuses a NEEDS_APPROVAL request without an explicit propose intent and parks nothing', () =>
@@ -1809,6 +1811,6 @@ it.layer(approvalNativeServices)('access approvals owner runner over a real cata
         expect(yield* proposalCount(admin)).toBe(0);
         expect(yield* frozenCommandCount(admin)).toBe(0);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });
