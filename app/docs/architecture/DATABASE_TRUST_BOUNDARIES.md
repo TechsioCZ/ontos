@@ -167,6 +167,26 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
 - The new Core RLS gives it one `FOR ALL ... USING (true) WITH CHECK (true)` policy per table, so its behaviour does not change.
 - `auth.gateway_assertion_redemptions` (migration `20261120130017`, approved during the D20 implementation, see [Core Media, Recorded decisions](CORE_MEDIA.md#recorded-decisions)) is a Shell-private table of the `auth` schema: one row per redeemed gateway assertion `(issuer, audience, jti)`, kept until it expires. It holds no tenant data and no secret, has no RLS, and is covered by the existing `auth` blanket bootstrap of `ontos_runtime`; no grant, role or manifest entry was added and no other deployment can read it. It is the Shell's own sibling of the per-vertical `gateway_assertion_redemptions` tables.
 
+### Owner-published read functions
+
+Owner approved 2026-12-11 (storefront search fast path, issue #1599): an owner may publish a read-only SQL function in
+its own schema, granted `EXECUTE` to `ontos_runtime` only, so another module reads the owner's answer inside its own
+scoped transaction instead of calling the owner over HTTP. Rules:
+
+- The owner's migration creates it with `SET search_path = pg_catalog, pg_temp`, `REVOKE ALL ... FROM PUBLIC` and
+  `GRANT EXECUTE ... TO ontos_runtime`. It is `STABLE` (or `IMMUTABLE`) and writes nothing.
+- Its first argument is the Tenant, which Core injects from the verified scope: the owner contract publishes it as a
+  `defineScopedRoutine` entry and callers run it with `transaction.invoke`. It answers only that Tenant.
+- Prefer `SECURITY INVOKER`: the caller's tenant RLS still applies. `SECURITY DEFINER` only where the caller has no read
+  path to the owner's tables, and then the body exposes nothing beyond the published answer.
+- The owner keeps the rules: the function answers what the owner's HTTP read of the same question answers, and an
+  owner test runs both on the same fixtures.
+
+| Function                                                                         | Owner contract                                                    | Replaces                                     |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------- |
+| `catalog.public_category_search(tenant, locale, query, word_prefix, limit)`      | `@app/catalog-selection-contracts/public-category-search-routine` | the Search hop to `public-category-search`   |
+| `content.published_content_search(tenant, language, tokens, word_prefix, limit)` | `@app/content-contracts/published-content-search-routine`         | the Search hop to `published-content-search` |
+
 ## Trusted tenant context
 
 ### Lifecycle
