@@ -27,6 +27,7 @@ import { defineRead } from '../../src/reads/definition.ts';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '../../src/reads/errors.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
 import { TransactionAborted } from '../../src/sdk/index.ts';
+import { readAnswer } from '../../src/sdk/read.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
 import { fixtureReadAccess } from '../support/access-declaration-fixtures.ts';
 import { makeTestDatabase } from '../support/database.ts';
@@ -829,6 +830,75 @@ it.effect('a classic read whose grant outlives the opener runs its handler once'
       expect(read.ran.count).toBe(1);
       expect(read.decidedAt).toHaveLength(1);
       expect(model.statements.filter((statement) => statement.includes(FENCE_LOCK))).toHaveLength(1);
+    }),
+  ),
+);
+
+/** The same governed read in the `{ run }` form: its module code opens one transaction. */
+const runFormRead = (ran: { count: number }) => {
+  const classic = classicRead(ran);
+  return defineRead(
+    classic.descriptor,
+    {
+      run: (_input, context) =>
+        context.transaction(() =>
+          Effect.sync(() => {
+            ran.count += 1;
+            return readAnswer(['owner-row'], { resultCount: 1 });
+          }),
+        ),
+    },
+    () => Effect.succeed({}),
+    () => ({ kind: 'module', moduleId: readModuleKey }),
+  );
+};
+
+it.effect('a governed { run } read decides its owner rule in its admission transaction, with no owner check', () =>
+  Effect.scoped(
+    Effect.gen(function* runFormAdmissionDecides() {
+      const model = yield* makeModel({ role: sessionRole });
+      const decidedAt: DateTime.Utc[] = [];
+      const ran = { count: 0 };
+      const read = (grantValidUntil: number) =>
+        makeReadRuntime(
+          { executor: model.executor },
+          openModuleEntrypointGateway,
+          { resolve: () => Effect.succeed(sessionScope) },
+          allowAllContextAccess,
+          {
+            ownerAuthorizationOverlay: {
+              authorize: (_transaction, input) =>
+                Effect.sync(() => {
+                  decidedAt.push(input.operationAt);
+                  return DateTime.toEpochMillis(input.operationAt) < grantValidUntil ? 'allowed' : 'denied';
+                }),
+            },
+            ownerRegistration: readOwner,
+          },
+        ).runRead({
+          input: {},
+          principal: trustVerifiedGatewayPrincipalContext(sessionScope, activeRevision),
+          registration: runFormRead(ran),
+          transport: { correlationId: sessionScope.correlationId },
+        });
+      expect(yield* read(clockOrigin + publisherHoldMillis)).toEqual(['owner-row']);
+      expect(ran.count).toBe(1);
+      // Admission (decided at its read-back), the module's transaction (decided again), the evidence: no
+      // transaction opens only to decide the owner rule and roll back.
+      expect(decidedAt).toHaveLength(2);
+      expect(model.statements.filter((statement) => ROLLBACK.test(statement))).toEqual([]);
+      expect(model.statements.filter((statement) => COMMIT.test(statement))).toHaveLength(3);
+      const firstReadBack = model.statements.findIndex(
+        (statement) => isScopeReadBack(statement) && statement.includes(STATEMENT_CLOCK),
+      );
+      expect(firstReadBack).toBeLessThan(model.statements.findIndex((statement) => COMMIT.test(statement)));
+      // Denied at admission: no module code and no body transaction, and the denial evidence is written.
+      decidedAt.length = 0;
+      const exit = yield* Effect.exit(read(clockOrigin));
+      expect(Exit.isFailure(exit) && Schema.is(ReadPermissionDenied)(Cause.squash(exit.cause))).toBe(true);
+      expect(ran.count).toBe(1);
+      expect(decidedAt).toHaveLength(1);
+      expect(model.statements.at(-1)).toMatch(COMMIT);
     }),
   ),
 );

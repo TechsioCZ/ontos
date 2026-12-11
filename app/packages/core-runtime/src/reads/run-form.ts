@@ -297,7 +297,17 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
   const observation: RunObservation<ResultSchema['Type'], HandlerError | TransactionAborted> = yield* input.lease(
     Effect.scoped(
       Effect.gen(function* observeRun() {
-        const opened = yield* Effect.exit(sessions.open(execution, owner));
+        // Decided at admission: a denial or an unavailable rule answers exactly as the opening check's would.
+        const decided = input.ownerDecidedAtAdmission;
+        if (decided === 'denied' || decided === 'unavailable') {
+          const reason = decided === 'denied' ? 'owner_denied' : 'owner_unavailable';
+          return {
+            callRecords: NO_CALL_RECORDS,
+            exit: Exit.fail(new TransactionAborted({ reason })),
+            ownerDenied: false,
+          };
+        }
+        const opened = yield* Effect.exit(sessions.open(execution, owner, { ownerDecided: decided === 'allowed' }));
         if (Exit.isFailure(opened)) {
           return { callRecords: NO_CALL_RECORDS, exit: Exit.failCause(opened.cause), ownerDenied: false };
         }
