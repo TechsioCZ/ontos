@@ -85,7 +85,7 @@ import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts'
 import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
-import { makeTestOperationOwner } from '../support/action-runtime-options.ts';
+import { makeTestOperationOwner, openActionRuntimeOptions } from '../support/action-runtime-options.ts';
 import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-gateway.ts';
 import { openModuleStateGate } from '../support/open-module-state-gate.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
@@ -399,9 +399,9 @@ const buildRuntime = (input: {
         {
           accessDecision: actionGate,
           databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-          lockCompositionAuthority: () => Effect.succeed([]),
           moduleEntrypointGateway: openModuleEntrypointGateway,
           moduleStateGate: openModuleStateGate,
+          openGovernedTransaction: openActionRuntimeOptions.openGovernedTransaction,
           ownerAuthorizationOverlay: overlay,
           ownerRegistration,
           resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),

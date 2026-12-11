@@ -18,7 +18,7 @@ import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
 import {
   actionInvocations,
   domainEvents,
@@ -134,8 +134,8 @@ it.layer(nativeServices, { excludeTestServices: true })('won opportunity Outbox 
       yield* isolated.migrateCoreSchema();
       const claimFixture = makeNativeOutboxWorkerFixture([registration]);
       yield* isolated.publishInitialComposition(yield* loadActiveApplicationComposition(claimFixture.authority));
-      const { executor } = yield* makeCoreDatabase(isolated.connections.runtime);
-      const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin);
+      const { executor } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
+      const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
       yield* executor.insert(tenants).values({
         defaultLocale: 'cs',
         name: 'Won opportunity settlement',

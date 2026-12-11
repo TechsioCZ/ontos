@@ -2,6 +2,7 @@ import { Effect, Option, Schema } from 'effect';
 import { HttpApi } from 'effect/http-api';
 import type { AnyActionRegistration } from '../../src/actions/definition.ts';
 import type { AnyReadRegistration } from '../../src/reads/definition.ts';
+import { openGovernedTransaction } from '../../src/modules/application-composition-authority.ts';
 import {
   canonicalOntosPublicApiKey,
   defineOntosModuleManifest,
@@ -50,14 +51,14 @@ export const openActionRuntimeOptions = {
   moduleStateGate: openModuleStateGate,
   // These fixtures test unrelated Action boundaries. Composition fencing has its own native
   // PostgreSQL suite; the fixture authority must never become the production default.
-  lockCompositionAuthority: () => Effect.succeed([]),
+  openGovernedTransaction: (transaction, scope, enrollment) => openGovernedTransaction(transaction, scope, enrollment),
   resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),
 } satisfies Pick<
   ActionRuntimeOptions,
   | 'databaseIdentities'
   | 'moduleEntrypointGateway'
   | 'moduleStateGate'
-  | 'lockCompositionAuthority'
+  | 'openGovernedTransaction'
   | 'resolveCompositionRevision'
 >;
 
@@ -96,8 +97,9 @@ export const makeTestOperationOwner = ({
   );
   // `base` is a decoded deployment contract, so its `publicSurface` carries the serialized `mcp`
   // contribution, which is not an authored `OntosMcpContributionInput`. These fixtures test Action
-  // mechanics, so the serialized contribution is dropped rather than re-authored.
-  const { mcp: _serializedMcp, ...baseSurface } = base.manifest.publicSurface;
+  // mechanics, so the serialized contribution is dropped rather than re-authored. Its staff search
+  // registrations are the projected deployment form, not the authored list read bindings, so they go too.
+  const { mcp: _serializedMcp, staffSearch: _serializedStaffSearch, ...baseSurface } = base.manifest.publicSurface;
   // Its `systemWorkloads` are the published keys, not authored registrations, so they are dropped the same way.
   const { systemWorkloads: _serializedSystemWorkloads, ...baseManifest } = base.manifest;
   const authored = {

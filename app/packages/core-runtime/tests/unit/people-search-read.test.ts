@@ -22,6 +22,9 @@ import { peopleSearchRead } from '../../src/people/people-search.ts';
 import { admitPeopleSystemSearch, runPeopleSearch } from '../../src/people/system-search-provider.ts';
 import { personResourceId } from '../../src/people/person-identity.ts';
 
+/** People search reads hits only; a page read from its doubles is a defect. */
+const peopleSearchReadsNoPages = () => Effect.die('People search reads no search pages');
+
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const companyId = '20000000-0000-4000-8000-000000000001';
 const target = '30000000-0000-4000-8000-000000000002';
@@ -98,7 +101,13 @@ const searchCurrentCandidates = Effect.fn(function* searchCurrentCandidates(cand
     })),
   );
   const environment = yield* Layer.build(
-    Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed(hits) })),
+    Layer.mergeAll(
+      harness.layer,
+      Layer.succeed(CoreSearchQueryRuntime, {
+        search: () => Effect.succeed(hits),
+        searchPage: peopleSearchReadsNoPages,
+      }),
+    ),
   );
   const result = yield* runPeopleSearch(request).pipe(Effect.provideContext(environment));
   expect(harness.snapshot().ownerQueries).toHaveLength(candidates.length === 0 ? 0 : 1);
@@ -134,6 +143,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
                 expect(observed).toEqual(scope);
                 return Effect.succeed([hit]);
               },
+              searchPage: peopleSearchReadsNoPages,
             }),
           ),
         );
@@ -283,7 +293,10 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         const environment = yield* Layer.build(
           Layer.mergeAll(
             harness.layer,
-            Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.die('Unauthorized projection query') }),
+            Layer.succeed(CoreSearchQueryRuntime, {
+              search: () => Effect.die('Unauthorized projection query'),
+              searchPage: peopleSearchReadsNoPages,
+            }),
           ),
         );
         const effect = runPeopleSearch(request).pipe(Effect.provideContext(environment));
@@ -309,7 +322,13 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         tenantPermissionDecisions: { read_people: 'denied' },
       });
       const environment = yield* Layer.build(
-        Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+        Layer.mergeAll(
+          harness.layer,
+          Layer.succeed(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed([hit]),
+            searchPage: peopleSearchReadsNoPages,
+          }),
+        ),
       );
       expect(yield* runPeopleSearch(request).pipe(Effect.provideContext(environment))).toEqual([
         { ref: hit.ref, selectedLegalEntityId: companyId, title: 'Žofie Nováková' },
@@ -332,7 +351,13 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         { ...hit, ref: { ...hit.ref, tenantId: '10000000-0000-4000-8000-000000000002' } },
       ]);
       const environment = yield* Layer.build(
-        Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed(bad) })),
+        Layer.mergeAll(
+          harness.layer,
+          Layer.succeed(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed(bad),
+            searchPage: peopleSearchReadsNoPages,
+          }),
+        ),
       );
       const result = yield* runPeopleSearch(request).pipe(Effect.provideContext(environment));
       expect(result).toEqual([]);
@@ -349,7 +374,13 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         scope,
       });
       const environment = yield* Layer.build(
-        Layer.mergeAll(harness.layer, Layer.succeed(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) })),
+        Layer.mergeAll(
+          harness.layer,
+          Layer.succeed(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed([hit]),
+            searchPage: peopleSearchReadsNoPages,
+          }),
+        ),
       );
       const result = yield* runPeopleSearch(request).pipe(Effect.provideContext(environment));
       expect(result).toEqual([]);
@@ -372,6 +403,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
             harness.layer,
             Layer.succeed(CoreSearchQueryRuntime, {
               search: () => Effect.die('A legacy grant must not query the index'),
+              searchPage: peopleSearchReadsNoPages,
             }),
           ),
         );
@@ -403,6 +435,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
                   indexQueries += 1;
                   return [hit];
                 }),
+              searchPage: peopleSearchReadsNoPages,
             }),
           ),
         );

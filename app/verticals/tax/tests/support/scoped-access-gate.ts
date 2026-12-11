@@ -4,6 +4,7 @@ import {
   AccessIntent,
   AccessPrincipalKindSource,
   LegalEntityCandidates,
+  listManyOverList,
   seamRefusal,
 } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, GateInput, ListGateInput } from '@app/core-runtime/access/enforcement';
@@ -61,6 +62,7 @@ export const makeSellerScopedAccessGate = (grantedLegalEntityIds: readonly strin
     const decision = answerIn(input);
     return decision.outcome === 'ALLOWED' ? { decision, predicate: { groups: [] } } : { decision };
   };
+  const list: AccessDecisionService['list'] = (input) => Effect.succeed(listOf(input));
   const gate: AccessDecisionService = {
     decide: (input) => {
       askedDecisions.push(input);
@@ -70,8 +72,9 @@ export const makeSellerScopedAccessGate = (grantedLegalEntityIds: readonly strin
       askedDecisions.push(...input);
       return Effect.succeed(input.map(answerIn));
     },
-    list: (input) => Effect.succeed(listOf(input)),
-    listMany: (input) => Effect.succeed(input.map(listOf)),
+    list,
+    listMany: listManyOverList(list),
+    listResolutions: (input) => Effect.succeed(input.map(listOf)),
     selectableLegalEntities: () =>
       Effect.succeed(grantedLegalEntityIds.map((legalEntityId) => LegalEntityIdSchema.make(legalEntityId))),
   };
