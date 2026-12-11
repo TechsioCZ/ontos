@@ -68,6 +68,7 @@ import {
   isTrustedSupportRecoveryPrincipalContext,
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayCompositionRevision,
+  readVerifiedStorefrontSearchRead,
 } from '../auth/system-principal-context-provenance.ts';
 import { isDatabaseCommitAcknowledgementAmbiguous } from '../database/driver-failure.ts';
 import { findPostgresFailure } from '../database/postgres-failure.ts';
@@ -899,6 +900,14 @@ export const validatePrincipal = <Input, Registration extends object = object, P
         new ActionTrustedContextValidationError({
           code: 'action_trusted_context_invalid',
           reason: 'Receipt recovery authority cannot execute an Action',
+        }),
+    ),
+    Effect.filterOrFail(
+      (principal) => readVerifiedStorefrontSearchRead(principal) === undefined,
+      () =>
+        new ActionTrustedContextValidationError({
+          code: 'action_trusted_context_invalid',
+          reason: 'A storefront search read cannot execute an Action',
         }),
     ),
     Effect.filterOrFail(

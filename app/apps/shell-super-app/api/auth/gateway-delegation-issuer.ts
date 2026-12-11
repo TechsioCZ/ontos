@@ -32,6 +32,9 @@ import {
   GatewayTrustedPrincipalContextSchema,
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
+  STOREFRONT_API_AUDIENCE,
+  STOREFRONT_SEARCH_READ_AUDIENCE,
+  STOREFRONT_SEARCH_READ_TTL_SECONDS,
 } from '@app/shared-contracts';
 import { DateTime, Effect, Match, Predicate, Schema } from 'effect';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -45,6 +48,7 @@ import {
   issueOrganizationGovernanceReadGatewayContextAssertion,
   issueOrganizationProcessingReadGatewayContextAssertion,
   issueReservedGatewayContextAssertion,
+  issueStorefrontSearchReadGatewayContextAssertion,
 } from './gateway-issuer.ts';
 import {
   admitOrganizationGovernanceRead,
@@ -535,10 +539,24 @@ const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issue
   },
 );
 
+/** The storefront edge's read of Commerce Search for its Storefront Client of one company and Storefront. */
+const isStorefrontSearchRead = (
+  payload: GatewayDelegationRequestPayload,
+  binding: GatewayModuleBinding,
+  principal: TrustedPrincipalContext,
+): boolean =>
+  Predicate.isTagged(payload.subject, 'Assertion') &&
+  payload.audience === STOREFRONT_SEARCH_READ_AUDIENCE &&
+  binding.sourceAppId === STOREFRONT_API_AUDIENCE &&
+  principal.legalEntityId !== undefined &&
+  principal.trustedStorefrontId !== undefined;
+
 export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegation.issue')(
   function* issueDelegatedGatewayContext(input: {
     readonly payload: GatewayDelegationRequestPayload;
     readonly requestCorrelation: string;
+    /** The storefront edge asks for its storefront search read of Commerce Search (`STOREFRONT_SEARCH_READ_USE`). */
+    readonly storefrontSearchRead?: boolean;
     readonly verifiedProviderKeyId: string;
   }) {
     const { payload } = input;
@@ -685,6 +703,26 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
       principal,
       requestCorrelation: input.requestCorrelation,
     }).pipe(Effect.mapError(delegationUnavailable));
+    // The storefront edge's search read of Commerce Search for a Storefront Client of one company and Storefront lives
+    // at most five seconds and may be presented again within them (owner decision of 11 December 2026).
+    if (input.storefrontSearchRead === true && isStorefrontSearchRead(payload, binding, principal)) {
+      const expiresAt = Math.min(now + STOREFRONT_SEARCH_READ_TTL_SECONDS, subject.expiresAtEpochSeconds);
+      return yield* issueStorefrontSearchReadGatewayContextAssertion(
+        {
+          actor,
+          audience: payload.audience,
+          compositionRevision: payload.compositionRevision,
+          principal,
+          sourceValidity: { expiresAt, issuedAt: now },
+        },
+        authority.mint({
+          exchangeId: payload.exchangeId,
+          expiresAtEpochSeconds: expiresAt,
+          requestFingerprint,
+          sourceJti: subject.sourceKey,
+        }),
+      );
+    }
     const mint = authority.mint({
       exchangeId: payload.exchangeId,
       expiresAtEpochSeconds: subject.expiresAtEpochSeconds,

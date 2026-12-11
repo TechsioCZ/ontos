@@ -33,6 +33,11 @@ storefront client that D24 no longer issues.
    before any owner is asked, without CORS headers. An admitted answer carries `Access-Control-Allow-Origin: <origin>`,
    `Vary: Origin` and `Access-Control-Expose-Headers: ETag, Location, Idempotent-Replayed, x-correlation-id`; there
    is no credentials mode. A request without `Origin` is a server call, admitted by the client binding alone.
+   *Exception, accepted by the product owner on 11 December 2026: for `search.list`, `search.full` and
+   `search.suggestions` the edge shares the Current application for at most five seconds and only while the Storefront
+   Registry generation it was read under holds, so a suspended or retired Storefront stops at once, while a changed
+   origin list may take up to five seconds to apply to those three routes
+   ([ADR-0034 amendment](0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read)).*
 3. **Preflight answers any well-formed origin.** `OPTIONS` of a published path is answered by the edge's server
    guard with the path's methods, the request headers the edge reads and `Max-Age: 600`. A preflight carries no
    token, so it has no application to check; the real request is where the list is enforced.

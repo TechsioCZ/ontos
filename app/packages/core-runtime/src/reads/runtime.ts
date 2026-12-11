@@ -7,7 +7,9 @@ import {
   readVerifiedGatewayRecovery,
   isTrustedSupportRecoveryPrincipalContext,
   readVerifiedGatewayCompositionRevision,
+  readVerifiedStorefrontSearchRead,
 } from '../auth/system-principal-context-provenance.ts';
+import type { VerifiedStorefrontSearchRead } from '../auth/system-principal-context-provenance.ts';
 import { withAdmissionReads } from '../access/enforcement/admission-reads.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
@@ -44,7 +46,20 @@ import type { OntosDeploymentIdentitySchema } from '../modules/manifest.ts';
 import { ConnectionError, SqlError, isSqlError } from 'effect/sql/SqlError';
 /* oxlint-disable sonarjs/no-duplicate-string, anti-slop/no-unknown-parameters, effect-native/no-throw-in-effect-callback, effect-native/no-native-error-construction -- Opaque owner resolver defects are captured immediately by Effect.try and sanitized to a typed Core failure; expires: 2027-03-31. */
 // @effect-diagnostics asyncFunction:off -- Existing compatibility boundary; expires: 2026-12-31.
-import { Cause, Context, DateTime, Effect, Exit, Layer, Match, Option, Predicate, Schema } from 'effect';
+import {
+  Cause,
+  Clock,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Match,
+  Option,
+  Predicate,
+  Schema,
+} from 'effect';
 import type { AccessDeclaration, AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessDecision, AccessRecordTarget, ParentReadRequirement } from '../access/decision/contract.ts';
 import type { GateInput, ListGateInput } from '../access/enforcement/contract.ts';
@@ -81,6 +96,7 @@ import { OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay } from '
 import type {
   OwnerAccessFacts,
   OwnerAuthorizationDecision,
+  OwnerAuthorizationInput,
   OwnerAuthorizationTarget,
 } from '../access/enforcement/owner-overlay.ts';
 import { validateReadEvidenceMetadata } from './context.ts';
@@ -1071,6 +1087,60 @@ interface ReadGateAuthorization {
   readonly mainAccessDecision?: AccessDecision;
 }
 
+/** What the admission of a `{ run }` read established, handed to the run-form executor once admission ended. */
+interface AdmittedRunForm {
+  readonly accessAnswers: AccessAnswers<AccessQuestions> | undefined;
+  readonly admittedCompositionRevision: string | undefined;
+  readonly executionRevision: string;
+  readonly gateAuthorization: ReadGateAuthorization;
+  readonly ownerDecidedAtAdmission: OwnerAuthorizationDecision | undefined;
+  readonly ownerQuestion: Omit<OwnerAuthorizationInput, 'operationAt'>;
+  readonly permissionTargetMetadata: ActionPolicyTarget;
+  readonly scope: OperationalScope;
+}
+
+/**
+ * The reads a storefront search read assertion admits (owner decision of 11 December 2026): a read the storefront
+ * edge calls for an anonymous visitor of its Storefront Client, whose admission depends on nothing but the assertion.
+ * Every other read, and every Action, refuses the assertion.
+ */
+const STOREFRONT_EDGE_APP_ID = 'commerce-storefront-api';
+const STOREFRONT_CLIENT_WORKLOAD = 'commerce.storefront-client';
+/** How many reused admissions one process keeps before it drops the expired ones. */
+const STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE = 1024;
+
+/**
+ * The admissions of storefront search read assertions in this process: one per assertion and read, used until the
+ * assertion expires. The assertion names its Tenant, company and Storefront Client, so an admission never serves
+ * another of them. A refused or failed admission is never kept.
+ */
+const makeStorefrontSearchReadAdmissions = () => {
+  const held = new Map<string, { readonly admitted: AdmittedRunForm; readonly expiresAtMillis: number }>();
+  return {
+    get: (key: string, nowMillis: number): AdmittedRunForm | undefined => {
+      const entry = held.get(key);
+      if (entry === undefined || entry.expiresAtMillis <= nowMillis) {
+        return undefined;
+      }
+      return entry.admitted;
+    },
+    key: (read: VerifiedStorefrontSearchRead, readKey: string) => `${read.jti}\u0000${readKey}`,
+    set: (key: string, read: VerifiedStorefrontSearchRead, admitted: AdmittedRunForm, nowMillis: number) => {
+      if (held.size >= STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE) {
+        for (const [candidate, entry] of held) {
+          if (entry.expiresAtMillis <= nowMillis) {
+            held.delete(candidate);
+          }
+        }
+      }
+      held.set(key, {
+        admitted,
+        expiresAtMillis: Duration.toMillis(Duration.seconds(read.expiresAtEpochSeconds)),
+      });
+    },
+  };
+};
+
 /** A composition without the gate, and an unavailable gate, answer the same retryable 503 (O62). */
 const UNAVAILABLE_GATE_AUTHORIZATION: ReadGateAuthorization = Object.freeze({
   decision: 'unavailable',
@@ -1285,6 +1355,7 @@ const readRuntimeFromDependencies = <
   const stage = (value: ReadRuntimeStage): void => options.onStage?.(value);
   const ownerAuthorizationOverlay = options.ownerAuthorizationOverlay ?? failClosedOwnerAuthorizationOverlay;
   const { accessDecision } = options;
+  const storefrontSearchReadAdmissions = makeStorefrontSearchReadAdmissions();
 
   /**
    * The execution kernel a `{ run }` read executes on, built over this runtime's own dependencies: each
@@ -1441,6 +1512,19 @@ const readRuntimeFromDependencies = <
     );
     stage('input_decoded');
     const { descriptor } = input.registration;
+    const storefrontSearchRead = readVerifiedStorefrontSearchRead(principal);
+    /** A storefront search read admits only a read the storefront edge makes for its Storefront Client. */
+    const refusesStorefrontSearchRead = (): boolean =>
+      storefrontSearchRead !== undefined &&
+      (descriptor.entrypoint.access !== 'read' ||
+        descriptor.accessActor?.callers.includes(STOREFRONT_EDGE_APP_ID) !== true ||
+        descriptor.accessActor.subjectWorkloads?.includes(STOREFRONT_CLIENT_WORKLOAD) !== true);
+    if (refusesStorefrontSearchRead()) {
+      return yield* new ReadPermissionDenied({
+        code: 'read_permission_denied',
+        reason: 'A storefront search read admits only a read the storefront edge makes for its client',
+      });
+    }
     const usesAccessGate = descriptor.entrypoint.authorization.kind === 'protected';
     /**
      * The registered, decoded carriers of this read: definition time already decoded, validated and
@@ -1791,16 +1875,7 @@ const readRuntimeFromDependencies = <
      * before the module's code and fences the admitted revision in every transaction it opens, and the
      * run-form executor writes the read's evidence in its own fenced transaction.
      */
-    const executeRunForm = (admitted: {
-      readonly accessAnswers: AccessAnswers<AccessQuestions> | undefined;
-      readonly admittedCompositionRevision: string | undefined;
-      readonly executionRevision: string;
-      readonly gateAuthorization: ReadGateAuthorization;
-      readonly ownerDecidedAtAdmission: OwnerAuthorizationDecision | undefined;
-      readonly ownerQuestion: ReturnType<typeof ownerQuestionOf>;
-      readonly permissionTargetMetadata: ActionPolicyTarget;
-      readonly scope: OperationalScope;
-    }) =>
+    const executeRunForm = (admitted: AdmittedRunForm) =>
       Effect.scoped(
         buildKernel(runRead).pipe(
           Effect.flatMap((kernel) =>
@@ -2087,7 +2162,7 @@ const readRuntimeFromDependencies = <
         // Admitted: the caller runs it after the admission transaction ended (see below).
         return {
           _tag: 'AdmittedRun' as const,
-          admittedRun: executeRunForm({
+          admitted: {
             accessAnswers,
             admittedCompositionRevision,
             executionRevision,
@@ -2096,7 +2171,7 @@ const readRuntimeFromDependencies = <
             ownerQuestion,
             permissionTargetMetadata,
             scope,
-          }),
+          },
         };
       }
 
@@ -2390,11 +2465,44 @@ const readRuntimeFromDependencies = <
     // ends before `run` starts: no transaction or composition lock is held across its module code, whose
     // kernel transactions, evidence write and module route each check the admitted revision again.
     // The admission asks each Core identity question once (`withAdmissionReads`); module code runs after it, outside.
+    /**
+     * A storefront search read admitted earlier in this process runs on that admission while the assertion lives
+     * (owner decision of 11 December 2026). Only a `{ run }` read whose admission depends on nothing but the
+     * assertion reuses one: no input-derived target, owner facts, policy or access question.
+     */
+    const reusableAdmission = (): string | undefined =>
+      storefrontSearchRead === undefined ||
+      getReadRun(input.registration) === undefined ||
+      !usesAccessGate ||
+      descriptor.policies.length > 0 ||
+      getReadAccessTargetResolver(input.registration) !== undefined ||
+      getReadOwnerFactsResolver(input.registration) !== undefined ||
+      getReadAccessQuestions(input.registration).length > 0
+        ? undefined
+        : storefrontSearchReadAdmissions.key(storefrontSearchRead, descriptor.readKey);
+    /** Keeps an allowed admission for the assertion's life; a refused or undecided one is asked again next time. */
+    const keepAdmission = (key: string | undefined, admitted: AdmittedRunForm) =>
+      key === undefined || storefrontSearchRead === undefined || admitted.ownerDecidedAtAdmission !== 'allowed'
+        ? Effect.void
+        : Clock.currentTimeMillis.pipe(
+            Effect.map((nowMillis) =>
+              storefrontSearchReadAdmissions.set(key, storefrontSearchRead, admitted, nowMillis),
+            ),
+          );
+    const admissionKey = reusableAdmission();
+    const held =
+      admissionKey === undefined
+        ? undefined
+        : storefrontSearchReadAdmissions.get(admissionKey, yield* Clock.currentTimeMillis);
+    if (held !== undefined) {
+      return yield* executeRunForm(held);
+    }
     const outcome = yield* withAdmissionReads(
       compositionRevision === undefined ? executeTrustedRead(database.executor) : governedRead(compositionRevision),
     );
     return yield* Match.valueTags(outcome, {
-      AdmittedRun: ({ admittedRun }) => admittedRun,
+      AdmittedRun: ({ admitted }) =>
+        keepAdmission(admissionKey, admitted).pipe(Effect.andThen(executeRunForm(admitted))),
       Released: ({ released }) => Effect.succeed(released),
     });
   }, withoutModuleOperationExecution);
