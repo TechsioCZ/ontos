@@ -144,7 +144,7 @@ it.layer(redemptionSuiteServices, { excludeTestServices: true, timeout: '120 sec
     );
 
     suite.effect(
-      '#1257 commerce-market-catalog atomically rejects concurrent and cross-instance replay while separating audience identities',
+      '#1257 commerce-market-catalog atomically rejects concurrent and cross-instance replay and refuses foreign audiences',
       () =>
         Effect.gen(function* concurrentDurableReplay() {
           const test = yield* RedemptionSharedDatabase;
@@ -168,11 +168,12 @@ it.layer(redemptionSuiteServices, { excludeTestServices: true, timeout: '120 sec
           if (Result.isFailure(replay)) {
             expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
           }
-          yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+          const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
+          expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
           const rows = yield* test.runtime.unsafe(
             'select audience from commerce_market_catalog.gateway_assertion_redemptions order by audience',
           );
-          expect(rows).toHaveLength(2);
+          expect(rows).toHaveLength(1);
         }),
     );
 
