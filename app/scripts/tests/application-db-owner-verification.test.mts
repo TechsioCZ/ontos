@@ -241,36 +241,40 @@ it.effect('runs four asynchronous owner children at once and joins all of them',
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect('a failed parallel owner cancels and joins the still-running sibling', () =>
-  Effect.gen(function* joinedFailure() {
-    const fs = yield* FileSystem.FileSystem;
-    const fixture = yield* ownerFixture('');
-    const failure = path.join(fixture.directory, 'fail.mjs');
-    const sibling = path.join(fixture.directory, 'sibling.mjs');
-    yield* fs.writeFileString(
-      failure,
-      `
+for (const siblingExitCode of [0, 11]) {
+  it.effect(`a failed parallel owner joins the sibling that exits with ${siblingExitCode}`, () =>
+    Effect.gen(function* joinedFailure() {
+      const fs = yield* FileSystem.FileSystem;
+      const fixture = yield* ownerFixture('');
+      const failure = path.join(fixture.directory, 'fail.mjs');
+      const sibling = path.join(fixture.directory, 'sibling.mjs');
+      yield* fs.writeFileString(
+        failure,
+        `
       import { existsSync } from 'node:fs';
       setInterval(() => { if (existsSync(new URL('./ready', import.meta.url))) process.exit(7); }, 5);
       setTimeout(() => process.exit(99), 5000).unref();
     `,
-    );
-    yield* fs.writeFileString(
-      sibling,
-      `
+      );
+      yield* fs.writeFileString(
+        sibling,
+        `
       import { writeFileSync } from 'node:fs';
-      process.once('SIGTERM', () => setTimeout(() => {
+      setTimeout(() => {
         writeFileSync(new URL('./stopped', import.meta.url), 'joined');
-        process.exit(0);
-      }, 50));
+        process.exitCode = ${siblingExitCode};
+      }, 50);
       writeFileSync(new URL('./ready', import.meta.url), 'ready');
-      setTimeout(() => process.exit(99), 5000);
     `,
-    );
-    const result = yield* verifyOwnerSchemas([pathToFileURL(failure).href, pathToFileURL(sibling).href], 2).pipe(
-      Effect.flip,
-    );
-    expect(result.reason).toContain('exited with code 7');
-    expect(yield* fs.readFileString(path.join(fixture.directory, 'stopped'))).toBe('joined');
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+      );
+      const result = yield* verifyOwnerSchemas([pathToFileURL(failure).href, pathToFileURL(sibling).href], 2).pipe(
+        Effect.flip,
+      );
+      const failed = siblingExitCode === 0 ? [failure] : [failure, sibling];
+      expect(result.reason).toBe(
+        `Owner database verifiers failed: ${failed.map((file) => pathToFileURL(file).href).join(', ')}`,
+      );
+      expect(yield* fs.readFileString(path.join(fixture.directory, 'stopped'))).toBe('joined');
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+}
