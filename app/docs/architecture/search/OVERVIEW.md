@@ -381,9 +381,10 @@ continuation.
 ### Groups and live policy decisions on the fast path
 
 - **Category and Content groups** (Full Search and suggestions) are read through the owners' published SQL reads
-  `catalog.public_category_search` and `content.published_content_search`, inside Search's own transaction
-  (`storefrontGroupRoutineReaders`). They answer exactly what the owners' `public-category-search` and
-  `published-content-search` reads answer: current publication, exact scope and language, the owner's grants. See
+  `catalog.public_category_search` and `content.published_content_search` (`storefrontGroupReaders`): no owner call.
+  The owners keep the rules (current publication, exact scope and language, the owner's grants). On the fast path they
+  run inside the one fence transaction; on the full path each enabled group reads in its own Search transaction before
+  the coverage call. See
   [Database Trust Boundaries, Owner-published read functions](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions).
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's

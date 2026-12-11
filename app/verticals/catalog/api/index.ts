@@ -192,7 +192,6 @@ import { productUnitDetailReadApiLive } from './product-unit-detail-read-server.
 import { productVariantSnapshotReadApiLive } from './product-variant-snapshot-read-server.ts';
 import { promotePackageDefinitionActionApiLive } from './promote-package-definition-action-server.ts';
 import { promotePackageDefinitionRecoveryReadApiLive } from './promote-package-definition-recovery-read-server.ts';
-import { publicCategorySearchReadApiLive } from './public-category-search-read-server.ts';
 import { publishProductConfigurationActionApiLive } from './publish-product-configuration-action-server.ts';
 import { publishProductConfigurationRecoveryReadApiLive } from './publish-product-configuration-recovery-read-server.ts';
 import { quantityBasisCompatibilityReadApiLive } from './quantity-basis-compatibility-read-server.ts';
@@ -626,7 +625,6 @@ export const makeCatalogApiRuntime = (
     productVariantSnapshotReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     promotePackageDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     promotePackageDefinitionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    publicCategorySearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     publishProductConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     publishProductConfigurationRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     quantityBasisCompatibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
