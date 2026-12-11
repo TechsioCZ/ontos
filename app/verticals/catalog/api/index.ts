@@ -3,6 +3,7 @@ import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/
 import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
 import { CatalogStaffFirstBuildLive } from '../src/services/catalog-staff-index.service.ts';
 import { CatalogRecordStaffFirstBuildLive } from '../src/services/catalog-record-staff-index.service.ts';
+import { CatalogSellableStaffFirstBuildLive } from '../src/services/catalog-sellable-staff-index.service.ts';
 import { catalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -161,6 +162,7 @@ import { markGtinUnresolvedActionApiLive } from './mark-gtin-unresolved-action-s
 import { markGtinUnresolvedRecoveryReadApiLive } from './mark-gtin-unresolved-recovery-read-server.ts';
 import { moveProductCategoryActionApiLive } from './move-product-category-action-server.ts';
 import { moveProductCategoryRecoveryReadApiLive } from './move-product-category-recovery-read-server.ts';
+import { packageDefinitionDetailReadApiLive } from './package-definition-detail-read-server.ts';
 import { packageDefinitionHistoryReadApiLive } from './package-definition-history-read-server.ts';
 import { packageOptionHistoryReadApiLive } from './package-option-history-read-server.ts';
 import { pricingPurposeEquivalenceReadApiLive } from './pricing-purpose-equivalence-read-server.ts';
@@ -277,6 +279,7 @@ import { setVariantLocalizedFactsRecoveryReadApiLive } from './set-variant-local
 import { skuLookupReadApiLive } from './sku-lookup-read-server.ts';
 import { updateProductActionApiLive } from './update-product-action-server.ts';
 import { updateProductRecoveryReadApiLive } from './update-product-recovery-read-server.ts';
+import { variantDetailReadApiLive } from './variant-detail-read-server.ts';
 import { variantHistoryReadApiLive } from './variant-history-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -410,10 +413,11 @@ const catalogStaffWritersLive = CoreSearchStaffWritersLive({
 });
 
 /** The first build of the Catalog staff units for every Tenant Core provisioned them in. */
-const catalogStaffFirstBuildLive = Layer.mergeAll(CatalogStaffFirstBuildLive, CatalogRecordStaffFirstBuildLive).pipe(
-  Layer.provide(Layer.mergeAll(corePersistenceLive, catalogStaffWritersLive)),
-  Layer.provide(DatabaseConfigLive),
-);
+const catalogStaffFirstBuildLive = Layer.mergeAll(
+  CatalogStaffFirstBuildLive,
+  CatalogRecordStaffFirstBuildLive,
+  CatalogSellableStaffFirstBuildLive,
+).pipe(Layer.provide(Layer.mergeAll(corePersistenceLive, catalogStaffWritersLive)), Layer.provide(DatabaseConfigLive));
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
@@ -554,6 +558,7 @@ export const makeCatalogApiRuntime = (
     markGtinUnresolvedRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     moveProductCategoryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     moveProductCategoryRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    packageDefinitionDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     packageDefinitionHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     packageOptionHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     pricingPurposeEquivalenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -673,6 +678,7 @@ export const makeCatalogApiRuntime = (
     skuLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     updateProductActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     updateProductRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    variantDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     variantHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(

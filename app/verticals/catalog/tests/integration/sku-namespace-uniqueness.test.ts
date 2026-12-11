@@ -1,4 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { and, eq, sql } from 'drizzle-orm';
 import { Effect, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -94,12 +96,12 @@ it.live('enforces tenant-wide normalized Current and historical SKU reservations
       const runtime = yield* makeTestDatabaseFromClient(runtimeClient, catalogRelations);
       const withTenant = <Value, Failure>(
         tenantId: string,
-        operation: (transaction: CatalogTransaction) => Effect.Effect<Value, Failure>,
+        operation: (transaction: CatalogTransaction) => Effect.Effect<Value, Failure, CoreSearchStaffWriters>,
       ) =>
         runtime.transaction((transaction) =>
           Effect.gen(function* scopedSkuTransaction() {
             yield* transaction.execute(sql`select set_config('ontos.tenant_id', ${tenantId}, true)`, 'objects');
-            return yield* operation(transaction);
+            return yield* operation(transaction).pipe(withUnrecordedStaffWrites);
           }),
         );
       const assign = (tenantId: string, input: ReturnType<typeof change>) =>

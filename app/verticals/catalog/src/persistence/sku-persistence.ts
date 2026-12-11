@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { codeHolderTargets, writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, desc, eq, isNull, ne } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
@@ -671,6 +672,8 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
       return { _tag: 'conflict' } as const;
     }
     yield* appendRevision(input, target, 1, 'ASSIGN', now).pipe(Effect.mapError(unavailable));
+    // The record the SKU now names changes its staff search entry in this same transaction.
+    yield* writeSellableStaffEntries(transaction, scope, codeHolderTargets([target]), unavailable);
     return { _tag: 'applied', revision: 1 } as const;
   });
 
@@ -762,6 +765,8 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
       return { _tag: 'stale', actualRevision: existing.currentRevision } as const;
     }
     yield* appendRevision(input, target, updated.currentRevision, 'CORRECT', now).pipe(Effect.mapError(unavailable));
+    // The records the SKU named before and names now change their staff search entries in this same transaction.
+    yield* writeSellableStaffEntries(transaction, scope, codeHolderTargets([existing, target]), unavailable);
     return { _tag: 'applied', revision: updated.currentRevision } as const;
   });
 
@@ -873,6 +878,8 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
       'HISTORICAL',
     ).pipe(Effect.mapError(unavailable));
     yield* appendRevision(input, target, 1, 'RENAME', now).pipe(Effect.mapError(unavailable));
+    // The renamed record's staff search entry shows the new SKU from this same transaction.
+    yield* writeSellableStaffEntries(transaction, scope, codeHolderTargets([target]), unavailable);
     return { _tag: 'applied', revision: 1 } as const;
   });
   /* oxlint-enable eslint/complexity */

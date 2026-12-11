@@ -195,6 +195,8 @@ describe('Catalog owner-authored dependency contracts', () => {
         'controlled-attribute-value-detail',
         'product-type-detail',
         'product-unit-detail',
+        'variant-detail',
+        'package-definition-detail',
       ]
         .map((apiKey) => `commerce.catalog.${apiKey}`)
         .toSorted(),

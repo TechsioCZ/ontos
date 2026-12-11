@@ -1,4 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -96,10 +98,16 @@ export interface PackagePersistence {
   readonly create: (
     input: CreatePackageInput,
   ) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable, SecureRandom.SecureRandom>;
-  readonly retire: (input: RetirePackageInput) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable>;
+  readonly retire: (
+    input: RetirePackageInput,
+  ) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable, CoreSearchStaffWriters>;
   readonly revise: (
     input: RevisePackageInput,
-  ) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable, SecureRandom.SecureRandom>;
+  ) => Effect.Effect<
+    PackageMutationOutcome,
+    PackagePersistenceUnavailable,
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
+  >;
 }
 
 const unavailable = (cause?: unknown): PackagePersistenceUnavailable => {
@@ -388,6 +396,13 @@ export const packagePersistenceForScope = (
       return { _tag: 'stale', actualRevision: row.currentRevision };
     }
     yield* append(updated, content, input, updated.currentRevision, input.payload);
+    // The Package Definition's staff search entry shows its current content from this same transaction.
+    yield* writeSellableStaffEntries(
+      transaction,
+      scope,
+      { packageDefinitionIds: [updated.packageDefinitionId] },
+      unavailable,
+    );
     return yield* result('revised', updated);
   });
   const retire: PackagePersistence['retire'] = Effect.fn('PackagePersistence.retire')(function* retire(input) {
@@ -476,6 +491,13 @@ export const packagePersistenceForScope = (
         variantId: row.variantId,
       })
       .pipe(Effect.mapError(unavailable));
+    // The Package Definition's staff search entry shows its retirement from this same transaction.
+    yield* writeSellableStaffEntries(
+      transaction,
+      scope,
+      { packageDefinitionIds: [updated.packageDefinitionId] },
+      unavailable,
+    );
     return yield* result('retired', updated);
   });
   return { create, retire, revise };
