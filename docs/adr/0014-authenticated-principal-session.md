@@ -2,7 +2,7 @@
 
 Status: Partially superseded by [ADR-0032](0032-one-coresdk-for-platform-and-tenant-modules.md).
 
-The staff session rules below remain accepted. ADR-0032 decision 8 changes the last paragraph. A Module Audience is a Core-run realm for people outside the staff Shell that any Module can declare, and the Commerce Portal realm moves onto one later. Until it moves, Commerce Portal Accounts stay as that paragraph describes. A member of a Module Audience never becomes a staff account.
+The staff session rules below remain accepted. ADR-0032 decision 8 changes the last paragraph. A Module Audience is a Core-run realm for people outside the staff Shell that any Module can declare, and the Commerce Portal customer login is the first one, moved onto it in SDK V1. Until it moves, Commerce Portal Accounts stay as that paragraph describes. A member of a Module Audience never becomes a staff account.
 
 BetterAuth sessions alone are not treated as logged-in OntOS users. Shell and Core only consider a user logged in when the BetterAuth session resolves through an active Principal Auth Binding to an active Principal in an active Tenant; this keeps authentication/session mechanics separate from OntOS principal identity and tenant validity.
 

@@ -25,11 +25,13 @@ Tenant authoring shape the CoreSDK's contracts from the start, whatever the orde
 ## Decision
 
 "The first CoreSDK version" means the scope of this ADR outside its deferred points, whatever the
-order of delivery. It is not a delivery phase.
+order of delivery. It is not a delivery phase. SDK V1 is the first delivery. It is smaller than that
+scope, and roadmap #1754 says what it leaves for later.
 
 Tenant Modules come later. A decision that concerns only Tenant Modules is direction, settled when
 Tenant Modules are designed, and accepting this ADR does not settle it. That covers decisions 11 and
-12, Module Replacement in decision 9, and the Tenant Module part of decision 16.
+12, Module Replacement in decision 9, the Tenant Module part of decision 16, and denial by the
+Module Runtime in decision 3.
 
 ### Authoring
 
@@ -48,18 +50,21 @@ Tenant Modules are designed, and accepting this ADR does not settle it. That cov
      dependencies.
 
    Search meaning and behavior belong to OntOS Core Search and to the consumer Modules OntOS Search
-   and Commerce Search, not to this vocabulary. A public component is one kind of interface
-   contribution, not a name for every private UI helper. Any Module may call another Module's public
-   operations and embed its public interface contributions through the same contracts.
+   and Commerce Search, not to this vocabulary. The build derives a Module's Search registrations
+   from its search declarations, and Core Search authorizes them, so a new Module becomes searchable
+   from its Module Definition alone. A public component is one kind of interface contribution, not a
+   name for every private UI helper. Any Module may call another Module's public operations and
+   embed its public interface contributions through the same contracts.
 3. **Enforce on types, with Effect, from declared values.** The CoreSDK reuses Effect Schema, Layer,
    requirements, and typed errors so that a Module that violates its own declarations does not
    compile. Each outside dependency (a datastore, an external host, a secret) is declared once as a
    value in the Module Definition, by Platform Modules too. Types are derived from those values and
-   check the wiring. The Module Runtime enforces the declaration from outside the Module's code: the
-   host denies undeclared host, secret, and datastore access, even from an imported library. A
-   type-only declaration is not sufficient, because types are erased at build and cannot see what a
-   dependency does internally. This applies to Platform Modules too and is not postponed with Tenant
-   Module isolation.
+   check the wiring. Platform Module code uses declared access through the CoreSDK. The kernel
+   refuses access the Module did not declare, and lint rejects code that goes around the CoreSDK.
+   For Platform Modules that is the enforcement in SDK V1. OntOS owns that code, and V1 aims at
+   consistency before hardening. It does not confine code inside the process, so it does not stop an
+   imported library. Denial from outside the Module's code, by the Module Runtime, is required
+   before any Tenant Module runs and is designed with Tenant Module isolation (decision 11).
 4. **Codesmith stays; rules, blueprints, and derived outputs are kept apart.**
    - Rules every Module must keep (authorization, idempotency, recovery, audit, revision checks,
      delivery) are CoreSDK code that the kernel applies. They are never generated into a Module, so
@@ -113,9 +118,13 @@ Tenant Modules are designed, and accepting this ADR does not settle it. That cov
      are never linked to one Party.
    - Every Module Audience publishes the same standard Published Events, which any analytics Module
      can consume.
-   - Commerce owns a separate realm for Commerce Portal Accounts today
-     ([ADR-0017](0017-commerce-application-boundaries.md),
-     [ADR-0014](0014-authenticated-principal-session.md)). It moves onto a Module Audience later.
+   - The Commerce Portal customer login is the first Module Audience. SDK V1 generalizes that
+     existing login and moves it onto a Module Audience, and no customer registers again. This
+     changes who runs the realm and the customer session that
+     [ADR-0017](0017-commerce-application-boundaries.md),
+     [ADR-0014](0014-authenticated-principal-session.md),
+     [ADR-0034](0034-commerce-storefront-api-edge.md), and
+     [ADR-0035](0035-delegation-for-signed-in-shop-customers.md) gave to Commerce.
 
 ### Platform and Tenant Modules
 
@@ -135,12 +144,12 @@ Tenant Modules are designed, and accepting this ADR does not settle it. That cov
 
 ### Runtime and delivery
 
-13. **Module code is runtime-neutral.** The CoreSDK does not assume Node.js. Node.js, Bun, and
-    Cloudflare Workers are intended targets, and other serverless hosts are not excluded. Module
-    Federation is required for browser and server code. A separately deployed Worker qualifies only
-    if it hosts the required Federation container and shared dependencies, and no adapter may bypass
-    the host's code-loading restrictions. An intended runtime is not a supported target until its
-    adapter runs real emitted Federation builds on that host.
+13. **Module code is runtime-neutral, and SDK V1 runs on Node.js on Zerops.** The portable CoreSDK
+    entry does not assume Node.js. Bun, Cloudflare Workers, and other hosts may become targets
+    later. None is part of V1. Module Federation is required for browser and server code. It must be
+    a native capability of UltraModern.js, and OntOS carries no patch, wrapper, or fork of framework
+    behaviour for it. Federation is qualified separately, with real emitted builds on the host.
+    Running the CoreSDK on Zerops does not wait for it.
 14. **One version of the shared foundations.** One CoreSDK version pins exactly one version of
     Effect, React, and the design system. Each is a Module Federation shared singleton, and
     admission to the Application Composition rejects a Module built against another version. Inside
@@ -218,9 +227,14 @@ Tenant Modules are designed, and accepting this ADR does not settle it. That cov
     - A page or a component is bound to its declaration in the same checked way as a handler, not
       named by a path in a string.
     - A call that writes declares the read through which its outcome is recovered.
-    - An Inbound Endpoint declares a verification policy that the kernel enforces: a signature, a
-      shared secret, or an untrusted notification that only triggers an authenticated provider
-      lookup and is never evidence of a business outcome.
+    - An Inbound Endpoint declares a verification policy that the kernel enforces. For a provider
+      callback it is a signature, a shared secret, or an untrusted notification that only triggers
+      an authenticated provider lookup and is never evidence of a business outcome. For a public API
+      it is an authenticated API client and, where the route needs one, a signed-in member of a
+      Module Audience. That policy decides whom the handler acts as, and a missing or failed member
+      session never falls back to the client alone. Every public route is declared explicitly. The
+      Storefront API states its routes once, in an Effect HttpApi definition
+      ([ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md)).
     - Every declaration has a checked owning Module ID and a stable wire key, and migration
       preserves both.
     - A handler cannot write a Resource owned by another Module. The Resource declaration carries
@@ -305,8 +319,8 @@ Each decision above names what it leaves for later. Two deferred points need mor
   - [ADR-0017](0017-commerce-application-boundaries.md) and
     [ADR-0014](0014-authenticated-principal-session.md) let Commerce own its portal realm. Decision
     8 makes a Module Audience a Core-run realm that any Module can declare, and the Commerce Portal
-    realm moves onto one later. Linking a member to a Party leaves the Party Registry as the owner
-    of shared identity ([ADR-0015](0015-party-registry-owns-shared-identity.md)).
+    customer login is the first one. Linking a member to a Party leaves the Party Registry as the
+    owner of shared identity ([ADR-0015](0015-party-registry-owns-shared-identity.md)).
   - [ADR-0004](0004-postgres-canonical-neo4j-projection.md) makes PostgreSQL canonical for
     operational facts. Decision 5 allows a declared exception, and ADR-0004 is amended before the
     first Module uses it.

@@ -263,10 +263,7 @@ Destructive contraction is a later release after all old readers and writers are
 
 Party Registry and the Shell gateway-grant registrar use dedicated PostgreSQL logins instead of `ontos_runtime`. The design, rotation costs and the full rollback recipe are in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#operations).
 
-Stage provisioning, run by a human, never an agent:
-
-1. From a host on the Zerops VPN, with `DATABASE_ADMIN_URL` set, run `node scripts/ops/cloudflare-stage-cutover.mts database-identities`. It creates the missing sensitive `migrator` service secrets `PARTY_REGISTRY_DB_PASSWORD`, `PARTY_REGISTRY_WORKER_DB_PASSWORD` and `SHELL_GATEWAY_ISSUER_DB_PASSWORD` (never printed), then creates the three login roles with `LOGIN` and `CONNECT` only. Roles must exist first because Hyperdrive tests the connection when a config is created.
-2. Run `provision`. It creates Hyperdrive `ontos-stage-party-registry` (user `party_registry_runtime`, caching off, origin limit 10) and `ontos-stage-gateway-issuer` (user `shell_gateway_issuer`, caching off, limit 5), and writes `ULTRAMODERN_CLOUDFLARE_PARTY_REGISTRY_HYPERDRIVE_ID` and `ULTRAMODERN_CLOUDFLARE_GATEWAY_ISSUER_HYPERDRIVE_ID` into `topology/cloudflare-placement.json` `buildEnvironment` for a reviewed PR. `verify` checks user, caching and limit drift.
+Stage requires the sensitive `migrator` service secrets `PARTY_REGISTRY_DB_PASSWORD`, `PARTY_REGISTRY_WORKER_DB_PASSWORD` and `SHELL_GATEWAY_ISSUER_DB_PASSWORD`, created by a human, never an agent. The three dedicated login roles require `LOGIN` and `CONNECT` before bootstrap grants are applied.
 
 The passwords are `migrator` service secrets, referenced as `${migrator_<KEY>}`, never project variables: every service inherits project variables, which would hand every credential to every process. `scripts/tests/zerops-deployment-contract.test.mts` enforces this. Each process holds only its own URLs:
 
@@ -285,16 +282,15 @@ Party requests fail closed during the first deploy of this change, from the end 
 Rotation (human operator, during stage maintenance):
 
 1. Change the relevant sensitive `migrator` service secret, then explicitly run the existing administrative bootstrap for that login with `pnpm db:bootstrap-runtime-role --identities <identity-id>` and its matching administrative/runtime URLs. A migration run with no pending SQL does not rotate credentials. Use the canonical identity ID (`shared_runtime`, `party_registry_request`, `party_registry_worker`, or `shell_gateway_issuer`), not the PostgreSQL role name.
-2. For the Party runtime or gateway issuer credential, run `node scripts/ops/cloudflare-stage-cutover.mts provision` from the VPN host with `DATABASE_ADMIN_URL` set. Provision validates the existing Hyperdrive's non-secret settings, then sends `PUT /accounts/{accountId}/hyperdrive/configs/{id}` with the current origin password from the matching `migrator` service secret. Existing config IDs stay unchanged. Because Cloudflare does not reveal origin passwords, every provision re-applies them even when the other settings match; `--dry-run` only describes the update. A drift or update failure stops provisioning; do not treat it as a completed rotation.
-3. After provision succeeds, restart every service using the credential and verify fresh connections with its deployed runtime identity. `verify` checks non-secret settings, not password equality. For `PARTY_REGISTRY_WORKER_DB_PASSWORD`, skip the Hyperdrive step: the worker connects directly.
+2. Restart every Zerops Node service using the credential and verify fresh connections with its deployed runtime identity.
 
-New connections can fail after the migrator changes PostgreSQL's password until the Hyperdrive update and service restarts complete. Existing pooled connections can mask a stale credential, so run these steps back to back and confirm fresh connections before ending maintenance.
+New connections can fail after PostgreSQL's password changes until service restarts complete. Existing pooled connections can mask a stale credential, so run these steps back to back and confirm fresh connections before ending maintenance.
 
 `zerops.yaml` is shared with production. Production stays blocked until the same `migrator` secrets exist there.
 
 ### Module credentials and bindings
 
-Every module deployment that calls another module presents its own module credential, `ONTOS_GATEWAY_MODULE_API_KEY`, to the Shell's delegated issuance. The Shell binds each credential to exactly one module through `ONTOS_GATEWAY_MODULE_BINDINGS` and attests that module's identity on every call, so no module admits another by Principal ID or grant list. A binding carries the module's identity only; the Shell takes that module's registered-workload rules from its reviewed manifest (`registeredWorkloadCalls`) in the installed release, and only while the installed receiver declares each call. `scripts/ops/owner-runtime-configuration.mts` names every value each module reads; the Zerops generator and the Cloudflare Worker secret plan both read it. Before the first deploy that carries them, a human operator, never an agent, issues one module credential per module in Shell (one service Principal with one managed API key) and records the values. For each module:
+Every module deployment that calls another module presents its own module credential, `ONTOS_GATEWAY_MODULE_API_KEY`, to the Shell's delegated issuance. The Shell binds each credential to exactly one module through `ONTOS_GATEWAY_MODULE_BINDINGS` and attests that module's identity on every call, so no module admits another by Principal ID or grant list. A binding carries the module's identity only; the Shell takes that module's registered-workload rules from its reviewed manifest (`registeredWorkloadCalls`) in the installed release, and only while the installed receiver declares each call. `scripts/ops/owner-runtime-configuration.mts` names every value each module reads; the Zerops generator reads it. Before the first deploy that carries them, a human operator, never an agent, issues one module credential per module in Shell (one service Principal with one managed API key) and records the values. For each module:
 
 1. In the platform tenant, run `core.identity.create-non-human-principal` with `kind: service` and the module's name as the display name. Record the returned principal ID.
 2. Issue a managed API key for that principal through Shell's API key service. Its Better Auth key ID is the provider key ID.
@@ -414,10 +410,9 @@ Before a tenant's messages can be prepared, a human operator, never an agent, bi
 
 **Payment evidence workers.** Payment's notification and recovery Outbox Workers submit provider evidence through Payment's own public `accept-payment-observation` Action with a registered-workload assertion. Payment's manifest declares both calls (`verticals/payment/src/registered-workload-calls.ts`), one per worker; the Payment binding in `ONTOS_GATEWAY_MODULE_BINDINGS` carries only the usual four keys. The Shell admits a request only for a live claim of that worker's delivery whose original invocation came from an active integration principal through one of Payment's `originatorActions`, in that invocation's own company. Each tenant needs exactly one active system principal bound to `payment.source-ingress`; it is the A8 executor. The Payment Outbox Worker reads `ONTOS_GATEWAY_MODULE_API_KEY` and `ONTOS_SHELL_GATEWAY_BASE_URL` like the request service. The issuer admits the `payment` audience only while Payment is in the installed composition.
 
-The bindings pin the release. The Shell accepts a module's call only while `compositionRevision` and `sourceBuildMarker` equal the current release, so every composition publish and every module redeploy changes what the bindings must say. Refresh `ONTOS_GATEWAY_MODULE_BINDINGS` in the same deploy that changes a release, before the module calls it. Until the refresh, every module-to-module call fails closed. The Worker secrets step checks the shape only: one binding per module credential, all for one composition revision. It does not compare the revision or build markers with the published release, so the operator must.
+The bindings pin the release. The Shell accepts a module's call only while `compositionRevision` and `sourceBuildMarker` equal the current release, so every composition publish and every module redeploy changes what the bindings must say. Refresh `ONTOS_GATEWAY_MODULE_BINDINGS` in the same deploy that changes a release, before the module calls it. Until the refresh, every module-to-module call fails closed. The operator must compare the revision and build markers with the published release.
 
-1. Store the module credentials and the other credentials as sensitive `migrator` service secrets, and the per-environment values and `ONTOS_GATEWAY_MODULE_BINDINGS` as `migrator` service variables, under those names.
-2. Add all of them to the cut-over settings file for the Cloudflare Workers (see [Stage cut-over](#stage-cut-over-and-zerops-service-retirement)).
+Store the module credentials and the other credentials as sensitive `migrator` service secrets, and the per-environment values and `ONTOS_GATEWAY_MODULE_BINDINGS` as `migrator` service variables, under those names.
 
 Each module's service references only its own module credential and values as `${migrator_<KEY>}`; the Shell alone references `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/tests/zerops-deployment-contract.test.mts` enforces these holders and derives the module callers from source. A module's Outbox Worker holds that module's credential too (`commerce-customer-context-worker`, `commerce-order-worker`, `party-registry-worker`).
 
@@ -565,107 +560,9 @@ shard; `Repository Tooling Tests` fails until it does.
 
 ### Adding a vertical
 
-Stage deploys to Cloudflare, so a vertical that merges without its edge placement never reaches
-stage and fails the stage edge deploy. The `Repository Tooling Tests` check fails the pull request
-first: it needs no secrets, so it also runs for forks. In the same pull request as the vertical:
+New verticals target Node.js on Zerops.
 
-1. Give the vertical a `cloudflare` block in `topology/reference-topology.json`, with its
-   `workerName` and `publicUrlEnv` (`ULTRAMODERN_PUBLIC_URL_<UNIT>`).
-2. Add its id to `units` in `topology/cloudflare-placement.json`, and add its service-binding
-   targets to `unitServiceBindings` when it calls other placed units.
-3. Set `buildEnvironment.ULTRAMODERN_PUBLIC_URL_<UNIT>` to its stage origin,
-   `https://ontos-stage-<unit>.<STAGE_ZONE>`.
-4. Pick its CPU tier in its `modern.config.ts`: the default is `CLOUDFLARE_WORKER_CPU_MS.vertical`.
-   Pass `cloudflareCpuMs: CLOUDFLARE_WORKER_CPU_MS.largeApiVertical` only when Workers analytics
-   shows its BFF hitting the default cap.
-
-Before the merge, an operator runs `node scripts/ops/cloudflare-stage-cutover.mts worker-secrets`
-from the pull request's checkout, so the new Worker holds its runtime secrets when the stage deploy
-ships it, and runs `verify` after that deploy. A vertical needs no new GitHub variables or secrets.
-
-## Stage cut-over and Zerops service retirement
-
-Two operator scripts own the one-time account and service changes around the Cloudflare stage. Run
-them from `app/` on a clean `main`. Both read before they write, so a re-run after a partial failure
-converges, and `--dry-run` performs every read and prints each mutation instead of running it. Zerops
-is reached through the locally authenticated `zcli` and GitHub through `gh`. Secret values stay in
-memory: they reach Cloudflare in request bodies, Wrangler and `zcli` on standard input, and never
-appear in a command line or in the output.
-
-`node scripts/ops/cloudflare-stage-cutover.mts <step> [--dry-run] [--env-file <path>]` reads
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `STAGE_ZONE` and `STAGE_SHELL_HOSTNAME` from the
-environment, or else from the dotenv file `~/.cloudflare-ontos-stage-token`. The optional
-`CLOUDFLARE_STAGE_EDGE_API_TOKEN` is the narrower token CI receives. Without it, CI receives
-`CLOUDFLARE_API_TOKEN`. The SpiceDB TLS step also needs `ZEROPS_TOKEN`, because `zcli` cannot set
-service secrets, and a `CLOUDFLARE_API_TOKEN` with the stage zone permission "SSL and
-Certificates: Edit" for the Origin CA.
-`provision` creates the composition KV namespace, and the publisher writes its `active` key with
-the `CLOUDFLARE_API_TOKEN` it is run with, so both tokens need the account permission "Workers KV Storage: Edit".
-
-The same file holds the Shell's two secrets, because the Zerops Shell they used to live on is
-retired: `shellsuperapp_BETTER_AUTH_SECRET` (at least 32 characters) and
-`shellsuperapp_ONTOS_GATEWAY_PRIVATE_JWK` (the Shell's Ed25519 gateway signing key as a private JWK,
-in single quotes). They use the vault export's `<hostname>_<KEY>` names, so the file also serves
-`stage-zerops-services.mts restore --secrets-file`. Zerops is no place for them: it returns a
-sensitive project variable only masked, and every service would inherit it. The Worker secrets step
-and `verify` fail when either is missing. The file also holds
-every module credential, `ONTOS_GATEWAY_MODULE_BINDINGS` and every value in
-[Module credentials and bindings](#module-credentials-and-bindings); the Worker secrets step fails before
-writing anything, naming the setting, when one is missing, is not one binding per module credential, or is not a reference
-where one is required. Those modules' Workers also receive the module API bases
-they call by URL on the owners' custom domains. A base a Worker reaches through a service binding, or
-only an Outbox Worker on Zerops reads (`ONTOS_ORDER_API_BASE_URL`), is not set. A new value takes effect only after `worker-secrets`, which
-gives the Shell the new key and every vertical its derived public JWKS in the same run. To create
-them:
-
-```sh
-node -e "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519').privateKey.export({format:'jwk'});const kid=c.createHash('sha256').update(JSON.stringify({crv:k.crv,kty:k.kty,x:k.x})).digest('base64url');console.log('shellsuperapp_BETTER_AUTH_SECRET='+c.randomBytes(48).toString('base64url'));console.log(\"shellsuperapp_ONTOS_GATEWAY_PRIVATE_JWK='\"+JSON.stringify({alg:'EdDSA',crv:k.crv,d:k.d,kid,kty:k.kty,use:'sig',x:k.x})+\"'\")" >> ~/.cloudflare-ontos-stage-token
-```
-
-- `spicedb-tls` creates the SpiceDB TLS material as sensitive secrets on the Zerops `spicedb` service,
-  and `provision` runs it first. The gRPC pair `SPICEDB_GRPC_TLS_CERT`/`SPICEDB_GRPC_TLS_KEY` is a
-  self-signed certificate for `spicedb`, `localhost` and `127.0.0.1` that Node clients pin. The HTTP
-  gateway pair `SPICEDB_HTTP_TLS_CERT`/`SPICEDB_HTTP_TLS_KEY` is a Cloudflare Origin CA certificate
-  for `ontos-stage-spicedb.<STAGE_ZONE>`, the server name Workers VPC verifies; it needs no DNS record.
-  A pair that exists and holds is kept. A partial pair, a wrong name, a mismatched key or a
-  certificate expiring within 30 days fails with the pair to remove, instead of rotating silently.
-- `provision` runs every step in dependency order. It creates or reuses the remotely managed Tunnel
-  `ontos-stage`. It imports `cloudflared` from `zerops-import.yaml`, with the tunnel connector token
-  as its `TUNNEL_TOKEN` secret, and imports `outboxworkerhost`. It records their `ZEROPS_*_SERVICE_ID`
-  stage variables and deploys `cloudflared`, then waits until the tunnel is healthy. Next it creates
-  the Workers VPC services `ontos-stage-db18` (tcp `db18.zerops:5432`, certificate verification
-  `disabled`, because Zerops Postgres serves a self-signed certificate and the hop stays inside the
-  Tunnel and the project network) and `ontos-stage-spicedb` (HTTPS `spicedb.zerops:8443`, certificate
-  verification `verify_full`). cloudflared resolves fully qualified names, and Zerops answers only a
-  service's `<hostname>.zerops` name that way. Then it creates Hyperdrive `ontos-stage-runtime`: role
-  `ontos_runtime`, caching disabled, origin connection limit 40, and the password read from Zerops
-  `db18_password`. Service values such as that password come from the service's data through the
-  Zerops API, because `zcli project env` prints sensitive secrets and generated passwords as `REDACTED`.
-  The db18 hop is encrypted but not certificate-checked; see "Why db18 TLS is not CA-verified" below.
-  It creates the KV namespace `ontos-stage-active-application-composition`, empty until the publisher
-  writes the first publication. It writes the IDs
-  and stage origins into this placement's `buildEnvironment` for a reviewed PR. It sets the
-  `stage-edge` variable `CLOUDFLARE_ACCOUNT_ID` and secret `CLOUDFLARE_API_TOKEN`. Last, it sets every
-  placed Worker's secrets with `wrangler secret bulk`: the Shell's secrets from the settings file, the
-  SpiceDB preshared key from Zerops, plus `ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage`, because the Worker build's environment never
-  reaches the Worker's runtime. A Worker's `SPICEDB_ENDPOINT` is the gateway name
-  `ontos-stage-spicedb.<STAGE_ZONE>`, which the VPC service verifies. An existing object that differs from the runbook fails the step instead of being reused.
-- `cost-guards` repeats only the cost-guard step, which `provision` runs after the `stage-edge`
-  settings (see [Stage cost guards](#stage-cost-guards)).
-- `resume` turns the cost kill switch off again.
-- `worker-secrets` repeats only the Worker secrets step.
-- `verify` runs the cut-over checklist and changes nothing. The tunnel must be healthy, and both
-  SpiceDB TLS pairs must exist and hold. Both VPC
-  services and Hyperdrive must match the runbook, the composition KV namespace must exist, and the
-  reviewed `buildEnvironment` must name them. Every placed Worker must exist and hold each runtime secret `provision` plans for it, and the latest `stage-edge` deployment, which includes
-  `cloudflare:proof`, must have succeeded for the checked-out revision. Once `stage` targets
-  Cloudflare, the composition KV namespace must also hold key `active`, which the stage deploy's
-  composition sync writes. Before activation `verify` only reports that check as waiting, so run it again after
-  `activate` and the full deploy, and move DNS only when it passes.
-- `activate` runs `verify` and, only when every item holds, sets `OUTBOX_WORKER_MODE=host` and
-  `DEPLOY_TARGET=cloudflare` on `stage`. `provision` created the host service it needs.
-
-### Why db18 TLS is not CA-verified
+## Why db18 TLS is not CA-verified
 
 Checked on stage on 2026-10-01 with throwaway Workers VPC services and Hyperdrive configs, since
 removed. Hyperdrive tests the connection when a config is created, so each result below is real.
@@ -677,225 +574,41 @@ removed. Hyperdrive tests the connection when a config is created, so each resul
 | `db18.zerops:6432`, VPC `verify_ca` or `verify_full`                    | "unable to get local issuer certificate": Workers VPC doesn't trust the Zerops CA |
 | Hyperdrive `mtls` (CA id + `sslmode verify-ca`) with a VPC `service_id` | rejected: "mtls cannot be used with service_id"                                   |
 
-So the stage hop stays as it is: TLS to the 5432 self-signed certificate, with VPC verification
-`disabled`, inside the Tunnel and the Zerops project network. The Node services on Zerops connect to
-`db18:5432` over the private network with no `sslmode`. The Zerops CA (`https://app.zerops.io/ca`, an
+The documented Node services on Zerops connect to `db18:5432` over the private network with no
+`sslmode`. The Zerops CA (`https://app.zerops.io/ca`, an
 intermediate valid until 2027-09-01, also at `/etc/zerops-zembed/ca.crt` in every container) signs
 only pgBouncer on 6432, and `ontos_runtime` can't log in there.
 
-What would unblock a verified hop:
+What would unblock a verified Node hop:
 
-- Hyperdrive: Workers VPC trusts a custom CA, or Hyperdrive allows `mtls` with `service_id`. It also
-  needs a Zerops-CA certificate on the port it reaches: 5432, or 6432 once pgBouncer accepts
-  `ontos_runtime`.
 - Node services: pgBouncer accepts `ontos_runtime`, or 5432 gets a Zerops-CA certificate. Then
   `sslmode=verify-full` with `sslrootcert=/etc/zerops-zembed/ca.crt`.
 
-### Stage cost guards
+## Stage cost guards
 
-Stage runs on Workers Paid ($5 a month, which includes 10M requests and 30M CPU ms). That allowance
-covers the whole Cloudflare account, which also runs other projects' Workers, and the stage zone is
-shared with them. So the guards measure account-wide usage but only ever change OntOS stage objects. The cut-over script also reads `STAGE_ACCESS_EMAILS` (required, a comma-separated
-list of the usage notification emails) and `STAGE_ACCESS_ENFORCE` (default `false`).
+The hourly Cloudflare cost-guard workflow was disabled on 2026-10-30 and removed. The edge target
+it guarded was retired.
 
-- Every Worker config sets `workers_dev: false` and `preview_urls: false`, so the only way in is the
-  zone routes the guards cover, and caps CPU per request at 200 ms for the Shell, 100 ms for a
-  vertical, and 3000 ms for Catalog and commerce-customer-context (`CLOUDFLARE_WORKER_CPU_MS` in
-  `packages/shared-contracts/tooling/modern-config.ts`). Each BFF request builds the whole Effect
-  HTTP API runtime, so CPU grows with the endpoint count, and those two verticals have far more
-  endpoints than the rest. Raise a cap only when Workers analytics shows real requests hitting it.
-- A WAF custom rule `ontos_stage_kill_switch` blocks exactly the placed OntOS stage hostnames. It is
-  added next to any rules other projects keep in the zone, created disabled, and re-runs keep its
-  current state. The WAF answers before a Worker runs, so blocked requests are never billed. There is
-  no rate-limit rule: on the Free plan a rate-limit expression cannot match a hostname, so it would
-  throttle every other project in the zone. `cost-guards` also records the zone as the `stage-edge` variable
-  `CLOUDFLARE_STAGE_ZONE_ID`.
-- `node scripts/ops/cloudflare-stage-cost-guard.mts check` reports the bill. Its hourly workflow is
-  removed: it was disabled on 2026-10-30 and the Cloudflare edge target it guarded is retired, so the
-  command is run by hand while that is true. It reads its settings from the shell, where the
-  `stage-edge` variables are not set, so export `CLOUDFLARE_STAGE_ZONE_ID`, `CLOUDFLARE_ACCOUNT_ID`
-  and `CLOUDFLARE_API_TOKEN` first. It sums the whole account's Workers requests and CPU time since
-  the billing cycle started, and logs each OntOS Worker's share and the other Workers' total
-  (`STAGE_BILLING_CYCLE_DAY`, 1-28, default 1). Past `STAGE_WORKERS_REQUEST_LIMIT` (default 8M) or
-  `STAGE_WORKERS_CPU_MS_LIMIT` (default 24M), it enables the kill switch and fails the run. Export
-  any of these three optional limits that `stage-edge` overrides. The kill switch only stops OntOS
-  stage traffic: if the breakdown shows other projects drive the usage, they need their own action.
-- The Workers requests usage notification `ontos-stage-workers-requests` emails `STAGE_ACCESS_EMAILS` at
-  5M requests. Cloudflare offers usage notifications to Pay-as-you-go accounts, which a Workers Paid
-  account is. If the API still rejects the policy, `cost-guards` and `provision` stop there with the
-  Cloudflare error; the notification is the last guard, so the kill switch and Access are already in
-  place.
-- Access: a service token `ontos-stage-ci` (one-year duration) and a policy `ontos-stage-ci-token`
-  for it. `stage-edge`
-  holds the token as the secrets `CLOUDFLARE_ACCESS_CLIENT_ID` and `CLOUDFLARE_ACCESS_CLIENT_SECRET`;
-  when they are missing, a re-run rotates the token to recover the secret. Enable Zero Trust once in
-  the dashboard (the Free plan covers 50 people) before the first run; until then Cloudflare answers
-  `access.api.error.not_enabled`, `cost-guards` stops with that to-do, and `verify` reports it.
-
-Only with `STAGE_ACCESS_ENFORCE=true` does `cost-guards` put stage behind Access. Its job is to keep
-bots and crawlers from spending the Workers allowance, not to pick who may look: anyone who proves an
-email address gets in, through the one-time PIN login set up in Zero Trust, and a login lasts 30 days (`720h`). Only then does it set the reusable policy `ontos-stage-people`
-to admit anyone who signs in, so the audience never widens ahead of the applications. It manages three
-applications:
-
-- `ontos-stage` covers every placed stage hostname with the people policy and the CI token policy.
-  `cloudflare:proof` sends the token as `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
-- `ontos-stage-public-paths` bypasses Access for the paths that must work without a login. On the
-  Shell that is `/shell-super-app-api/auth/api-key/gateway-context`, which verticals call with an API
-  key. On every vertical it is `/mf-manifest.json`, `/remoteEntry.js`, `/static/*` and `/locales/*`,
-  because the browser loads federated remotes cross-origin without credentials. Cloudflare applies
-  the more specific path application before the hostname one. Pages and BFF calls still need a login;
-  the browser reaches the BFFs through the Shell, which calls verticals over service bindings.
-- `ontos-stage-contracts` bypasses Access for the build-time contracts the Application Composition
-  publisher reads: the Shell's `/.well-known/ontos-shell-runtime.json` and `/mf-manifest.json`,
-  and every vertical's `/.well-known/ontos-module-manifest.json`. They hold build metadata, never data.
-  Access caps one application's destinations, so they do not fit into `ontos-stage-public-paths`.
-
-To turn it off, set `STAGE_ACCESS_ENFORCE=false` and delete the three applications in the Zero Trust
-dashboard; `cost-guards` never deletes them.
-
-To resume after the kill switch trips, find out why, then run
-`node scripts/ops/cloudflare-stage-cutover.mts resume` (the next manual check trips it again if usage
-is still over the limit, so raise the limit variables or wait for the next cycle). To undo the
-guards, delete the kill switch rule and the notification in the dashboard and remove the Access
-applications.
-
-The cut-over token needs these permissions. Account: Cloudflare Tunnel Edit, Workers Scripts Edit,
-Hyperdrive Edit, Connectivity Directory Admin, Access: Apps and Policies Edit, Access: Service Tokens
-Edit, Notifications Edit, Account Analytics Read and Account Settings Read. Zone: Zone Read, DNS
-Edit, Workers Routes Edit and Zone WAF Edit. A token for the manual check needs Account Analytics Read and Zone WAF
-Edit.
-
-### Zerops service retirement
-
-`node scripts/ops/stage-zerops-services.mts retire|restore [--dry-run]` handles the 9 stage
-application services that Cloudflare mode no longer uses. The migrator, SpiceDB, `outboxworkerhost`
-and the 3 per-vertical outbox workers stay: the workers remain stopped, and `active-composition:publish worker-mode-drift` reads
-their status to reconcile Outbox Workers after an Outbox Worker mode switch. The script never changes
-`zerops.yaml`, `zerops-import.yaml`, a deploy script, or a GitHub variable.
-
-- `retire` records each service in the versioned file `scripts/ops/stage-zerops-retirement.json`:
-  its ID, status, `zerops-import.yaml` entry and stage service-ID variable. It also records the KEYS
-  of its variables, split three ways: keys the setup's `run.envVariables` declares, keys inherited
-  from the project, and service-level secrets. Values are never recorded. Commit the file. With
-  `--confirm`, `retire` then deletes each service with `zcli service delete`. It refuses to delete
-  until `stage` deploys with `DEPLOY_TARGET=cloudflare` and `--dns-cut-over` confirms the stage
-  hostnames already route to the Workers, which `cloudflare-stage-cutover.mts verify` checked first. `DEPLOY_TARGET`
-  only chooses where CI deploys; moving the hostnames is a DNS step outside this repository.
-  A re-run keeps the records of services that are already gone.
-- `restore --secrets-file <vault export>` re-imports every recorded service that `zerops-import.yaml`
-  still declares. It passes each service's secrets as import `envSecrets`, read from a dotenv export
-  of the vault keyed `<hostname>_<KEY>`, the names `zcli project env` shows. The export is parsed with dotenv rules, so JSON values such as the private JWK belong in single quotes. Today those secrets are
-  `ONTOS_GATEWAY_PUBLIC_JWKS` on each vertical, plus `BETTER_AUTH_SECRET`,
-  `BETTER_AUTH_TRUSTED_ORIGINS`, `BETTER_AUTH_URL` and `ONTOS_GATEWAY_PRIVATE_JWK` on the Shell. If
-  the file lacks any recorded secret, `restore` changes nothing. Otherwise it points every stage
-  `ZEROPS_*_SERVICE_ID` at the new service (and fails, changing no variable, if Zerops does not list one), sets `DEPLOY_TARGET=zerops` and dispatches the full
-  Zerops deploy. Moving the Shell hostname back to Zerops remains a DNS step.
+The surviving Worker configuration sets `workers_dev: false` and `preview_urls: false`, and caps
+CPU per request at 200 ms for the Shell, 100 ms for a vertical, and 3000 ms for Catalog and
+commerce-customer-context (`CLOUDFLARE_WORKER_CPU_MS` in
+`packages/shared-contracts/tooling/modern-config.ts`). These are Worker configuration facts, not
+limits for the Zerops Node host.
 
 ## Stage cost profile
 
-Stage on the Cloudflare target keeps only the data plane and its helpers on Zerops, each in one
-container with a hard ceiling, so a runaway process cannot grow the bill:
-
-| Service                         | Runs                 | CPU (shared) | RAM          | Disk    |
-| ------------------------------- | -------------------- | ------------ | ------------ | ------- |
-| `db18` (`postgresql:single@18`) | always               | 1-2 cores    | 1-2 GB       | 1-10 GB |
-| `spicedb`                       | always               | 1 core       | 1 GB         | 5 GB    |
-| `cloudflared`                   | always, 1 connector  | 1 core       | 0.125-0.5 GB | 1 GB    |
-| `outboxworkerhost`              | always               | 1 core       | 0.125-1 GB   | 1-2 GB  |
-| `migrator`                      | only during a deploy | 1-2 cores    | 0.5-2 GB     | 5 GB    |
-
-`zerops-import.yaml` declares the ceilings of the stage-only services. The `db18`, `spicedb` and
-`migrator` ceilings are set on the stage services only, so production's derived import keeps Zerops'
-defaults. The dedicated per-vertical outbox workers do not exist on stage while
-`OUTBOX_WORKER_MODE=host`; each deploy reads a deleted worker as stopped. To switch stage back to
-`dedicated`, import their `zerops-import.yaml` entries again and point the
-`ZEROPS_*_WORKER_SERVICE_ID` stage variables at the new services before the deploy.
-
-High availability stays one command away: `production-environment.mts` (below) derives `:ha` managed
-services and at least two containers per runtime service from the same import, and production runs the
-dedicated outbox workers instead of the host.
+OntOS targets Node.js on Zerops; service sizing is declared in the Zerops configuration.
 
 ## Create production
 
-Stage stays cheap: `zerops-import.yaml` declares its services in single-container mode
-(`postgresql:single@18`, one container per runtime). Production runs the same topology in high
-availability. `node scripts/ops/production-environment.mts` derives production's import from
-`zerops-import.yaml` instead of keeping a second copy:
+Production needs its own gateway key pair and auth origin, not stage's. Keep
+`BETTER_AUTH_URL`, `BETTER_AUTH_TRUSTED_ORIGINS`, `ONTOS_GATEWAY_PRIVATE_JWK` and each vertical
+service's `ONTOS_GATEWAY_PUBLIC_JWKS` in the vault.
 
-- every managed service switches from `:single` to `:ha` (`db18` becomes `postgresql:ha@18`);
-- every runtime service runs at least 2 containers, except the migrator, which runs once per deploy;
-- `cloudflared` and `outboxworkerhost` are left out: they serve only stage's Cloudflare target, and
-  production runs each owner's dedicated outbox worker.
-
-`render-import` prints that import without secrets, for review. `provision` builds production. Run
-it from `app/` on a clean `main`. Like the stage scripts, it reads before it writes, so a re-run after
-a partial failure converges, and `--dry-run` performs every read and prints each mutation instead of
-running it. It reaches Zerops through the locally authenticated `zcli` and GitHub through `gh`. It
-never deletes a service, variable or secret, and never touches `stage` or `stage-edge`.
-
-Before running it:
-
-1. Log `zcli` in with an account that may create projects in the stage project's organization.
-2. Create a Zerops access token for production CI.
-3. Export the supplied service secrets from the vault as a dotenv file keyed `<hostname>_<KEY>`,
-   with JSON values in single quotes: `shellsuperapp_BETTER_AUTH_URL`,
-   `shellsuperapp_BETTER_AUTH_TRUSTED_ORIGINS`, `shellsuperapp_ONTOS_GATEWAY_PRIVATE_JWK`, and
-   `<vertical>_ONTOS_GATEWAY_PUBLIC_JWKS` for each vertical with a public subdomain. Production needs
-   its own gateway key pair and auth origin, not stage's.
-
-```sh
-cd app
-printf %s "$PRODUCTION_ZEROPS_TOKEN" | node scripts/ops/production-environment.mts provision \
-  --secrets-file <vault export> --zerops-token-stdin --dry-run
-# review the plan, then run the same command without --dry-run
-```
-
-`provision` does this, in order:
-
-1. Creates the GitHub environment `production` when it is missing, deployable only from `main`, with
-   no required reviewers.
-2. Finds the production project: the one `ZEROPS_PROJECT_ID` names, else the one named
-   `ontos-production`, else creates `ontos-production` in Serious core mode, in the stage project's
-   organization (`--org-id` overrides). It refuses a `ZEROPS_PROJECT_ID` that names the stage project.
-3. Imports the services the project lacks, with their secrets. Zerops generates
-   `BETTER_AUTH_SECRET` on the Shell and `SPICEDB_DATABASE_PASSWORD` and
-   `SPICEDB_GRPC_PRESHARED_KEY` on SpiceDB at import (`#yamlPreprocessor=on`); the rest come from the
-   vault export. If the export lacks one, nothing is imported. A service-ID variable that already
-   names a different service fails the run.
-4. Sets only the `production` variables that differ, once Zerops lists every service:
-
-   | Variable                                                  | Value                                                                       |
-   | --------------------------------------------------------- | --------------------------------------------------------------------------- |
-   | `ZEROPS_PROJECT_ID`                                       | the production project                                                      |
-   | `ZEROPS_MIGRATOR_SERVICE_ID`, `ZEROPS_SPICEDB_SERVICE_ID` | the migrator and SpiceDB                                                    |
-   | `ZEROPS_SHELL_SERVICE_ID`                                 | the Shell                                                                   |
-   | `ZEROPS_<SETUP>_SERVICE_ID`                               | each vertical and each outbox worker, named after its `zerops.yaml` setup   |
-   | `SPICEDB_ENDPOINT`                                        | `spicedb:50051`, the in-project SpiceDB whose gRPC certificate runtimes pin |
-   | `DEPLOY_TARGET`                                           | `zerops`                                                                    |
-   | `OUTBOX_WORKER_MODE`                                      | `dedicated`, one worker service per owner                                   |
-
-5. Sets the `ZEROPS_TOKEN` secret from standard input when `--zerops-token-stdin` is given. Until
-   `production` holds that secret, the flag is required and the run fails before changing anything.
-
-SpiceDB starts only with its gRPC and HTTP gateway TLS secrets. After `provision`, create them on
-production's `spicedb` service with `spicedb-tls`, which reads `CLOUDFLARE_ACCOUNT_ID`,
-`CLOUDFLARE_API_TOKEN` and `ZEROPS_TOKEN` from the environment or `--env-file`:
-
-```sh
-node scripts/ops/production-environment.mts spicedb-tls --gateway-hostname <name in a Cloudflare zone> --dry-run
-node scripts/ops/production-environment.mts spicedb-tls --gateway-hostname <name in a Cloudflare zone>
-```
-
-The first command only previews; the second creates the secrets.
-
-`provision --dry-run` needs neither the token nor the secrets file; it lists what the real run needs.
-[Stand up production in under an hour](../../../docs/runbooks/production-fresh-deploy.md) walks the whole sequence.
-
-`provision` does not set Zerops project variables. Before the first deploy, set on the production
-project the values stage holds at project scope, with production's own origins:
-`MODERN_PUBLIC_SITE_URL`, `ONTOS_GATEWAY_ISSUER` and `ULTRAMODERN_MF_DEV_ORIGIN`. Production also needs its own enforced authorization evidence and
-context (see [Fail-closed authorization promotion](#fail-closed-authorization-promotion)).
+Before the first deploy, set on the production project the values stage holds at project scope,
+with production's own origins: `MODERN_PUBLIC_SITE_URL`, `ONTOS_GATEWAY_ISSUER` and
+`ULTRAMODERN_MF_DEV_ORIGIN`. See [Authorization deployment](#authorization-deployment) for
+production promotion approval.
 
 ## Required smoke suite
 

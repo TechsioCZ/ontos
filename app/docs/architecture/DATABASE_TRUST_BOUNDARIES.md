@@ -537,11 +537,9 @@ Every case runs against real PostgreSQL in CI (job `service-integration`, `pnpm 
 
 ### Provisioning (stage; a human runs it, agents never do)
 
-1. Run `node scripts/ops/cloudflare-stage-cutover.mts database-identities` from a host on the Zerops VPN, with `DATABASE_ADMIN_URL` set. It does two things:
-   - It creates the missing sensitive service secrets on `migrator`: `PARTY_REGISTRY_DB_PASSWORD`, `PARTY_REGISTRY_WORKER_DB_PASSWORD` and `SHELL_GATEWAY_ISSUER_DB_PASSWORD`, each 48 random bytes in base64url, never printed.
-   - It creates or alters the three login roles with `LOGIN` and `CONNECT` only, through `scripts/postgres/database-login-roles.mts`. This step must come first because Hyperdrive tests the connection when a config is created. The roles are inert until the bootstrap grants them anything.
-2. Run `provision` (Hyperdrive step). It creates `ontos-stage-party-registry` (user `party_registry_runtime`, caching disabled, origin connection limit 10) and `ontos-stage-gateway-issuer` (user `shell_gateway_issuer`, caching disabled, limit 5). It reads the passwords through `readZeropsValue('migrator_<KEY>')` and writes both IDs into `topology/cloudflare-placement.json` `buildEnvironment` for a reviewed PR. `verify` checks drift on user, caching and limit.
-3. Merge. `edge-deploy-readiness` requires both new IDs, and every deploy job waits on it, so nothing changes before provisioning is complete.
+Create the sensitive service secrets on `migrator`: `PARTY_REGISTRY_DB_PASSWORD`, `PARTY_REGISTRY_WORKER_DB_PASSWORD` and `SHELL_GATEWAY_ISSUER_DB_PASSWORD`. Keep the values private.
+
+The three login roles require `LOGIN` and `CONNECT`, managed through `scripts/postgres/database-login-roles.mts`. The roles are inert until the bootstrap grants them anything.
 
 Each pass of the migrator bootstrap (before the owner migrations and after them, and three times in `pnpm db:migrate`):
 
@@ -562,13 +560,13 @@ Zerops service environment:
 
 ### Credential rotation
 
-| Credential                                       | Steps                                                                                                                                                                                                                                                                  | Cost                                                                                                                     |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `party_registry_runtime`, `shell_gateway_issuer` | Follow the [Deployment rotation runbook](./DEPLOYMENT.md#database-identities): after PostgreSQL credentials are rotated, `node scripts/ops/cloudflare-stage-cutover.mts provision` PUTs the current password into existing Hyperdrive configs before service restarts. | New connections fail between database rotation and credential sync; existing pools can mask drift.                       |
-| `party_registry_worker`                          | Follow the same runbook, skipping Hyperdrive credential sync (direct connection).                                                                                                                                                                                      | Window ends when every service using the credential restarts.                                                            |
-| `ontos_runtime`                                  | Unchanged (`db18_password` and `ontos-stage-runtime`)                                                                                                                                                                                                                  | Unchanged                                                                                                                |
-| Sealing key                                      | The admin updates `trust.scope_sealing_keys` with new pads, using the migration's generation block                                                                                                                                                                     | Seals in in-flight transactions stop verifying, and those requests fail and are retried. The key is in database backups. |
-| Gateway Ed25519 key                              | Unchanged; grants are keyed by token digest                                                                                                                                                                                                                            | None                                                                                                                     |
+| Credential                                       | Steps                                                                                                                                                                                                                                            | Cost                                                                                                                     |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `party_registry_runtime`, `shell_gateway_issuer` | Follow the [Deployment rotation runbook](./DEPLOYMENT.md#database-identities): rotate the sensitive `migrator` service secret and PostgreSQL password, then restart every Zerops Node service using the credential and verify fresh connections. | New connections can fail between database rotation and service restarts; existing pools can mask drift.                  |
+| `party_registry_worker`                          | Follow the same rotation, restart and fresh-connection verification runbook (direct connection).                                                                                                                                                 | Window ends when every service using the credential restarts.                                                            |
+| `ontos_runtime`                                  | Unchanged (`db18_password`)                                                                                                                                                                                                                      | Unchanged                                                                                                                |
+| Sealing key                                      | The admin updates `trust.scope_sealing_keys` with new pads, using the migration's generation block                                                                                                                                               | Seals in in-flight transactions stop verifying, and those requests fail and are retried. The key is in database backups. |
+| Gateway Ed25519 key                              | Unchanged; grants are keyed by token digest                                                                                                                                                                                                      | None                                                                                                                     |
 
 ### Observability
 
@@ -582,7 +580,7 @@ Zerops service environment:
 
 - The planner always orders the migrator, then providers, then workers, then Shell (`scripts/plan-deployment-impact.mts`). Shell goes last because it loads provider remotes. This pilot does not reorder it.
 - **During the first deploy of this change, Party requests fail closed** from the end of the migrator until Shell finishes deploying. During that window, either the old Party Worker connects as `ontos_runtime`, which no policy matches any more, or the new Party Worker receives tokens from an old Shell that registers no grants. The window spans the provider, worker and Shell phases of that single deploy. Announce it as stage maintenance. Later deploys are unaffected.
-- Optional, to remove the Shell half of the window: land the issuer parts first as a separate stacked PR. Those parts are the `trust` migration, the issuer role in the bootstrap, the registrar, Shell registration and the issuer Hyperdrive.
+- Optional, to remove the Shell half of the window: land the issuer parts first as a separate stacked PR. Those parts are the `trust` migration, the issuer role in the bootstrap, the registrar and Shell registration.
 - Each request to the Party audience costs one issuer autocommit insert, plus a bounded prune. Each Party scoped transaction costs one `establish` call and one xid assignment; read-only transactions now get an xid too, but their commit writes only a commit record and does not wait for a WAL flush (INFERRED). Each statement on a Party RLS table costs one or two initplans: a regexp, two SHA-256 calls and a key-row read. Measured local numbers are in [Measured costs](#measured-costs).
 
 ### Rollback
@@ -618,8 +616,6 @@ Deploy the rollback release with that explicit post-owner step before verificati
 ### CI
 
 - `service-integration` exports the three URLs (`ontos_ci`, port 5433, password equal to the role name).
-- The Worker-proof steps' `printenv | grep -E` filters gain `PARTY_REGISTRY_DATABASE_URL`, `PARTY_REGISTRY_WORKER_DATABASE_URL` and `SHELL_GATEWAY_ISSUER_DATABASE_URL`.
-- Test zero IDs are set for both new Hyperdrive variables wherever `ULTRAMODERN_CLOUDFLARE_HYPERDRIVE_ID` is set.
 - A new step `Audit runtime database identities against the checked-in grant manifest` runs `pnpm database-trust:audit` after `db:verify`.
 - The step that drops `ontos_runtime` still proves the bootstrap runs first.
 - Added runtime: about 2–3 minutes of integration tests, plus seconds for the audit.
@@ -643,8 +639,7 @@ Most of the first-call cost is PL/pgSQL compilation and catalog loading, paid on
 
 | Area         | Added cost                                                                                                                                                                        |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Secrets      | 3 migrator service secrets; 2 Hyperdrive origin passwords                                                                                                                         |
-| Cloudflare   | 2 Hyperdrive configs and bindings, 2 placement keys, drift checks; origin connection budget 40 + 10 + 5 against db18 `max_connections` (UNKNOWN)                                  |
+| Secrets      | 3 migrator service secrets                                                                                                                                                        |
 | Zerops       | Generator, contract test and migrator environment changes; one extra URL each for the combined host and the Shell                                                                 |
 | Database     | 1 schema, 3 tables, 7 routines; RLS on 10 Core tables; 4 runtime roles; 1 grant row per Party-audience assertion, pruned 60 s after expiry; xid consumption per Party transaction |
 | Code         | Identity-aware config, provenance, installer, Search scope, registrar, Shell issuer, Party schemas, wiring and verifiers, bootstrap, audit v2                                     |
