@@ -92,7 +92,7 @@ export const storefrontSearchSuggestionsRead = defineRead(
     calls: storefrontSearchSuggestionsCalls,
     entrypoint: storefrontSearchSuggestionsEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
+      captureMode: 'none',
       policyKey: 'commerce.search.api.storefront-search-suggestions.evidence.v1',
     },
     inputSchema: StorefrontSearchSuggestionsRequestSchema,
