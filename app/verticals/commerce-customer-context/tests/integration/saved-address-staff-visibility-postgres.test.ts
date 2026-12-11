@@ -126,8 +126,9 @@ const seedWorld = Effect.fn('SavedAddressStaffVisibilityTest.seed')(function* se
   const counterparty = `counterparty-${randomUUID()}`;
   yield* seedProfile(admin, tenantId, legalEntityId, { counterparty, id: counterpartyProfile, kind: 'COUNTERPARTY' });
   yield* seedProfile(admin, tenantId, legalEntityId, { id: retailProfile, kind: 'RETAIL' });
+  // A Counterparty has one purchasing profile per Tenant, so the other company's profile is another Counterparty's.
   yield* seedProfile(admin, tenantId, otherLegalEntityId, {
-    counterparty,
+    counterparty: `counterparty-${randomUUID()}`,
     id: otherCompanyProfile,
     kind: 'COUNTERPARTY',
   });
