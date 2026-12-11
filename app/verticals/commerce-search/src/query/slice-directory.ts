@@ -7,8 +7,10 @@ import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { ASSORTMENT_DECISION_SET_GENERATION_FUNCTION } from '@app/assortment-contracts/storefront-search-read-functions';
 import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-contracts/guest-search-fence';
-import { CUSTOMER_CONTEXT_GUEST_ADMISSION_GENERATION_FUNCTION } from '@app/commerce-customer-context-contracts/storefront-search-read-functions';
-import { MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION } from '@app/commerce-market-catalog/storefront-search-read-functions';
+import {
+  CUSTOMER_CONTEXT_GUEST_ADMISSION_GENERATION_FUNCTION,
+  MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION,
+} from '@app/commerce-customer-context-contracts/storefront-search-read-functions';
 import { STOREFRONT_REGISTRY_GENERATION_FUNCTION } from '@app/storefront-registry-contracts/storefront-search-read-functions';
 import { configurationHeads, discoverySlices, sliceLanes } from '../database/schema.ts';
 import { discoveryProjectionUnit } from '../projection/run/registration.ts';

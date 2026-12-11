@@ -8,3 +8,12 @@
  */
 export const CUSTOMER_CONTEXT_GUEST_ADMISSION_GENERATION_FUNCTION =
   '"commerce_customer_context"."guest_admission_generation"';
+
+/**
+ * Market Catalog's owner-published SQL read function `commerce_market_catalog.completeness_generation() RETURNS
+ * integer` (STABLE, SECURITY DEFINER, executable by `ontos_runtime`, for the session Tenant): the third generation a
+ * Guest admission depends on. Market Catalog owns the function, its migration and the test that every market and
+ * storefront association write advances it; it has no contract package of its own, so the admission's contract
+ * names it for its consumers.
+ */
+export const MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION = '"commerce_market_catalog"."completeness_generation"';
