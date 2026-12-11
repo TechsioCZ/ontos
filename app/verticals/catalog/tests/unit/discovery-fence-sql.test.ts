@@ -10,6 +10,7 @@ import {
 } from '../../src/persistence/discovery-fence-dependencies.ts';
 import {
   CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
+  CATALOG_DISCOVERY_FENCE_KEYED_TABLES,
   catalogDiscoveryFenceFunctionName,
   catalogDiscoveryFenceMigrationSql,
   catalogDiscoveryFenceStatements,
@@ -393,12 +394,18 @@ it('takes one tenant epoch per source statement at commit, and only in the settl
     const body = functionOf(table);
     expect(body, table).not.toContain('search_source_epochs');
     expect(body, table).not.toContain('advance_search_source_epoch');
+    const keyed = CATALOG_DISCOVERY_FENCE_KEYED_TABLES.includes(table);
     expect(
       body.split(
-        'INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")',
+        keyed
+          ? 'INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "shared_kind", "shared_id", "statement_id")'
+          : 'INSERT INTO "catalog"."search_source_impacts" ("tenant_id", "family", "impact_kind", "product_id", "statement_id")',
       ),
     ).toHaveLength(4);
-    expect(body.split('changed."product_id", v_statement_id\n'), table).toHaveLength(4);
+    expect(
+      body.split(keyed ? 'changed."shared_id", v_statement_id\n' : 'changed."product_id", v_statement_id\n'),
+      table,
+    ).toHaveLength(4);
     expect(body, table).toContain('RETURNING frame."statement_id" INTO STRICT v_statement_id;');
     expect(body, table).not.toContain('nextval');
   }
@@ -578,7 +585,8 @@ it('fences a brand or assignment revision appended ahead of its head', () => {
   // the brand unavailable although neither head row was updated.
   expect(dependencyOf('brand_revisions')?.parent.kind).toBe('SHARED_FAMILY');
   const brand = branchesOf('brand_revisions').inserted;
-  expect(brand).toContain('NULL::uuid AS "product_id"\n    FROM new_rows AS src');
+  expect(brand).toContain('NULL::uuid AS "product_id", src."brand_id" AS "shared_id"\n    FROM new_rows AS src');
+  expect(brand).toContain(`changed."product_id", 'BRAND', changed."shared_id", v_statement_id`);
   expect(brand).toContain(`'${CATALOG_DISCOVERY_FENCE_FAMILY.brand}'`);
   expect(statements).toContain(
     `CREATE TRIGGER "${catalogDiscoveryFenceTriggerName('brand_revisions', 'insert')}"\nAFTER INSERT ON "catalog"."brand_revisions"\nREFERENCING NEW TABLE AS new_rows\nFOR EACH STATEMENT EXECUTE FUNCTION "catalog"."${catalogDiscoveryFenceFunctionName('brand_revisions')}"();`,
@@ -779,4 +787,33 @@ it('drains writers first and leaves the stamps read-only for the runtime role', 
 
   const migration = catalogDiscoveryFenceMigrationSql();
   expect(migration.split('\n--> statement-breakpoint\n')).toEqual(statements);
+});
+
+it('names the changed Category, Brand or Attribute Definition on its shared marker', () => {
+  const keys = Object.fromEntries(
+    CATALOG_DISCOVERY_FENCE_DEPENDENCIES.flatMap(({ parent, table }) =>
+      parent.kind === 'SHARED_FAMILY' && parent.key !== undefined ? [[table, parent.key]] : [],
+    ),
+  );
+  expect(keys).toEqual({
+    attribute_definition_revisions: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
+    attribute_definitions: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
+    brand_revisions: { column: 'brand_id', kind: 'BRAND' },
+    brands: { column: 'brand_id', kind: 'BRAND' },
+    controlled_attribute_value_revisions: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
+    controlled_attribute_values: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
+    product_categories: { column: 'category_id', kind: 'CATEGORY' },
+    product_category_hierarchy_revisions: { kind: 'CLASSIFICATION' },
+  });
+  expect(CATALOG_DISCOVERY_FENCE_KEYED_TABLES).toEqual(Object.keys(keys));
+  // A renamed or moved Category names itself in the old and the new image; the counters name nothing.
+  const category = branchesOf('product_categories').updated;
+  expect(category).toContain('NULL::uuid AS "product_id", src."category_id" AS "shared_id"\n    FROM old_rows AS src');
+  expect(category).toContain('NULL::uuid AS "product_id", src."category_id" AS "shared_id"\n    FROM new_rows AS src');
+  expect(category).toContain(`changed."product_id", 'CATEGORY', changed."shared_id", v_statement_id`);
+  expect(branchesOf('product_category_hierarchy_revisions').updated).toContain(
+    `NULL::uuid AS "product_id", NULL::uuid AS "shared_id"`,
+  );
+  // Tenant-wide vocabulary and authority stay unkeyed: their markers still name nothing.
+  expect(branchesOf('discovery_field_grants').updated).not.toContain('shared_id');
 });

@@ -109,7 +109,11 @@ const CATCH_UP_BOUND = { minutes: 5 } as const;
 
 /** Catalog's fence and its verdict on the presented basis. */
 export interface CatalogFenceObservation {
-  /** Present only for a STALE basis whose unapplied impact suffix is complete and Product-local. */
+  /**
+   * Present only for a STALE basis whose unapplied impact suffix is complete and keyed: every impact names a Product
+   * or a shared Category, Brand or Attribute Definition (or the classification counters that move beside them).
+   * `productIds` are the presented Products any of them affects.
+   */
   readonly catchUp?: {
     readonly oldestImpactAt: DateTime.Utc;
     readonly productIds: readonly GuestCoverageVerifyRequest['productRefs'][number]['resourceId'][];
@@ -294,12 +298,20 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   if (equivalence.status !== 'STALE' || fence.searchBasis !== 'STALE' || fence.catchUp === undefined) {
     return equivalence;
   }
-  // Only Catalog's basis may lag. All existing admission, classification, policy and sealed-member checks still apply.
+  // Only Catalog may lag: its search basis and, through the keyed suffix, its classification counters. Every
+  // classification move since the seal is a ledger impact of that suffix, so the Products it touches are dropped
+  // below and the others keep the sealed classification. Admission, policy and sealed-member checks still apply to
+  // every Product that is served; a dropped Product needs no proof.
+  const rejected = new Set(fence.catchUp.productIds);
   const checked = checkCoverageEquivalence({
-    live: { ...live, catalogSearchBasis: { ...live.catalogSearchBasis, verdict: 'CURRENT' } },
+    live: {
+      ...live,
+      catalogSearchBasis: { ...live.catalogSearchBasis, verdict: 'CURRENT' },
+      classificationBasis: set.classificationBasis,
+    },
     members,
     presented,
-    productRefs,
+    productRefs: productRefs.filter(({ resourceId }) => !rejected.has(resourceId)),
     set: Option.some(set),
   });
   if (checked.status !== 'CURRENT') {
@@ -310,7 +322,6 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   if (!DateTime.isLessThan(operationTime, catchUpEnd)) {
     return equivalence;
   }
-  const rejected = new Set(fence.catchUp.productIds);
   return {
     ...checked,
     rejectedProductRefs: input.productRefs.filter(({ resourceId }) => rejected.has(resourceId)),

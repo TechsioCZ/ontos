@@ -20,8 +20,21 @@ export type CatalogDiscoveryFenceParent =
   | { readonly keyColumn: string; readonly kind: 'CODE_HISTORY'; readonly table: string }
   /** Local override head: `target_kind` selects Product, Variant or Package Definition lineage. */
   | { readonly kind: 'OVERRIDE_TARGET' }
-  /** Tenant-shared input (vocabulary, hierarchy, authority): no Product key, one family marker. */
-  | { readonly kind: 'SHARED_FAMILY' };
+  /**
+   * Tenant-shared input (vocabulary, hierarchy, authority): no Product key, one family marker. A keyed marker
+   * also names the shared entity it changed, so a Guest read catching up can drop the Products under it.
+   */
+  | { readonly key?: CatalogDiscoveryFenceSharedKey; readonly kind: 'SHARED_FAMILY' };
+
+/**
+ * The shared entity a marker names. CATEGORY drops the Products assigned anywhere in the Category's subtree,
+ * BRAND the Products assigned to the Brand, ATTRIBUTE the Products with values of the Attribute Definition.
+ * CLASSIFICATION (no column) marks the tenant-wide classification counters: they move only in the same
+ * transaction as a keyed Category change or a Product's own assignment change, so the marker drops nothing.
+ */
+export type CatalogDiscoveryFenceSharedKey =
+  | { readonly column: string; readonly kind: 'ATTRIBUTE' | 'BRAND' | 'CATEGORY' }
+  | { readonly kind: 'CLASSIFICATION' };
 
 export interface CatalogDiscoveryFenceDependency {
   /**
@@ -122,6 +135,16 @@ const shared = (family: CatalogDiscoveryFenceFamily, table: string, options: Dep
 const sharedHead = (family: CatalogDiscoveryFenceFamily, table: string) =>
   shared(family, table, { auditColumns: REFRESHED });
 
+const keyed = (
+  family: CatalogDiscoveryFenceFamily,
+  table: string,
+  key: CatalogDiscoveryFenceSharedKey,
+  options: DependencyOptions = {},
+) => dependency(family, table, { key, kind: 'SHARED_FAMILY' }, options);
+
+const ATTRIBUTE_KEY = { column: 'attribute_definition_id', kind: 'ATTRIBUTE' } as const;
+const BRAND_KEY = { column: 'brand_id', kind: 'BRAND' } as const;
+
 const underValueSet = (table: string) =>
   dependency(FAMILY.attributeValues, table, { keyColumn: VALUE_SET_KEY, kind: 'PARENT_HEAD', table: VALUE_SETS });
 
@@ -133,16 +156,18 @@ const codeHistory = (family: CatalogDiscoveryFenceFamily, table: string, head: s
 
 /** Sorted by table name: the lock order and the statement order of the rendered fence. */
 export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenceDependency[] = [
-  shared(FAMILY.attributeDefinition, 'attribute_definition_revisions', { boundaryColumns: [EFFECTIVE_AT] }),
-  sharedHead(FAMILY.attributeDefinition, 'attribute_definitions'),
+  keyed(FAMILY.attributeDefinition, 'attribute_definition_revisions', ATTRIBUTE_KEY, {
+    boundaryColumns: [EFFECTIVE_AT],
+  }),
+  keyed(FAMILY.attributeDefinition, 'attribute_definitions', ATTRIBUTE_KEY, { auditColumns: REFRESHED }),
   underValueSet('attribute_value_items'),
   underValueSet('attribute_value_revisions'),
   // Product-level value sets and Variant overrides share this head (variant_id set = override).
   headByProduct(FAMILY.attributeValues, VALUE_SETS),
   // The owner calls a brand current only while its head equals the latest retained revision, so a
   // revision appended ahead of the head changes the answer without touching the head.
-  shared(FAMILY.brand, 'brand_revisions'),
-  shared(FAMILY.brand, 'brands', { guardColumns: ['brand_id', NAME, LIFECYCLE_STATE, CURRENT_REVISION] }),
+  keyed(FAMILY.brand, 'brand_revisions', BRAND_KEY),
+  keyed(FAMILY.brand, 'brands', BRAND_KEY, { guardColumns: ['brand_id', NAME, LIFECYCLE_STATE, CURRENT_REVISION] }),
   dependency(FAMILY.sourceOverride, 'catalog_local_override_heads', OVERRIDE_TARGET, { auditColumns: REFRESHED }),
   dependency(FAMILY.sourceOverride, 'catalog_local_override_revisions', OVERRIDE_TARGET),
   // A code revision names every Product of its code's history and head (see CODE_HISTORY). The GTIN
@@ -152,8 +177,10 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
   codeHistory(FAMILY.sku, 'commercial_sku_assignment_revisions', SKU_HEADS, 'normalized_code'),
   headByProduct(FAMILY.sku, SKU_HEADS),
   shared(FAMILY.measurementUnit, 'configuration_unit_revisions', { boundaryColumns: VALIDITY }),
-  shared(FAMILY.controlledValue, 'controlled_attribute_value_revisions', { boundaryColumns: [EFFECTIVE_AT] }),
-  sharedHead(FAMILY.controlledValue, 'controlled_attribute_values'),
+  keyed(FAMILY.controlledValue, 'controlled_attribute_value_revisions', ATTRIBUTE_KEY, {
+    boundaryColumns: [EFFECTIVE_AT],
+  }),
+  keyed(FAMILY.controlledValue, 'controlled_attribute_values', ATTRIBUTE_KEY, { auditColumns: REFRESHED }),
   // A time-limited grant ends by the clock: the immutable revision carries the validity interval.
   shared(FAMILY.fieldGrant, 'discovery_field_grant_revisions', { boundaryColumns: VALIDITY }),
   sharedHead(FAMILY.fieldGrant, 'discovery_field_grants'),
@@ -167,9 +194,12 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
   // Same currentness rule as the brand: the assignment head must equal its latest revision.
   byProduct(FAMILY.brandAssignment, 'product_brand_assignment_revisions'),
   headByProduct(FAMILY.brandAssignment, 'product_brand_assignments'),
-  shared(FAMILY.categoryHierarchy, 'product_categories', {
-    guardColumns: [CATEGORY_ID, 'parent_category_id', NAME, LIFECYCLE_STATE, CURRENT_REVISION],
-  }),
+  keyed(
+    FAMILY.categoryHierarchy,
+    'product_categories',
+    { column: CATEGORY_ID, kind: 'CATEGORY' },
+    { guardColumns: [CATEGORY_ID, 'parent_category_id', NAME, LIFECYCLE_STATE, CURRENT_REVISION] },
+  ),
   dependency(
     FAMILY.categoryAssignment,
     'product_category_assignments',
@@ -180,9 +210,12 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
   ),
   // Every Product's classification stamp carries both tenant-wide counters, so either one moving is
   // a shared change; the assignment table additionally names the assigned Product.
-  shared(FAMILY.categoryHierarchy, 'product_category_hierarchy_revisions', {
-    guardColumns: ['hierarchy_revision', 'assignment_revision'],
-  }),
+  keyed(
+    FAMILY.categoryHierarchy,
+    'product_category_hierarchy_revisions',
+    { kind: 'CLASSIFICATION' },
+    { guardColumns: ['hierarchy_revision', 'assignment_revision'] },
+  ),
   byProduct(FAMILY.productLocalized, 'product_localized_fact_revisions'),
   headByProduct(FAMILY.productLocalized, 'product_localized_facts'),
   byProduct(FAMILY.productType, 'product_type_assignments'),
