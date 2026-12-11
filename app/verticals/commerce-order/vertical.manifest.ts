@@ -21,8 +21,11 @@ import { completeOrderApprovalConsumptionAction } from './src/actions/complete-o
 import { completeOrderPreparationAction } from './src/actions/complete-order-preparation.action.ts';
 import { finalizationIntentResourceDescriptor } from './shared/resources/finalization-intent.ts';
 import { OrderCommitmentStateApi } from './shared/apis/order-commitment-state.ts';
+import { OrderDetailApi } from './shared/apis/order-detail.ts';
+import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { OrderFinalizationWorkApi } from './shared/apis/order-finalization-work.ts';
 import { orderResourceDescriptor } from './shared/resources/order.ts';
+import { commerceOrderStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { PreparedOrderApprovalBindingApi } from '@app/commerce-order-contracts/prepared-order-approval-binding';
 import { PreparedOrderPricingBindingApi } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
@@ -45,29 +48,10 @@ const staffSearchUnit = (resource: OntosResourceType): StaffSearchRegistration['
 
 /*
  * Staff search (F-3/F-4/F-8). Every Order read is scoped to the selling Legal Entity
- * (legalEntityScope 'required') and the module has no LIST read, so every unit's company scope is
- * 'required'.
- *
- * The Order is blocked, with exactLookup false and no staff index writer. The staff-facing Order
- * commitment state read is Legal Entity scoped without row selectors and the owner answers it only
- * for the Order's buyer principal, reporting every other Order as not found. That buyer-subject rule
- * is not a dimension Core Access evaluates, so an indexed entry would show every Order to the whole
- * Legal Entity. The reads that reach an Order without the buyer are not staff lookups: the
- * finalization worker's CONSUME work read finds an Order by its identifier only for the Order
- * module's own worker, and the committed approval evidence read admits Customer Context under its
- * own authority.
+ * (legalEntityScope 'required'). The Order is indexed under its staff detail read
+ * `commerce.order.order.read` (generated registration below); the commit and the approval consumption write its
+ * entry in their own transactions.
  */
-const orderStaffSearch: StaffSearchRegistration = {
-  declaration: {
-    dimensions: ['buyer-subject', 'legal-entity', 'record-key'],
-    exactLookup: false,
-    fieldGrantsInexpressible: false,
-    legalEntityScope: 'required',
-    searchable: true,
-  },
-  fields: { body: [], identifiers: ['order-id'], secondary: ['storefront'], title: 'counterparty' },
-  unit: staffSearchUnit(orderResourceDescriptor),
-};
 
 /**
  * The acceptance bundle, commitment attempt, finalization intent and proof request are parts of the
@@ -141,6 +125,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       // <generated-module-manifest-apis>
       'committed-order-approval-evidence': CommittedOrderApprovalEvidenceApi,
       'order-commitment-state': OrderCommitmentStateApi,
+      'order-detail': OrderDetailApi,
       'order-finalization-work': OrderFinalizationWorkApi,
       'prepared-order-approval-binding': PreparedOrderApprovalBindingApi,
       'prepared-order-pricing-binding': PreparedOrderPricingBindingApi,
@@ -156,6 +141,11 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       // </generated-module-manifest-components>
     },
     events: [],
+    operationContracts: [
+      // <generated-module-manifest-operation-contracts>
+      { apiKey: 'order-detail', operationKey: 'orderDetail.execute', registration: orderDetailRead },
+      // </generated-module-manifest-operation-contracts>
+    ],
     reports: [
       // <generated-module-manifest-reports>
       // </generated-module-manifest-reports>
@@ -199,7 +189,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       timelines: [],
     },
     staffSearch: [
-      orderStaffSearch,
+      ...commerceOrderStaffSearchRegistrations,
       orderWorkPart(acceptanceBundleResourceDescriptor, 'bundle-id'),
       orderWorkPart(commitmentAttemptResourceDescriptor, 'attempt-id'),
       orderWorkPart(finalizationIntentResourceDescriptor, 'intent-id'),
