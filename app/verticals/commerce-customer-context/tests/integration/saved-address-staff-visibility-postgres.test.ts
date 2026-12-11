@@ -90,7 +90,11 @@ const seedGrant = (admin: PgClient.PgClient, tenantId: string, seed: GrantSeed) 
     }),
   );
 
-const seedAddress = (admin: PgClient.PgClient, world: Omit<World, 'principals'>, address: SeededAddress) =>
+const seedAddress = (
+  admin: PgClient.PgClient,
+  world: Pick<World, 'granted' | 'legalEntityId' | 'tenantId'>,
+  address: SeededAddress,
+) =>
   admin`insert into commerce_customer_context.saved_addresses
     (saved_address_id, tenant_id, legal_entity_id, customer_profile_id, source_kind, address_line_1, locality,
      postal_code, country_code, purposes, lifecycle, removed_at, revision, last_action_invocation_id,
@@ -100,7 +104,10 @@ const seedAddress = (admin: PgClient.PgClient, world: Omit<World, 'principals'>,
       '["DELIVERY"]'::jsonb, ${address.lifecycle}, ${address.lifecycle === 'REMOVED' ? REMOVED_AT : null}::timestamptz,
       1, ${randomUUID()}::uuid, ${world.granted}::uuid)`;
 
-/** One company of Counterparty and Retail address books, and principals holding every kind of grant or none. */
+/**
+ * One company of Counterparty and Retail address books, principals holding every kind of grant or none, and another
+ * Tenant with the same company id, Counterparty and granted principal whose address must never be answered here.
+ */
 const seedWorld = Effect.fn('SavedAddressStaffVisibilityTest.seed')(function* seedWorld(admin: PgClient.PgClient) {
   const tenantId = randomUUID();
   const legalEntityId = randomUUID();
@@ -110,6 +117,9 @@ const seedWorld = Effect.fn('SavedAddressStaffVisibilityTest.seed')(function* se
   const revoked = randomUUID();
   const otherPermission = randomUUID();
   const otherCompany = randomUUID();
+  const otherTenantPrincipal = randomUUID();
+  const otherTenantId = randomUUID();
+  const otherTenantProfile = randomUUID();
   const counterpartyProfile = randomUUID();
   const otherCompanyProfile = randomUUID();
   const retailProfile = randomUUID();
@@ -134,6 +144,31 @@ const seedWorld = Effect.fn('SavedAddressStaffVisibilityTest.seed')(function* se
     { companyId: otherLegalEntityId, principalId: otherCompany, profileId: otherCompanyProfile },
   ];
   yield* Effect.forEach(grants, (seed) => seedGrant(admin, tenantId, seed), { discard: true });
+  yield* seedProfile(admin, otherTenantId, legalEntityId, {
+    counterparty,
+    id: otherTenantProfile,
+    kind: 'COUNTERPARTY',
+  });
+  yield* Effect.forEach(
+    [granted, otherTenantPrincipal],
+    (principalId) =>
+      seedGrant(admin, otherTenantId, { companyId: legalEntityId, principalId, profileId: otherTenantProfile }),
+    { discard: true },
+  );
+  const otherTenant = { granted, legalEntityId, tenantId: otherTenantId };
+  yield* admin.withTransaction(
+    inCompany(admin, otherTenantId, legalEntityId).pipe(
+      Effect.andThen(
+        seedAddress(admin, otherTenant, {
+          counterpartyResourceId: counterparty,
+          customerProfileId: otherTenantProfile,
+          lifecycle: 'ACTIVE',
+          profileKind: 'COUNTERPARTY',
+          savedAddressId: randomUUID(),
+        }),
+      ),
+    ),
+  );
   const addresses: readonly SeededAddress[] = [
     {
       counterpartyResourceId: counterparty,
@@ -157,7 +192,10 @@ const seedWorld = Effect.fn('SavedAddressStaffVisibilityTest.seed')(function* se
       Effect.andThen(Effect.forEach(addresses, (address) => seedAddress(admin, world, address), { discard: true })),
     ),
   );
-  return { ...world, principals: [granted, storefrontOnly, revoked, otherPermission, otherCompany, randomUUID()] };
+  return {
+    ...world,
+    principals: [granted, storefrontOnly, revoked, otherPermission, otherCompany, otherTenantPrincipal, randomUUID()],
+  };
 });
 
 const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
