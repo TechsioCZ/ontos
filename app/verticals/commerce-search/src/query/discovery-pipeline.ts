@@ -96,6 +96,8 @@ export interface DiscoveryQueryInput<E, R> extends Pick<
   BuildCoreQueryInput,
   'group' | 'include' | 'intent' | 'pageSize'
 > {
+  /** Owner reads sent beside the coverage call (`DiscoveryReleaseContext['besideCoverage']`). */
+  readonly besideCoverage?: Effect.Effect<unknown>;
   readonly requestedMarketId?: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>;
   /** Group-specific predicates and metric authority, resolved for this admitted context. */
   readonly resolveTerms: (
@@ -655,6 +657,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   const verify = Effect.fnUntraced(function* verify(
     productRefs: DiscoveryReleaseEvidence['productRefs'],
     facets: DiscoveryReleaseEvidence['facets'],
+    besideCoverage?: Effect.Effect<unknown>,
   ) {
     const baseEvidence = {
       catalogBasis,
@@ -671,7 +674,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     );
     const proof = yield* verifyDiscoveryRelease(
       evidence,
-      { call: snapshotCall, deferredAdmission: context.deferredAdmission, scope },
+      { besideCoverage, call: snapshotCall, deferredAdmission: context.deferredAdmission, scope },
       rereadIdentity,
     );
     return { evidence, proof: copyObservation(proof) };
@@ -847,7 +850,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     QUERY_PARSE_OPTIONS,
   )(page.hits.map(({ document }) => document.ref)).pipe(Effect.catch(unavailable));
   const facets = yield* resolveReleaseFacets(page.counts, terms.facetValues ?? [], scope);
-  const { evidence, proof } = yield* verify(productRefs, facets);
+  const { evidence, proof } = yield* verify(productRefs, facets, input.besideCoverage);
   const released = yield* filterReleasedPage(
     page,
     proof,
