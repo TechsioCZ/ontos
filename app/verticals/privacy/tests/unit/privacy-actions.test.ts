@@ -1,4 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { unrecordedPrivacyStaffEntries } from '../support/privacy-staff-entries.ts';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Exit, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -296,7 +297,7 @@ describe('Privacy Actions', () => {
           recordAuditEvidence: collector.recordAuditEvidence,
           recordDataAccess: collector.recordDataAccess,
           scope,
-          services: { create: repository.create },
+          services: { create: repository.create, staff: unrecordedPrivacyStaffEntries },
         },
       );
 
