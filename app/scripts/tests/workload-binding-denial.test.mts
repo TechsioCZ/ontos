@@ -137,6 +137,7 @@ const scopeOf = (
 const ports: AccessDecisionPorts = {
   authorityFor: () => ({
     readCells: () => Effect.succeed([]),
+    readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
     readConnection: () => Effect.succeed(Option.none()),
     // The company the workload names is the tenant's: its binding, not ownership, decides these cases.
     readCompanyOwnership: () => Effect.succeed(true),
@@ -144,7 +145,7 @@ const ports: AccessDecisionPorts = {
     readTeamIds: () => Effect.succeed([]),
   }),
   check: { checkBulk: () => Effect.succeed([]) },
-  decisionLog: { record: () => Effect.void },
+  decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
   legalEntities: { listCandidateIds: () => Effect.succeed([]) },
   principalKinds: { readKind: (query) => Effect.succeed(kindOf(query.principalId)) },
   workloadBindings: {

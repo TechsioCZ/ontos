@@ -26,7 +26,7 @@ import {
 } from '@app/core-runtime/access/enforcement';
 import type { SubjectInspectionInput } from '@app/core-runtime/access/enforcement';
 import {
-  AccessDecisionLogBatchLive,
+  AccessDecisionLogLive,
   AccessIntentLive,
   AccessPrincipalKindSourceLive,
   TenantIntentLoaderLive,
@@ -214,7 +214,7 @@ const inspectionLayer = (input: {
       );
       const ports = Layer.mergeAll(
         AccessIntentLive.pipe(Layer.provide(TenantIntentLoaderLive)),
-        AccessDecisionLogBatchLive,
+        AccessDecisionLogLive,
         AccessPrincipalKindSourceLive,
         SubjectInspectionIdentitySourceLive,
         Layer.succeed(DecisionCheck, countedCheck(enginePortOf(rpc), input.counters)),

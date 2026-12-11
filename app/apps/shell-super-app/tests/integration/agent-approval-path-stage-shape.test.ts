@@ -28,7 +28,6 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { InstalledModuleCatalogServiceLive } from '@app/core-runtime/modules/active-application-composition';
 import {
   AccessDecisionLive,
-  AccessDecisionLogBatchLive,
   AccessDecisionLogLive,
   AccessIntentLive,
   AccessPrincipalKindSourceLive,
@@ -597,7 +596,6 @@ const shellLayer = (input: {
       const ports = Layer.mergeAll(
         AccessIntentLive.pipe(Layer.provide(TenantIntentLoaderLive)),
         AccessDecisionLogLive,
-        AccessDecisionLogBatchLive,
         AccessPrincipalKindSourceLive,
         LegalEntityCandidatesLive,
         Layer.succeed(DecisionCheck, enginePortOf(rpc)),

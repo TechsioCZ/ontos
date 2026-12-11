@@ -58,6 +58,7 @@ const gateFor = (options: { readonly boundWorkloadKeys?: readonly string[]; read
   return makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.die('Only a human decision reads authority cells'),
+      readCellsMany: () => Effect.die('Only a human decision reads authority cells'),
       readConnection: () => Effect.die('Only an agent decision reads a connection'),
       // A person who resolves no live membership scope is refused by the scope read itself.
       // The company the workload names is the tenant's: its binding, not ownership, decides these cases.
@@ -66,7 +67,10 @@ const gateFor = (options: { readonly boundWorkloadKeys?: readonly string[]; read
       readTeamIds: () => Effect.die('Only a human decision reads team ids'),
     }),
     check: { checkBulk: () => Effect.die('A workload admission never asks the v2 engine') },
-    decisionLog: { record: () => Effect.die('A workload decision is never a v2 evidence row') },
+    decisionLog: {
+      record: () => Effect.die('A workload decision is never a v2 evidence row'),
+      recordAll: () => Effect.die('A workload decision is never a v2 evidence row'),
+    },
     legalEntities: { listCandidateIds: () => Effect.die('A workload admission never lists companies') },
     principalKinds: { readKind: () => Effect.succeed(Option.some(options.kind)) },
     workloadBindings,
@@ -74,7 +78,7 @@ const gateFor = (options: { readonly boundWorkloadKeys?: readonly string[]; read
 };
 
 describe('Commerce Market Catalog current read workload admission', () => {
-  it('declares the reviewed storefront and source-read workloads beside the preserved human declaration and Pricing actor', () => {
+  it('declares the reviewed workloads, preserved human declaration and explicit module callers', () => {
     const { descriptor } = currentMarketCatalogRead;
     expect(descriptor.accessWorkload).toEqual({
       reason:
@@ -87,8 +91,11 @@ describe('Commerce Market Catalog current read workload admission', () => {
       modes: ['run'],
       risk: 'routine',
     });
-    expect(descriptor.accessActor).toMatchObject({ callers: ['pricing'], subject: 'identity' });
-    expect(descriptor.accessActor?.subjectWorkloads).toEqual([sourceReadWorkload]);
+    expect(descriptor.accessActor).toMatchObject({
+      callers: ['pricing', 'assortment', 'commerce-storefront-api'],
+      subject: 'identity',
+    });
+    expect(descriptor.accessActor?.subjectWorkloads).toEqual([sourceReadWorkload, storefrontWorkload]);
     expect(descriptor.legalEntityScope).toBe('required');
   });
 

@@ -20,7 +20,6 @@ import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
 import {
   AccessDecisionLive,
-  AccessDecisionLogBatchLive,
   AccessDecisionLogLive,
   AccessIntentLive,
   AccessPrincipalKindSourceLive,
@@ -165,7 +164,6 @@ const gateLayer = (input: {
       const ports = Layer.mergeAll(
         AccessIntentLive.pipe(Layer.provide(TenantIntentLoaderLive)),
         AccessDecisionLogLive,
-        AccessDecisionLogBatchLive,
         AccessPrincipalKindSourceLive,
         LegalEntityCandidatesLive,
         Layer.succeed(DecisionCheck, countedCheck(enginePortOf(rpc), input.counters)),
