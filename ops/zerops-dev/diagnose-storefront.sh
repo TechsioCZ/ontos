@@ -26,6 +26,43 @@ remote() {
 cpu_stat() { printf '%s\n' 'cat /sys/fs/cgroup/cpu.stat 2>/dev/null | tr "\n" " "; echo' | remote app 2>/dev/null | tail -n 1 || true; }
 
 psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -q -c 'create extension if not exists pg_stat_statements'
+# What one trusted-scope check costs: the gateway-grant RLS predicates call trust.current_tenant_id() and
+# trust.current_legal_entity_id(), each verifying the sealed scope. Measured as the admin login in a transaction that
+# seals a scope the way trust.establish_gateway_scope does, then rolls back (nothing is written).
+echo '### Trusted scope check cost (1000 calls each, then statements under the Assortment request role)'
+read -r s_tenant s_entity s_principal < <(psqlq -c "select p.tenant_id, l.legal_entity_id, p.principal_id
+  from core.principals p join core.legal_entities l on l.tenant_id = p.tenant_id
+  join core.tenants t on t.tenant_id = p.tenant_id where t.slug = 'ontos-demo' and p.kind = 'service' limit 1" | tr '\t' ' ') || true
+scope_regex="$(psqlq -c "select substring(prosrc from 'regexp_match\(v_sealed, ''([^'']+)''\)') from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'trust' and p.proname = 'verified_scope'")"
+if [[ -n "${s_tenant:-}" ]]; then
+  psql "$DB_URL" --no-psqlrc -At -v t="$s_tenant" -v e="$s_entity" -v pr="$s_principal" -v rx="$scope_regex" <<'SQL' 2>&1 |
+begin;
+select 'sealed ' || (set_config('ontos_trust.scope', x.p || '|' || trust.scope_mac(x.p), true) <> '')
+  from (select trust.scope_payload(pg_current_xact_id(), clock_timestamp() + interval '10 minutes', :'t'::uuid, :'e'::uuid) as p) x;
+select 'current_tenant_id ok ' || (trust.current_tenant_id() = :'t'::uuid);
+\echo -- trust.current_tenant_id() x1000
+explain (analyze, timing off, summary, costs off) select trust.current_tenant_id() from generate_series(1, 1000);
+\echo -- trust.verified_scope() x1000
+explain (analyze, timing off, summary, costs off) select trust.verified_scope() from generate_series(1, 1000);
+\echo -- trust.scope_mac() x1000
+explain (analyze, timing off, summary, costs off) select trust.scope_mac('v2|1|2|r|t|e') from generate_series(1, 1000);
+\echo -- the seal regexp x1000
+explain (analyze, timing off, summary, costs off) select pg_catalog.regexp_match(current_setting('ontos_trust.scope'), :'rx') from generate_series(1, 1000);
+\echo -- sha256 x1000
+explain (analyze, timing off, summary, costs off) select pg_catalog.sha256(pg_catalog.convert_to(g::text, 'UTF8')) from generate_series(1, 1000) g;
+set local role assortment_runtime;
+\echo -- as assortment_runtime: principal kind (RLS)
+explain (analyze, buffers, summary, costs off) select kind from core.principals where tenant_id = :'t'::uuid and principal_id = :'pr'::uuid limit 1;
+\echo -- as assortment_runtime: legal entities (RLS)
+explain (analyze, buffers, summary, costs off) select legal_entity_id from core.legal_entities where tenant_id = :'t'::uuid;
+\echo -- as assortment_runtime: scope read-back
+explain (analyze, summary, costs off) select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id;
+rollback;
+SQL
+  grep -v '^\s*$' | sed 's/^/  /'
+fi
+
 coverage_calls() {
   psqlq -c "select coalesce(sum(calls), 0) from pg_stat_statements where query like '%read_guest_coverage_verification%'"
 }
@@ -98,7 +135,7 @@ profile() { # profile PID NAME
   sed -n '/^profile /,$p' "$OUT/profile-$2.txt" | head -n 75
 }
 profile "$shell_pid" shell
-other_pid="$(awk -v shell="$shell_pid" '$1 != shell {print $1; exit}' "$OUT/procs.txt")"
+other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
 if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
 
 window_end="$(date +%s.%N)"
