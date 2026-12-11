@@ -19,12 +19,12 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { loadCatalog, makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
+import { loadCatalog, makeShellIdentityClient, parseBootstrapSpec } from '../zerops-stable/bootstrap.mjs';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import {
   REMOTE_PREAMBLE,
   modulesScript,
-  parseBootstrapBundle,
+  parseBundleAccounts,
   runRemote,
   workloadsScript,
 } from '../zerops-stable/gha-bootstrap.mjs';
@@ -47,15 +47,28 @@ const fail = (message) => {
 const quoted = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
 const base64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 
-/** Every storefront of the bundle with its tenant, seller, owner and public origin. */
+/**
+ * The bundle as a rerun reads it: its envelope and accounts file checked as the accounts phase checks them, and its
+ * storefront spec. The rest of the bundle is first-install input and is not held against today's topology.
+ */
+export const readBundle = (text, config) => ({
+  accounts: parseBundleAccounts(text, { config }),
+  spec: parseBootstrapSpec(JSON.parse(text).spec, loadCatalog()),
+});
+
+/** Every storefront of the bundle that DEV deploys, with its tenant, seller, owner and public origin. */
 export const storefrontsOf = (bundle, config) =>
   bundle.spec.tenants.flatMap((tenant) => {
     const written = bundle.accounts.tenants.find(({ slug }) => slug === tenant.slug);
     const owner = written.accounts.find(({ grants }) => grants?.owner === true) ?? fail(`${tenant.slug} has no owner`);
-    return tenant.storefronts.map(({ service, storefrontAppId }) => ({
+    return tenant.storefronts.filter(({ service }) => Object.hasOwn(config.services, service)).map(({ service, storefrontAppId }) => ({
       legalEntityId: written.legalEntity.legalEntityId,
       origin: config.origins[service] ?? fail(`no origin for ${service}`),
-      owner: { email: owner.email, password: bundle.passwords.get(owner.email.toLowerCase()), principalId: owner.principalId },
+      owner: {
+        email: owner.email,
+        password: typeof owner.password === 'string' ? owner.password : fail(`${owner.email} has no password`),
+        principalId: owner.principalId,
+      },
       service,
       serviceId: config.services[service] ?? fail(`no service id for ${service}`),
       storefrontAppId,
@@ -326,7 +339,11 @@ const main = async () => {
   const { values } = parseArgs({ options: { config: { type: 'string' }, only: { type: 'string' } } });
   if (values.config === undefined) fail('Usage: storefront-access.mjs --config DEV.json [--only storefront,shop,n1]');
   const config = await loadStableConfig(values.config);
-  const bundle = parseBootstrapBundle(process.env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
+  const bundle = readBundle(process.env.STABLE_BOOTSTRAP_JSON, config);
+  const declared = bundle.spec.tenants.flatMap(({ storefronts }) => storefronts.map(({ service }) => service));
+  for (const service of declared.filter((name) => !Object.hasOwn(config.services, name))) {
+    process.stderr.write(`${service}: not deployed on DEV (no service in the config), not registered\n`);
+  }
   const store = createSecretStore({ token: process.env.ZEROPS_TOKEN });
   const only = values.only === undefined || values.only === '' ? undefined : values.only.split(',');
   const log = (line) => process.stderr.write(`${line}\n`);
