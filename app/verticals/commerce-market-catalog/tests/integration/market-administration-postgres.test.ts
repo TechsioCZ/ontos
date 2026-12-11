@@ -585,6 +585,8 @@ it.live('limits forced Tenant RLS tables to governed routines and exact admissio
         executable_routines: [
           'advance_market_retirement_intent(uuid, uuid, jsonb)',
           'associate_storefront(uuid, uuid, jsonb)',
+          // The owner-published generation function the storefront fence statement reads.
+          'completeness_generation()',
           'create_market(uuid, uuid, jsonb)',
           'list_markets(uuid, uuid, uuid, integer)',
           'read_current_market_catalog(uuid, uuid, jsonb)',
