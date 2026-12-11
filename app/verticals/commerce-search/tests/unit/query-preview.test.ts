@@ -206,6 +206,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     sliceBasisKey: digest,
     sliceId: id('6'),
     state: settings.live === 'retired' ? 'RETIRED' : 'SERVING',
+    successor: null,
     tenantId,
     validFrom: DateTime.toDateUtc(now),
     validUntil: DateTime.toDateUtc(settings.live === 'expired' ? now : until),

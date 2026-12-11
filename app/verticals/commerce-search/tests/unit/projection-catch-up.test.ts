@@ -687,6 +687,7 @@ const makeServing = (world: World) => {
       sliceBasisKey,
       sliceId,
       state: 'SERVING',
+      successor: null,
       tenantId,
       validFrom: DateTime.toDateUtc(world.baseSeal.validFrom),
       validUntil: DateTime.toDateUtc(world.baseSeal.validUntil),

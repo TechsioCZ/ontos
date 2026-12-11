@@ -77,6 +77,7 @@ const lockRunner = (predicate = runnerScope) => `
     FOR UPDATE OF runner;
     IF NOT FOUND THEN RETURN; END IF;`;
 const sealLeaseOwner = `${runnerScope} AND runner.lease_owner = $13`;
+const successorLeaseOwner = `${runnerScope} AND runner.lease_owner = $6`;
 // The runner lease of the delivery named by $3, rechecked with the wall clock after waiting for the row.
 const runnerLease = `${runnerScope} AND runner.lease_owner = $3 AND runner.lease_expires_at > clock_timestamp()`;
 const requireRunnerLease = `
@@ -647,6 +648,29 @@ export const runRoutines = {
     RETURNING true`,
     `${lockRunner(sealLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
   ),
+  // Stages the publication the runner seals next, under the same lease, run and seal-revision fence as seal_lane.
+  // $4 the successor, $5 the expected seal revision, $6 the runner lease owner.
+  stageLaneSuccessor: routine(
+    'stage_lane_successor',
+    [uuid, json, bigint, text],
+    applied,
+    `
+    UPDATE commerce_search.slice_lanes l
+    SET successor = $4
+    WHERE ${laneScope} AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING')
+      AND jsonb_typeof($4) = 'object' AND $5 >= 0 AND l.seal_revision = $5 AND EXISTS (
+        SELECT 1 FROM commerce_search.projection_runners runner
+        WHERE ${successorLeaseOwner} AND runner.lease_expires_at > clock_timestamp() AND EXISTS (
+          SELECT 1 FROM commerce_search.slice_runs r
+          WHERE ${laneRunEpoch} AND (
+            (r.status = 'RUNNING' AND r.lease_owner = $6 AND r.lease_expires_at > clock_timestamp())
+            OR (l.state = 'SERVING' AND r.status = 'ACTIVATED')
+          )
+        )
+      )
+    RETURNING true`,
+    `${lockRunner(successorLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
+  ),
   upsertSlicePlan: routine(
     'upsert_slice_plan',
     [uuid, text, text, text, json],
@@ -787,3 +811,6 @@ export const RUNNER_WIRING_ROUTINE_SQL = [
 
 /** The seller's lane work read of the lane-building runner, created once after the runner wiring. */
 export const LANE_BUILD_ROUTINE_SQL = renderRoutine(runRoutines.readLaneWork);
+
+/** The successor publication a runner stages before its Core commit, created once after the lane build. */
+export const LANE_SUCCESSOR_ROUTINE_SQL = renderRoutine(runRoutines.stageLaneSuccessor);

@@ -697,6 +697,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                 sliceBasisKey: basisKey,
                 sliceId: id('6'),
                 state: 'SERVING',
+                successor: null,
                 tenantId,
                 validFrom: DateTime.toDateUtc(from),
                 validUntil: DateTime.toDateUtc(DateTime.add(now, { milliseconds: sealDurationMs })),

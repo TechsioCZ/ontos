@@ -669,6 +669,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     sliceBasisKey: basisKey,
     sliceId: id('6'),
     state: fixtureLaneState(settings.proposed),
+    successor: null,
     tenantId,
     validFrom: DateTime.toDateUtc(from),
     validUntil: DateTime.toDateUtc(settings.expires === 'lane' ? releasedAt : until),

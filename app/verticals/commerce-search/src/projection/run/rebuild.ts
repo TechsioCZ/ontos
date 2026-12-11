@@ -56,7 +56,7 @@ export interface DiscoveryPublication {
 }
 
 /** A run-state write of the claimed run; a lease transaction around it may also be unavailable. */
-type RunStateWrite<K extends 'finishRun' | 'recordRunPage' | 'sealLane'> = Effect.Effect<
+type RunStateWrite<K extends 'finishRun' | 'recordRunPage' | 'sealLane' | 'stageLaneSuccessor'> = Effect.Effect<
   Effect.Success<ReturnType<RunState[K]>>,
   Effect.Error<ReturnType<RunState[K]>> | ReturnType<typeof unavailable>
 >;
@@ -109,6 +109,9 @@ export interface DiscoveryRebuildPorts {
       input: DiscoveryPageReceipt & { readonly runId: string; readonly runnerId: string },
     ) => RunStateWrite<'recordRunPage'>;
     readonly sealLane: (input: LaneSeal) => RunStateWrite<'sealLane'>;
+    readonly stageLaneSuccessor: (
+      input: Parameters<RunState['stageLaneSuccessor']>[0],
+    ) => RunStateWrite<'stageLaneSuccessor'>;
   };
   /** Expose evidence only to the scoped registration lookup during this activation call. */
   readonly withActivationEvidence: (
@@ -529,6 +532,41 @@ const applyDiscoveryPublication = Effect.fn('CommerceSearch.applyDiscoveryPublic
   return activated;
 });
 
+/**
+ * Stage the seal an activation publishes on the lane before Core activates it: a read that finds the new generation
+ * active before the seal serves this successor instead of the lane's previous seal.
+ */
+const stageDiscoverySuccessor = Effect.fn('CommerceSearch.stageDiscoverySuccessor')(function* stage(
+  run: ClaimedDiscoveryRun,
+  ports: DiscoveryRebuildPorts,
+  { activeRevision, catalogBasis, expectedSealRevision, invalidationRevision, proof }: Promotion,
+) {
+  const deadline = earliestHorizon(yield* ports.readReleaseHorizons(run, catalogBasis, proof));
+  const staged = yield* ports.state.stageLaneSuccessor({
+    analyzerIdentity: run.analyzerIdentity,
+    attributeRoleBindings: run.attributeRoleBindings,
+    catalogBasis,
+    classificationBasis: proof.classificationBasis,
+    coreActiveRevision: activeRevision,
+    coreInvalidationRevision: invalidationRevision,
+    coverageDigest: proof.digest,
+    coverageSetId: proof.setId,
+    expectedSealRevision,
+    generationKey: run.generationKey,
+    laneId: run.laneId,
+    policyEpoch: proof.policyEpoch,
+    releaseDeadline: deadline,
+    runnerId: run.runnerId,
+    sliceBasisKey: proof.sliceBasisKey,
+    validFrom: DateTime.formatIso(proof.validFrom),
+    validUntil: DateTime.formatIso(proof.validUntil),
+  });
+  if (staged.length !== 1) {
+    return yield* unavailable('Discovery lane successor lost its compare-and-set fence');
+  }
+  return staged;
+});
+
 const publishDiscoveryRun = Effect.fn('CommerceSearch.publishDiscoveryRun')(function* publish(
   run: ClaimedDiscoveryRun,
   ports: DiscoveryRebuildPorts,
@@ -720,6 +758,7 @@ const activateDiscoveryRun = Effect.fn('CommerceSearch.activateDiscoveryRun')(fu
     rebuildVersion,
     seal: proof,
   });
+  yield* stageDiscoverySuccessor(run, ports, ordinary);
   const promotion = yield* ports
     .withActivationEvidence(
       identity,

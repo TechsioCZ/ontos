@@ -1105,6 +1105,7 @@ const retirementFixture = Effect.fnUntraced(function* fixture(
           ]),
         ).pipe(Effect.as([{ applied: true }])),
       sealLane: () => Effect.succeed([{ applied: true }]),
+      stageLaneSuccessor: () => Effect.succeed([{ applied: true }]),
     },
     withActivationEvidence: (_identity, value, activate) =>
       Ref.set(evidence, Option.some(value)).pipe(

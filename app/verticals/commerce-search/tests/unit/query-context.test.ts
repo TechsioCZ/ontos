@@ -109,6 +109,7 @@ const laneAt = (now: DateTime.Utc) => ({
   sliceBasisKey: digest,
   sliceId: '33333333-3333-4333-8333-333333333333',
   state: 'SERVING',
+  successor: null,
   tenantId,
   validFrom: DateTime.toDateUtc(now),
   validUntil: DateTime.toDateUtc(DateTime.add(now, { minutes: 1 })),
@@ -567,6 +568,79 @@ describe('guest discovery context', () => {
       const noDeadline = yield* readServingLane(guest, serving, scope, DateTime.subtract(sealEnd, { milliseconds: 1 }));
       expect(noDeadline.lane.releaseDeadline).toBeNull();
       expectRetryableUnavailable(yield* Effect.flip(readServingLane(guest, serving, scope, sealEnd)));
+    }),
+  );
+
+  it.effect('serves the staged successor only while Core already holds its generation and revisions', () =>
+    Effect.gen(function* checkSuccessor() {
+      const now = yield* testNow;
+      const guest = guestAt(now);
+      const ready = readyEntry(now);
+      const sealEnd = DateTime.add(now, { minutes: 2 });
+      const successor = {
+        analyzerIdentity: 'cs-text-v1',
+        catalogBasis: { staged: true },
+        classificationBasis: 'classifications-v2',
+        coreActiveRevision: '9007199254740994',
+        coreInvalidationRevision: '1',
+        coverageDigest: `v1:${'b'.repeat(64)}`,
+        coverageSetId: '44444444-4444-4444-8444-444444444444',
+        generationKey: 'generation-2',
+        policyEpoch: '2',
+        releaseDeadline: null,
+        sealRevision: '2',
+        sliceBasisKey: digest,
+        validFrom: DateTime.formatIso(now),
+        validUntil: DateTime.formatIso(sealEnd),
+      };
+      const generation = {
+        activeGenerationKey: successor.generationKey,
+        activeRevision: successor.coreActiveRevision,
+        coverageVerified: true,
+        coveredInvalidationRevision: successor.coreInvalidationRevision,
+        invalidationRevision: successor.coreInvalidationRevision,
+        latestProjectionVersion: '1',
+        rebuildVersion: '1',
+      };
+      const read = (
+        lane: { readonly sealRevision?: bigint; readonly successor: typeof successor },
+        core: typeof generation,
+      ) =>
+        readServingLane(
+          guest,
+          { lookup: () => Effect.succeed(Option.some({ ...ready, lane: { ...ready.lane, ...lane } })) },
+          scope,
+          now,
+        ).pipe(
+          Effect.provideService(
+            CoreSearchProjectionStore,
+            CoreSearchProjectionStore.of({
+              ...makeInMemoryCoreSearchProjectionStore([]),
+              readGeneration: () => Effect.succeed(core),
+            }),
+          ),
+          Effect.map((discovery) => discovery.lane),
+        );
+      // Core committed the successor's generation but the seal has not landed yet: the successor is served.
+      const between = yield* read({ successor }, generation);
+      expect(between).toMatchObject({
+        catalogBasis: successor.catalogBasis,
+        classificationBasis: successor.classificationBasis,
+        coreActiveRevision: successor.coreActiveRevision,
+        coreInvalidationRevision: successor.coreInvalidationRevision,
+        coverageDigest: successor.coverageDigest,
+        coverageSetId: successor.coverageSetId,
+        policyEpoch: successor.policyEpoch,
+        sealRevision: 2n,
+        validUntil: sealEnd,
+      });
+      // Before the Core commit, for another generation or revision, and once the seal landed, the seal stands.
+      const sealed = { coverageSetId: ready.lane.coverageSetId, policyEpoch: ready.lane.policyEpoch };
+      const before = { ...generation, activeRevision: '9007199254740993', invalidationRevision: '0' };
+      expect(yield* read({ successor }, before)).toMatchObject({ ...sealed, sealRevision: 1n });
+      expect(yield* read({ successor }, { ...generation, activeGenerationKey: 'generation-1' })).toMatchObject(sealed);
+      expect(yield* read({ successor }, { ...generation, invalidationRevision: '2' })).toMatchObject(sealed);
+      expect(yield* read({ sealRevision: 2n, successor }, generation)).toMatchObject({ ...sealed, sealRevision: 2n });
     }),
   );
 
