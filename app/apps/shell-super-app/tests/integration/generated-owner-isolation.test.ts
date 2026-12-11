@@ -55,7 +55,7 @@ import {
 } from '../../../../packages/core-runtime/src/auth/external-identity/verifier.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
-import { CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
 import { applicationCompositionAuthority } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { makeModuleEntrypointGateway } from '../../../../packages/core-runtime/src/modules/module-entrypoint-gateway.ts';
@@ -115,6 +115,9 @@ import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
+import { OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
+import { OntosSearchCorpus } from '../../api/ontos-search/corpus.ts';
+import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
 import { GENERATED_OWNER, createGeneratedOwnerFixture } from './generated-owner-fixture.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
@@ -598,14 +601,14 @@ it.live(
     const admin = yield* makeTestPgClient(connections.admin.connectionString);
     // Probes runtime-role reads outside any request scope after the owner paths have run.
     const runtimeClient = yield* makeTestPgClient(connections.runtime.connectionString);
-    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime);
+    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.shellRuntime);
     const fixture = yield* createGeneratedOwnerFixture(schemaName).pipe(Effect.provide(NodeServices.layer));
     const contract = yield* deriveOntosModuleDeploymentContract({
       vertical: GENERATED_OWNER.slug,
       workspaceRoot: fixture.root,
     }).pipe(Effect.provide(NodeServices.layer));
     yield* materializeOwnerRelease(fixture.verticalRoot, contract);
-    const adminDatabase = yield* makeCoreDatabase(connections.admin);
+    const adminDatabase = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
     const approvedSnapshot = yield* adminDatabase.executor.transaction((transaction) =>
       Effect.gen(function* publishGeneratedOwnerComposition() {
         yield* lockApplicationCompositionPublication(transaction);
@@ -1171,6 +1174,13 @@ it.live(
         },
       ],
     });
+    const directSearchB = yield* directShellSearch.search(
+      { ...principalB1, correlationId: randomUUID(), legalEntityId: entityB1 },
+      'searchable',
+    );
+    expect(directSearchB.results.map(({ ref, title }) => ({ ref, title }))).toEqual([
+      { ref: { ...resourceRef, tenantId: tenantB }, title: 'B1 searchable' },
+    ]);
     const shellDefinitionsLayer = createShellGovernedReadDefinitionsLayer(
       gateway,
       {
@@ -1188,6 +1198,16 @@ it.live(
         ),
       },
       (transaction) => makeTenantModuleStateService({ executor: transaction }),
+    ).pipe(
+      Layer.provide(
+        OntosSearchFactoryLive.pipe(
+          Layer.provide(
+            Layer.succeed(OntosSearchCorpus, {
+              forTenant: () => Effect.die('An owner without a staff index must not query a staff corpus'),
+            }),
+          ),
+        ),
+      ),
     );
     const shellLayer = Layer.unwrap(
       Effect.gen(function* makeFixtureShellReads() {
@@ -1235,6 +1255,7 @@ it.live(
       ),
     );
     const shellReads = yield* ShellGovernedReads.pipe(Effect.provide(shellLayer));
+    const searchDispatchesBeforeDiscovery = generated.counts.search;
     const searchA = yield* shellReads
       .search({
         compositionRevision: catalog.composition.revision,
@@ -1265,18 +1286,31 @@ it.live(
         ref: resourceRef,
       })
       .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog));
-    expect(searchA.results.map(({ title }) => title)).toEqual(['A1 searchable']);
+    // The generated fixture declares a legacy provider, without a staff-index contribution. Global discovery must
+    // not fall back to that provider. Both tenants' owner-backed search isolation was checked above through Shell.
+    expect(yield* Schema.decodeUnknownEffect(OntosSearchResponseSchema)(searchA)).toEqual({
+      partial: false,
+      reports: [],
+      results: [],
+      total: 0,
+    });
     if (!('detail' in detailA) || !('detail' in detailB)) {
       yield* Effect.die('Expected actual resource detail responses');
       return;
     }
     expect(detailA.detail.title).toBe('A1 searchable');
     expect(detailA.timeline.map(({ summary }) => summary)).toEqual(['Tenant A list']);
-    expect(searchB.results.map(({ title }) => title)).toEqual(['B1 searchable']);
+    expect(yield* Schema.decodeUnknownEffect(OntosSearchResponseSchema)(searchB)).toEqual({
+      partial: false,
+      reports: [],
+      results: [],
+      total: 0,
+    });
+    expect(generated.counts.search).toBe(searchDispatchesBeforeDiscovery);
     expect(detailB.detail.title).toBe('B1 searchable');
     expect(detailB.timeline.map(({ summary }) => summary)).toEqual(['Tenant B list']);
-    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(9);
-    expect(providerRevisions).toEqual(Array.from({ length: 7 }, () => catalog.composition.revision));
+    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(8);
+    expect(providerRevisions).toEqual(Array.from({ length: 6 }, () => catalog.composition.revision));
     capturedLogs.length = 0;
     const beforeForgedShell = { ...generated.counts };
     expect(
