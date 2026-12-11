@@ -8,7 +8,9 @@
 // db18 (2026-12-11): Zerops derives max_connections from the memory step, 50 per GiB (docs.zerops.io/postgresql/how-to/
 // connect), and restarts PostgreSQL whenever autoscaling crosses a step (1, 2, 4, then every 8 GiB): at a 1 GiB floor it
 // allowed 50 connections and restarted twice on 2026-12-11 (57P03 in the app). 8 to 15 GiB stays in the 8 GiB step:
-// 400 connections and no step restart. The oltp-staging profile keeps its PostgreSQL tuning.
+// 400 connections and no step restart. The oltp-staging profile keeps its PostgreSQL tuning. With pools of 20 a burst
+// of 50 storefront searches filled one (20 used, 32 waiting) while the app processes used about half a core each:
+// the database, on two shared cores, was the bound. Four dedicated cores, eight under load.
 import { parseArgs } from 'node:util';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import { assertProjectServices, zeropsClientFromEnv, ZEROPS_PUBLIC_API_URL } from '../zerops-stable/maintenance.mjs';
@@ -36,8 +38,8 @@ export const DEV_SCALING = fixed({
   db18: fixed({
     profile: 'oltp-staging',
     verticalAutoscaling: {
-      cpuMode: 'SHARED', startCpuCoreCount: 2, swapEnabled: true,
-      minResource: { cpuCoreCount: 1, memoryGBytes: 8, diskGBytes: 1 },
+      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: true,
+      minResource: { cpuCoreCount: 4, memoryGBytes: 8, diskGBytes: 1 },
       maxResource: { cpuCoreCount: 8, memoryGBytes: 15, diskGBytes: 250 },
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 20, memoryGBytes: 0.25, memoryPercent: 20 },
     },
