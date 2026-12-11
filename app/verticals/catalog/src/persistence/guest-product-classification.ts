@@ -15,6 +15,11 @@ import {
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 import { catalogSearchBasisColumns, decodeCatalogSearchBasisRow } from './catalog-search-currentness.ts';
 
+const PendingImpactsRowSchema = Schema.Struct({
+  oldestImpactAt: Schema.Int,
+  productIds: GuestFenceProductIdsSchema,
+});
+
 const invalidSnapshot = (cause?: unknown) =>
   new DiscoveryClassificationUnavailable(
     cause === undefined ? { reason: 'INVALID_SNAPSHOT' } : { cause, reason: 'INVALID_SNAPSHOT' },
@@ -36,16 +41,19 @@ export const observeGuestClassificationFence = Effect.fn('Catalog.observeGuestCl
     const now = yield* DateTime.now;
     // Product inserts and lifecycle transitions advance inventory and also name the Product in this ledger.
     // Shared markers and incomplete (including oversized) suffixes cannot prove unaffected membership.
+    // The oldest recorded impact of the suffix dates the change Search has not applied yet.
     const impacts =
       productIds === undefined
         ? sql`null`
         : sql`
       (select case when count(*) <= 1000 and count(distinct i.epoch) = basis.epoch - ${expectedBasis.sourceEpoch}::bigint
           and bool_and(i.product_id is not null)
-        then coalesce(jsonb_agg(distinct i.product_id) filter (
-          where i.product_id in (${sql.join(productIds.length === 0 ? [sql`null`] : productIds.map((id) => sql`${id}::uuid`), sql`, `)})
-        ), '[]'::jsonb) end
-        from (select epoch, product_id from ${searchSourceImpacts}
+        then jsonb_build_object(
+          'oldestImpactAt', floor(extract(epoch from min(i.recorded_at)) * 1000)::bigint,
+          'productIds', coalesce(jsonb_agg(distinct i.product_id) filter (
+            where i.product_id in (${sql.join(productIds.length === 0 ? [sql`null`] : productIds.map((id) => sql`${id}::uuid`), sql`, `)})
+          ), '[]'::jsonb)) end
+        from (select epoch, product_id, recorded_at from ${searchSourceImpacts}
           where tenant_id = ${tenantId}::uuid and epoch > ${expectedBasis.sourceEpoch}::bigint
           order by epoch, impact_seq limit 1001) i)
     `;
@@ -82,10 +90,14 @@ export const observeGuestClassificationFence = Effect.fn('Catalog.observeGuestCl
         DateTime.formatIso(now).replace('Z', '000Z') < expectedBasis.nextBoundary) &&
       row.impacts !== null
     ) {
-      const impactedProductIds = yield* Schema.decodeUnknownEffect(GuestFenceProductIdsSchema)(row.impacts).pipe(
+      const catchUp = yield* Schema.decodeUnknownEffect(PendingImpactsRowSchema)(row.impacts).pipe(
         Effect.mapError(invalidSnapshot),
       );
-      return { classificationBasis, impactedProductIds, searchBasis } as const;
+      return {
+        catchUp: { oldestImpactAt: DateTime.makeUnsafe(catchUp.oldestImpactAt), productIds: catchUp.productIds },
+        classificationBasis,
+        searchBasis,
+      } as const;
     }
     return { classificationBasis, searchBasis } as const;
   },
