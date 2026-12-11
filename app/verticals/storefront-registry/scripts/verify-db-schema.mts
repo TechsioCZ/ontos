@@ -41,6 +41,7 @@ const runtimeRoutines = [
   'read_current_storefront_application',
   'read_storefront_applications',
   'read_storefront_client_binding',
+  'registry_generation',
   'register_storefront_application',
   'register_storefront_client_binding',
   'revise_storefront_application',

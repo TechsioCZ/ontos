@@ -16,7 +16,7 @@ import { logProductSearchFailure } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 
 type LaneRow = typeof sliceLanes.$inferSelect;
-export interface DirectoryEntry {
+interface DirectoryEntry {
   readonly configurationGeneration: number;
   readonly lane: LaneRow | null;
   readonly marketId: string;
