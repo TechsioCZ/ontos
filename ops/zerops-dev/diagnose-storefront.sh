@@ -138,11 +138,15 @@ for p in /proc/[0-9]*; do
     *) continue ;;
   esac
   set -- $(cut -d' ' -f14,15 "$p/stat" 2>/dev/null)
-  echo "$role $(( ${1:-0} + ${2:-0} ))"
-done | awk '{n[$1]++; t[$1] += $2} END {for (r in n) print r, n[r], t[r]}' | sort
+  echo "$role $(( ${1:-0} + ${2:-0} )) ${p#/proc/}"
+done | sort
 SH
 }
-roles_before="$(role_ticks)"
+# Per role (role, processes, ticks) and per process (pid role ticks) from one reading of role_ticks.
+per_role() { awk '{n[$1]++; t[$1] += $2} END {for (r in n) print r, n[r], t[r]}' | sort; }
+per_process() { awk '{print $3, $1, $2}' | sort; }
+ticks_before="$(role_ticks)"
+roles_before="$(printf '%s\n' "$ticks_before" | per_role)"
 roles_before_at="$(date +%s.%N)"
 # Node processes of the app container by cumulative CPU ticks: pid, ticks, RSS MB, the program's own name only.
 procs() {
@@ -196,11 +200,17 @@ sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120 || true
 fi
 
 window_end="$(date +%s.%N)"
-roles_after="$(role_ticks)"
+ticks_after="$(role_ticks)"
+roles_after="$(printf '%s\n' "$ticks_after" | per_role)"
 roles_after_at="$(date +%s.%N)"
 echo "### CPU per role in the window (epoch $roles_before_at to $roles_after_at; divide by the requests driven then)"
 join <(printf '%s\n' "$roles_before" | sort) <(printf '%s\n' "$roles_after" | sort) |
   awk '{printf "  %-7s %d processes  %8.1f s CPU\n", $1, $4, ($5 - $3) / 100}'
+# How evenly the owner processes shared the load: each process's CPU and its share of its role's window.
+echo "### CPU per process in the window (pid, role, s CPU, % of one core)"
+join <(printf '%s\n' "$ticks_before" | per_process) <(printf '%s\n' "$ticks_after" | per_process) |
+  awk -v s="$(awk -v a="$roles_before_at" -v b="$roles_after_at" 'BEGIN {print b - a}')" \
+    '$2 == $4 {printf "  %-6s %-7s %8.1f s CPU  %5.1f%%\n", $1, $2, ($5 - $3) / 100, ($5 - $3) / s}'
 snapshot window
 cpu_after="$(cpu_stat)"
 sessions_after="$(psqlq -c "select sessions from pg_stat_database where datname = current_database()")"
