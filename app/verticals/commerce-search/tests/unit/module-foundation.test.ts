@@ -74,11 +74,8 @@ import {
   runStorefrontSearchSuggestions,
   storefrontSearchSuggestionsRead,
 } from '../../src/api/storefront-search-suggestions.read.ts';
-import {
-  discoveryGroupCalls,
-  discoveryGroupRequirements,
-  discoveryQueryRequirements,
-} from '../../src/requirements/query-calls.ts';
+import { discoveryQueryCalls, discoveryQueryRequirements } from '../../src/requirements/query-calls.ts';
+import { storefrontGroupRoutineReads } from '../../src/query/group-readers.ts';
 import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
@@ -350,9 +347,7 @@ describe('native Commerce Search consumer module', () => {
     const manifestKeys = operations.map(({ key }) => key);
     for (const { entrypointKey, read } of storefrontReads) {
       expect(operations.filter((requirement) => requirement.entrypointKey === entrypointKey)).toEqual(
-        entrypointKey === 'commerce.search.api.storefront-product-search'
-          ? discoveryQueryRequirements(entrypointKey)
-          : discoveryGroupRequirements(entrypointKey),
+        discoveryQueryRequirements(entrypointKey),
       );
       for (const { operation, requirementKey } of Object.values(getReadCalls(read))) {
         expect(manifestKeys.filter((key) => key === requirementKey)).toEqual([requirementKey]);
@@ -1035,6 +1030,34 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
   const until = DateTime.add(now, { minutes: 1 });
+  // The Category and Content owners' routines, read in Search's own transaction: what each was asked, in order.
+  const routineSteps: (readonly [string, readonly unknown[]])[] = [];
+  const routineRows = {
+    public_category_search: pipelineCategoryAnswer.hits.map(({ categoryRef, title }) => ({
+      categoryId: categoryRef.resourceId,
+      title,
+    })),
+    published_content_search: pipelineContentAnswer.hits.map((hit) => ({
+      contentId: hit.contentRef.resourceId,
+      revisionId: hit.revisionId,
+      title: hit.title,
+      useKey: hit.useKey,
+      variantId: hit.variantId,
+    })),
+  } satisfies Readonly<Record<string, readonly unknown[]>>;
+  const rowsOf = (name: string): readonly unknown[] =>
+    name === 'public_category_search' || name === 'published_content_search' ? routineRows[name] : [];
+  const groups = storefrontGroupRoutineReads({
+    invoke: <RowSchema extends Schema.ConstraintDecoder<object>>(
+      routine: { readonly name: string; readonly resultSchema: RowSchema },
+      values: readonly unknown[],
+    ) =>
+      Effect.sync(() => routineSteps.push([routine.name, values])).pipe(
+        Effect.andThen(Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rowsOf(routine.name))),
+        Effect.orDie,
+      ),
+    scope: { tenantId: pipelineTenant },
+  });
   const guest = Schema.decodeUnknownSync(
     GuestStorefrontDiscoveryContextSchema,
     pipelineParse,
@@ -1238,17 +1261,11 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     sourceEpoch: '2',
     tenantId: pipelineTenant,
   });
-  // The listing makes only the Guest and coverage calls of this set; Full Search and suggestions make all four.
-  const standIn = makeExecutionStandIn<DiscoveryQueryServices, ReturnType<typeof discoveryGroupCalls>>(
-    discoveryGroupCalls(
-      entrypointKey === 'commerce.search.api.storefront-product-search'
-        ? 'commerce.search.api.storefront-search'
-        : entrypointKey,
-    ),
+  // Every storefront read makes only the Guest and coverage calls of this set (and the live decision, not asked here).
+  const standIn = makeExecutionStandIn<DiscoveryQueryServices, ReturnType<typeof discoveryQueryCalls>>(
+    discoveryQueryCalls(entrypointKey),
     {
       answers: {
-        categories: () => Effect.succeed({ _tag: 'Ok', value: pipelineCategoryAnswer }),
-        content: () => Effect.succeed({ _tag: 'Ok', value: pipelineContentAnswer }),
         coverage: () =>
           Effect.succeed({
             _tag: 'Ok',
@@ -1319,6 +1336,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
               ),
             ),
         },
+        groups,
       }),
     },
   );
@@ -1338,6 +1356,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
         ),
         Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
       ),
+    routineInputs: (name: string) => routineSteps.flatMap(([asked, values]) => (asked === name ? [values] : [])),
+    routines: () => routineSteps.map(([name]) => name),
   };
 });
 
@@ -1483,8 +1503,9 @@ describe('storefront reads on the discovery pipeline', () => {
         state: 'results',
       });
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
-      // The group owners are asked beside Assortment's coverage call, which is issued first.
-      expect(pipeline.calls()).toEqual(['coverage', 'categories', 'content']);
+      // The group owners' routines are read in Search's own transaction, ahead of Assortment's coverage call.
+      expect(pipeline.calls()).toEqual(['coverage']);
+      expect(pipeline.routines()).toEqual(['public_category_search', 'published_content_search']);
     }),
   );
 
@@ -1496,9 +1517,10 @@ describe('storefront reads on the discovery pipeline', () => {
           patch: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }], wordPrefixEnabled: false },
         });
         const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
-        expect(pipeline.inputs('categories')).toEqual([expect.objectContaining({ query: 'table', wordPrefix: false })]);
+        expect(pipeline.routineInputs('public_category_search')).toEqual([[pipelineLanguage, 'table', false, 24]]);
         expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
-        expect(pipeline.calls()).toEqual(['coverage', 'categories']);
+        expect(pipeline.calls()).toEqual(['coverage']);
+        expect(pipeline.routines()).toEqual(['public_category_search']);
       }),
   );
 
@@ -1513,7 +1535,8 @@ describe('storefront reads on the discovery pipeline', () => {
           { group: 'CONTENT', hits: [expect.objectContaining({ title: 'Table care' })] },
         ],
       });
-      expect(pipeline.calls()).toEqual(['coverage', 'categories', 'content']);
+      expect(pipeline.calls()).toEqual(['coverage']);
+      expect(pipeline.routines()).toEqual(['public_category_search', 'published_content_search']);
     }),
   );
 

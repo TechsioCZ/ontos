@@ -51,6 +51,7 @@ import type { CursorBindingInput } from './cursor.ts';
 import { RestartRequired } from './errors.ts';
 import { planLexical } from './lexical-plan.ts';
 import type { LexicalAnalyzer } from './lexical-plan.ts';
+import { inGroupTransaction } from './group-readers.ts';
 import { invalidCoreQuery } from './order.ts';
 import { verifyDiscoveryRelease } from './release.ts';
 import type {
@@ -96,8 +97,11 @@ export interface DiscoveryQueryInput<E, R> extends Pick<
   BuildCoreQueryInput,
   'group' | 'include' | 'intent' | 'pageSize'
 > {
-  /** Owner reads sent beside the coverage call (`DiscoveryReleaseContext['besideCoverage']`). */
-  readonly besideCoverage?: Effect.Effect<unknown>;
+  /**
+   * The same request's Category and Content reads: the release runs them in a Search transaction before any owner
+   * call (inside the fast path's fence transaction), and the caller reads their outcome.
+   */
+  readonly groupReads?: Effect.Effect<unknown>;
   readonly requestedMarketId?: NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>;
   /** Group-specific predicates and metric authority, resolved for this admitted context. */
   readonly resolveTerms: (
@@ -688,7 +692,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   const verify = Effect.fnUntraced(function* verify(
     productRefs: DiscoveryReleaseEvidence['productRefs'],
     facets: DiscoveryReleaseEvidence['facets'],
-    besideCoverage?: Effect.Effect<unknown>,
+    groupReads?: Effect.Effect<unknown>,
   ) {
     const baseEvidence = {
       catalogBasis,
@@ -703,9 +707,23 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     const evidence: DiscoveryReleaseEvidence = copyObservation(
       requestedMarketId === undefined ? baseEvidence : { ...baseEvidence, requestedMarketId },
     );
+    if (groupReads !== undefined && context.fast === undefined) {
+      // No transaction opens while a call is in flight: the group reads (each in its own Search transaction, and none
+      // for a group with nothing to read) end before the coverage call.
+      yield* groupReads;
+    }
     const proof = yield* verifyDiscoveryRelease(
       evidence,
-      { besideCoverage, call: snapshotCall, deferredAdmission: context.deferredAdmission, fast: context.fast, scope },
+      {
+        call: snapshotCall,
+        deferredAdmission: context.deferredAdmission,
+        fast: context.fast,
+        groupReads:
+          groupReads === undefined
+            ? undefined
+            : (services: DiscoveryContextServices) => inGroupTransaction(groupReads, services),
+        scope,
+      },
       rereadIdentity,
       fenceRecheckIdentity,
     );
@@ -882,7 +900,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     QUERY_PARSE_OPTIONS,
   )(page.hits.map(({ document }) => document.ref)).pipe(Effect.catch(unavailable));
   const facets = yield* resolveReleaseFacets(page.counts, terms.facetValues ?? [], scope);
-  const { evidence, proof } = yield* verify(productRefs, facets, input.besideCoverage);
+  const { evidence, proof } = yield* verify(productRefs, facets, input.groupReads);
   const released = yield* filterReleasedPage(
     page,
     proof,

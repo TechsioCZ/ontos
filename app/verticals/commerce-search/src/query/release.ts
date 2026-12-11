@@ -10,7 +10,7 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
 import type { DiscoveryQueryCallSet } from '../requirements/query-calls.ts';
 import { recordCoverageVerdict } from './context.ts';
-import type { DeferredAdmission, DiscoveryContext } from './context.ts';
+import type { DeferredAdmission, DiscoveryContext, DiscoveryContextServices } from './context.ts';
 import type { StorefrontFastHandle } from './fast-path.ts';
 import type { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable } from './slice-directory.ts';
@@ -20,15 +20,14 @@ export type DiscoveryReleaseContext = Pick<
   ReadRunContext<unknown, DiscoveryQueryCallSet, NoAccessQuestions>,
   'call' | 'scope'
 > & {
-  /**
-   * Owner calls of the same request that decide nothing about coverage (Full Search's and suggestions' Category and
-   * Content reads): sent beside the coverage call instead of before the Product query. Its outcome is the caller's to
-   * read; the release waits for it, so no call of this execution is still open when the recheck opens a transaction.
-   */
-  readonly besideCoverage?: Effect.Effect<unknown> | undefined;
   readonly deferredAdmission?: DeferredAdmission | undefined;
   /** Present only inside the storefront fast path: the release is decided by one fence statement. */
   readonly fast?: StorefrontFastHandle | undefined;
+  /**
+   * Reads of the same request that decide nothing about coverage (Full Search's and suggestions' Category and Content
+   * routine reads), run by the fast path inside its fence transaction. Their outcome is the caller's to read.
+   */
+  readonly groupReads?: ((services: DiscoveryContextServices) => Effect.Effect<unknown>) | undefined;
 };
 
 export interface DiscoveryReleaseIdentity {
@@ -180,7 +179,7 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       return yield* unavailable;
     }
     if (context.fast !== undefined && fenceRecheck !== undefined) {
-      return yield* context.fast.release(evidence, context.besideCoverage, fenceRecheck);
+      return yield* context.fast.release(evidence, context.groupReads, fenceRecheck, call);
     }
     const request = {
       channel: guest.channel,
@@ -196,10 +195,7 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       'coverage',
       requestedMarketId === undefined ? request : { ...request, requestedMarketId },
     );
-    const coverage =
-      context.besideCoverage === undefined
-        ? yield* coverageCall
-        : (yield* Effect.all([coverageCall, context.besideCoverage], { concurrency: 2 }))[0];
+    const coverage = yield* coverageCall;
     const coverageAnswer = Option.getOrUndefined(callAnswer(coverage));
     const catchUp = coverageAnswer?.status === 'CATCHING_UP';
     yield* recordCoverageVerdict(context.deferredAdmission, coverageAnswer?.status === 'CURRENT' || catchUp);
