@@ -153,9 +153,9 @@ if tail -n 1 "$here/diagnose-search.request" | grep -q '^storefront hops'; then
   { printf "cat >/tmp/ontos-hop-trace.mjs <<'JS'\n"; cat "$here/hop-trace.mjs"; printf 'JS\n'
     printf 'node /tmp/ontos-hop-trace.mjs %s /tmp/ontos-hops.json %s %s %s >&2\ncat /tmp/ontos-hops.json\nrm -f /tmp/ontos-hop-trace.mjs /tmp/ontos-hops.json\n' \
       "$WINDOW" "$relay_pid" "$shell_pid" "$other_pid"
-  } | remote >"$OUT/hops.json" 2>"$OUT/hops.log" || true
+  } | remote >"$OUT/times-hops.txt" 2>"$OUT/hops.log" || true
   grep -E '^(hops|records|tracing)' "$OUT/hops.log" || tail -n 5 "$OUT/hops.log"
-  node "$here/hop-report.mjs" "$OUT/hops.json" "$relay_pid" relay "$shell_pid" shell "$other_pid" host || true
+  node "$here/hop-report.mjs" "$OUT/times-hops.txt" "$relay_pid" relay "$shell_pid" shell "$other_pid" host || true
   if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
   profile "$shell_pid" shell
 else
