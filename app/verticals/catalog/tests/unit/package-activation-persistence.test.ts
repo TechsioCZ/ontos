@@ -1,4 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { withSellableStaffStatements } from '../support/sellable-staff-statements.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Match, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -101,16 +103,17 @@ const updateFor = (table: Table, writes: unknown[], overrides: Overrides) => ({
     where: () => ({ returning: () => writeUpdate(table, writes, value, overrides.casMiss) }),
   }),
 });
-const fixture = (writes: unknown[], overrides: Overrides = {}) => ({
-  insert: (table: Table) => ({
-    values: (value: WriteValue) => {
-      writes.push([table, value]);
-      return Effect.succeed([]);
-    },
-  }),
-  select: () => ({ from: (table: Table) => queryFor(table, overrides) }),
-  update: (table: Table) => updateFor(table, writes, overrides),
-});
+const fixture = (writes: unknown[], overrides: Overrides = {}) =>
+  withSellableStaffStatements({
+    insert: (table: Table) => ({
+      values: (value: WriteValue) => {
+        writes.push([table, value]);
+        return Effect.succeed([]);
+      },
+    }),
+    select: () => ({ from: (table: Table) => queryFor(table, overrides) }),
+    update: (table: Table) => updateFor(table, writes, overrides),
+  });
 
 describe('Package successor promotion persistence', () => {
   it.effect('fails closed without an owner-issued selection impact proof', () =>
@@ -127,7 +130,7 @@ describe('Package successor promotion persistence', () => {
         .pipe(Effect.flip);
       expect(Schema.is(PackageActivationUnavailable)(error)).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
   it.effect('promotes only a due immutable successor under the Definition lock', () =>
     Effect.gen(function* duePromotion() {
@@ -180,7 +183,7 @@ describe('Package successor promotion persistence', () => {
         ),
       ).toEqual([0, 2]);
       expect(writes).toEqual([[packageDefinitions, expect.objectContaining({ currentRevision: 2 })]]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('requires fresh Option role proof before promoting an active selectable package', () =>
@@ -243,7 +246,7 @@ describe('Package successor promotion persistence', () => {
         packageOptionRoleRevisions,
         expect.objectContaining({ contentRevision: 2, revision: 2, state: 'ACTIVE' }),
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('fails closed on ambiguous successor schedules and on a lost pointer CAS', () =>
@@ -281,7 +284,7 @@ describe('Package successor promotion persistence', () => {
         ),
       ).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 });
 describe('Package Definition activation persistence', () => {
@@ -295,7 +298,7 @@ describe('Package Definition activation persistence', () => {
       const error = yield* service.activate(input).pipe(Effect.flip);
       expect(Schema.is(PackageActivationUnavailable)(error)).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('keeps the Draft content immutable and appends an Active revision without selecting the Option', () =>
@@ -329,7 +332,7 @@ describe('Package Definition activation persistence', () => {
         ],
       ]);
       expect(writes[0]).not.toEqual(expect.objectContaining({ optionState: 'ACTIVE' }));
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('rejects stale, retired-parent, and unsafe-selection states without writes', () =>
@@ -355,7 +358,7 @@ describe('Package Definition activation persistence', () => {
         ),
       ).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('refuses a pinned lower revision that is not active', () =>
@@ -381,7 +384,7 @@ describe('Package Definition activation persistence', () => {
         ),
       ).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('does not activate a future successor or overwrite its immutable revision slot', () =>
@@ -414,7 +417,7 @@ describe('Package Definition activation persistence', () => {
       ).toBe(true);
       expect(verifiedAmounts).toEqual([]);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('reports a newly effective successor as stale without activating old content', () =>
@@ -439,6 +442,6 @@ describe('Package Definition activation persistence', () => {
         ),
       ).toBe(2);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 });

@@ -85,6 +85,8 @@ import { attributeDefinitionDetailRead } from '../../src/api/attribute-definitio
 import { controlledAttributeValueDetailRead } from '../../src/api/controlled-attribute-value-detail.read.ts';
 import { productTypeDetailRead } from '../../src/api/product-type-detail.read.ts';
 import { productUnitDetailRead } from '../../src/api/product-unit-detail.read.ts';
+import { variantDetailRead } from '../../src/api/variant-detail.read.ts';
+import { packageDefinitionDetailRead } from '../../src/api/package-definition-detail.read.ts';
 import { brandHistoryRead } from '../../src/api/brand-history.read.ts';
 import { colorCurrentRead } from '../../src/api/color-current.read.ts';
 import { colorHistoryRead } from '../../src/api/color-history.read.ts';
@@ -299,6 +301,8 @@ const reads = [
   controlledAttributeValueDetailRead,
   productTypeDetailRead,
   productUnitDetailRead,
+  variantDetailRead,
+  packageDefinitionDetailRead,
 ] as const;
 
 it('maps every published Action and governed read to one explicit atomic permission and bundle', () => {
