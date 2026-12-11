@@ -380,9 +380,12 @@ it.effect('projecting the missing dimension turns the same authority into a row 
   }),
 );
 
-it('evaluates exactly the staff visibility dimensions of Core Search, the company aside', () => {
+it('evaluates exactly the staff visibility dimensions of Core Search, the company scopes aside', () => {
+  // Both company markers describe the governed read's scope, independently of its row selector predicate.
   expect(LIST_ACCESS_DIMENSIONS).toEqual(
-    CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS.filter((dimension) => dimension !== 'legal-entity'),
+    CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS.filter(
+      (dimension) => dimension !== 'legal-entity' && dimension !== 'unrecorded-legal-entity',
+    ),
   );
 });
 

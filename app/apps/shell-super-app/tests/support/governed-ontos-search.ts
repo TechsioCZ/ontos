@@ -128,7 +128,7 @@ export const makeGovernedOntosSearchTest = Effect.fn('test.makeGovernedOntosSear
               prepare: (operation, request) =>
                 prepareOntosSearch({ ...dependencies, release: ontosSearchRelease }, operation, request),
             }),
-            pages: { page: input.page, suggest: unexpected },
+            pages: () => ({ page: input.page, suggest: unexpected }),
           }),
         ),
       ),

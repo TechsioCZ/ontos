@@ -7,5 +7,5 @@ const unexpectedSearch = () => Effect.die('This suite must not execute OntOS Sea
 /** Non-search reads capture the closed Shell bag without executing its search definitions. */
 export const unusedOntosSearchFactoryLive = Layer.succeed(OntosSearchFactory, {
   admission: () => ({ prepare: unexpectedSearch }),
-  pages: { page: unexpectedSearch, suggest: unexpectedSearch },
+  pages: () => ({ page: unexpectedSearch, suggest: unexpectedSearch }),
 });

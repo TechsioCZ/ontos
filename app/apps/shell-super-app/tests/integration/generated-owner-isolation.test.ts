@@ -117,6 +117,7 @@ import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
 import { OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
 import { OntosSearchCorpus } from '../../api/ontos-search/corpus.ts';
+import { OntosSearchOwnerGateway } from '../../api/ontos-search/owner-gateway.ts';
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
 import { GENERATED_OWNER, createGeneratedOwnerFixture } from './generated-owner-fixture.ts';
 
@@ -1202,9 +1203,14 @@ it.live(
       Layer.provide(
         OntosSearchFactoryLive.pipe(
           Layer.provide(
-            Layer.succeed(OntosSearchCorpus, {
-              forTenant: () => Effect.die('An owner without a staff index must not query a staff corpus'),
-            }),
+            Layer.mergeAll(
+              Layer.succeed(OntosSearchCorpus, {
+                forTenant: () => Effect.die('An owner without a staff index must not query a staff corpus'),
+              }),
+              Layer.succeed(OntosSearchOwnerGateway, {
+                visible: () => Effect.die('An owner without a staff index must not ask owner visibility'),
+              }),
+            ),
           ),
         ),
       ),
