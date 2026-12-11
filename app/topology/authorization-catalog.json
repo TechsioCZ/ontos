@@ -18387,6 +18387,32 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "key": "integration.symmy.import-job.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "integrations",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "integration.symmy.api.symmy-job-detail",
+            "moduleKey": "integration.symmy",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "integration.symmy.privacy-measure.read-receipt",
             "kind": "read",
             "modes": [
@@ -18487,6 +18513,32 @@
             "subjectWorkloads": [
               "integration.symmy.source-organization-facts.read"
             ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "integration.symmy.sync-admission.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "integrations",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "integration.symmy.api.symmy-sync-admission-detail",
+            "moduleKey": "integration.symmy",
+            "role": "api",
+            "scope": "tenant"
           }
         }
       ],

@@ -10,10 +10,19 @@ import {
 } from '../services/symmy-job-worker.service.ts';
 import { SymmyJobNotificationLive } from '../services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStoreLive } from '../services/symmy-job-notification-store.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { importJobStaffIndexUnit } from '../search/import-job.staff-index.ts';
+import { symmyIntegrationStaffSearchDeployment } from '../staff-search.registrations.ts';
 
 export { CorePersistenceLive as outboxWorkerCorePersistenceLive } from '@app/core-runtime/outbox/worker';
 export { DatabaseConfigLive as outboxWorkerDatabaseConfigLive } from '@app/core-runtime/outbox/worker';
 export { OutboxRepositoryLive as outboxWorkerRepositoryLive } from '@app/core-runtime/outbox/worker';
+
+/** Symmy's staff writers: every execution transition rewrites its job's staff search entry in its transaction. */
+export const symmyWorkerStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: symmyIntegrationStaffSearchDeployment,
+  writerModuleKey: importJobStaffIndexUnit.writerModuleKey,
+});
 
 /** All collaborators remain requirements; entry.ts composes this owner's worker once. */
 export const outboxWorkerOwnerServicesLive = Layer.mergeAll(

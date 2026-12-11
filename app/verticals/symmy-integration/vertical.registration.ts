@@ -8,11 +8,13 @@ import { admitSymmyJobAction } from './src/actions/admit-symmy-job.action.ts';
 import { admitSymmySyncAction } from './src/actions/admit-symmy-sync.action.ts';
 import { executeSymmyJobWorker } from './src/workers/execute-symmy-job.worker.ts';
 import { executeSymmyRetentionAction } from './src/actions/execute-symmy-retention.action.ts';
+import { symmyJobDetailRead } from './src/api/symmy-job-detail.read.ts';
 import { symmyJobPrivacyDispatchWorker } from './src/workers/symmy-job-privacy-dispatch.worker.ts';
 import { symmyJobPrivacyExecutionRead } from './src/api/symmy-job-privacy-execution.read.ts';
 import { symmyJobStatusRead } from './src/api/symmy-job-status.read.ts';
 import { symmyRouteContextRead } from './src/api/symmy-route-context.read.ts';
 import { symmySourceOrganizationFactsRead } from './src/api/symmy-source-organization-facts.read.ts';
+import { symmySyncAdmissionDetailRead } from './src/api/symmy-sync-admission-detail.read.ts';
 import { symmySyncAdmissionRead } from './src/api/symmy-sync-admission.read.ts';
 // </generated-module-registration-imports>
 
@@ -27,11 +29,13 @@ export const symmyIntegrationRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'symmy-job-detail': () => import('./src/api/symmy-job-detail-client.ts'),
       'symmy-job-privacy-execution': () => import('./src/api/symmy-job-privacy-execution-client.ts'),
       'symmy-job-status': () => import('./src/api/symmy-job-status-client.ts'),
       'symmy-route-context': () => import('./src/api/symmy-route-context-client.ts'),
       'symmy-source-organization-facts': () => import('./src/api/symmy-source-organization-facts-client.ts'),
       'symmy-sync-admission': () => import('./src/api/symmy-sync-admission-client.ts'),
+      'symmy-sync-admission-detail': () => import('./src/api/symmy-sync-admission-detail-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -60,10 +64,12 @@ export const symmyIntegrationRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    symmyJobDetailRead,
     symmyJobPrivacyExecutionRead,
     symmyJobStatusRead,
     symmyRouteContextRead,
     symmySourceOrganizationFactsRead,
+    symmySyncAdmissionDetailRead,
     symmySyncAdmissionRead,
     // </generated-module-registration-reads>
   ],

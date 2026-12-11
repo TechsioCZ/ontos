@@ -75,6 +75,13 @@ import { symmyIntegrationApi, symmyIntegrationOperationContexts } from '../share
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { symmyIntegrationRegistration } from '../vertical.registration.ts';
 import { SymmyJobPrivacyLive } from '../src/services/symmy-job-privacy.service.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { importJobStaffIndexUnit } from '../src/search/import-job.staff-index.ts';
+import {
+  SymmyJobStaffFirstBuildLive,
+  SymmySyncAdmissionStaffFirstBuildLive,
+} from '../src/services/symmy-staff-index.service.ts';
+import { symmyIntegrationStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
@@ -87,10 +94,12 @@ import {
 import { admitSymmyJobActionApiLive } from './admit-symmy-job-action-server.ts';
 import { admitSymmySyncActionApiLive } from './admit-symmy-sync-action-server.ts';
 import { executeSymmyRetentionActionApiLive } from './execute-symmy-retention-action-server.ts';
+import { symmyJobDetailReadApiLive } from './symmy-job-detail-read-server.ts';
 import { symmyJobPrivacyExecutionReadApiLive } from './symmy-job-privacy-execution-read-server.ts';
 import { symmyJobStatusReadApiLive } from './symmy-job-status-read-server.ts';
 import { symmyRouteContextReadApiLive } from './symmy-route-context-read-server.ts';
 import { symmySourceOrganizationFactsReadApiLive } from './symmy-source-organization-facts-read-server.ts';
+import { symmySyncAdmissionDetailReadApiLive } from './symmy-sync-admission-detail-read-server.ts';
 import { symmySyncAdmissionReadApiLive } from './symmy-sync-admission-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -310,15 +319,35 @@ const governedActionRuntimeLive = customerIntakeActionRuntime.pipe(
   ),
 );
 
+/**
+ * Symmy's OntOS Search staff writers: the admitting and retention Actions write their record's entry in their own
+ * transactions, and the first builds fill the units Core provisioned, each as Symmy's own writer only.
+ */
+const symmyStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: symmyIntegrationStaffSearchDeployment,
+  writerModuleKey: importJobStaffIndexUnit.writerModuleKey,
+});
+
+/** The first builds of the Symmy staff units for every Tenant Core provisioned them in; they serve no route. */
+const symmyStaffFirstBuildLive = GovernedReadLayer.mergeAll(
+  SymmyJobStaffFirstBuildLive,
+  SymmySyncAdmissionStaffFirstBuildLive,
+).pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(corePersistenceLive, symmyStaffWritersLive)),
+  GovernedReadLayer.provide(DatabaseConfigLive),
+);
+
 const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
   admitSymmyJobActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   admitSymmySyncActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   executeSymmyRetentionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  symmyJobDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyJobPrivacyExecutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyJobStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyRouteContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmySourceOrganizationFactsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  symmySyncAdmissionDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmySyncAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
@@ -337,6 +366,8 @@ const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
       GovernedReadLayer.provide(Reactivity.layer),
     ),
   ),
+  GovernedReadLayer.provide(symmyStaffWritersLive),
+  GovernedReadLayer.provide(symmyStaffFirstBuildLive),
 );
 
 const symmyIntegrationReadinessLayer = HttpApiBuilder.group(symmyIntegrationApi, 'foundation', (handlers) =>

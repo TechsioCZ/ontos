@@ -9,11 +9,11 @@ import {
   AdmitSymmySyncResultSchema,
   AdmitSymmySyncRejected,
 } from '../../shared/actions/admit-symmy-sync.ts';
-import { symmyJobOperationFactory } from '../auth/symmy-job-operation-factory.ts';
+import { symmyAdmissionOperationFactory } from '../auth/symmy-job-operation-factory.ts';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import type { AdmitSymmySyncPayload } from '../../shared/actions/admit-symmy-sync.ts';
 
-type Services = Effect.Success<ReturnType<typeof symmyJobOperationFactory>>;
+type Services = Effect.Success<ReturnType<typeof symmyAdmissionOperationFactory>>;
 const domainEvents = {};
 const rejected = (code: typeof AdmitSymmySyncRejected.fields.code.Type, cause?: unknown) => {
   const error = new AdmitSymmySyncRejected({
@@ -45,6 +45,12 @@ const handleAdmitSymmySync = Effect.fn('SymmySync.admit')(function* admit(
   const result = yield* context.services
     .admitSync(payload, context.actionInvocationId)
     .pipe(Effect.mapError((cause) => rejected(admissionProblemByCode[cause.code], cause)));
+  if (!result.replayed) {
+    // The admission is found through staff search from the commit that admits it.
+    yield* context.services
+      .indexAdmission(result.admissionId)
+      .pipe(Effect.mapError((cause) => rejected('symmy_sync_unavailable', cause)));
+  }
   return yield* Schema.decodeUnknownEffect(Schema.toType(AdmitSymmySyncResultSchema))(result).pipe(
     Effect.mapError((cause) => rejected('symmy_sync_unavailable', cause)),
   );
@@ -80,7 +86,7 @@ export const admitSymmySyncAction = defineAction(
     schemaVersion: '1',
   },
   handleAdmitSymmySync,
-  symmyJobOperationFactory,
+  symmyAdmissionOperationFactory,
 );
 
 // <generated-outbox-message-exports>
