@@ -380,9 +380,11 @@ it.effect('projecting the missing dimension turns the same authority into a row 
   }),
 );
 
-it('evaluates exactly the staff visibility dimensions of Core Search, the company aside', () => {
+it('evaluates exactly the staff visibility dimensions of Core Search, the company dimensions aside', () => {
+  // `legal-entity` and `unrecorded-legal-entity` are decided by the company context, never by a row column.
+  const companyDimensions: ReadonlySet<string> = new Set(['legal-entity', 'unrecorded-legal-entity']);
   expect(LIST_ACCESS_DIMENSIONS).toEqual(
-    CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS.filter((dimension) => dimension !== 'legal-entity'),
+    CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS.filter((dimension) => !companyDimensions.has(dimension)),
   );
 });
 
