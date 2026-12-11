@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./decide-guest-discovery-now": "./src/apis/decide-guest-discovery-now.ts",
+    "./decide-guest-discovery-now/client": "./src/api/decide-guest-discovery-now-client.ts",
     "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",
     "./discovery-disclosure/client": "./src/api/discovery-disclosure-client.ts",
     "./guest-discovery-coverage": "./src/guest-discovery-coverage.ts",
@@ -37,6 +39,7 @@
   "ontosContractOwner": {
     "appId": "assortment",
     "moduleApis": [
+      "decide-guest-discovery-now",
       "discovery-disclosure",
       "seal-guest-discovery-coverage",
       "verify-guest-discovery-coverage"

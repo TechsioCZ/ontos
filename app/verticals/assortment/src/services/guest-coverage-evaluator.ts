@@ -119,7 +119,11 @@ const customerContextModule = 'commerce.customer-context';
  * The slice dimensions exactly as Customer Context attested them, never as a caller wrote them. The storefront is
  * the Storefront Registry application UUID of the owner material; the app slug only selects the slice.
  */
-const sliceRefs = ({ storefrontApplicationId, tuple }: GuestBuildSliceBasis) => ({
+type GuestSliceIdentity = Pick<GuestBuildSliceBasis, 'basisKey' | 'storefrontApplicationId'> & {
+  readonly tuple: Pick<GuestBuildSliceBasis['tuple'], 'channel' | 'marketId' | 'sellingLegalEntityId' | 'tenantId'>;
+};
+
+const sliceRefs = ({ storefrontApplicationId, tuple }: GuestSliceIdentity) => ({
   channelRef: ownerRef(tuple.tenantId, 'commerce.channel', 'commerce.channel.channel', tuple.channel),
   commerceMarketRef: ownerRef(
     tuple.tenantId,
@@ -163,42 +167,48 @@ const decodeResponse = Schema.decodeUnknownEffect(Schema.toType(GuestCoverageBui
 const isInactive = Schema.is(DiscoveryClassificationInactiveSchema);
 
 /**
+ * The Guest policy context of one slice at `operationAt`: the slice dimensions as the owner attested them, and the
+ * Customer Context material basis as the Guest evidence (a build has no Guest admission, and no policy reads it).
+ */
+const slicePolicyContext = (slice: GuestSliceIdentity, operationAt: DateTime.Utc) => {
+  const { tenantId } = slice.tuple;
+  return decodePolicyContext({
+    subject: {
+      guestEvidence: {
+        evidenceRef: ownerRef(
+          tenantId,
+          customerContextModule,
+          'commerce.customer-context.guest-material-basis',
+          slice.basisKey,
+        ),
+        ownerModuleId: customerContextModule,
+      },
+      kind: 'GUEST_PURCHASE_CONTEXT',
+    },
+    trustedContext: { ...sliceRefs(slice), operationTime: operationAt, tenantId },
+  }).pipe(Effect.map((context): GuestPolicyContext => context));
+};
+
+/**
  * Everything the build derives from the Customer Context basis it obtained itself: the Guest policy context of
  * the slice, the applicability every proof is bound to, the slice key and the end of the material interval.
- * The Guest evidence is the material basis: a build has no Guest admission, and no policy reads it.
  */
 const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* sliceBases(
   basis: GuestBuildSliceBasis,
   operationAt: DateTime.Utc,
 ) {
   const { tenantId } = basis.tuple;
-  const refs = sliceRefs(basis);
   const [context, applicability, sliceBasisKey] = yield* Effect.all(
     [
-      decodePolicyContext({
-        subject: {
-          guestEvidence: {
-            evidenceRef: ownerRef(
-              tenantId,
-              customerContextModule,
-              'commerce.customer-context.guest-material-basis',
-              basis.basisKey,
-            ),
-            ownerModuleId: customerContextModule,
-          },
-          kind: 'GUEST_PURCHASE_CONTEXT',
-        },
-        trustedContext: { ...refs, operationTime: operationAt, tenantId },
-      }),
-      decodeApplicability({ ...refs, decisionPurpose: 'VISIBILITY', subjectClass: 'GUEST', tenantId }),
+      slicePolicyContext(basis, operationAt),
+      decodeApplicability({ ...sliceRefs(basis), decisionPurpose: 'VISIBILITY', subjectClass: 'GUEST', tenantId }),
       decodeSliceBasisKey(basis.basisKey),
     ],
     { concurrency: 1 },
   ).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
-  const policyContext: GuestPolicyContext = context;
   return {
     applicability,
-    context: policyContext,
+    context,
     sliceBasisKey,
     sliceEnd: basis.interval.validUntil,
     storefrontApplicationId: basis.storefrontApplicationId,
@@ -207,17 +217,18 @@ const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* slic
 type SliceBases = Effect.Success<ReturnType<typeof sliceBases>>;
 
 /**
- * Which of `productRefs` the Guest policy of the slice `basis` names admits at `operationAt`, decided under the same
- * Guest policy context a build of that slice uses (`decideGuestVisibilityNow`).
+ * Which of `productRefs` the Guest policy of the slice admits at `operationAt`, decided under the same Guest policy
+ * context a build of that slice uses (`decideGuestVisibilityNow`). The slice is either the Customer Context basis a
+ * verification obtained or the stored build of a seal, which carries the same dimensions and basis key.
  */
 export const decideSliceVisibilityNow = Effect.fn('GuestCoverageEvaluator.decideSliceVisibilityNow')(
   function* decideSliceVisibilityNow(
     transaction: DecisionSetReadTransaction,
-    basis: GuestBuildSliceBasis,
+    slice: GuestSliceIdentity,
     operationAt: DateTime.Utc,
     productRefs: readonly CatalogProductRef[],
   ) {
-    const { context } = yield* sliceBases(basis, operationAt);
+    const context = yield* slicePolicyContext(slice, operationAt).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
     return yield* decideGuestVisibilityNow(transaction, context, productRefs);
   },
 );
