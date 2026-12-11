@@ -2,6 +2,9 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug create-notice-version
 import type { ActionHandlerContext } from '@app/core-runtime';
+import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
+import { privacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
+import type { PrivacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect } from 'effect';
 
@@ -20,14 +23,29 @@ import {
   requirePrivacyActionScope,
 } from './privacy-operation-action-support.ts';
 
+/** The Privacy repository of the Action's transaction and its staff search writes. */
+interface CreateNoticeVersionServices extends PrivacyOperationRepositoryService {
+  readonly staff: PrivacyStaffEntries;
+}
+
 const handleCreateNoticeVersion = Effect.fn('CreateNoticeVersionAction.handle')(function* handleCreateNoticeVersion(
   payload: CreateNoticeVersionPayload,
-  context: ActionHandlerContext<typeof privacyActionDomainEvents, PrivacyOperationRepositoryService>,
+  context: ActionHandlerContext<typeof privacyActionDomainEvents, CreateNoticeVersionServices>,
 ) {
   const scope = yield* requirePrivacyActionScope(context.scope);
   const result = yield* context.services.createNoticeVersion(
     { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
     { actionInvocationId: context.actionInvocationId, input: payload.input, noticeId: payload.noticeId },
+  );
+  // The new version is found through staff search from this same transaction.
+  yield* context.services.staff.noticeVersion(
+    result,
+    scope.legalEntityId,
+    (cause) =>
+      new PrivacyOperationPersistenceError({
+        code: 'privacy_operation_persistence_unavailable',
+        reason: `The staff search entry was refused: ${cause._tag}`,
+      }),
   );
   return yield* completePrivacyAction(context, 'create-notice-version', result.versionId, result);
 });
@@ -67,7 +85,14 @@ export const createNoticeVersionAction = defineAction(
     schemaVersion: '1',
   },
   handleCreateNoticeVersion,
-  privacyOperationRepositoryForScope,
+  (transaction, scope) =>
+    Effect.all(
+      {
+        repository: privacyOperationRepositoryForScope(transaction, scope),
+        staff: privacyStaffEntries(transaction, scope),
+      },
+      { concurrency: 1 },
+    ).pipe(Effect.map(({ repository, staff }): CreateNoticeVersionServices => ({ ...repository, staff }))),
 );
 
 // <generated-outbox-message-exports>

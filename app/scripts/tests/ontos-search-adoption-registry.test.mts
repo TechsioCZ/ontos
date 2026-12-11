@@ -158,10 +158,6 @@ const resourceTypesOf = (manifest: ManifestUnderTest): readonly string[] => {
 const nothingToSearch: CoreSearchStaffAdoption = { kind: 'nothing-to-search' };
 const notEvaluated = (dimension: string): string =>
   `Core Access does not evaluate the visibility dimension ${dimension}`;
-const exactLookupOnly = (dimension: string): CoreSearchStaffAdoption => ({
-  kind: 'exact-lookup-only',
-  reason: notEvaluated(dimension),
-});
 const blocked = (dimension: string): CoreSearchStaffAdoption => ({ kind: 'blocked', reason: notEvaluated(dimension) });
 
 /** The verticals Core does not index, with the adoption of every resource type they own. */
@@ -177,16 +173,6 @@ const notIndexed = {
   pricing: {
     'commerce.pricing.commercial-fee': nothingToSearch,
     'commerce.pricing.price': nothingToSearch,
-  },
-  privacy: {
-    'privacy.core.identity-reconciliation': nothingToSearch,
-    'privacy.core.legal-basis-assignment': nothingToSearch,
-    'privacy.core.privacy-notice-acknowledgement': nothingToSearch,
-    'privacy.core.privacy-notice-version': exactLookupOnly('effective-period'),
-    'privacy.core.privacy-responsibility-assignment': nothingToSearch,
-    'privacy.core.privacy-subject': nothingToSearch,
-    'privacy.core.processing-activity': nothingToSearch,
-    'privacy.core.processing-purpose': exactLookupOnly('effective-period'),
   },
   'symmy-integration': {
     'integration.symmy.import-job': blocked('integration-principal'),

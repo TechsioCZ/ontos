@@ -45,6 +45,7 @@
     "./outbox/privacy-measure-dispatched": "./shared/outbox/privacy-measure-dispatched.ts",
     "./outbox/privacy-processing-activity-lifecycle-transitioned": "./shared/outbox/privacy-processing-activity-lifecycle-transitioned.ts",
     "./outbox/privacy-retention-evaluation-requested": "./shared/outbox/privacy-retention-evaluation-requested.ts",
+    "./resources/dsr-case": "./shared/resources/dsr-case.ts",
     "./resources/identity-reconciliation": "./shared/resources/identity-reconciliation.ts",
     "./resources/legal-basis-assignment": "./shared/resources/legal-basis-assignment.ts",
     "./resources/privacy-notice-acknowledgement": "./shared/resources/privacy-notice-acknowledgement.ts",

@@ -1,4 +1,5 @@
 import type { DatabaseConnectionPair } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 import { makeLiveOperationFixture, makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
@@ -1042,6 +1043,7 @@ for (const arrangement of ['PERSON', 'ORGANIZATION', 'LEGAL_ENTITY', 'MIXED'] as
     `keeps ${arrangement} Controller identity across actual Party/Privacy producers, native transition, replay and governed reload`,
     () =>
       proveControllerArrangement(arrangement).pipe(
+        Effect.provide(UnrecordedStaffWritersLive),
         Effect.provide(publicProofServices),
         Effect.provide(NodeHttpServer.layerTest),
       ),
