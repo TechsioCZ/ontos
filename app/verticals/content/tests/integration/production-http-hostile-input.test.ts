@@ -313,8 +313,13 @@ describe('Content hostile input over the production HTTP assembly', () => {
         const named = yield* post(manager, 'create-content', { internalName: title, kind: 'PAGE' });
         yield* acceptedBody(CreateContentResultSchema, named);
         expect(shown.contentType).toContain('application/json');
-        // The markup is held where text is held, and by no Core row, signal or other table.
-        expect(yield* tablesHolding(administrator, [HOSTILE])).toEqual(['content.content', 'content.content_revision']);
+        // The markup is held where text is held: Content's own rows and the OntOS staff search entry that indexes the
+        // Content's internal name as text. No other Core row, signal or table holds it.
+        expect(yield* tablesHolding(administrator, [HOSTILE])).toEqual([
+          'content.content',
+          'content.content_revision',
+          'core.search_structured_entries',
+        ]);
         expect(yield* output).not.toContain(HOSTILE);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
