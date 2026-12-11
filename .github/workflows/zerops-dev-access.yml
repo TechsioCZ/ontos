@@ -1,15 +1,16 @@
 # Every DEV storefront on registered access, outside the DEV delivery queue: it deploys nothing, so it neither
 # replaces nor waits for a pending delivery (a newer push would otherwise cancel a pending dispatch). It writes only
 # Registry rows, Storefront Client keys and the storefront services' Zerops secrets, all idempotently, so a run that
-# meets a delivery restarting DEV is simply run again.
+# meets a delivery restarting DEV is simply run again. A new workflow cannot be dispatched before it reaches the
+# default branch, so a push to demo/sales-crm that changes the request file runs it; the file's first line names the
+# storefronts to register (storefront, shop, n1; comma separated), and "all" or nothing registers every one.
 name: Zerops Dev Storefront Access
 on:
-  workflow_dispatch:
-    inputs:
-      only:
-        description: The DEV storefronts to register (storefront, shop, n1; comma separated); empty for all
-        type: string
-        default: ''
+  push:
+    branches:
+      - demo/sales-crm
+    paths:
+      - ops/zerops-dev/storefront-access.request
 permissions:
   contents: read
 concurrency:
@@ -90,12 +91,12 @@ jobs:
             "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
       - name: Register the storefronts and their clients
         env:
-          ONLY: ${{ inputs.only }}
           STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: |
           set -euo pipefail
           only=""
+          ONLY="$(head -n 1 ops/zerops-dev/storefront-access.request | tr -d '[:space:]')"
           if [[ "$ONLY" =~ ^(storefront|shop|n1)(,(storefront|shop|n1))*$ ]]; then only="$ONLY"; fi
           status=0
           node ops/zerops-dev/storefront-access.mjs --config "$STABLE_CONFIG" --only "$only" >"$RUNNER_TEMP/storefront-access.json" || status=$?
