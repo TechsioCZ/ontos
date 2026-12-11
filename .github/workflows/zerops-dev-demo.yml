@@ -1,7 +1,8 @@
 # The OntOS Demo tenant's search proof setup on DEV, outside the DEV delivery queue: it deploys nothing, so it
 # neither replaces a pending delivery nor waits behind one (a burst of demo pushes would otherwise cancel it).
 # A push to demo/sales-crm that changes ops/zerops-dev/demo-setup.request runs it with that file's request (JSON:
-# mode demo-modules|demo-storefront-client, modules, redrive_search, release_project_refresh, recipient).
+# mode demo-modules|demo-storefront-client, modules, redrive_search, release_project_refresh, recipient and an optional
+# release_title_rebuild).
 name: Zerops Dev Demo Setup
 on:
   push:
@@ -39,9 +40,10 @@ jobs:
           request=ops/zerops-dev/demo-setup.request
           jq -e '(.mode == "demo-modules" or .mode == "demo-storefront-client") and (.modules | type == "string")
             and (.redrive_search | type == "boolean") and (.release_project_refresh | type == "string")
-            and (.recipient | type == "string")' "$request" >/dev/null
+            and (.recipient | type == "string") and ((.release_title_rebuild // "") | type == "string")' "$request" >/dev/null
           jq -r '"mode=\(.mode)", "modules=\(.modules)", "redrive_search=\(.redrive_search)",
-            "release_project_refresh=\(.release_project_refresh)", "recipient=\(.recipient)"' "$request" >>"$GITHUB_OUTPUT"
+            "release_project_refresh=\(.release_project_refresh)", "recipient=\(.recipient)",
+            "release_title_rebuild=\(.release_title_rebuild // "")"' "$request" >>"$GITHUB_OUTPUT"
       # The whole workspace: the storefront step imports the owners' contract packages.
       - name: Install the app workspace
         uses: ./.github/actions/install-app
@@ -126,6 +128,7 @@ jobs:
           RECIPIENT: ${{ steps.request.outputs.recipient }}
           REDRIVE_SEARCH: ${{ steps.request.outputs.redrive_search }}
           RELEASE_PROJECT_REFRESH: ${{ steps.request.outputs.release_project_refresh }}
+          RELEASE_TITLE_REBUILD: ${{ steps.request.outputs.release_title_rebuild }}
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: |
           set -euo pipefail
@@ -135,6 +138,7 @@ jobs:
             args=(modules --config "$STABLE_CONFIG" --modules "$MODULES")
             if [[ "$REDRIVE_SEARCH" == true ]]; then args+=(--redrive-search); fi
             if [[ -n "$RELEASE_PROJECT_REFRESH" ]]; then args+=(--release-project-refresh "$RELEASE_PROJECT_REFRESH"); fi
+            if [[ -n "$RELEASE_TITLE_REBUILD" ]]; then args+=(--release-title-rebuild "$RELEASE_TITLE_REBUILD"); fi
             node ops/zerops-dev/demo-storefront.mjs "${args[@]}" >"$RUNNER_TEMP/demo/result.json"
           else
             [[ -n "$RECIPIENT" ]] || { echo '::error::demo-storefront-client needs the recipient public key'; exit 1; }
