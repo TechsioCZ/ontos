@@ -1,18 +1,17 @@
 "use client";
 
+import { lineGrossMinor } from "@app/merchandise/domain/order-totals";
 import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import { AccountHeading, AccountPanel } from "./account-content";
 import { ReorderAction } from "./reorder-action";
-import { formatQuantity } from "@/features/cart/cart-state";
+import { cartLineKey, formatCartCut, formatQuantity } from "@/features/cart/cart-state";
 import { formatPrice } from "@/lib/format";
 import { useDictionary, useMarket } from "@/ontos/market-context";
 import { orderMoney } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
 
-const lineKey = (line: CustomerOrder["lines"][number]) =>
-  `${line.productId}:${line.variantId ?? ""}`;
 const lineName = ({ productName, variantName }: CustomerOrder["lines"][number]) =>
   (variantName ?? "") === "" ? productName : `${productName} – ${variantName}`;
 
@@ -30,8 +29,15 @@ export const AccountOrderDetail = ({
   const address = order.deliveryAddress;
   const money = orderMoney(order);
   const status = cs.account.orderStatus[order.status];
+  const lineQuantity = (line: CustomerOrder["lines"][number]) =>
+    line.cut === undefined ? formatQuantity(line.quantity) : formatCartCut(line.cut, locale);
   const lineTotal = (line: CustomerOrder["lines"][number]) =>
-    formatPrice(Math.round(line.unitPriceMinor * line.quantity), money);
+    formatPrice(
+      line.cut === undefined
+        ? Math.round(line.unitPriceMinor * line.quantity)
+        : lineGrossMinor(line, order.pricesIncludeVat),
+      money,
+    );
   return (
     <>
       <AccountHeading
@@ -147,7 +153,7 @@ export const AccountOrderDetail = ({
             </Table.Header>
             <Table.Body>
               {order.lines.map((line) => (
-                <Table.Row key={lineKey(line)}>
+                <Table.Row key={cartLineKey(line)}>
                   <Table.Cell>
                     <p>{lineName(line)}</p>
                     <p className="text-(length:--dimension-16) text-(--sf-account-muted)">
@@ -155,10 +161,10 @@ export const AccountOrderDetail = ({
                     </p>
                   </Table.Cell>
                   <Table.Cell className="whitespace-nowrap tabular-nums" numeric>
-                    {formatQuantity(line.quantity)}
+                    {lineQuantity(line)}
                   </Table.Cell>
                   <Table.Cell className="whitespace-nowrap tabular-nums" numeric>
-                    {formatPrice(line.unitPriceMinor, money)}
+                    {line.cut === undefined ? formatPrice(line.unitPriceMinor, money) : "—"}
                   </Table.Cell>
                   <Table.Cell className="whitespace-nowrap font-bold tabular-nums" numeric>
                     {lineTotal(line)}
@@ -172,7 +178,7 @@ export const AccountOrderDetail = ({
           {order.lines.map((line) => (
             <li
               className="min-w-0 wrap-anywhere rounded-(--dimension-8) bg-(--sf-account-surface) p-(--dimension-24) max-sm:p-(--dimension-16)"
-              key={lineKey(line)}
+              key={cartLineKey(line)}
             >
               <h3 className="font-bold">{lineName(line)}</h3>
               <p className="mt-(--dimension-8) text-(length:--dimension-16) text-(--sf-account-muted)">
@@ -181,12 +187,14 @@ export const AccountOrderDetail = ({
               <dl className="mt-(--dimension-24) grid gap-(--dimension-8)">
                 <div className="flex flex-wrap justify-between gap-(--dimension-8)">
                   <dt>{text.quantity}</dt>
-                  <dd className="tabular-nums">{formatQuantity(line.quantity)}</dd>
+                  <dd className="tabular-nums">{lineQuantity(line)}</dd>
                 </div>
-                <div className="flex flex-wrap justify-between gap-(--dimension-8)">
-                  <dt>{text.unitPrice}</dt>
-                  <dd className="tabular-nums">{formatPrice(line.unitPriceMinor, money)}</dd>
-                </div>
+                {line.cut === undefined && (
+                  <div className="flex flex-wrap justify-between gap-(--dimension-8)">
+                    <dt>{text.unitPrice}</dt>
+                    <dd className="tabular-nums">{formatPrice(line.unitPriceMinor, money)}</dd>
+                  </div>
+                )}
                 <div className="flex flex-wrap justify-between gap-(--dimension-8)">
                   <dt>{text.lineTotal}</dt>
                   <dd className="font-bold tabular-nums">{lineTotal(line)}</dd>

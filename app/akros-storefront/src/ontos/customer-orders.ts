@@ -1,3 +1,4 @@
+import { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
 import "server-only";
@@ -43,6 +44,7 @@ const customerOrder = Schema.Struct({
   lines: Schema.mutable(
     Schema.Array(
       Schema.Struct({
+        cut: Schema.optionalKey(OrderCutSnapshotSchema),
         productId: Schema.String,
         productName: Schema.String,
         quantity: Schema.Number,
