@@ -22,12 +22,6 @@ import { variantResourceDescriptor } from './shared/resources/variant.ts';
 import { catalogMcpContribution } from './shared/mcp/contribution.ts';
 import { catalogRuntimeManifest } from './vertical.runtime-declaration.ts';
 
-/** The Catalog module: its manifest identity and the writer of its staff search units. */
-const catalogModuleId = 'commerce.catalog';
-const recordKeyDimension = 'record-key';
-/** A Catalog record: a Tenant record without a legal entity, listed by its record key. */
-const catalogTenantRecord = [recordKeyDimension] as const;
-
 export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...catalogRuntimeManifest,
   activation: {
@@ -74,56 +68,16 @@ export const catalogManifest: OntosModuleManifestInput = defineOntosModuleManife
       // </generated-module-manifest-search>
     ],
     /*
-     * OntOS Search adoption (F-3, F-4, F-8). Catalog records belong to their Tenant and no legal
-     * entity, so the Catalog units are tenant-scoped (`legalEntityScope: 'forbidden'`) and their
-     * entries name no legal entity.
-     * - Product and Product Category are indexed under their staff LIST reads (list-products,
-     *   commerce.catalog.product.list; list-product-categories, commerce.catalog.product-category.list),
-     *   which list every record of the Tenant with no row selector. A Product entry shows its own and its
-     *   current localized names and descriptions, a Category entry its name; every Action that changes
-     *   them writes the entry in its own transaction.
-     * - Brand is exact-lookup only (brand-history): its reads require a company scope although a
-     *   Brand belongs to no company, so every legal entity of the Tenant reads it and no entry can
-     *   name the one company it belongs to.
-     * - Variant and Package Definition are read exactly by reference (variant-history,
-     *   package-definition-history) and found through their Product; they have no text of their own.
-     * - Attribute Definition, Controlled Attribute Value, Product Type and Product Unit are blocked:
-     *   no governed staff read returns one of them, so Core Access declares no visibility to index.
-     * The Catalog root is the Tenant's container and the Configuration Unit descriptor key is not a
-     * resource of its own; neither is a searchable record.
+     * OntOS Search adoption (F-3, F-4, F-8). Catalog records belong to their Tenant and no legal entity, so every
+     * Catalog unit is tenant-scoped (`legalEntityScope: 'forbidden'`) and its entries name no legal entity.
+     * - Product and Product Category are indexed under their staff LIST reads (list-products, list-product-categories).
+     * - Brand is indexed under its current-state read, decided in the selected company although a Brand names none.
+     * - Product Unit, Attribute Definition, Controlled Attribute Value, Product Type, Variant and Package Definition are
+     *   indexed under their own tenant detail reads (commerce.catalog.<record>.read). A Variant is found by its
+     *   localized names and its current SKU and confirmed GTINs, a Package Definition by its SKU and GTINs.
+     * The Catalog root is the Tenant's container and the Configuration Unit descriptor key is not a resource of its
+     * own; neither is a searchable record.
      */
-    staffSearch: [
-      {
-        declaration: {
-          dimensions: [...catalogTenantRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: false,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'amount' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.package-definition',
-          writerModuleKey: catalogModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: [...catalogTenantRecord],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'forbidden',
-          searchable: false,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'name' },
-        unit: {
-          moduleId: catalogModuleId,
-          resourceType: 'commerce.catalog.variant',
-          writerModuleKey: catalogModuleId,
-        },
-      },
-      ...catalogStaffSearchRegistrations,
-    ],
+    staffSearch: [...catalogStaffSearchRegistrations],
   },
 });

@@ -3,6 +3,8 @@ import { attributeDefinitionDetailRead } from '../../src/api/attribute-definitio
 import { controlledAttributeValueDetailRead } from '../../src/api/controlled-attribute-value-detail.read.ts';
 import { productTypeDetailRead } from '../../src/api/product-type-detail.read.ts';
 import { productUnitDetailRead } from '../../src/api/product-unit-detail.read.ts';
+import { packageDefinitionDetailRead } from '../../src/api/package-definition-detail.read.ts';
+import { variantDetailRead } from '../../src/api/variant-detail.read.ts';
 import { Array as EffectArray, Order } from 'effect';
 import { HttpApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
@@ -58,6 +60,8 @@ const providerBindings = [
   ['controlled-attribute-value-detail', 'controlledAttributeValueDetail.execute', controlledAttributeValueDetailRead],
   ['product-type-detail', 'productTypeDetail.execute', productTypeDetailRead],
   ['product-unit-detail', 'productUnitDetail.execute', productUnitDetailRead],
+  ['variant-detail', 'variantDetail.execute', variantDetailRead],
+  ['package-definition-detail', 'packageDefinitionDetail.execute', packageDefinitionDetailRead],
   ['confirm-gtin-action', 'confirmGtinAction.execute', confirmGtinAction],
   ['confirm-gtin-recovery', 'confirmGtinRecovery.execute', confirmGtinRecoveryRead],
   ['gtin-current', 'gtinCurrent.execute', gtinCurrentRead],
