@@ -171,6 +171,7 @@ import {
 
 const EFFECT_CLIENT_IMPORT = "import { Effect, Redacted } from 'effect';";
 const MERCHANDISE_EXPORT_NAME = 'demo-order-export';
+const MERCHANDISE_VERTICAL = 'merchandise';
 const NO_STORE_OPTIONS = "{ ...options, requestCache: 'no-store' }";
 
 it('accepts a typed Codesmith Action binding but rejects spoofed or mismatched registration types', () => {
@@ -358,7 +359,7 @@ it('proves both Codesmith credential entries and rejects credential-flow mutatio
     ownerContractImport: '../../shared/apis/demo-order-export.ts',
     publicOperation: 'executeDemoOrderExport',
   } as const;
-  const vertical = { appId: 'merchandise' };
+  const vertical = { appId: MERCHANDISE_VERTICAL };
   const name = MERCHANDISE_EXPORT_NAME;
   const defaultSource = renderApiClient(vertical, name);
   const source = renderApiClient(vertical, name, { authorizationCredential: 'redacted', requestCache: 'no-store' });
@@ -411,11 +412,15 @@ it.effect(
   'regenerates the shipped Merchandise export transport from its recorded scaffold policy',
   Effect.fn(function* regenerateMerchandiseExportTransport() {
     const root = path.resolve(import.meta.dirname, '../..');
-    const config = { authorization: 'protected', name: MERCHANDISE_EXPORT_NAME, vertical: 'merchandise' } as const;
+    const config = {
+      authorization: 'protected',
+      name: MERCHANDISE_EXPORT_NAME,
+      vertical: MERCHANDISE_VERTICAL,
+    } as const;
     const clientPath = path.join(root, 'verticals/merchandise/src/api/demo-order-export-client.ts');
     const filesystem = yield* FileSystem.FileSystem;
     const shipped = yield* filesystem.readFileString(clientPath);
-    const plan = planGovernedContributionScaffold(root, 'module-api', config);
+    const plan = planGovernedContributionScaffold(root, MODULE_API_KIND, config);
     expect((yield* plan).mutations).toEqual([]);
     const regenerated = yield* plan.pipe(
       Effect.provideService(FileSystem.FileSystem, {
@@ -443,10 +448,48 @@ it.effect(
 );
 
 it.effect(
+  'rejects unknown, renamed and duplicate native Merchandise redemption support imports',
+  Effect.fn(function* rejectsNativeMerchandiseSupportDrift() {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const handlerPath = path.join(root, 'verticals/merchandise/api/index.ts');
+    const filesystem = yield* FileSystem.FileSystem;
+    const original = yield* filesystem.readFileString(handlerPath);
+    for (const changed of [
+      original.replace('GatewayAssertionRedemptionDatabaseLive,', 'UnknownDatabaseLive,'),
+      original.replace(
+        'GatewayAssertionRedemptionDatabaseLive,',
+        'GatewayAssertionRedemptionDatabaseLive as OtherDatabase,',
+      ),
+      original.replace("from './auth/gateway-assertion-redemption.ts';", "from './auth/foreign-redemption.ts';"),
+      original.replace(
+        '// </generated-governed-http-handler-support-imports>',
+        "import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';\n// </generated-governed-http-handler-support-imports>",
+      ),
+    ]) {
+      expect(changed).not.toBe(original);
+      const error = yield* planGovernedContributionScaffold(root, MODULE_API_KIND, {
+        authorization: 'protected',
+        name: MERCHANDISE_EXPORT_NAME,
+        vertical: MERCHANDISE_VERTICAL,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...filesystem,
+          readFileString: (file, encoding) =>
+            file === handlerPath ? Effect.succeed(changed) : filesystem.readFileString(file, encoding),
+        }),
+        Effect.flip,
+      );
+      expect(String(error)).toMatch(/unsupported developer content|composition slots/u);
+      expect(yield* filesystem.readFileString(handlerPath)).toBe(original);
+    }
+  }, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
   'rejects independent Merchandise export policy drift in the complete owner seam',
   Effect.fn(function* proveMerchandiseExportPolicy() {
     const root = path.resolve(import.meta.dirname, '../..');
-    const vertical = 'merchandise';
+    const vertical = MERCHANDISE_VERTICAL;
     const owner = `verticals/${vertical}`;
     const name = MERCHANDISE_EXPORT_NAME;
     const clientPath = `${owner}/src/api/${name}-client.ts`;
@@ -486,7 +529,7 @@ it.effect(
     const contractPath = path.join(packagePath, 'apis/current-payment-terms.ts');
     const clientPath = path.join(packagePath, 'api/current-payment-terms-client.ts');
     const filesystem = yield* FileSystem.FileSystem;
-    const plan = yield* planGovernedContributionScaffold(root, 'module-api', config).pipe(
+    const plan = yield* planGovernedContributionScaffold(root, MODULE_API_KIND, config).pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...filesystem,
         exists: (file) =>

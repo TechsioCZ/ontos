@@ -210,6 +210,12 @@ const normalizeSupportImport = (candidate: string): string =>
     );
 const governedRedemptionDatabaseImport =
   "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive, gatewayAssertionRedemptionPgClient } from './auth/gateway-assertion-redemption.ts';";
+const governedNativeRedemptionDatabaseImport =
+  "import { GatewayAssertionRedemptionDatabaseLive, GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';";
+const isGovernedRedemptionImport = (entry: string) =>
+  entry === governedRedemptionImport ||
+  entry === governedRedemptionDatabaseImport ||
+  entry === governedNativeRedemptionDatabaseImport;
 // Demo-only exception 1 (owner-action approvals): an owner that publishes the approval API keeps main's principal
 // verifier import and adds only the approval authenticator binding to it. It stands in for the principal import.
 const ownerApprovalPrincipalImport = OWNER_APPROVAL_AUTHENTICATION_SUPPORT_IMPORT;
@@ -220,6 +226,7 @@ const supportedGovernedImports = new Set([
   ownerApprovalPrincipalImport,
   governedRedemptionImport,
   governedRedemptionDatabaseImport,
+  governedNativeRedemptionDatabaseImport,
 ]);
 
 const compositionIdentity = (source: string): string | undefined => {
@@ -1090,9 +1097,7 @@ const patchGovernedHttpComposition = Effect.fn('GovernedContributionScaffold.pat
         if (
           supportEntries.some((entry) => !supportedGovernedImports.has(entry)) ||
           supportEntries.filter(isGovernedPrincipalImport).length > 1 ||
-          supportEntries.filter(
-            (entry) => entry === governedRedemptionImport || entry === governedRedemptionDatabaseImport,
-          ).length > 1
+          supportEntries.filter(isGovernedRedemptionImport).length > 1
         ) {
           return raiseScaffoldFailure(
             `generated owner slot contains unsupported developer content: ${GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START}`,
@@ -1102,7 +1107,7 @@ const patchGovernedHttpComposition = Effect.fn('GovernedContributionScaffold.pat
           if (
             supportEntries.includes(supportImport) ||
             (supportImport === governedPrincipalImport && supportEntries.includes(ownerApprovalPrincipalImport)) ||
-            (supportImport === governedRedemptionImport && supportEntries.includes(governedRedemptionDatabaseImport))
+            (supportImport === governedRedemptionImport && supportEntries.some(isGovernedRedemptionImport))
           ) {
             continue;
           }
