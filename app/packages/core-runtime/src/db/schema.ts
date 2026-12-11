@@ -454,6 +454,27 @@ const authContextRefColumns = () => ({
   impersonatedByPrincipalId: optionalPrincipalId('impersonated_by_principal_id'),
 });
 
+/**
+ * The access intent generation of each tenant: one counter that every statement writing the tenant's
+ * access intent advances in the writer's own transaction (the statement triggers of migration
+ * `access-intent-generations`, over every table of `ACCESS_INTENT_GENERATION_TABLES`). A decision
+ * memoized from that intent (the staff search admission) is current exactly while the counter is
+ * unchanged; a write moves it before the writer commits, so the next reader after the commit sees it.
+ */
+export const accessIntentGenerations = enableCoreGovernedRls(
+  coreSchema.table(
+    'access_intent_generations',
+    {
+      tenantId: tenantId().primaryKey(),
+      generation: bigint('generation', { mode: 'bigint' }).notNull(),
+    },
+    (table) => [
+      check('core_access_intent_generations_positive_ck', sql`${table.generation} > 0`),
+      sharedRuntimeAllPolicy('access_intent_generations'),
+    ],
+  ),
+);
+
 export const tenantModuleStates = enableCoreGovernedRls(
   coreSchema.table(
     'tenant_module_states',
@@ -2961,11 +2982,13 @@ export const CORE_TABLE_INVENTORY = [
   'source_execution_gates',
   'source_execution_gate_actions',
   'source_execution_fences',
+  'access_intent_generations',
   ...ACCESS_TABLE_INVENTORY,
 ] as const;
 
 export const coreDatabaseSchema = {
   ...accessDatabaseSchema,
+  accessIntentGenerations,
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
   actionInvocations,
@@ -3014,6 +3037,24 @@ export const coreDatabaseSchema = {
   sourceExecutionFences,
 } as const;
 
+/**
+ * The access tables whose writes do not advance the access intent generation, each with the reason.
+ * Every other access table carries the generation triggers, so an access table added to the inventory
+ * advances the generation, or a test fails, until it is listed here with its reason.
+ */
+export const ACCESS_INTENT_GENERATION_EXEMPT_TABLES = {
+  access_catalog_entries: 'the global release catalog; a memoized decision is keyed by its composition revision',
+  access_catalog_snapshots: 'the global release catalog; a memoized decision is keyed by its composition revision',
+  access_decision_logs: 'the evidence of decisions taken, not the intent they are taken from',
+  access_operation_journals: 'the write journal; the scope fences it drives are read live',
+  access_scope_fences: 'the writers lock; read live (revision and state) by every memo check',
+} as const satisfies Partial<Readonly<Record<(typeof ACCESS_TABLE_INVENTORY)[number], string>>>;
+
+/** The access intent tables: each advances its tenant's access intent generation in the writer's transaction. */
+export const ACCESS_INTENT_GENERATION_TABLES: readonly string[] = ACCESS_TABLE_INVENTORY.filter(
+  (table) => !Object.hasOwn(ACCESS_INTENT_GENERATION_EXEMPT_TABLES, table),
+);
+
 export const CORE_TABLES = [
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
@@ -3061,6 +3102,7 @@ export const CORE_TABLES = [
   sourceExecutionGates,
   sourceExecutionGateActions,
   sourceExecutionFences,
+  accessIntentGenerations,
   ...ACCESS_TABLES,
 ] as const;
 
