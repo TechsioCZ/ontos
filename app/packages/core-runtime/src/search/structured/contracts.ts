@@ -147,21 +147,30 @@ export const CoreSearchProjectionUnitSchema = Schema.Struct({
   tenantId: CoreSearchTenantIdSchema,
 });
 
-const codePoints = (text: string): readonly number[] => Array.from(text, (character) => character.codePointAt(0) ?? 0);
+/** The width in UTF-16 code units of the code point `point` (a lone surrogate counts as one code point). */
+const codeUnitsOf = (point: number): 1 | 2 => (point > 0xff_ff ? 2 : 1);
 
 /**
  * The one text order of Core Search: by Unicode code point. It equals the byte order of UTF-8 and
  * therefore PostgreSQL `COLLATE "C"`; it differs from JavaScript string comparison (UTF-16 code
  * units) whenever a supplementary character meets one in U+E000 to U+FFFF. Every text cursor part,
- * count value tie-break, typo term tie-break and snapshot order uses this comparator.
+ * count value tie-break, typo term tie-break and snapshot order uses this comparator, so it walks
+ * both texts in place and allocates nothing: sorts call it for every pair they compare.
  */
 export const compareCoreSearchText = (left: string, right: string): -1 | 0 | 1 => {
-  const a = codePoints(left);
-  const b = codePoints(right);
-  const differing = a.findIndex((point, index) => point !== b[index]);
-  return differing === -1 || differing >= b.length
-    ? Order.Number(a.length, b.length)
-    : Order.Number(a[differing] ?? 0, b[differing] ?? 0);
+  let leftAt = 0;
+  let rightAt = 0;
+  while (leftAt < left.length && rightAt < right.length) {
+    const leftPoint = left.codePointAt(leftAt) ?? 0;
+    const rightPoint = right.codePointAt(rightAt) ?? 0;
+    if (leftPoint !== rightPoint) {
+      return Order.Number(leftPoint, rightPoint);
+    }
+    leftAt += codeUnitsOf(leftPoint);
+    rightAt += codeUnitsOf(rightPoint);
+  }
+  // Equal up to the shorter text: the text with code points left over is the longer one.
+  return Order.Number(left.length - leftAt, right.length - rightAt);
 };
 
 const encodeJsonValue = Schema.encodeUnknownResult(Schema.fromJsonString(Schema.Any));

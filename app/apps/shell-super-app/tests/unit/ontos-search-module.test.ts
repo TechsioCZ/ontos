@@ -25,7 +25,7 @@ import {
   ontosSearchReadResult,
   ontosSearchSuggestionsReadResult,
 } from '../../api/ontos-search/contracts.ts';
-import { NARROWER_FIELD_REASON } from '../../api/ontos-search/discovery.ts';
+import { NARROWER_FIELD_REASON, ontosSearchRelease } from '../../api/ontos-search/discovery.ts';
 import type { OntosSearchAdmissionDependencies, OntosSearchOperation } from '../../api/ontos-search/discovery.ts';
 import { runOntosSearch } from '../../api/ontos-search/module.ts';
 import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-contracts.ts';
@@ -456,6 +456,7 @@ const recordingWorld = (
           return moduleStates.getTenantModuleStates(tenant, moduleIds);
         }),
     },
+    release: ontosSearchRelease,
   });
   const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(corpus) });
   const search = {
