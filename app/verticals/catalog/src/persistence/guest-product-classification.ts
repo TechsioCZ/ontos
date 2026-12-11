@@ -1,6 +1,6 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
-import type { GuestFenceProductIdsSchema } from '@app/catalog-selection-contracts/guest-product-classification';
+import type { GuestFenceProductIdsSchema } from '@app/catalog-selection-contracts/guest-search-fence';
 import {
   CATALOG_GUEST_SEARCH_FENCE_FUNCTION,
   decodeGuestSearchFenceRow,
