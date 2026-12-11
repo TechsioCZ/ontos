@@ -6,7 +6,7 @@ import {
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import type { ReadPermissionDenied } from '@app/core-runtime';
 import { TransactionAborted } from '@app/core-runtime/sdk';
-import { Context, DateTime, Effect, Exit, Layer, Option, Ref, Result, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Ref, Result, Schema } from 'effect';
 
 import type { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
@@ -42,6 +42,11 @@ import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } f
 
 /** A Guest admission is made again at least this often, whatever the generations say. */
 const ADMISSION_REUSE = { seconds: 60 } as const;
+/**
+ * In an admission's last seconds of reuse one read makes the next one while the others keep it, so a busy storefront
+ * never admits all its reads at once.
+ */
+const ADMISSION_RENEW_AHEAD = { seconds: 5 } as const;
 /** How long after the oldest unapplied Catalog change a lane may still serve while the runner catches up. */
 const CATCH_UP_BOUND = { minutes: 5 } as const;
 /** Fresh attempts after a read whose memoized lane or admission moved under it (as `withPublicationRestart`). */
@@ -64,6 +69,8 @@ interface LaneMemo {
 
 interface Memos {
   readonly admissions: ReadonlyMap<string, AdmissionMemo>;
+  /** The memo parts being made now, by part and slice key; a read that needs one waits for it instead of making it. */
+  readonly asking: ReadonlyMap<string, Deferred.Deferred<boolean>>;
   readonly lanes: ReadonlyMap<string, LaneMemo>;
 }
 
@@ -74,7 +81,7 @@ export class StorefrontFastPathMemo extends Context.Service<StorefrontFastPathMe
 
 export const StorefrontFastPathMemoLive = Layer.effect(
   StorefrontFastPathMemo,
-  Ref.make<Memos>({ admissions: new Map(), lanes: new Map() }),
+  Ref.make<Memos>({ admissions: new Map(), asking: new Map(), lanes: new Map() }),
 );
 
 const withEntry = <V>(map: ReadonlyMap<string, V>, key: string, value: V): ReadonlyMap<string, V> => {
@@ -252,11 +259,54 @@ interface MemoSlot {
 }
 
 const forget = ({ key, memos }: MemoSlot, part: MemoPart) =>
-  Ref.update(memos, ({ admissions, lanes }) =>
+  Ref.update(memos, ({ admissions, asking, lanes }) =>
     part === 'admission'
-      ? { admissions: withoutEntry(admissions, key), lanes }
-      : { admissions, lanes: withoutEntry(lanes, key) },
+      ? { admissions: withoutEntry(admissions, key), asking, lanes }
+      : { admissions, asking, lanes: withoutEntry(lanes, key) },
   );
+
+const askingKey = ({ key }: MemoSlot, part: MemoPart) => `${part}\u0000${key}`;
+
+/**
+ * Makes one memo part of the slot as the one read doing so. A read that finds it being made waits for that and reads
+ * the memo again (`reread`); it makes the part itself only when the other kept nothing. With `whileMade`, a read that
+ * finds it being made answers that instead of waiting (a renewal while the current memo still stands).
+ */
+const makeAlone = Effect.fnUntraced(function* makeAlone<A, E, R>(
+  slot: MemoSlot,
+  {
+    make,
+    part,
+    reread,
+    whileMade,
+  }: {
+    readonly make: Effect.Effect<Option.Option<A>, E, R>;
+    readonly part: MemoPart;
+    readonly reread: Effect.Effect<Option.Option<A>>;
+    readonly whileMade?: Option.Option<A>;
+  },
+) {
+  const key = askingKey(slot, part);
+  const mine = Deferred.makeUnsafe<boolean>();
+  const other = yield* Ref.modify(slot.memos, (memos): readonly [Option.Option<Deferred.Deferred<boolean>>, Memos] => {
+    const asking = memos.asking.get(key);
+    return asking === undefined
+      ? [Option.none(), { ...memos, asking: withEntry(memos.asking, key, mine) }]
+      : [Option.some(asking), memos];
+  });
+  const released = Ref.update(slot.memos, (memos) => ({ ...memos, asking: withoutEntry(memos.asking, key) })).pipe(
+    Effect.andThen(Deferred.succeed(mine, true)),
+  );
+  if (Option.isNone(other)) {
+    return yield* make.pipe(Effect.onExit(() => released));
+  }
+  if (whileMade !== undefined) {
+    return whileMade;
+  }
+  yield* Deferred.await(other.value);
+  const again = yield* reread;
+  return Option.isSome(again) ? again : yield* make;
+});
 
 const noGenerations = () => Option.none<OwnerGenerations>();
 
@@ -278,21 +328,28 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
   guest: GuestRequest,
   now: DateTime.Utc,
 ) {
-  const cached = (yield* Ref.get(slot.memos)).admissions.get(slot.key);
-  if (cached !== undefined && admissionLive(cached, now)) {
-    return Option.some(cached);
+  const kept = Effect.map(Ref.get(slot.memos), ({ admissions }) =>
+    Option.filter(Option.fromNullishOr(admissions.get(slot.key)), (memo) => admissionLive(memo, now)),
+  );
+  const make = Effect.gen(function* makeAdmission() {
+    const generations = yield* readGenerations(context);
+    if (Option.isNone(generations)) {
+      return Option.none<AdmissionMemo>();
+    }
+    const admitted = yield* admitDiscoveryGuest(guest.languageTag, context, guest.requestedMarketId);
+    const made: AdmissionMemo = { admitted, at: now, generations: generations.value };
+    yield* Ref.update(slot.memos, (memos) => ({ ...memos, admissions: withEntry(memos.admissions, slot.key, made) }));
+    return Option.some(made);
+  });
+  const cached = yield* kept;
+  if (Option.isNone(cached)) {
+    return yield* makeAlone(slot, { make, part: 'admission', reread: kept });
   }
-  const generations = yield* readGenerations(context);
-  if (Option.isNone(generations)) {
-    return Option.none<AdmissionMemo>();
-  }
-  const admitted = yield* admitDiscoveryGuest(guest.languageTag, context, guest.requestedMarketId);
-  const made: AdmissionMemo = { admitted, at: now, generations: generations.value };
-  yield* Ref.update(slot.memos, ({ admissions, lanes }) => ({
-    admissions: withEntry(admissions, slot.key, made),
-    lanes,
-  }));
-  return Option.some(made);
+  const renewing = !DateTime.isLessThan(
+    now,
+    DateTime.subtract(DateTime.add(cached.value.at, ADMISSION_REUSE), ADMISSION_RENEW_AHEAD),
+  );
+  return renewing ? yield* makeAlone(slot, { make, part: 'admission', reread: kept, whileMade: cached }) : cached;
 });
 
 const readServedLane = Effect.fnUntraced(function* readServedLane(
@@ -313,18 +370,24 @@ const laneOf = Effect.fnUntraced(function* laneOf(
   admitted: GuestStorefrontDiscoveryContext,
   now: DateTime.Utc,
 ) {
-  const cached = (yield* Ref.get(slot.memos)).lanes.get(slot.key);
-  if (cached !== undefined && laneLive(cached, now)) {
-    return Option.some(cached);
+  const kept = Effect.map(Ref.get(slot.memos), ({ lanes }) =>
+    Option.filter(Option.fromNullishOr(lanes.get(slot.key)), (memo) => laneLive(memo, now)),
+  );
+  const cached = yield* kept;
+  if (Option.isSome(cached)) {
+    return cached;
   }
-  const read = yield* context
+  const make = context
     .transaction((services, { operationAt }) => readServedLane(services, admitted, context.scope, operationAt))
-    .pipe(Effect.option);
-  if (Option.isSome(read)) {
-    const made = read.value;
-    yield* Ref.update(slot.memos, ({ admissions, lanes }) => ({ admissions, lanes: withEntry(lanes, slot.key, made) }));
-  }
-  return read;
+    .pipe(
+      Effect.option,
+      Effect.tap((read) =>
+        Option.isSome(read)
+          ? Ref.update(slot.memos, (memos) => ({ ...memos, lanes: withEntry(memos.lanes, slot.key, read.value) }))
+          : Effect.void,
+      ),
+    );
+  return yield* makeAlone(slot, { make, part: 'lane', reread: kept });
 });
 
 const agrees = (admitted: GuestStorefrontDiscoveryContext, { discovery }: LaneMemo): boolean =>
