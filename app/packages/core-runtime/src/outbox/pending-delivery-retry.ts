@@ -55,28 +55,30 @@ export const retryPendingOutboxDelivery = Effect.fn('PendingOutboxDeliveryRetry.
         }),
     ),
   );
-  const [delivery] = yield* transaction
-    .select({
-      attemptsCount: outboxDeliveries.attemptsCount,
-      availableAt: outboxDeliveries.availableAt,
-      claimedAt: outboxDeliveries.claimedAt,
-      claimedBy: outboxDeliveries.claimedBy,
-      claimExpiresAt: outboxDeliveries.claimExpiresAt,
-      outboxDeliveryId: outboxDeliveries.outboxDeliveryId,
-      status: outboxDeliveries.status,
-    })
-    .from(outboxDeliveries)
-    .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
-    .where(
-      and(
-        eq(outboxMessages.tenantId, input.tenantId),
-        eq(outboxDeliveries.outboxMessageId, input.outboxMessageId),
-        eq(outboxDeliveries.workerKey, input.workerKey),
-      ),
-    )
-    // Locks both rows of this exact inner join; a different tenant/message/worker is never selected.
-    .for('update')
-    .pipe(Effect.mapError(unavailable('The exact pending delivery could not be locked')));
+  const [delivery] = yield* (
+    transaction
+      .select({
+        attemptsCount: outboxDeliveries.attemptsCount,
+        availableAt: outboxDeliveries.availableAt,
+        claimedAt: outboxDeliveries.claimedAt,
+        claimedBy: outboxDeliveries.claimedBy,
+        claimExpiresAt: outboxDeliveries.claimExpiresAt,
+        outboxDeliveryId: outboxDeliveries.outboxDeliveryId,
+        status: outboxDeliveries.status,
+      })
+      .from(outboxDeliveries)
+      .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+      .where(
+        and(
+          eq(outboxMessages.tenantId, input.tenantId),
+          eq(outboxDeliveries.outboxMessageId, input.outboxMessageId),
+          eq(outboxDeliveries.workerKey, input.workerKey),
+        ),
+      )
+      // Locks both rows of this exact inner join; a different tenant/message/worker is never selected.
+      .for('update')
+      .pipe(Effect.mapError(unavailable('The exact pending delivery could not be locked')))
+  );
   if (delivery === undefined) {
     return yield* new PendingOutboxDeliveryRetryError({
       code: 'outbox_delivery_not_found',
