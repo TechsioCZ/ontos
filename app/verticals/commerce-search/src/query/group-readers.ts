@@ -95,72 +95,79 @@ export const storefrontGroupReaders = (
 const decodeCategoryRequest = Schema.decodeUnknownEffect(PublicCategorySearchRequestSchema);
 const decodeContentRequest = Schema.decodeUnknownEffect(PublishedContentSearchRequestSchema);
 
+/** What one optional group asks its owner: the admitted Guest's language, the query and the word-prefix setting. */
+interface GroupQuestion {
+  readonly languageTag: string;
+  readonly limit: number;
+  readonly query: string;
+  readonly wordPrefix: boolean;
+}
+
 /**
  * The same two groups read through the owners' published SQL reads (`catalog.public_category_search`,
- * `content.published_content_search`) inside the caller's own scoped transaction: no owner call. Each request is
- * decoded with its owner's request schema, so the routine answers exactly what the owner read would.
+ * `content.published_content_search`) inside the caller's own scoped transaction: no owner call. Each question is
+ * decoded with its owner's request schema first, so the routine answers exactly what the owner read would.
  */
-export const storefrontGroupRoutineReaders = (
-  transaction: ScopedTransactionExecutor,
-): OptionalGroupReaders<ReturnType<typeof unavailableCoreQuery>, never> => {
+export const storefrontGroupRoutineReads = (transaction: Pick<ScopedTransactionExecutor, 'invoke' | 'scope'>) => {
   const { tenantId } = transaction.scope;
   return {
-    categories: (intent, binding, limit) =>
-      titleMatched(binding, 'CATEGORY_TITLE')
-        ? decodeCategoryRequest({
-            limit: Math.min(limit, PUBLIC_CATEGORY_SEARCH_LIMIT),
-            locale: binding.discovery.guest.languageTag,
-            query: intent.query,
-            wordPrefix: binding.configuration.options.wordPrefixEnabled,
-          }).pipe(
-            Effect.flatMap(({ limit: max, locale, query, wordPrefix }) =>
-              transaction.invoke(publicCategorySearchRoutine, [locale, query, wordPrefix, max]),
-            ),
-            Effect.mapError(unavailableCoreQuery),
-            Effect.map((rows) =>
-              categoryHits({
-                hits: rows.map(({ categoryId, title }) => ({
-                  categoryRef: {
-                    moduleId: 'commerce.catalog',
-                    resourceId: categoryId,
-                    resourceType: 'commerce.catalog.product-category',
-                    tenantId,
-                  },
-                  title,
-                })),
-              }),
-            ),
-          )
-        : Effect.succeed([]),
-    content: (intent, binding, limit) =>
-      titleMatched(binding, 'CONTENT_TITLE')
-        ? decodeContentRequest({
-            language: binding.discovery.guest.languageTag,
-            limit: Math.min(limit, PUBLISHED_CONTENT_SEARCH_LIMIT),
-            query: intent.query,
-            wordPrefix: binding.configuration.options.wordPrefixEnabled,
-          }).pipe(
-            Effect.flatMap((request) =>
-              transaction
-                .invoke(publishedContentSearchRoutine, publishedContentSearchArguments(request))
-                .pipe(Effect.map((rows) => ({ language: request.language, rows }))),
-            ),
-            Effect.mapError(unavailableCoreQuery),
-            Effect.flatMap(({ language, rows }) =>
-              contentHits({
-                hits: rows.map(({ contentId, ...hit }) => ({
-                  ...hit,
-                  contentRef: {
-                    moduleId: 'commerce.content',
-                    resourceId: contentId,
-                    resourceType: 'commerce.content.content',
-                    tenantId,
-                  },
-                  language,
-                })),
-              }),
-            ),
-          )
-        : Effect.succeed([]),
+    categories: ({ languageTag, limit, query, wordPrefix }: GroupQuestion) =>
+      decodeCategoryRequest({
+        limit: Math.min(limit, PUBLIC_CATEGORY_SEARCH_LIMIT),
+        locale: languageTag,
+        query,
+        wordPrefix,
+      }).pipe(
+        Effect.flatMap((request) =>
+          transaction.invoke(publicCategorySearchRoutine, [
+            request.locale,
+            request.query,
+            request.wordPrefix,
+            request.limit,
+          ]),
+        ),
+        Effect.mapError(unavailableCoreQuery),
+        Effect.map((rows) =>
+          categoryHits({
+            hits: rows.map(({ categoryId, title }) => ({
+              categoryRef: {
+                moduleId: 'commerce.catalog',
+                resourceId: categoryId,
+                resourceType: 'commerce.catalog.product-category',
+                tenantId,
+              },
+              title,
+            })),
+          }),
+        ),
+      ),
+    content: ({ languageTag, limit, query, wordPrefix }: GroupQuestion) =>
+      decodeContentRequest({
+        language: languageTag,
+        limit: Math.min(limit, PUBLISHED_CONTENT_SEARCH_LIMIT),
+        query,
+        wordPrefix,
+      }).pipe(
+        Effect.flatMap((request) =>
+          transaction
+            .invoke(publishedContentSearchRoutine, publishedContentSearchArguments(request))
+            .pipe(Effect.map((rows) => ({ language: request.language, rows }))),
+        ),
+        Effect.mapError(unavailableCoreQuery),
+        Effect.flatMap(({ language, rows }) =>
+          contentHits({
+            hits: rows.map(({ contentId, ...hit }) => ({
+              ...hit,
+              contentRef: {
+                moduleId: 'commerce.content',
+                resourceId: contentId,
+                resourceType: 'commerce.content.content',
+                tenantId,
+              },
+              language,
+            })),
+          }),
+        ),
+      ),
   };
 };
