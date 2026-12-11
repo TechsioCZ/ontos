@@ -51,6 +51,12 @@ for port `3071`. `COMMERCE_TENANT_CREDENTIALS` and both identity grant settings 
 The provider principal must be separate from a principal that holds, or has ever held,
 `commerce.storefront-client`: a Storefront Client credential is admitted only by its native token flow.
 N1 uses its registered Storefront Client through the Commerce Storefront API edge, which this profile also starts.
+The local frontend task sends token requests to Shell on `3020` and relayed owner requests directly to the
+Storefront API on `4134` (`ONTOS_STOREFRONT_API_URL`). Shell does not proxy the edge's routes locally.
+Other deployments default to the Shell origin unless they explicitly configure a separate Storefront API origin.
+An existing local `ONTOS_STOREFRONT_ROUTE_LIMITS` document must include both `demo-owner-requests.relay` and
+`demo-owner-requests.live-changes`; use the current local defaults from `scripts/local-environment-values.mts`
+when preparing the private backend configuration. Environment setup preserves existing limits.
 The legacy `ONTOS_N1_STOREFRONT_API_KEY` is not a substitute for the client credentials. Follow the
 [Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md) to register its
 binding to the existing N1 application, tenant and selling company before issuing its managed key.

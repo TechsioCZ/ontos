@@ -80,6 +80,8 @@ const environmentFixture = (shellUrl: string, omittedStorefrontKeys: readonly st
       COMMERCE_TENANT_CREDENTIALS: providerCredentialFixture,
       N1_LOCAL_OWNER_PRINCIPAL_ID: '72000000-0000-4000-8000-000000000010',
       ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: '{}',
+      ONTOS_STOREFRONT_ROUTE_LIMITS:
+        '{"demo-owner-requests.relay":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":3}}',
     };
     const storefront = {
       COMMERCE_TENANT_CREDENTIALS: backend.COMMERCE_TENANT_CREDENTIALS,
@@ -111,6 +113,8 @@ it.effect('keeps provider credentials out of the storefront process environment'
   Effect.gen(function* separatePrivateEnvironments() {
     const { app, files } = yield* environmentFixture('http://127.0.0.1:3020');
     const { backend, storefront: backendTarget } = yield* readN1LocalEnvironment(app, files);
+    expect(backend).toHaveProperty('ONTOS_STOREFRONT_ROUTE_LIMITS');
+    expect(Object.hasOwn(backendTarget, 'ONTOS_STOREFRONT_ROUTE_LIMITS')).toBe(false);
     const storefront = yield* readN1StorefrontEnvironment(app, files.n1StorefrontEnvPath);
     expect(backend.COMMERCE_TENANT_CREDENTIALS).toBe(providerCredentialFixture);
     expect(storefront.ONTOS_STOREFRONT_TENANT_ID).toBe(tenantId);
@@ -211,7 +215,7 @@ it.effect('runs the native frontend child in its own project directory with the 
     yield* fs.makeDirectory(path.dirname(next), { recursive: true });
     yield* fs.writeFileString(
       next,
-      'require("node:fs").writeFileSync(process.env.N1_LAUNCHER_PROOF_PATH, JSON.stringify({ cwd: process.cwd(), revision: process.env.GITHUB_SHA, args: process.argv.slice(2) }));',
+      'require("node:fs").writeFileSync(process.env.N1_LAUNCHER_PROOF_PATH, JSON.stringify({ cwd: process.cwd(), revision: process.env.GITHUB_SHA, edge: process.env.ONTOS_STOREFRONT_API_URL, args: process.argv.slice(2) }));',
     );
     const revision = 'a'.repeat(40);
     const child = yield* spawner.spawn(n1StorefrontCommand(app, { N1_LAUNCHER_PROOF_PATH: outputFile }, revision));
@@ -220,6 +224,7 @@ it.effect('runs the native frontend child in its own project directory with the 
     expect(JSON.parse(output)).toEqual({
       args: ['dev', '--webpack', '--hostname', '127.0.0.1', '--port', '3071'],
       cwd: directory,
+      edge: 'http://127.0.0.1:4134',
       revision,
     });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

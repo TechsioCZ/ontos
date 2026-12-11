@@ -5,6 +5,16 @@ class StorefrontConfigurationUnavailable extends Schema.TaggedError<StorefrontCo
   { field: Schema.String },
 ) {}
 
+export interface StorefrontConfiguration {
+  readonly appId: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly legalEntityId: string;
+  readonly shellUrl: string;
+  readonly storefrontApiUrl?: string;
+  readonly tenantId: string;
+}
+
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 /**
@@ -32,6 +42,26 @@ const required = (env: Readonly<Record<string, string | undefined>>, field: stri
     : Effect.succeed(value);
 };
 
+const configuredOrigin = (value: string, field: string) =>
+  Effect.gen(function* readConfiguredOrigin() {
+    const url = yield* Effect.try({
+      catch: () => new StorefrontConfigurationUnavailable({ field }),
+      try: () => new URL(value),
+    });
+    const plainHttpAllowed = LOOPBACK_HOSTNAMES.has(url.hostname) || isInternalHttpService(url);
+    if (
+      (url.protocol !== "https:" && !(url.protocol === "http:" && plainHttpAllowed)) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== "/"
+    ) {
+      return yield* new StorefrontConfigurationUnavailable({ field });
+    }
+    return url.origin;
+  });
+
 /** N1 has no implicit AKROS identity, credential, seller or market. */
 export const readConfiguration = (env: Readonly<Record<string, string | undefined>>) =>
   Effect.gen(function* readConfigurationProgram() {
@@ -55,31 +85,25 @@ export const readConfiguration = (env: Readonly<Record<string, string | undefine
     if (tenantId === undefined || !uuid.test(tenantId)) {
       return yield* new StorefrontConfigurationUnavailable({ field: "ONTOS_STOREFRONT_TENANT_ID" });
     }
-    const shellUrl = yield* Effect.try({
-      catch: () => new StorefrontConfigurationUnavailable({ field: "ONTOS_SHELL_URL" }),
-      try: () => new URL(env.ONTOS_SHELL_URL ?? "http://localhost:3020"),
-    });
-    const plainHttpAllowed =
-      LOOPBACK_HOSTNAMES.has(shellUrl.hostname) || isInternalHttpService(shellUrl);
-    if (
-      (shellUrl.protocol !== "https:" && !(shellUrl.protocol === "http:" && plainHttpAllowed)) ||
-      shellUrl.username ||
-      shellUrl.password ||
-      shellUrl.search ||
-      shellUrl.hash ||
-      shellUrl.pathname !== "/"
-    ) {
-      return yield* new StorefrontConfigurationUnavailable({ field: "ONTOS_SHELL_URL" });
-    }
-    return {
+    const shellUrl = yield* configuredOrigin(
+      env.ONTOS_SHELL_URL ?? "http://localhost:3020",
+      "ONTOS_SHELL_URL",
+    );
+    const config: StorefrontConfiguration = {
       appId: "n1-storefront",
       /** The registered Storefront Client this storefront takes its access token for (ADR-0039). */
       clientId,
       clientSecret,
       legalEntityId,
-      shellUrl: shellUrl.origin,
+      shellUrl,
       tenantId,
     };
+    if (env.ONTOS_STOREFRONT_API_URL === undefined) {
+      return config;
+    }
+    const storefrontApiUrl = yield* configuredOrigin(
+      env.ONTOS_STOREFRONT_API_URL,
+      "ONTOS_STOREFRONT_API_URL",
+    );
+    return { ...config, storefrontApiUrl };
   });
-
-export type StorefrontConfiguration = Effect.Success<ReturnType<typeof readConfiguration>>;

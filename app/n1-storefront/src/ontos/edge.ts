@@ -178,7 +178,7 @@ const relayRequestOf = (
   url: URL,
 ) => {
   const cookie = Option.fromNullishOr(shopper.cookie ?? request.headers.cookie);
-  return HttpClientRequest.post(`${config.shellUrl}${RELAY_PATH}`).pipe(
+  return HttpClientRequest.post(`${config.storefrontApiUrl ?? config.shellUrl}${RELAY_PATH}`).pipe(
     HttpClientRequest.setHeaders(
       Record.getSomes({
         authorization: Option.some(request.headers.authorization ?? ""),

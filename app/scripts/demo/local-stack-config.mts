@@ -187,6 +187,7 @@ const n1BackendEnvironment = Schema.Struct({
   COMMERCE_TENANT_CREDENTIALS: configuredText,
   N1_LOCAL_OWNER_PRINCIPAL_ID: Schema.String.check(Schema.isUUID()),
   ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: configuredText,
+  ONTOS_STOREFRONT_ROUTE_LIMITS: Schema.optionalKey(configuredText),
 });
 const n1StorefrontTargetEnvironment = Schema.Struct({
   ONTOS_SHELL_URL: configuredText,

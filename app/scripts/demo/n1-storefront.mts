@@ -18,7 +18,13 @@ export const n1StorefrontCommand = (app: string, storefront: Readonly<Record<str
     ['node_modules/next/dist/bin/next', 'dev', '--webpack', '--hostname', '127.0.0.1', '--port', '3071'],
     {
       cwd: path.join(app, 'n1-storefront'),
-      env: { ...storefront, GITHUB_SHA: revision, NEXT_TELEMETRY_DISABLED: '1', PORT: '3071' },
+      env: {
+        ...storefront,
+        GITHUB_SHA: revision,
+        NEXT_TELEMETRY_DISABLED: '1',
+        ONTOS_STOREFRONT_API_URL: 'http://127.0.0.1:4134',
+        PORT: '3071',
+      },
       extendEnv: true,
       stderr: 'inherit',
       stdin: 'inherit',
