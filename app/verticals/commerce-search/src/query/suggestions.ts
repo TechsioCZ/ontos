@@ -11,6 +11,7 @@ import {
   withBoundOptionalGroupRelease,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
+import { withStorefrontFastPath } from './fast-path.ts';
 import { categories, content, copyAdapterBinding, explicitSetting, prepareOptionalGroup } from './full-search.ts';
 import type { OptionalGroupReaders } from './full-search.ts';
 import { assembleProducts, ensureGroupRelease, productGroup, productQueryInput } from './listing.ts';
@@ -102,7 +103,7 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       if (productLimit > 24) {
         return yield* unavailableCoreQuery();
       }
-      // A group refused without its owner answers before any owner call; the two owner calls are independent.
+      // A group refused without its owner answers before any owner read; the two owner reads are independent.
       const prepareGroups = Effect.fnUntraced(function* prepareGroups() {
         const registry = yield* CommerceSearchCapabilities;
         const states = yield* registry.read;
@@ -114,8 +115,9 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
           ],
           { concurrency: 1 },
         );
-        // Two independent owner calls: neither answer decides whether the other is asked.
-        const groupsRead = Effect.all([categoryRead, contentRead], { concurrency: 2 }).pipe(
+        // Two independent owner reads, one after the other in one Search transaction: neither answer decides whether
+        // the other is asked.
+        const groupsRead = Effect.all([categoryRead, contentRead], { concurrency: 1 }).pipe(
           Effect.map(([categoryResult, contentResult]) => ({ categoryResult, contentResult })),
         );
         return { groupsRead };
@@ -137,10 +139,11 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
               ),
             )
           : undefined;
-      // With Products asked, the Category and Content owners are asked beside Assortment's coverage call instead of
-      // before the Product query; their refusal still answers the request ahead of the Product query's own outcome.
+      // With Products asked, the Category and Content owners' routines are read in the release's Search transaction
+      // instead of before the Product query; their refusal still answers the request ahead of the Product query's own
+      // outcome.
       const groupReads = productLimit === 0 ? undefined : yield* Effect.cached((yield* prepareGroups()).groupsRead);
-      const besideCoverage =
+      const inRelease =
         groupReads === undefined
           ? undefined
           : Effect.exit(groupReads).pipe(
@@ -148,9 +151,9 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
             );
       const input = productQueryInput(intent, options, productLimit, false);
       const result =
-        groupReads === undefined || besideCoverage === undefined
+        groupReads === undefined || inRelease === undefined
           ? undefined
-          : yield* runBoundDiscoveryQuery({ ...input, besideCoverage }, binding, runContext).pipe(
+          : yield* runBoundDiscoveryQuery({ ...input, groupReads: inRelease }, binding, runContext).pipe(
               Effect.catchTag('RestartRequired', unavailableCoreQuery),
               Effect.tapError(() => groupReads),
             );
@@ -179,7 +182,13 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       }
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
-      withPublicationRestart(runContext, suggestions),
+    return yield* withStorefrontFastPath(
+      intent.languageTag,
+      context,
+      options.requestedMarketId,
+      suggestions,
+      withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+        withPublicationRestart(runContext, suggestions),
+      ),
     );
   });

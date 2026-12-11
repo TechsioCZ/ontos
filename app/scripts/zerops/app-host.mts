@@ -17,7 +17,7 @@ import {
   readContainerMemoryBytes,
 } from './heap-limits.mts';
 import { withKeepAlive } from './http-keep-alive.mts';
-import { httpProcessesFor, readContainerCores, sharedPoolCap } from './http-processes.mts';
+import { httpProcessesFor, readContainerCores, replicasOf, sharedPoolCap } from './http-processes.mts';
 import { compositionSnapshotResponse } from './composition-source-response.mts';
 import {
   HOST_REFUSAL_LOG_WINDOW,
@@ -2397,23 +2397,22 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     );
 
   // Two sets of processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), and
-  // every owner together, so their shared dependencies load once. Each set has one process per two cores
-  // (http-processes.mts); its processes share the units' loopback ports, and only the first runs background work.
+  // every owner together, so their shared dependencies load once. The owners take every core but one, the Shell one
+  // (http-processes.mts); a set's processes share the units' loopback ports, and only the first runs background work.
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
   const cores = yield* readContainerCores;
   const httpProcesses = httpProcessesFor(cores);
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
-  const replicas = Array.from({ length: httpProcesses }, (_, replica) => replica);
-  const replicaEnvironment = (replica: number): ChildEnvironment => ({
+  const replicaEnvironment = (replica: number, processes: number): ChildEnvironment => ({
     ONTOS_BACKGROUND_WORK: replica === 0 ? 'true' : 'false',
-    ONTOS_HTTP_PROCESSES: String(httpProcesses),
+    ONTOS_HTTP_PROCESSES: String(processes),
     ...Option.match(containerPoolCap, {
       onNone: () => ({}),
-      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, httpProcesses)) }),
+      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, processes)) }),
     }),
   });
   yield* Console.log(
-    `[app-host] ${String(cores)} cores: ${String(httpProcesses)} owner and ${String(httpProcesses)} Shell processes`,
+    `[app-host] ${String(cores)} cores: ${String(httpProcesses.owners)} owner and ${String(httpProcesses.shell)} Shell processes`,
   );
   const shellEnvironment = processEnvironment([SHELL_ID], ownerSecrets, {
     ...derived,
@@ -2435,13 +2434,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // Recorded before any key is issued, so even a boot that fails right after issuing is named by the next one.
   const earlierBoots = yield* recordHostBoot(HOST_BOOT_RECORD, BOOT_ID);
   const owners = yield* Effect.forEach(
-    replicas,
+    replicasOf(httpProcesses.owners),
     (replica) =>
       makeCredentialHolder((channel) =>
         startUnitProcess(
           ownerIds,
           runtime,
-          { ...ownersEnvironment.environment, ...replicaEnvironment(replica) },
+          { ...ownersEnvironment.environment, ...replicaEnvironment(replica, httpProcesses.owners) },
           memoryBytes,
           channel,
         ),
@@ -2453,12 +2452,12 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // 2026-11-27 02:52:24: HANDOVER CHANNEL LOST 0.6 ms after SIGTERM, half a second before the port began to close).
   const ownersRunning = yield* Effect.forEach(owners, (holder) => Effect.forkScoped(holder.exit), { concurrency: 1 });
   const shells = yield* Effect.forEach(
-    replicas,
+    replicasOf(httpProcesses.shell),
     (replica) =>
       startUnitProcess(
         [SHELL_ID],
         runtime,
-        { ...shellEnvironment.environment, ...replicaEnvironment(replica) },
+        { ...shellEnvironment.environment, ...replicaEnvironment(replica, httpProcesses.shell) },
         memoryBytes,
       ),
     { concurrency: 1 },

@@ -17,6 +17,9 @@ import {
   GatewayReloadRequiredProblemSchema,
   GatewayTrustedPrincipalContextSchema,
   GatewayUnavailableProblemSchema,
+  STOREFRONT_SEARCH_READ_AUDIENCE,
+  STOREFRONT_SEARCH_READ_TTL_SECONDS,
+  STOREFRONT_SEARCH_READ_USE,
   decodeGatewayContextClaims,
   decodeSupportedGatewayContextClaims,
   demoCapabilityIssuerEntrypoints,
@@ -275,11 +278,12 @@ it('schemas publish only the required public field names', () => {
 });
 
 it('classifies every Shell token-issuing endpoint as a capability issuer with its credential', () => {
-  // Main's three gateway issuers stay in main's array; the demo's three are classified beside them.
+  // The registered Storefront Client's OAuth token issuer is classified beside the other gateway issuers.
   expect(gatewayContextAuthorizationEntrypoints.map(({ entrypointKey }) => entrypointKey)).toEqual([
     'shell.gateway-context.issue.delegated',
     'shell.gateway-context.issue.session',
     'shell.gateway-context.issue.api-key',
+    'shell.gateway-context.issue.storefront-client-token',
   ]);
   const issuers = [...gatewayContextAuthorizationEntrypoints, ...demoCapabilityIssuerEntrypoints];
   expect(
@@ -303,6 +307,11 @@ it('classifies every Shell token-issuing endpoint as a capability issuer with it
       credential: 'api_key',
       entrypointKey: 'shell.gateway-context.issue.api-key',
       path: '/shell-super-app-api/auth/api-key/gateway-context',
+    },
+    {
+      credential: 'api_key',
+      entrypointKey: 'shell.gateway-context.issue.storefront-client-token',
+      path: '/shell-super-app-api/auth/oauth2/token',
     },
     {
       credential: 'api_key',
@@ -550,6 +559,39 @@ it.effect('rejects version 3 claims whose actor is the subject, malformed, missi
       { ...delegatedClaims, exp: claims.iat + 301 },
     ];
     for (const invalid of invalidClaims) {
+      expect(yield* Effect.flip(decodeSupportedGatewayContextClaims(invalid))).toBeDefined();
+    }
+  }),
+);
+
+it.effect('admits a storefront search read only for Commerce Search, one Storefront Client and five seconds', () =>
+  Effect.gen(function* storefrontSearchReadContractTest() {
+    const storefrontClient = {
+      ...delegatedPrincipal,
+      authMethod: 'api_key' as const,
+      legalEntityId: '30000000-0000-4000-8000-000000000001',
+      trustedStorefrontId: 'shop-b2c',
+    };
+    const searchRead = {
+      ...delegatedClaims,
+      act: { ...actor, appId: 'commerce-storefront-api' },
+      aud: STOREFRONT_SEARCH_READ_AUDIENCE,
+      exp: claims.iat + STOREFRONT_SEARCH_READ_TTL_SECONDS,
+      principal: storefrontClient,
+      readUse: STOREFRONT_SEARCH_READ_USE,
+    };
+    expect(yield* decodeSupportedGatewayContextClaims(searchRead)).toEqual(searchRead);
+    // An assertion Commerce Search delegates onward from it keeps that interval, and is no search read itself.
+    expect(yield* decodeSupportedGatewayContextClaims(Struct.omit(searchRead, ['readUse']))).toBeDefined();
+    const { trustedStorefrontId: _storefront, ...withoutStorefront } = storefrontClient;
+    for (const invalid of [
+      { ...searchRead, exp: claims.iat + STOREFRONT_SEARCH_READ_TTL_SECONDS + 1 },
+      { ...searchRead, exp: claims.iat + 300 },
+      { ...searchRead, aud: 'party-registry' },
+      { ...searchRead, principal: { ...storefrontClient, authMethod: 'session' as const } },
+      { ...searchRead, principal: withoutStorefront },
+      { ...searchRead, readUse: 'storefront_search_write' },
+    ]) {
       expect(yield* Effect.flip(decodeSupportedGatewayContextClaims(invalid))).toBeDefined();
     }
   }),

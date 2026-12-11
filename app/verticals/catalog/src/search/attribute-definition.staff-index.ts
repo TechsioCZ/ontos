@@ -139,11 +139,7 @@ export const upsertAttributeDefinitionStaffIndexEntry = Effect.fn('AttributeDefi
   },
 );
 
-/**
- * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
- *
- * @public
- */
+/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
 export const tombstoneAttributeDefinitionStaffIndexEntry = Effect.fn('AttributeDefinitionStaffIndex.tombstone')(
   function* tombstoneAttributeDefinitionStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -154,11 +150,7 @@ export const tombstoneAttributeDefinitionStaffIndexEntry = Effect.fn('AttributeD
   },
 );
 
-/**
- * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
- *
- * @public
- */
+/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
 export const beginAttributeDefinitionStaffIndexRebuild = Effect.fn('AttributeDefinitionStaffIndex.beginRebuild')(
   function* beginAttributeDefinitionStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -179,11 +171,7 @@ export const backfillAttributeDefinitionStaffIndexEntry = Effect.fn('AttributeDe
   },
 );
 
-/**
- * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
- *
- * @public
- */
+/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
 export const flipAttributeDefinitionStaffIndexRebuild = Effect.fn('AttributeDefinitionStaffIndex.flipRebuild')(
   function* flipAttributeDefinitionStaffIndexRebuild(
     expectedEpoch: string,

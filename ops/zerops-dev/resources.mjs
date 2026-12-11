@@ -2,9 +2,9 @@
 // Measured DEV policy, not STABLE provisioning defaults.
 // app (2026-12-11): the Shell, the owners and the host on two shared cores ran at about a third of a core each under
 // heavy host steal (host load ~90) while the Shell's event loop read 55 % busy; 50 storefront searches in flight all
-// hit the 10 s deadline. Four dedicated cores, eight under load; the host serves the owners and the Shell from two
-// processes each (app/scripts/zerops/http-processes.mts). Memory: one process each summed to about 3 GiB of RSS, two
-// each take about 5.8 GiB; the 8 GiB ceiling stays.
+// hit the 10 s deadline. Four dedicated cores, eight under load; since the storefront fast path the host serves the
+// owners from three processes and the Shell from one (app/scripts/zerops/http-processes.mts). Memory: one process each
+// summed to about 3 GiB of RSS, three owners and one Shell take about 7.1 GiB; the 8 GiB ceiling stays.
 // storefront (2026-12-05): 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core.
 // db18 (2026-12-11): Zerops derives max_connections from the memory step, 50 per GiB (docs.zerops.io/postgresql/how-to/
 // connect), and restarts PostgreSQL whenever autoscaling crosses a step (1, 2, 4, then every 8 GiB): at a 1 GiB floor it

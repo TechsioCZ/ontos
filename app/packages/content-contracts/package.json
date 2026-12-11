@@ -32,8 +32,7 @@
     "./identity": "./src/domain/identity.ts",
     "./language": "./src/domain/language.ts",
     "./published-content": "./src/apis/published-content.ts",
-    "./published-content-search": "./src/apis/published-content-search.ts",
-    "./published-content-search/client": "./src/api/published-content-search-client.ts",
+    "./published-content-search-routine": "./src/published-content-search-routine.ts",
     "./published-content-set": "./src/apis/published-content-set.ts",
     "./published-content-set/client": "./src/api/published-content-set-client.ts",
     "./published-content/client": "./src/api/published-content-client.ts",
@@ -79,7 +78,6 @@
       "content-revision-preview",
       "content-selection-list",
       "published-content",
-      "published-content-search",
       "published-content-set",
       "published-wording"
     ],

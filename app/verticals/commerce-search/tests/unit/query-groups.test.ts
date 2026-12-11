@@ -16,6 +16,7 @@ import {
   CoreSearchResourceRefSchema,
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
+  ReadPermissionDenied,
 } from '@app/core-runtime';
 import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -41,7 +42,7 @@ import type {
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -66,6 +67,7 @@ import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.t
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
 import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor.ts';
+import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
 import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
 import {
@@ -83,7 +85,7 @@ import { discoveryRefKey } from '../../src/query/j-consumer/evidence.ts';
 import { traverseCommerceClassification } from '../../src/query/j-consumer/relations.ts';
 import { decodeListing } from '../../src/query/request.ts';
 import { DiscoveryResponseSchema, QueryUnavailable } from '../../src/query/outcome.ts';
-import type { SliceDirectory } from '../../src/query/slice-directory.ts';
+import type { SliceDirectory, StorefrontFenceReads } from '../../src/query/slice-directory.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import { detectCodes } from '../../src/query/codes.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
@@ -267,10 +269,13 @@ const fixture = Effect.fnUntraced(function* fixture({
   ambiguousCategory = false,
   ambiguousMember = false,
   attributeScenario,
+  catchUp,
   codeScenario,
   guestDurationMs = 60_000,
+  liveDecision = 'admits-all',
   matchOnly = false,
   patch,
+  policyEpoch = '1',
   releaseDeadlineMs,
   sealDurationMs = 60_000,
   stale = false,
@@ -282,11 +287,20 @@ const fixture = Effect.fnUntraced(function* fixture({
   readonly ambiguousCategory?: boolean;
   readonly ambiguousMember?: boolean;
   readonly attributeScenario?: 'product' | 'distinct' | 'competing' | 'saturated';
+  /** Catalog moved past the seal by a keyed suffix touching these Products: coverage and fence both catch up. */
+  readonly catchUp?: readonly string[];
   /** `lookup`: the Variant's codes are granted LOOKUP and DISPLAY but not MATCH; `hidden-target`: the Variant's identity is not displayable; `ambiguous`: a second, undisplayable Variant has a SKU spelled like the package GTIN. */
   readonly codeScenario?: CodeScenario;
   readonly guestDurationMs?: number;
+  /**
+   * Assortment's live decision for a page whose seal its policy moved past: every presented Product admitted, these
+   * Products withheld, or a decision at another generation than the fence observed.
+   */
+  readonly liveDecision?: 'admits-all' | 'other-generation' | { readonly withholds: readonly string[] };
   readonly matchOnly?: boolean;
   readonly patch?: SearchOptionsPatch;
+  /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
+  readonly policyEpoch?: string;
   readonly releaseDeadlineMs?: number;
   readonly sealDurationMs?: number;
   readonly stale?: boolean;
@@ -629,29 +643,119 @@ const fixture = Effect.fnUntraced(function* fixture({
       }),
     );
   const generationNumber = Number(effectivePatch !== undefined);
+  /** The fence statements of the fast path, with the Catalog arguments each named. */
+  const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
+  /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
+  const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
+  /** What Customer Context answers the next Guest admission: a suspended Storefront is denied. */
+  const guestAnswer = { denied: false };
+  const laneEntry = () =>
+    Option.some({
+      configurationGeneration: generationNumber,
+      lane: {
+        analyzerIdentity: 'none',
+        attributeRoleBindings,
+        catalogBasis,
+        classificationBasis: formatDiscoveryClassificationBasis({ assignments: 1, hierarchy: 1 }),
+        coreActiveRevision: BigInt(publication.activeRevision),
+        coreInvalidationRevision: BigInt(publication.invalidationRevision),
+        coverageDigest: `v1-${'a'.repeat(64)}`,
+        coverageSetId: id('5'),
+        laneId,
+        policyEpoch: '1',
+        profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+        releaseDeadline:
+          releaseDeadlineMs === undefined
+            ? null
+            : DateTime.toDateUtc(DateTime.add(now, { milliseconds: releaseDeadlineMs })),
+        sealRevision: 1n,
+        sliceBasisKey: basisKey,
+        sliceId: id('6'),
+        state: 'SERVING',
+        successor: null,
+        tenantId,
+        validFrom: DateTime.toDateUtc(from),
+        validUntil: DateTime.toDateUtc(DateTime.add(now, { milliseconds: sealDurationMs })),
+      },
+      marketId: tuple.marketId,
+      sliceState: 'ACTIVE',
+    });
+  const catchUpImpacts = (productIds: readonly string[]) => ({
+    oldestImpactAt: DateTime.toEpochMillis(now),
+    productIds: productIds.filter((productId) => catchUp?.includes(productId) === true),
+  });
+  const withheld = new Set(
+    liveDecision === 'admits-all' || liveDecision === 'other-generation' ? [] : liveDecision.withholds,
+  );
   const standIn = makeExecutionStandIn<
-    { readonly configuration: QueryConfigurationReads; readonly directory: SliceDirectory },
+    {
+      readonly configuration: QueryConfigurationReads;
+      readonly directory: SliceDirectory;
+      readonly storefrontFence: StorefrontFenceReads;
+    },
     typeof calls
   >(calls, {
     answers: {
       // The combined verifier: a stale Catalog basis observed inside it makes the whole population STALE.
-      coverage: () =>
+      coverage: (input) =>
         ownerCall(
           'coverage',
           // Assortment's fresh admission ends CURRENT at the Guest's applicability boundary.
           DateTime.now.pipe(
-            Effect.map((validFrom) =>
-              stale
-                ? ({ _tag: 'Ok', value: { status: 'STALE' } } as const)
+            Effect.map((validFrom) => {
+              if (stale) {
+                return { _tag: 'Ok', value: { status: 'STALE' } } as const;
+              }
+              const validUntil = DateTime.min(until, guestBoundary);
+              if (policyEpoch !== '1') {
+                // Assortment's policy moved past the seal: it decides the page live and drops what it withholds.
+                return {
+                  _tag: 'Ok',
+                  value: {
+                    rejectedProductRefs: input.productRefs.filter(({ resourceId }) => withheld.has(resourceId)),
+                    status: 'CATCHING_UP',
+                    validFrom,
+                    validUntil,
+                  },
+                } as const;
+              }
+              return catchUp === undefined
+                ? ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil } } as const)
                 : ({
                     _tag: 'Ok',
-                    value: { status: 'CURRENT', validFrom, validUntil: DateTime.min(until, guestBoundary) },
-                  } as const),
-            ),
+                    value: {
+                      rejectedProductRefs: input.productRefs.filter(({ resourceId }) => catchUp.includes(resourceId)),
+                      status: 'CATCHING_UP',
+                      validFrom,
+                      validUntil,
+                    },
+                  } as const);
+            }),
           ),
         ),
+      decideNow: (input) =>
+        ownerCall(
+          'decideNow',
+          Effect.succeed({
+            _tag: 'Ok',
+            value: {
+              eligibleProductIds: input.productRefs
+                .map(({ resourceId }) => resourceId)
+                .filter((productId) => !withheld.has(productId)),
+              policyEpoch: liveDecision === 'other-generation' ? `${policyEpoch}0` : policyEpoch,
+              status: 'DECIDED',
+            },
+          } as const),
+        ),
       guest: () =>
-        ownerCall('guest', Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const)),
+        ownerCall(
+          'guest',
+          Effect.sync(() =>
+            guestAnswer.denied
+              ? ({ _tag: 'Ok', value: { outcome: 'DENIED' } } as const)
+              : ({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const),
+          ),
+        ),
     },
     operationAt: now,
     services: () => ({
@@ -675,36 +779,32 @@ const fixture = Effect.fnUntraced(function* fixture({
           Effect.sync(() => {
             localLaneReads.push(laneId);
             events.push('lane');
-            return Option.some({
-              configurationGeneration: generationNumber,
-              lane: {
-                analyzerIdentity: 'none',
-                attributeRoleBindings,
-                catalogBasis,
-                classificationBasis: formatDiscoveryClassificationBasis({ assignments: 1, hierarchy: 1 }),
-                coreActiveRevision: BigInt(publication.activeRevision),
-                coreInvalidationRevision: BigInt(publication.invalidationRevision),
-                coverageDigest: `v1-${'a'.repeat(64)}`,
-                coverageSetId: id('5'),
-                laneId,
-                policyEpoch: '1',
-                profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
-                releaseDeadline:
-                  releaseDeadlineMs === undefined
-                    ? null
-                    : DateTime.toDateUtc(DateTime.add(now, { milliseconds: releaseDeadlineMs })),
-                sealRevision: 1n,
-                sliceBasisKey: basisKey,
-                sliceId: id('6'),
-                state: 'SERVING',
-                successor: null,
-                tenantId,
-                validFrom: DateTime.toDateUtc(from),
-                validUntil: DateTime.toDateUtc(DateTime.add(now, { milliseconds: sealDurationMs })),
+            return laneEntry();
+          }),
+      },
+      storefrontFence: {
+        generations: () =>
+          Effect.sync(() => {
+            events.push('generations');
+            return Option.some({ ...ownerGenerations });
+          }),
+        observe: (_key, _laneId, catalog) =>
+          Effect.sync(() => {
+            events.push('fence');
+            fenceStatements.push(catalog);
+            return {
+              catalog: {
+                fence: stale ? { assignments: 2, hierarchy: 1 } : { assignments: 1, hierarchy: 1 },
+                impacts: catchUp === undefined ? null : catchUpImpacts(catalog.productIds),
+                incarnation: catalogBasis.incarnation,
+                inventoryEpoch: catalogBasis.inventoryEpoch,
+                nextBoundary: null,
+                sourceEpoch: catchUp === undefined ? catalogBasis.sourceEpoch : '3',
               },
-              marketId: tuple.marketId,
-              sliceState: 'ACTIVE',
-            });
+              entry: laneEntry(),
+              generations: Option.some({ ...ownerGenerations }),
+              policyEpoch: Option.some(policyEpoch),
+            };
           }),
       },
     }),
@@ -754,9 +854,12 @@ const fixture = Effect.fnUntraced(function* fixture({
     context,
     events,
     facetValues,
+    fenceStatements,
+    guestAnswer,
     listingOptions,
     localLaneReads,
     options,
+    ownerGenerations,
     profile,
     provide,
     requests,
@@ -1723,10 +1826,10 @@ describe('commerce discovery groups', () => {
             ),
         };
         expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
-        // Both groups are asked beside the coverage call, after the Product page and before the release recheck; the
-        // coverage call's CURRENT answer admits the Guest, so no separate admission runs. The failed read then
-        // observes its unchanged publication once and is not run again.
-        expect(events).toEqual(['lane', 'page', 'call:coverage', 'category', 'content', 'lane', 'lane']);
+        // Both groups are read after the Product page and before the coverage call (no Search transaction opens while
+        // a call is in flight); the coverage call's CURRENT answer admits the Guest, so no separate admission runs. The
+        // failed read then observes its unchanged publication once and is not run again.
+        expect(events).toEqual(['lane', 'page', 'category', 'content', 'call:coverage', 'lane', 'lane']);
       }),
   );
 
@@ -2290,5 +2393,194 @@ describe('commerce discovery groups', () => {
         name: 'guest',
       });
     }),
+  );
+});
+
+describe('storefront fast path', () => {
+  const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+  const groupStates = {
+    ...commerceSearchCapabilityStates,
+    'catalog.category-public': installed,
+    'content.publication': installed,
+  };
+  const generic = { search: () => Effect.die('generic search'), searchPage: () => Effect.die('generic search') };
+  type Selected = Effect.Success<ReturnType<typeof fixture>>;
+  const operations = {
+    full: (selected: Selected) => runFullSearch(query, selected.options, selected.context),
+    listing: (selected: Selected) => runProductListing(query, selected.listingOptions, selected.context),
+    suggestions: (selected: Selected) => runSuggestions(query, selected.options, selected.context),
+  };
+  type Operation = (typeof operations)[keyof typeof operations];
+  const answer = (selected: Selected, operation: Operation, memo?: Effect.Success<typeof StorefrontFastPathMemo>) => {
+    const read = selected.provide(operation(selected)).pipe(Effect.provideService(CoreSearchQueryRuntime, generic));
+    return Effect.exit(memo === undefined ? read : read.pipe(Effect.provideService(StorefrontFastPathMemo, memo)));
+  };
+  const makeMemo = Effect.service(StorefrontFastPathMemo).pipe(Effect.provide(StorefrontFastPathMemoLive));
+  const scenarios = {
+    catchingUp: { catchUp: [id('5')] },
+    current: {},
+    policyMoved: { policyEpoch: '2' },
+    stale: { stale: true },
+  } as const;
+
+  it.effect('answers exactly what the full release check answers, on the same fixtures', () =>
+    Effect.forEach(
+      Object.entries(scenarios),
+      ([scenario, options]) =>
+        Effect.forEach(
+          Object.entries(operations),
+          ([name, operation]) =>
+            Effect.gen(function* compare() {
+              const full = yield* answer(
+                yield* fixture({ ...options, patch: disabledOptions, states: groupStates }),
+                operation,
+              );
+              const fast = yield* answer(
+                yield* fixture({ ...options, patch: disabledOptions, states: groupStates }),
+                operation,
+                yield* makeMemo,
+              );
+              expect(Exit.isSuccess(fast), `${scenario} ${name}`).toBe(Exit.isSuccess(full));
+              if (Exit.isSuccess(full) && Exit.isSuccess(fast)) {
+                expect(fast.value, `${scenario} ${name}`).toEqual(full.value);
+              }
+              if (Exit.isFailure(full)) {
+                expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(fast)));
+              }
+            }),
+          { discard: true },
+        ),
+      { discard: true },
+    ).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('drops the Products of an unapplied Catalog change and answers the rest while catching up', () =>
+    Effect.gen(function* checkCatchUp() {
+      const selected = yield* fixture({ catchUp: [id('5')] });
+      const fast = yield* answer(selected, operations.listing, yield* makeMemo);
+      const answered = yield* fast;
+      expect('products' in answered ? titlesOf(answered.products.hits) : []).toEqual(['Table 0']);
+      expect(selected.fenceStatements).toEqual([{ productIds: [id('4'), id('5')], sourceEpoch: '2' }]);
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  /*
+   * Hop gate (P-8 as amended 2026-12-11), deterministic: the recording stand-in counts the owner calls and the Search
+   * transactions of a request; Core's page runs in its own snapshot outside them. Warm, a storefront read makes no
+   * owner call (so no mint), one Core page and ONE Search transaction with ONE fence statement, and writes no
+   * evidence. The governed opener of that transaction and the Core page statements are counted at the PostgreSQL wire
+   * by `packages/core-runtime/tests/unit/search-hop-gates.test.ts`.
+   */
+  it.effect('serves a warm storefront read with one Core page, one fence transaction and no owner call', () =>
+    Effect.forEach(
+      Object.entries(operations),
+      ([name, operation]) =>
+        Effect.gen(function* measureFastPath() {
+          const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+          const memo = yield* makeMemo;
+          const cold = yield* recordSearchCost(
+            selected
+              .provide(operation(selected))
+              .pipe(
+                Effect.provideService(CoreSearchQueryRuntime, generic),
+                Effect.provideService(StorefrontFastPathMemo, memo),
+              ),
+          );
+          yield* cold.exit;
+          const coldEvents = selected.events.splice(0);
+          const coldBegins = selected.steps.filter(({ kind }) => kind === 'begin').length;
+          const warm = yield* recordSearchCost(
+            selected
+              .provide(operation(selected))
+              .pipe(
+                Effect.provideService(CoreSearchQueryRuntime, generic),
+                Effect.provideService(StorefrontFastPathMemo, memo),
+              ),
+          );
+          yield* warm.exit;
+          const ledger = ({ mints, ownerCalls, ownerCallTargets }: typeof warm.ledger) => ({
+            mints,
+            ownerCalls,
+            ownerCallTargets,
+          });
+          expect({
+            cold: {
+              begins: coldBegins,
+              events: coldEvents,
+              ledger: ledger(cold.ledger),
+            },
+            name,
+            warm: {
+              begins: selected.steps.filter(({ kind }) => kind === 'begin').length - coldBegins,
+              events: selected.events,
+              ledger: ledger(warm.ledger),
+            },
+          }).toEqual({
+            // Cold: the three owner generations, then one Guest admission (the only owner hop), the lane, the page
+            // and the fence.
+            cold: {
+              begins: 3,
+              events: ['generations', 'call:guest', 'lane', 'page', 'fence'],
+              ledger: { mints: 0, ownerCalls: 1, ownerCallTargets: [{ count: 1, key: 'guest' }] },
+            },
+            name,
+            warm: {
+              begins: 1,
+              events: ['page', 'fence'],
+              ledger: { mints: 0, ownerCalls: 0, ownerCallTargets: [] },
+            },
+          });
+        }),
+      { discard: true },
+    ).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect(
+    'decides the page live with Assortment when its policy moved past the seal, dropping what it withholds',
+    () =>
+      Effect.gen(function* checkLiveDecision() {
+        const moved = yield* fixture({ liveDecision: { withholds: [id('5')] }, policyEpoch: '2' });
+        const answered = yield* yield* answer(moved, operations.listing, yield* makeMemo);
+        expect('products' in answered ? titlesOf(answered.products.hits) : []).toEqual(['Table 0']);
+        // One live decision after the fence statement, and no coverage call.
+        expect(moved.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence', 'call:decideNow']);
+      }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('takes the full path when Assortment decided at another generation than the fence observed', () =>
+    Effect.gen(function* checkFallback() {
+      const moved = yield* fixture({ liveDecision: 'other-generation', policyEpoch: '2' });
+      yield* yield* answer(moved, operations.listing, yield* makeMemo);
+      // The live decision is no answer for this page: the full path's coverage proof answers.
+      expect(moved.events).toEqual([
+        'generations',
+        'call:guest',
+        'lane',
+        'page',
+        'fence',
+        'call:decideNow',
+        'lane',
+        'page',
+        'call:coverage',
+        'lane',
+      ]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect(
+    'stops a suspended Storefront at the next request: a moved Registry generation admits the Guest again',
+    () =>
+      Effect.gen(function* checkSuspension() {
+        const selected = yield* fixture();
+        const memo = yield* makeMemo;
+        expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
+        expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
+        // Warm: one admission so far. Storefront Registry suspends the application: its generation moves and Customer
+        // Context now denies the Guest. The very next request sees the move in its fence and admits again.
+        selected.ownerGenerations.registry = '2';
+        selected.guestAnswer.denied = true;
+        const suspended = yield* answer(selected, operations.listing, memo);
+        expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(suspended)))).toBe(true);
+        expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
+      }).pipe(Effect.provide(keyring)),
   );
 });

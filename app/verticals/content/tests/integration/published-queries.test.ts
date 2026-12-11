@@ -1,5 +1,9 @@
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ContentIdSchema } from '@app/content-contracts/identity';
+import {
+  publishedContentSearchArguments,
+  publishedContentSearchRoutine,
+} from '@app/content-contracts/published-content-search-routine';
 import { ReadHandlerNotFound, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
@@ -85,7 +89,11 @@ const newModel = Effect.fnUntraced(function* newModel() {
     yield* model.publish(variant, revisionId);
     return { ...variant, revisionId };
   });
-  return { ...model, publishing, queried, saveDocument };
+  /** One transaction of the runtime role with the Tenant's scope installed. */
+  const inTenant = <Value, Failure, Requirements>(
+    work: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, Requirements>,
+  ) => database.inTenant(model.tenantId, work);
+  return { ...model, inTenant, publishing, queried, saveDocument };
 });
 
 type Model = Effect.Success<ReturnType<typeof newModel>>;
@@ -172,7 +180,7 @@ const overtakenBy = (services: PublishedContentQueries, work: readonly Effect.Ef
 
 describe('the statements of the published reads', () => {
   it.live(
-    'matches and limits only current tenant page titles in one statement',
+    'the published_content_search routine matches and limits only current tenant page titles',
     () =>
       Effect.gen(function* publishedSearch() {
         const model = yield* newModel();
@@ -182,7 +190,10 @@ describe('the statements of the published reads', () => {
         const block = yield* model.publishing(text('Židle'), { kind: 'NAMED_BLOCK' });
         const foreignLanguage = yield* model.publishing(text('Židle'), { language: 'en' });
         const nonmatch = yield* model.publishing(text('Stůl'));
+        // A later draft never replaces the published title.
         yield* model.saveDocument(nonmatch, text('Židle'), nonmatch.revisionId);
+        // Just withdrawn: selected for a use but no longer published.
+        const withdrawn = yield* model.publishing(text('Židle stará'));
         // Not selected for any use.
         yield* model.publishing(text('Židle'));
         for (const [useKey, page] of [
@@ -191,9 +202,11 @@ describe('the statements of the published reads', () => {
           ['unordered-page', unordered],
           ['search-block', block],
           ['search-nonmatch', nonmatch],
+          ['withdrawn-page', withdrawn],
         ] as const) {
           yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
         }
+        yield* model.withdraw(withdrawn, 1);
         yield* model.select({
           choice: 'VARIANT',
           language: 'en',
@@ -201,16 +214,21 @@ describe('the statements of the published reads', () => {
           variantId: foreignLanguage.variantId,
         });
         const search = (query: string, wordPrefix: boolean, limit: number) =>
-          model.queried((services) => services.searchablePages({ language: 'cs', limit, query, wordPrefix }));
+          model.inTenant((transaction) =>
+            transaction.invoke(
+              publishedContentSearchRoutine,
+              publishedContentSearchArguments({ language: 'cs', limit, query, wordPrefix }),
+            ),
+          );
         const shortened = yield* search('zidl', true, 1);
-        expect(shortened.statements).toBe(1);
-        expect(shortened.value.map(({ revisionId, title }) => ({ revisionId, title }))).toEqual([
+        expect(shortened.map(({ revisionId, title }) => ({ revisionId, title }))).toEqual([
           { revisionId: exact.revisionId, title: 'Židle' },
         ]);
         const whole = yield* search('zidle', false, 24);
-        expect(whole.statements).toBe(1);
-        expect(whole.value.map(({ useKey }) => useKey)).toEqual(['exact-page', 'leading-page', 'unordered-page']);
-        expect((yield* search('zidl', false, 24)).value).toEqual([]);
+        expect(whole.map(({ useKey }) => useKey)).toEqual(['exact-page', 'leading-page', 'unordered-page']);
+        expect(yield* search('zidl', false, 24)).toEqual([]);
+        // A query with no word token matches nothing.
+        expect(yield* search('---', true, 24)).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

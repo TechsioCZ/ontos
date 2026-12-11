@@ -10,7 +10,8 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
 import type { DiscoveryQueryCallSet } from '../requirements/query-calls.ts';
 import { recordCoverageVerdict } from './context.ts';
-import type { DeferredAdmission } from './context.ts';
+import type { DeferredAdmission, DiscoveryContext, DiscoveryContextServices } from './context.ts';
+import type { StorefrontFastHandle } from './fast-path.ts';
 import type { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable } from './slice-directory.ts';
 import type { DiscoveryGuest } from './slice-directory.ts';
@@ -19,13 +20,14 @@ export type DiscoveryReleaseContext = Pick<
   ReadRunContext<unknown, DiscoveryQueryCallSet, NoAccessQuestions>,
   'call' | 'scope'
 > & {
-  /**
-   * Owner calls of the same request that decide nothing about coverage (Full Search's and suggestions' Category and
-   * Content reads): sent beside the coverage call instead of before the Product query. Its outcome is the caller's to
-   * read; the release waits for it, so no call of this execution is still open when the recheck opens a transaction.
-   */
-  readonly besideCoverage?: Effect.Effect<unknown> | undefined;
   readonly deferredAdmission?: DeferredAdmission | undefined;
+  /** Present only inside the storefront fast path: the release is decided by one fence statement. */
+  readonly fast?: StorefrontFastHandle | undefined;
+  /**
+   * Reads of the same request that decide nothing about coverage (Full Search's and suggestions' Category and Content
+   * routine reads), run by the fast path inside its fence transaction. Their outcome is the caller's to read.
+   */
+  readonly groupReads?: ((services: DiscoveryContextServices) => Effect.Effect<unknown>) | undefined;
 };
 
 export interface DiscoveryReleaseIdentity {
@@ -119,6 +121,37 @@ const matchesScope = (evidence: DiscoveryReleaseEvidence, scope: DiscoveryReleas
 };
 
 /**
+ * The release of a verified page: sample `releasedAt`, which must lie before every hard end (coverage validity, the
+ * seal's `validUntil`, the lane's release deadline and Catalog's next effective edge) and not before the page's read.
+ */
+export const releaseProof = Effect.fnUntraced(function* releaseProof(
+  { catalogBasis, laneValidUntil, readAt, seal }: DiscoveryReleaseEvidence,
+  scope: DiscoveryReleaseContext['scope'],
+  coverageEnd: DateTime.Utc,
+  rejectedProductRefs: VerifiedDiscoveryRelease['rejectedProductRefs'],
+): Effect.fn.Return<VerifiedDiscoveryRelease, InstanceType<typeof QueryUnavailable>> {
+  const sealEnd = seal.validUntil;
+  const catalogEnd = catalogBasis.nextBoundary;
+  const releasedAt = yield* DateTime.now;
+  const allowsReleaseAt = (at: DateTime.Utc): boolean => {
+    // A sample represents a whole millisecond; compare its exclusive end at Catalog precision.
+    const sampleEnd = DateTime.add(at, { milliseconds: 1 });
+    return (
+      !DateTime.isLessThan(at, releasedAt) &&
+      DateTime.isLessThan(at, coverageEnd) &&
+      DateTime.isLessThan(at, sealEnd) &&
+      (laneValidUntil === null || DateTime.isLessThan(at, laneValidUntil)) &&
+      (catalogEnd === undefined || DateTime.formatIso(sampleEnd).replace('Z', '000Z') <= catalogEnd)
+    );
+  };
+  if (DateTime.isLessThan(releasedAt, readAt) || !allowsReleaseAt(releasedAt)) {
+    return yield* queryUnavailable(scope, 'QueryProjectionUnavailable');
+  }
+  const proof = { allowsReleaseAt, releasedAt, validUntil: coverageEnd };
+  return rejectedProductRefs === undefined ? proof : { ...proof, rejectedProductRefs };
+});
+
+/**
  * Verify live admission, then prove the serving publication stayed unchanged. The coverage verification's fresh
  * admission is the authority on the Guest: Assortment checks its material basis against the seal and ends CURRENT at
  * the Guest's applicability boundary and material end.
@@ -128,6 +161,9 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
     evidence: DiscoveryReleaseEvidence,
     context: DiscoveryReleaseContext,
     recheck: () => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>, R>,
+    fenceRecheck?: (
+      observed: DiscoveryContext,
+    ) => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>, R>,
   ): Effect.fn.Return<VerifiedDiscoveryRelease, InstanceType<typeof QueryUnavailable>, R> {
     const { catalogBasis, guest, identity, laneValidUntil, productRefs, readAt, requestedMarketId, seal } = evidence;
     const { call, scope } = context;
@@ -141,6 +177,9 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       DateTime.isLessThan(readAt, seal.validFrom)
     ) {
       return yield* unavailable;
+    }
+    if (context.fast !== undefined && fenceRecheck !== undefined) {
+      return yield* context.fast.release(evidence, context.groupReads, fenceRecheck, call);
     }
     const request = {
       channel: guest.channel,
@@ -156,10 +195,7 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       'coverage',
       requestedMarketId === undefined ? request : { ...request, requestedMarketId },
     );
-    const coverage =
-      context.besideCoverage === undefined
-        ? yield* coverageCall
-        : (yield* Effect.all([coverageCall, context.besideCoverage], { concurrency: 2 }))[0];
+    const coverage = yield* coverageCall;
     const coverageAnswer = Option.getOrUndefined(callAnswer(coverage));
     const catchUp = coverageAnswer?.status === 'CATCHING_UP';
     yield* recordCoverageVerdict(context.deferredAdmission, coverageAnswer?.status === 'CURRENT' || catchUp);
@@ -171,25 +207,11 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       return yield* unavailable;
     }
 
-    const coverageEnd = coverageAnswer.validUntil;
-    const sealEnd = seal.validUntil;
-    const catalogEnd = catalogBasis.nextBoundary;
-    const releasedAt = yield* DateTime.now;
-    const allowsReleaseAt = (at: DateTime.Utc): boolean => {
-      // A sample represents a whole millisecond; compare its exclusive end at Catalog precision.
-      const sampleEnd = DateTime.add(at, { milliseconds: 1 });
-      return (
-        !DateTime.isLessThan(at, releasedAt) &&
-        DateTime.isLessThan(at, coverageEnd) &&
-        DateTime.isLessThan(at, sealEnd) &&
-        (laneValidUntil === null || DateTime.isLessThan(at, laneValidUntil)) &&
-        (catalogEnd === undefined || DateTime.formatIso(sampleEnd).replace('Z', '000Z') <= catalogEnd)
-      );
-    };
-    if (DateTime.isLessThan(releasedAt, readAt) || !allowsReleaseAt(releasedAt)) {
-      return yield* unavailable;
-    }
-    const proof = { allowsReleaseAt, releasedAt, validUntil: coverageEnd };
-    return catchUp ? { ...proof, rejectedProductRefs: coverageAnswer.rejectedProductRefs } : proof;
+    return yield* releaseProof(
+      evidence,
+      context.scope,
+      coverageAnswer.validUntil,
+      catchUp ? coverageAnswer.rejectedProductRefs : undefined,
+    );
   },
 );

@@ -10,7 +10,15 @@ import { admitStorefrontGuest, storefrontEdgeRelay } from '../services/guest-adm
 import type { GuestAdmissionContext } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable, readServingLane } from './slice-directory.ts';
-import type { DiscoveryGuest, DiscoveryLaneKey, ServingLane, SliceDirectory } from './slice-directory.ts';
+import type { StorefrontFastHandle } from './fast-path.ts';
+import type { GroupRoutineReads } from './group-readers.ts';
+import type {
+  DiscoveryGuest,
+  DiscoveryLaneKey,
+  ServingLane,
+  SliceDirectory,
+  StorefrontFenceReads,
+} from './slice-directory.ts';
 
 export interface DiscoveryContext {
   readonly configurationGeneration: number;
@@ -20,6 +28,10 @@ export interface DiscoveryContext {
 
 export interface DiscoveryContextServices {
   readonly directory: SliceDirectory;
+  /** The Category and Content owners' routine reads of Full Search and suggestions; installed in production. */
+  readonly groups?: GroupRoutineReads;
+  /** The storefront fast path's owner-function reads; the production read service factory installs them. */
+  readonly storefrontFence?: StorefrontFenceReads;
 }
 
 /** What the coverage verifications of a deferred request answered: nothing yet, all CURRENT, or a refusal. */
@@ -40,6 +52,8 @@ export type DiscoveryRunContext<Services extends DiscoveryContextServices = Disc
   GuestAdmissionContext & {
     /** Present only inside `withDeferredAdmission`. */
     readonly deferredAdmission?: DeferredAdmission;
+    /** Present only inside the storefront fast path: the memoized admission and lane this attempt serves. */
+    readonly fast?: StorefrontFastHandle;
     /** Present only inside `withPublicationRestart`: the serving lane this attempt bound. */
     readonly servedPublication?: Ref.Ref<Option.Option<DiscoveryContext>>;
     readonly transaction: TransactionCapability<Services>;
@@ -97,7 +111,7 @@ const canonicalLanguage = (languageTag: string): string | undefined => {
  * this tenant, seller, storefront, B2C channel, canonical language and (when named) market, so the key is exact
  * except for an unnamed market, which the directory resolves only when one live slice exists.
  */
-const unadmittedLaneKey = (
+export const unadmittedLaneKey = (
   scope: OperationalScope,
   languageTag: string,
   requestedMarketId: RequestedMarketId | undefined,

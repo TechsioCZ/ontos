@@ -15,6 +15,7 @@ import {
   withPublicationRestart,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
+import { withStorefrontFastPath } from './fast-path.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
 import type {
@@ -163,8 +164,8 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       }
       const registry = yield* CommerceSearchCapabilities;
       const states = yield* registry.read;
-      // A group refused without its owner answers before the Product query, Categories first. The owner reads are
-      // sent beside Assortment's coverage call: neither answer decides the other or the coverage. They are read once,
+      // A group refused without its owner answers before the Product query, Categories first. The owners' routine reads
+      // run in the release's Search transaction: neither answer decides the other or the coverage. They are read once,
       // and a refusal of either still answers the request ahead of the Product query's own outcome, Categories first.
       const [categoryRead, contentRead] = yield* Effect.all(
         [
@@ -177,7 +178,7 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
         Effect.gen(function* readGroups() {
           const [categoryResult, contentResult] = yield* Effect.all(
             [Effect.result(categoryRead), Effect.result(contentRead)],
-            { concurrency: 2 },
+            { concurrency: 1 },
           );
           return {
             categoryResult: yield* Effect.fromResult(categoryResult),
@@ -185,10 +186,10 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
           };
         }),
       );
-      const besideCoverage = Effect.exit(groups).pipe(
+      const groupReads = Effect.exit(groups).pipe(
         Effect.provideContext(yield* Effect.context<Effect.Services<typeof groups>>()),
       );
-      const result = yield* runBoundDiscoveryQuery({ ...input, besideCoverage }, binding, runContext).pipe(
+      const result = yield* runBoundDiscoveryQuery({ ...input, groupReads }, binding, runContext).pipe(
         Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
         Effect.tapError(() => groups),
       );
@@ -207,7 +208,13 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       yield* ensureGroupRelease(observation);
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
-      withPublicationRestart(runContext, search),
+    return yield* withStorefrontFastPath(
+      intent.languageTag,
+      context,
+      options.requestedMarketId,
+      search,
+      withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+        withPublicationRestart(runContext, search),
+      ),
     );
   });

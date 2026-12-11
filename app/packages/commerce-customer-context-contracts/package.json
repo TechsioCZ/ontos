@@ -33,7 +33,8 @@
     "./retail-address-changes": "./src/retail-address-changes.ts",
     "./retail-customer/client": "./src/retail-customer-client.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
-    "./retail-profile": "./src/retail-profile.ts"
+    "./retail-profile": "./src/retail-profile.ts",
+    "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

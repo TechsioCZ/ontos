@@ -34,6 +34,7 @@ import { FetchHttpClient } from 'effect/http';
 
 // <generated-governed-http-handler-support-imports>
 import { ChannelClientSlotsLive } from './ingress/channel-concurrency.ts';
+import { SearchReadSharesLive } from './ingress/search-read-shares.ts';
 import { channelOutboundTransport } from './ingress/channel-gateway.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
@@ -222,6 +223,7 @@ export const makeCommerceStorefrontApiApiRuntime = (
               RequestSchemaProblemLive,
               channelGatewayDependencies,
               ChannelClientSlotsLive,
+              SearchReadSharesLive,
               storefrontDocumentationLive(commerceStorefrontApiApi, commerceStorefrontApiApiContract.apiPrefix),
             ),
           ),

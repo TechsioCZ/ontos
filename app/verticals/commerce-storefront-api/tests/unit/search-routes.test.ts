@@ -47,6 +47,7 @@ import { HttpApi, HttpApiBuilder } from 'effect/http-api';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
+import { SearchReadSharesLive } from '../../api/ingress/search-read-shares.ts';
 import {
   channelOutboundTransport,
   publicRead,
@@ -252,6 +253,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge() {
     ),
     nodeCryptoLayer,
     ChannelClientSlotsLive,
+    SearchReadSharesLive,
   );
 
   const token = (tokenUse: string) =>
@@ -566,6 +568,38 @@ describe('Commerce Search routes: the question', () => {
   );
 
   it.effect.each(searchRouteKeys)(
+    'names a request to Shell with its own generated identifier, then searches on shared answers (%s)',
+    (routeKey) =>
+      Effect.gen(function* requestIdentifiers() {
+        const edge = yield* makeEdge();
+        const sent: { exchanges: readonly string[]; searchedWith: string }[] = [];
+        for (const _attempt of [1, 2]) {
+          edge.owners.calls.length = 0;
+          const answered = yield* edge.send(routeKey, { body: questionOf(routeKey, canary) });
+          expect(answered.status).toBe(200);
+          const search = edge.owners.calls.find(({ kind }) => kind === 'search');
+          expect(Number(headerOf(search?.headers ?? [], 'x-ontos-deadline-ms'))).toBe(5000);
+          sent.push({
+            exchanges: edge.owners.calls
+              .filter(({ kind }) => kind === 'exchange')
+              .map(({ headers }) => headerOf(headers, 'x-ontos-storefront-request') ?? ''),
+            searchedWith: headerOf(search?.headers ?? [], 'authorization') ?? '',
+          });
+        }
+        const [first, second] = sent;
+        // The first search asks Shell for the Registry credential and the client's storefront search read, both
+        // named with one generated request identifier.
+        expect(first?.exchanges).toHaveLength(2);
+        expect(first?.exchanges[0]).toMatch(uuid);
+        expect(first?.exchanges[1]).toBe(first?.exchanges[0]);
+        // The next one within five seconds asks Shell nothing: the Current application and the storefront search read
+        // are shared (owner decision of 11 December 2026).
+        expect(second?.exchanges).toEqual([]);
+        expect(second?.searchedWith).toBe(first?.searchedWith);
+      }),
+  );
+
+  it.effect.each(searchRouteKeys)(
     'never keeps a supplied correlation: the question sent as one stays in the body (%s)',
     (routeKey) =>
       Effect.gen(function* generatedCorrelation() {
@@ -585,8 +619,9 @@ describe('Commerce Search routes: the question', () => {
         expect(recordsOf(edge.logs)).toMatchObject([{ correlationId, routeKey }]);
         expect(JSON.stringify(edge.logs)).not.toContain(canary);
 
-        edge.owners.answers.registry = 'NOT_CURRENT';
-        const refused = yield* edge.send(routeKey, { body: questionOf(routeKey, canary), headers });
+        const refusing = yield* makeEdge();
+        refusing.owners.answers.registry = 'NOT_CURRENT';
+        const refused = yield* refusing.send(routeKey, { body: questionOf(routeKey, canary), headers });
         const refusedCorrelation = headerOf(refused.headers, 'x-correlation-id');
         expect(refusedCorrelation).toMatch(uuid);
         expect(JSON.parse(refused.text)).toMatchObject({
@@ -667,9 +702,8 @@ describe('Commerce Search routes: the question', () => {
           const answered = yield* edge.send(routeKey, { body: { ...questionOf(routeKey, 'drill'), locale: badTag } });
           expect([answered.status, problemCode(answered.text)]).toEqual([400, 'REQUEST_INVALID']);
         }
-        expect(kindsOf(edge.owners.calls)).toEqual(
-          Array.from({ length: 3 }, () => ['storefront-registry', 'registry']).flat(),
-        );
+        // The Current application is asked once and shared by the later searches.
+        expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry']);
         expect(recordsOf(edge.logs).map(({ failedOwner }) => failedOwner)).toEqual([undefined, undefined, undefined]);
         // A well-formed tag in another spelling is a language tag; Search matches it.
         const otherSpelling = yield* edge.send(routeKey, {

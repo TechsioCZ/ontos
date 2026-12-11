@@ -90,6 +90,18 @@ export const STOREFRONT_CLIENT_BINDING_LOOKUP_WORKLOAD_KEY = 'commerce.storefron
 export const STOREFRONT_ACCESS_TOKEN_USE = 'storefront_client_access' as const;
 
 /**
+ * Marks the version 3 assertion with which the storefront edge reads Commerce Search for one Storefront Client and
+ * selling company (owner decision of 11 December 2026, ADR-0034 and ADR-0039 decision 2). It is the one assertion a
+ * receiver may accept more than once: for at most `STOREFRONT_SEARCH_READ_TTL_SECONDS`, only at Commerce Search, and
+ * only by a read that serves the storefront edge for its client. Every Action and every other read refuses it.
+ */
+export const STOREFRONT_SEARCH_READ_USE = 'storefront_search_read' as const;
+/** The only audience a storefront search read assertion names. */
+export const STOREFRONT_SEARCH_READ_AUDIENCE = 'commerce-search' as const;
+/** The longest life of a storefront search read assertion, and so the longest a revoked client keeps searching. */
+export const STOREFRONT_SEARCH_READ_TTL_SECONDS = 5 as const;
+
+/**
  * The one owner operation a customer assertion may be restricted to (ADR-0034 amendment of 8 December 2026): a signed-in
  * Commerce portal customer accepting a Counterparty access invitation, who may hold no portal role in the inviting
  * company yet. Shell issues such an assertion without asking whether the customer may select the company, and only for
@@ -232,6 +244,28 @@ export const GatewayActorClaimSchema = Schema.Struct({
 });
 export type GatewayActorClaim = typeof GatewayActorClaimSchema.Type;
 
+/**
+ * A delegated assertion lives `GATEWAY_ASSERTION_TTL_SECONDS`, or at most `STOREFRONT_SEARCH_READ_TTL_SECONDS`: a
+ * storefront search read assertion, and any assertion delegated from one, which keeps its requester's interval.
+ */
+const delegatedLifetimeHolds = ({ exp, iat }: { readonly exp: number; readonly iat: number }): boolean =>
+  exp - iat === GATEWAY_ASSERTION_TTL_SECONDS || (exp > iat && exp - iat <= STOREFRONT_SEARCH_READ_TTL_SECONDS);
+
+/** A storefront search read is a Storefront Client of one company and Storefront, for Commerce Search, briefly. */
+const storefrontSearchReadHolds = (claims: {
+  readonly aud: string;
+  readonly exp: number;
+  readonly iat: number;
+  readonly principal: typeof GatewayTrustedPrincipalContextSchema.Type;
+  readonly readUse?: typeof STOREFRONT_SEARCH_READ_USE;
+}): boolean =>
+  claims.readUse === undefined ||
+  (claims.aud === STOREFRONT_SEARCH_READ_AUDIENCE &&
+    claims.exp - claims.iat <= STOREFRONT_SEARCH_READ_TTL_SECONDS &&
+    claims.principal.authMethod === 'api_key' &&
+    claims.principal.legalEntityId !== undefined &&
+    claims.principal.trustedStorefrontId !== undefined);
+
 /** Version 3 names the subject in `sub`/`principal` and the calling module in `act`. */
 export const GatewayContextV3ClaimsSchema = Schema.Struct({
   act: GatewayActorClaimSchema,
@@ -242,14 +276,23 @@ export const GatewayContextV3ClaimsSchema = Schema.Struct({
   iss: nonEmptyString,
   jti: uuid,
   principal: GatewayTrustedPrincipalContextSchema,
+  /** A storefront search read assertion (`STOREFRONT_SEARCH_READ_USE`); only Shell's delegation of one sets it. */
+  readUse: Schema.optionalKey(Schema.Literal(STOREFRONT_SEARCH_READ_USE)),
   sub: uuid,
   targetBuildMarker,
   ver: Schema.Literal(DELEGATED_GATEWAY_ASSERTION_VERSION),
 }).check(
   Schema.makeFilter((claims) => [
-    ...(claims.exp - claims.iat === GATEWAY_ASSERTION_TTL_SECONDS
+    ...(delegatedLifetimeHolds(claims) ? [] : [{ issue: EXACT_LIFETIME_ISSUE, path: ['exp'] }]),
+    ...(storefrontSearchReadHolds(claims)
       ? []
-      : [{ issue: EXACT_LIFETIME_ISSUE, path: ['exp'] }]),
+      : [
+          {
+            issue:
+              'A storefront search read requires Commerce Search, a Storefront Client of one company, and 5 seconds',
+            path: ['readUse'],
+          },
+        ]),
     ...(claims.sub === claims.principal.principalId ? [] : [{ issue: SUBJECT_IS_PRINCIPAL_ISSUE, path: ['sub'] }]),
     ...(claims.principal.authenticationNamespaceId === undefined
       ? [{ issue: 'version 3 requires an explicit authentication namespace', path: ['principal'] }]

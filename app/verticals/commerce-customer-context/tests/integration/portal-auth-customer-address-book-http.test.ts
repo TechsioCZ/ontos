@@ -7,6 +7,7 @@ import {
 } from '@app/core-runtime';
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   bindGatewayPrincipalVerifier,
   makeGatewayPrincipalVerifierLayer,
@@ -160,6 +161,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
   Effect.gen(function* addressBookTransportFixture() {
     // The real provider stays entirely in memory and never has an e-mail dispatcher.
     const realm = betterAuth({
+      advanced: { cookiePrefix: COMMERCE_PORTAL_AUTH_POLICY.cookie.namePrefix },
       baseURL: origin,
       database: memoryAdapter({ account: [], session: [], user: [], verification: [] }),
       emailAndPassword: { enabled: true },
@@ -314,6 +316,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
       },
     };
     const services = Layer.mergeAll(
+      UnrecordedStaffWritersLive,
       Layer.succeed(ActionRuntime, actionRuntime),
       Layer.succeed(CommercePortalAuthService, { api: realm.api }),
       Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),

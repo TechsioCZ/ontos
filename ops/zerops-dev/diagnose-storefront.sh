@@ -79,10 +79,13 @@ select b.principal_auth_binding_id, b.created_at::text, p.display_name, p.princi
     and p.kind = 'service' and p.status = 'active' and p.display_name like 'module:%' and t.status = 'active';
 SQL
 
+# The storefront fast path calls Catalog's guest search fence in its fence statement instead of Assortment's coverage
+# routine; either rising shows the operator's storefront load.
 coverage_calls() {
-  psqlq -c "select coalesce(sum(calls), 0) from pg_stat_statements where query like '%read_guest_coverage_verification%'"
+  psqlq -c "select coalesce(sum(calls), 0) from pg_stat_statements
+    where query like '%read_guest_coverage_verification%' or query like '%guest_search_fence%'"
 }
-echo '### Waiting for storefront load (Assortment coverage calls rising)'
+echo '### Waiting for storefront load (Assortment coverage or Catalog guest search fence calls rising)'
 first="$(coverage_calls)"
 seen=0
 for _ in $(seq 200); do

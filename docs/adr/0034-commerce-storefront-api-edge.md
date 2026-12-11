@@ -77,7 +77,9 @@ of deployment or generator for an external channel.
   read: "...to any caller, only after the Commerce authentication owner verifies possession of the session
   credential. A presented session that fails is refused; the request never continues as a Guest."*
 - **Missing owners stay missing.** A route is published when its owner capability is real. The edge
-  does not compute, cache or substitute owner facts, and it holds no authorization cache.
+  does not compute, cache or substitute owner facts, and it holds no authorization cache. *Amended 11 December 2026
+  (owner decision): the three storefront search routes share their admission answers for at most five seconds; see
+  [the storefront search read](#amendment-11-december-2026-the-storefront-search-read).*
 
 ## Amendment, 8 December 2026: a customer with no portal role may accept an invitation
 
@@ -164,6 +166,45 @@ changes behaviour.
      answers the neutral `404`; the sixth within 15 minutes answers `429`. The 8 December text said "five wrong secrets
      end in `429`"; read it as five failed attempts, then the block. The budget is per (Tenant, company, invitation,
      claimant), so a customer can try five secrets on every invitation it can name (T3-15).
+
+## Amendment, 11 December 2026: the storefront search read
+
+Accepted by the product owner on 11 December 2026 (storefront fast path, design `storefront-fast-path`, ruling D-4/P-6
+relaxed for read-only storefront search). It covers `search.list`, `search.full` and `search.suggestions` only; every
+other route, every write and staff search keep the decisions above unchanged.
+
+- **One short-lived read assertion per client and company.** For those routes the edge asks Shell for a
+  *storefront search read*: a version 3 delegated assertion for Commerce Search, signed with
+  `readUse: storefront_search_read`, naming the Storefront Client, its Tenant, Selling Legal Entity and trusted
+  Storefront, and living at most five seconds (`STOREFRONT_SEARCH_READ_TTL_SECONDS`). Shell mints it only for the
+  edge's own module credential, for an exchange the edge marks as a search read, and only for the Commerce Search
+  audience. The edge keeps it per Tenant, client, Selling Legal Entity, Storefront and release, and stops presenting
+  it two seconds before it expires, so Shell mints at most one per client and company every few seconds per edge
+  process instead of one per request.
+- **Read-only and route-bound.** Commerce Search accepts the assertion again within its life without redeeming it,
+  never after `exp` (no clock skew). Core refuses it for every Action and for every read that is not one the
+  storefront edge makes for a Storefront Client (`accessActor` callers `commerce-storefront-api`, subject workload
+  `commerce.storefront-client`). Each module still authenticates as itself on every hop; an assertion Commerce
+  Search delegates onward from it keeps its interval and is single-use.
+- **Admission reuse.** Commerce Search admits the assertion once per process (scope, module state, access gate,
+  owner rule at admission) and reuses that admission for later requests carrying the same assertion until it
+  expires. The module's own transactions still fence on the admitted release.
+- **Shared answers at the edge.** For the same routes the edge shares the Tenant's module state check and the
+  Current application for at most five seconds (and never past its own applicability boundary), never a refusal or a
+  failure. Suspending or retiring a Storefront application still stops searching at the next request, because
+  Commerce Search admits every search against Storefront Registry itself (its Guest admission, and the Registry
+  generation it holds that admission under); only the origin list the edge checks may lag. The edge reads no Registry
+  generation of its own: `storefront_registry.registry_generation()` answers for the session Tenant, so reading it
+  would cost the edge a scoped transaction per request that Search's fence statement already pays.
+- **Revocation lag.** A revoked credential or client binding may keep serving storefront searches for up to five
+  seconds. Nothing else lags.
+- **Guest admission and release in Commerce Search.** Commerce Search keeps each slice's Guest admission per process
+  while the Storefront Registry, Market Catalog and Customer Context generations it was made under are unchanged,
+  before the owner's applicability boundary and for at most 60 seconds, and releases a page with one fence statement
+  over the owners' published SQL read functions instead of the coverage hop (search `OVERVIEW.md`, "Release
+  protocol"). An owner write that moves a generation is seen by the next request: there is no lag.
+- **No read evidence rows.** The three reads declare evidence `none`: Commerce Search writes no `data_access_events`
+  row for them, neither its own nor one per owner call. The edge's request record stays their record.
 
 ## Owner capabilities added by the rework
 
@@ -252,7 +293,8 @@ decides.
 - Changing a client binding is a Registry Action, not a deployment change, and Shell asks Registry once per token
   request and per exchange, so Registry's availability also bounds the edge. A client registered before the
   lookup workload existed needs `pnpm storefront:client register` repeated once. Revoking a credential, ending a
-  binding or suspending an application is immediate.
+  binding or suspending an application is immediate, except that storefront searches may continue for up to five
+  seconds after a revoked credential or binding ([amendment of 11 December 2026](#amendment-11-december-2026-the-storefront-search-read)).
 
 ## Considered options
 

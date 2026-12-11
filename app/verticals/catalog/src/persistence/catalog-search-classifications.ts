@@ -82,14 +82,6 @@ const classificationFenceRow = (tenantId: string) => sql`
 
 const classificationFenceStatement = (tenantId: string) => sql`${classificationFenceRow(tenantId)} for share`;
 
-/** The fence row of one Tenant as one nullable jsonb value, read without any row lock. */
-export const observedClassificationFence = (tenantId: string) =>
-  sql<unknown>`(select to_jsonb(fence) from (${classificationFenceRow(tenantId)}) as fence)`;
-
-/** The formatted fence of zero or one fence row; absence is MISSING_FENCE, never zero. */
-export const decodeDiscoveryClassificationBasis = (rows: readonly unknown[]) =>
-  decodeClassificationRevision(rows).pipe(Effect.map(formatDiscoveryClassificationBasis));
-
 /** Resolve only the fence row for the executor's verified tenant; absence is not zero. */
 export const readDiscoveryClassificationBasis = (executor: CatalogSearchBasisExecutor) =>
   executor

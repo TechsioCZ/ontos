@@ -310,6 +310,43 @@ The storefront reaches Search only through the Commerce Storefront API, never di
 - Problem codes: `SEARCH_UNAVAILABLE` (`503`, retryable) and `SEARCH_RESTART_REQUIRED` (`409`, a stale
   continuation).
 
+### Release protocol (single-snapshot release of storefront reads)
+
+Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`product-searches`, `searches`,
+`search-suggestions`) release a page from ONE snapshot taken after the page, not from owner calls
+(`src/query/fast-path.ts`):
+
+1. **Memo** (per Search process, per slice key): the Guest admission Customer Context answered, made after reading the
+   Storefront Registry, Market Catalog and Customer Context generations; and the serving lane with its effective
+   configuration. A missing or expired entry is made first: one Search transaction for the generations, the `guest`
+   call (the only owner hop), one Search transaction for the lane and configuration.
+2. **Core page** in its own snapshot, planned on the memoized lane. `page.basis` must equal the lane's Core revisions;
+   otherwise the lane moved.
+3. **One fence statement** in one governed Search transaction (owner-published SQL read functions, see
+   [Database Trust Boundaries](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions)): the serving lane row
+   with its staged successor and the configuration head, `catalog.guest_search_fence` for the page's Products,
+   `assortment.decision_set_generation()` and the three admission generations.
+4. **Verdict in process**, all at the fence instant:
+   - the served lane (or the staged successor whose revisions the page carries) has the planned identity: lane, seal
+     revision and digest, Catalog basis, slice basis key, profile, analyzer, configuration generation, Core revisions,
+     release deadline, seal interval and policy epoch;
+   - the admission stands: the three generations equal those it was made under, the clock is before its
+     `nextApplicabilityBoundary` and material end and within 60 s of the admission, and its basis key is the lane's
+     `sliceBasisKey`;
+   - Assortment: the decision-set generation equals the seal's policy epoch. Members cannot change without a new
+     seal, and the seal interval is the intersection of every member's interval;
+   - Catalog: `guestSearchFenceVerdict` on the lane's Catalog basis, the same function and verdict Assortment's
+     coverage verification observes. CURRENT with the sealed classification basis serves; STALE with a complete keyed
+     suffix serves without the Products the suffix touches, for at most 5 minutes after its oldest impact.
+5. **Release** as in step 5 below, with the coverage end = the earliest of the seal's `validUntil`, the admission's
+   boundaries and the catch-up end.
+
+A moved lane or admission drops that memo entry and runs the read again (at most twice, as below). A fence that
+cannot decide (policy epoch moved past the seal, Catalog stale without a keyed suffix, an owner function
+unavailable) runs the forward-proven protocol below for that request. A warm read is 1 hop (edge to Search), 0
+mints, 2 transactions (Core page, fence) and no evidence row. The forward-proven protocol stays for that fallback,
+the internal complete listing and the preview; storefront Guest reads write no read evidence.
+
 ### Release protocol (forward-proven read)
 
 A page is released for the instant E2 of the live admission. The protocol proves two things: every owner holds at
@@ -341,6 +378,21 @@ and the complete reader use this value. There is no second pipeline and no extra
 proposed revision to a verified lane of the same Guest admission and runs the same bound pipeline without a
 continuation.
 
+### Groups and live policy decisions on the fast path
+
+- **Category and Content groups** (Full Search and suggestions) are read through the owners' published SQL reads
+  `catalog.public_category_search` and `content.published_content_search` (`storefrontGroupReaders`): no owner call.
+  The owners keep the rules (current publication, exact scope and language, the owner's grants). On the fast path they
+  run inside the one fence transaction; on the full path each enabled group reads in its own Search transaction before
+  the coverage call. See
+  [Database Trust Boundaries, Owner-published read functions](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions).
+- **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
+  Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
+  read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal
+  and decides each Product with the same evaluator a coverage build seals by. A Product it does not admit is dropped;
+  a decision at another generation than the one Search observed, or `UNVERIFIABLE`, sends the request to the full
+  path. The release must end before the policy's next scheduled boundary.
+
 ## Performance budgets
 
 These are p99 budgets, uncached, at 50 requests in flight, with the worst case included (1,000 Variants and 4,000
@@ -365,6 +417,10 @@ PR gates are deterministic and use no timing:
   `packages/core-runtime/tests/support/search-cost-recorder.ts`; examples are `governed-opener-cost.test.ts`,
   `read-settlement-cost.test.ts` and `gateway-delegation-issuer-cost.test.ts`. Each path has its own budget, not one
   per-hop number.
+- **Storefront hop gate** (P-8 as amended 2026-12-11): a warm storefront read makes at most 1 owner hop (edge to
+  Search), 0 mints, at most 18 statements in 2 transactions (Core page, fence) and writes no evidence row. Search's
+  side (which calls and transactions a read opens, cold and warm) is gated in Commerce Search's
+  `query-groups.test.ts`; the statements at the PostgreSQL wire in `search-hop-gates.test.ts`.
 - **Plan, row-work, heap-fetch and spill bounds** on real PostgreSQL, run as the runtime role. EXPLAIN ANALYZE
   timing is never a pass criterion.
 - **The worst-case fixture** (G-BOUND, `packages/core-runtime/tests/support/search-worst-case-fixture.ts`): one
@@ -387,7 +443,7 @@ The call path is the same for both consumers:
 - mint just in time;
 - redeem once under each audience's own role, with a bounded background sweep;
 - one opener per governed transaction, keeping the post-lock authority snapshot and the post-wait trusted time;
-- one set-based evidence write per run;
+- one set-based evidence write per run (none for the storefront Guest reads);
 - explicit pool sizing and one monotonic deadline;
 - no connection held across owner transport.
 

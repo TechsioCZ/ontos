@@ -14,8 +14,10 @@ import { unavailableCounts } from '../src/query/core-query.ts';
 import type { DiscoveryListingTerms } from '../src/query/core-query.ts';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import type { DiscoveryResponse, QueryInvalid } from '../src/query/outcome.ts';
-import { makeSliceDirectory } from '../src/query/slice-directory.ts';
-import type { SliceDirectory } from '../src/query/slice-directory.ts';
+import { storefrontGroupRoutineReads } from '../src/query/group-readers.ts';
+import type { GroupRoutineReads } from '../src/query/group-readers.ts';
+import { makeSliceDirectory, makeStorefrontFenceReads } from '../src/query/slice-directory.ts';
+import type { SliceDirectory, StorefrontFenceReads } from '../src/query/slice-directory.ts';
 import type { StorefrontListingRequest } from '@app/commerce-search-contracts/domain/storefront-search';
 
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
@@ -98,10 +100,15 @@ export const storefrontFullSearchQueryOptions = { resolveTerms: resolveScopeTerm
 /** Production options of the suggestions read; suggestions never report a total. */
 export const storefrontSuggestionsQueryOptions = { resolveTerms: resolveScopeTerms };
 
-/** The Search transaction services of the discovery pipeline: lane directory and configuration reads. */
+/**
+ * The Search transaction services of the discovery pipeline: lane directory, configuration reads and the storefront
+ * fast path's owner-function fence reads.
+ */
 export interface DiscoveryQueryServices {
   readonly configuration: QueryConfigurationReads;
   readonly directory: SliceDirectory;
+  readonly groups?: GroupRoutineReads;
+  readonly storefrontFence?: StorefrontFenceReads;
 }
 
 export const discoveryQueryServiceFactory: ReadServiceFactory<DiscoveryQueryServices> = (transaction, scope) =>
@@ -113,6 +120,8 @@ export const discoveryQueryServiceFactory: ReadServiceFactory<DiscoveryQueryServ
       }),
     ),
     directory: makeSliceDirectory(transaction),
+    groups: storefrontGroupRoutineReads(transaction),
+    storefrontFence: makeStorefrontFenceReads(transaction),
   }));
 
 const resultCount = (response: DiscoveryResponse): number => {

@@ -97,7 +97,12 @@ class ReadPrivateStorage<Value> {
 
 export const READ_ACCESS_KINDS = ['detail', 'download', 'export', 'list', 'report', 'search'] as const;
 export type ReadAccessKind = (typeof READ_ACCESS_KINDS)[number];
-export const READ_EVIDENCE_CAPTURE_MODES = ['hash_only', 'metadata_only'] as const;
+/**
+ * `none`: the read writes no `data_access_events` row at all, neither its own nor one per call. Approved only for the
+ * three read-only storefront Guest search reads (product-searches, searches, search-suggestions); the edge's request
+ * record stays their record.
+ */
+export const READ_EVIDENCE_CAPTURE_MODES = ['hash_only', 'metadata_only', 'none'] as const;
 export type ReadEvidenceCaptureMode = (typeof READ_EVIDENCE_CAPTURE_MODES)[number];
 export const READ_PERMISSION_TARGETS = [
   'owner_permission',

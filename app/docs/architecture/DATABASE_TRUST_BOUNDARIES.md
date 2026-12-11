@@ -167,6 +167,48 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
 - The new Core RLS gives it one `FOR ALL ... USING (true) WITH CHECK (true)` policy per table, so its behaviour does not change.
 - `auth.gateway_assertion_redemptions` (migration `20261120130017`, approved during the D20 implementation, see [Core Media, Recorded decisions](CORE_MEDIA.md#recorded-decisions)) is a Shell-private table of the `auth` schema: one row per redeemed gateway assertion `(issuer, audience, jti)`, kept until it expires. It holds no tenant data and no secret, has no RLS, and is covered by the existing `auth` blanket bootstrap of `ontos_runtime`; no grant, role or manifest entry was added and no other deployment can read it. It is the Shell's own sibling of the per-vertical `gateway_assertion_redemptions` tables.
 
+### Owner-published read functions
+
+Owner approved 2026-12-11 (storefront search fast path, issue #1599): an owner may publish a read-only SQL function in
+its own schema, granted `EXECUTE` to `ontos_runtime` only, so another module reads the owner's answer inside its own
+scoped transaction instead of calling the owner over HTTP. Rules:
+
+- The owner's migration creates it with a pinned `search_path` (`pg_catalog, pg_temp`, plus the owner schema where the
+  owner's verifier requires it), `REVOKE ALL ... FROM PUBLIC` and `GRANT EXECUTE ... TO ontos_runtime`. It is `STABLE`
+  (or `IMMUTABLE`) and writes nothing.
+- It answers only the verified Tenant: either its first argument is the Tenant, which Core injects from the verified
+  scope (the owner contract publishes it as a `defineScopedRoutine` entry and callers run it with
+  `transaction.invoke`), or, for a function called inside the caller's own statement, it reads the Tenant (and seller)
+  from the session scope the caller's governed transaction installed, never from an argument.
+- Prefer `SECURITY INVOKER`: the caller's tenant RLS still applies. `SECURITY DEFINER` only where the caller has no read
+  path to the owner's tables, and then the body exposes nothing beyond the published answer, filtered to the session
+  Tenant by an explicit predicate as well as by the owner-routine RLS policy.
+- The owner keeps the rules: the function answers what the owner's HTTP read of the same question answers, and an
+  owner test proves it (the same fixtures, or that every write of the facts it stands for advances it).
+- The shared-runtime manifest entry lists the session-scoped functions (`SHARED_RUNTIME_OWNER_READ_FUNCTIONS` in
+  `app/scripts/postgres/runtime-role-grants.mts`); `scripts/tests/database-role-manifest.test.mts` checks each against
+  its owner's migration.
+
+| Function                                                                         | Owner contract                                                    | Replaces                                    |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------- |
+| `catalog.public_category_search(tenant, locale, query, word_prefix, limit)`      | `@app/catalog-selection-contracts/public-category-search-routine` | the removed `public-category-search` read   |
+| `content.published_content_search(tenant, language, tokens, word_prefix, limit)` | `@app/content-contracts/published-content-search-routine`         | the removed `published-content-search` read |
+
+The storefront fence statement (search `OVERVIEW.md`, "Release protocol") calls five session-scoped functions in one
+statement:
+
+| Function                                                 | Owner               | Rights  | Publishes                                                                                           |
+| -------------------------------------------------------- | ------------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `catalog.guest_search_fence(bigint, uuid[])`             | Catalog             | invoker | source basis, inventory epoch, next edge, classification fence, unapplied impacts of named Products |
+| `assortment.decision_set_generation()`                   | Assortment          | definer | the decision-set generation only (the policy epoch a coverage seal records)                         |
+| `storefront_registry.registry_generation()`              | Storefront Registry | definer | the Tenant's Registry generation                                                                    |
+| `commerce_market_catalog.completeness_generation()`      | Market Catalog      | definer | the Tenant's completeness generation                                                                |
+| `commerce_customer_context.guest_admission_generation()` | Customer Context    | definer | the seller's Market bootstrap candidate generation                                                  |
+
+Catalog's own Guest fence read calls `guest_search_fence` too and decides with the same contract verdict. Each
+generation owner keeps one unit test that every write of the facts its function stands for advances it in the same
+transaction (`*-generation-writers.test.ts`).
+
 ## Trusted tenant context
 
 ### Lifecycle

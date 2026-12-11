@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./decide-guest-discovery-now": "./src/apis/decide-guest-discovery-now.ts",
+    "./decide-guest-discovery-now/client": "./src/api/decide-guest-discovery-now-client.ts",
     "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",
     "./discovery-disclosure/client": "./src/api/discovery-disclosure-client.ts",
     "./guest-discovery-coverage": "./src/guest-discovery-coverage.ts",
@@ -24,6 +26,7 @@
     "./resources/stable-rule": "./src/resources/stable-rule.ts",
     "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
     "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts",
+    "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
     "./verify-guest-discovery-coverage": "./src/apis/verify-guest-discovery-coverage.ts",
     "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts"
   },
@@ -37,6 +40,7 @@
   "ontosContractOwner": {
     "appId": "assortment",
     "moduleApis": [
+      "decide-guest-discovery-now",
       "discovery-disclosure",
       "seal-guest-discovery-coverage",
       "verify-guest-discovery-coverage"

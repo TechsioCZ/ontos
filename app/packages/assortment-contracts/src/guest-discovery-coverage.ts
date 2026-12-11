@@ -318,3 +318,34 @@ export const GuestCoverageVerifyResponseSchema = Schema.Union([
   Schema.Struct({ status: unverifiable }),
 ]);
 export type GuestCoverageVerifyResponse = typeof GuestCoverageVerifyResponseSchema.Type;
+
+/**
+ * Search's lean live decision for one page of a lane whose seal Assortment's policy has moved past while the runner
+ * reseals: the presented seal names the Guest slice (Assortment reads its own build behind it, never a caller's
+ * basis), and the page's Products are decided again under the live policy, exactly as `verify-guest-discovery-coverage`
+ * decides them when the policy epoch moved. The caller has already proved everything else about the page.
+ */
+export const GuestCoverageDecideNowRequestSchema = Schema.Struct({
+  channel: GuestCoverageSliceSchema.fields.channel,
+  languageTag: GuestCoverageSliceSchema.fields.languageTag,
+  marketId: GuestCoverageSliceSchema.fields.marketId,
+  productRefs: PageProductRefsSchema,
+  seal: GuestCoverageSealSchema,
+});
+export type GuestCoverageDecideNowRequest = typeof GuestCoverageDecideNowRequestSchema.Type;
+
+/**
+ * DECIDED: the presented Products the live Guest policy admits now, the committed policy generation that decided
+ * them, and the policy's next boundary when one is scheduled (exclusive). UNVERIFIABLE: the seal is not this Guest
+ * slice's, or names no stored set.
+ */
+export const GuestCoverageDecideNowResponseSchema = Schema.Union([
+  Schema.Struct({
+    eligibleProductIds: Schema.Array(ProductIdSchema).check(Schema.isMaxLength(MAX_GUEST_COVERAGE_PAGE_PRODUCTS)),
+    policyEpoch: StampSchema,
+    status: Schema.Literal('DECIDED'),
+    validUntil: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  }),
+  Schema.Struct({ status: unverifiable }),
+]);
+export type GuestCoverageDecideNowResponse = typeof GuestCoverageDecideNowResponseSchema.Type;

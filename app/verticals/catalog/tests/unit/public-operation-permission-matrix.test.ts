@@ -115,7 +115,6 @@ import { productCategoryHistoryRead } from '../../src/api/product-category-histo
 import { productDetailRead } from '../../src/api/product-detail.read.ts';
 import { productHistoryRead } from '../../src/api/product-history.read.ts';
 import { productVariantSnapshotRead } from '../../src/api/product-variant-snapshot.read.ts';
-import { publicCategorySearchRead } from '../../src/api/public-category-search.read.ts';
 import { variantHistoryRead } from '../../src/api/variant-history.read.ts';
 import { packageDefinitionHistoryRead } from '../../src/api/package-definition-history.read.ts';
 import { packageOptionHistoryRead } from '../../src/api/package-option-history.read.ts';
@@ -262,7 +261,6 @@ const reads = [
   productDetailRead,
   productHistoryRead,
   productVariantSnapshotRead,
-  publicCategorySearchRead,
   variantHistoryRead,
   packageDefinitionHistoryRead,
   packageOptionHistoryRead,
