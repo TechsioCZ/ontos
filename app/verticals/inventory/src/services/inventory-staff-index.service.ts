@@ -1,6 +1,9 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
+import type {
+  CoreSearchStaffWriteFailure,
+  CoreSearchStaffWriterTransaction,
+} from '@app/core-runtime/search/foundation/contracts';
 import {
   staffFirstBuildScope,
   staffOwnerFirstBuildSweep,
@@ -357,7 +360,7 @@ export const writeReservationStaffEntryForWorker = Effect.fn('InventoryStaffInde
 
 /** Writes the staff entry of a reservation a business transaction established or committed, in that transaction. */
 export const writeReservationStaffEntry = (
-  transaction: ScopedTransactionExecutor,
+  transaction: CoreSearchStaffWriterTransaction,
   scope: OperationalScope,
   reservation: ProvisionalInventoryReservation | RuntimeCommittedInventoryObligation,
 ) =>
@@ -372,7 +375,7 @@ export const writeReservationStaffEntry = (
  */
 export const reservationStaffSearchedObligations = Effect.fn('InventoryStaffIndex.reservationObligations')(
   function* reservationStaffSearchedObligations(
-    transaction: ScopedTransactionExecutor,
+    transaction: CoreSearchStaffWriterTransaction,
     scope: OperationalScope,
     persistence: InventoryObligationPersistence,
   ): Effect.fn.Return<InventoryObligationPersistence, never, CoreSearchStaffWriters> {

@@ -1,10 +1,12 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect } from 'effect';
 import type { CustomerGroupPersistence } from '../../shared/domain/group-service.ts';
 import { CustomerGroupPersistenceUnavailable, CustomerGroupScopeMismatch } from '../../shared/domain/group-errors.ts';
 import { customerGroupPersistenceForTransaction } from '../persistence/group-persistence.ts';
+import { customerGroupStaffSearchedPersistence } from '../services/customer-group-staff-index.service.ts';
 import type { CustomerGroupScopedRoutineInvoker } from '../persistence/group-persistence.ts';
 
 export const customerGroupRecordedAt = DateTime.now.pipe(Effect.map((instant) => DateTime.formatIso(instant)));
@@ -21,7 +23,8 @@ export const requireCustomerGroupLegalEntityId = (
       )
     : Effect.succeed(legalEntityId);
 
-export const customerGroupServiceFactory = (
+/** The Customer Group persistence of the group reads and, through `customerGroupServiceFactory`, of the Actions. */
+export const customerGroupPersistenceFactory = (
   transaction: CustomerGroupScopedRoutineInvoker,
   scope: OperationalScope,
 ): Effect.Effect<CustomerGroupPersistence, OperationContextUnavailable> => {
@@ -77,6 +80,20 @@ export const customerGroupServiceFactory = (
         : base.update(command),
   });
 };
+
+/**
+ * The Customer Group persistence of the group Actions: every write that leaves a group also writes its OntOS Search
+ * staff entry in the Action's transaction.
+ */
+export const customerGroupServiceFactory = (
+  transaction: CustomerGroupScopedRoutineInvoker,
+  scope: OperationalScope,
+): Effect.Effect<CustomerGroupPersistence, OperationContextUnavailable, CoreSearchStaffWriters> =>
+  customerGroupPersistenceFactory(transaction, scope).pipe(
+    Effect.flatMap((persistence) =>
+      customerGroupStaffSearchedPersistence(transaction, scope, scope.legalEntityId ?? '', persistence),
+    ),
+  );
 
 export const customerGroupScopeMatches = (
   tenantId: string,
