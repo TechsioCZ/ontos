@@ -330,6 +330,17 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
     });
   }).pipe(Effect.scoped);
 
+/** The engine tokens the tenant's committed projection writes published: at most one row per tenant. */
+const projectionTokensOf = (tenant: Tenant) =>
+  tenant.admin
+    .unsafe<{ readonly projection_token: string }>(
+      `select projection_token from core.access_projection_tokens where tenant_id = '${tenant.tenantId}'`,
+    )
+    .pipe(
+      Effect.map((rows) => rows.map((row) => row.projection_token)),
+      Effect.orDie,
+    );
+
 /** The instant the gate decides at: after every row the write path records, so no case reads a clock. */
 const decisionAt = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00:00:00Z'));
 
@@ -456,6 +467,40 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
           .pipe(Effect.orDie);
         expect(yield* incarnationsOf(tenant, role.roleId)).toEqual(witnessed);
         expect((yield* decide(tenant, noteReadCarrier, teammate)).outcome).toBe('ALLOWED');
+      }),
+    ),
+  );
+
+  suite.effect("publishes each committed write's engine token, and the next decision honors a revocation", () =>
+    withTenant((tenant) =>
+      Effect.gen(function* revocationSeenByNextDecision() {
+        const tokenOf = projectionTokensOf(tenant);
+        const role = yield* tenant.createRole(NOTE_READ);
+        const incarnationId = yield* tenant.newIncarnationId;
+        yield* tenant.people
+          .assignRole(tenant.owner, {
+            incarnationId,
+            principalId: colleague,
+            roleId: role.roleId,
+            roleRevisionId: role.roleRevisionId,
+            scopeId: legalEntityScopeId(tenant.tenantId, company),
+          })
+          .pipe(Effect.orDie);
+        const granted = yield* tokenOf;
+        expect(granted).toHaveLength(1);
+        expect(granted[0]?.startsWith('intent:')).toBe(false);
+        expect((yield* decide(tenant, noteReadCarrier, colleague)).outcome).toBe('ALLOWED');
+
+        yield* tenant.people.unassignRole(tenant.owner, { incarnationId }).pipe(Effect.orDie);
+        const revoked = yield* tokenOf;
+        expect(revoked).toHaveLength(1);
+        expect(revoked).not.toEqual(granted);
+        // The very next decision is asked at least as fresh as the revocation's write: no lag.
+        expect((yield* decide(tenant, noteReadCarrier, colleague)).outcome).toBe('DENIED');
+
+        // A reconcile that finds the graph already equal to intent writes nothing and keeps the token.
+        yield* tenant.projection.reconcileTenant({ scope: tenant.owner }).pipe(Effect.orDie);
+        expect(yield* tokenOf).toEqual(revoked);
       }),
     ),
   );

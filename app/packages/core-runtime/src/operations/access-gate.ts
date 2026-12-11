@@ -19,6 +19,7 @@ import type {
 } from '../access/enforcement/contract.ts';
 import { AccessDecisionGate } from '../access/enforcement/contract.ts';
 import type { ListManyInput, UnitListAccess } from '../access/enforcement/list-many.ts';
+import { openSharedCheckSnapshot } from '../access/enforcement/shared-check-snapshot.ts';
 import { withOptional } from '../access/decision/optional.ts';
 import { AccessIntent } from '../access/decision/authority.ts';
 import type { AccessIntentSource } from '../access/decision/authority.ts';
@@ -83,6 +84,28 @@ export interface BoundAccessGate {
   readonly selectableLegalEntities: (
     input: SelectableLegalEntitiesInput,
   ) => Effect.Effect<readonly LegalEntityId[], AccessDecisionUnavailable>;
+  /**
+   * A cold admission in ONE engine snapshot: the companies the actor may select and many list questions
+   * (a read's own list question among them), each answered exactly as `selectableLegalEntities` and
+   * `listMany` answer it alone. The lists are decided before the caller knows whether its company is
+   * selectable, so a caller whose company is not among `selectable` discards them; their evidence rows
+   * are the decisions actually taken. `transaction` and `operationAt` join a caller's transaction.
+   */
+  readonly selectAndListMany?: (
+    input: SelectAndListManyInput,
+    transaction?: CoreTransaction,
+    operationAt?: DateTime.Utc,
+  ) => Effect.Effect<SelectAndListManyAnswer, AccessDecisionUnavailable>;
+}
+
+export interface SelectAndListManyInput {
+  readonly lists: readonly ListManyInput[];
+  readonly selection: SelectableLegalEntitiesInput;
+}
+
+export interface SelectAndListManyAnswer {
+  readonly lists: readonly UnitListAccess[];
+  readonly selectable: readonly LegalEntityId[];
 }
 
 /**
@@ -249,6 +272,33 @@ const decisionPortsOf = (ports: AccessEnforcementPorts): AccessDecisionPorts =>
   );
 
 /**
+ * Company selection and the list questions over ONE shared engine snapshot: each half runs on the seam
+ * rebound to its own participant of the snapshot, so its reads and evidence are unchanged and only the
+ * engine call is shared. A scripted seam that cannot rebind asks no engine, so it answers both halves
+ * itself.
+ */
+const selectAndListManyOver = Effect.fn('AccessGate.selectAndListMany')(function* selectAndListManyEffect(
+  gate: UnboundAccessGate,
+  ports: AccessDecisionPorts,
+  input: SelectAndListManyInput,
+) {
+  const snapshot = yield* openSharedCheckSnapshot(ports.check, 2);
+  const seamOf = (participant: number) => gate.rebind?.({ ...ports, check: snapshot.portOf(participant) }) ?? gate;
+  const [selectable, lists] = yield* Effect.all(
+    [
+      seamOf(0)
+        .selectableLegalEntities(input.selection)
+        .pipe(Effect.ensuring(snapshot.finish(0))),
+      seamOf(1)
+        .listMany(input.lists)
+        .pipe(Effect.ensuring(snapshot.finish(1))),
+    ],
+    { concurrency: 2 },
+  );
+  return { lists, selectable };
+});
+
+/**
  * The gate bound to these ports. The gate itself is the seam's own service (`AccessDecisionLive` in
  * a deployment, a scripted double in a suite); the ports are what this composition provides.
  */
@@ -284,6 +334,13 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
     },
     selectableLegalEntities: (input: SelectableLegalEntitiesInput) =>
       gate.selectableLegalEntities(input).pipe(Effect.provideContext(context)),
+    selectAndListMany: (input: SelectAndListManyInput, transaction?: CoreTransaction, operationAt?: DateTime.Utc) => {
+      const joinedPorts =
+        transaction === undefined ? ports : joinAccessEnforcementPorts(ports, transaction, operationAt);
+      return selectAndListManyOver(gate, decisionPortsOf(joinedPorts), input).pipe(
+        Effect.provideContext(contextOf(joinedPorts)),
+      );
+    },
   });
 };
 

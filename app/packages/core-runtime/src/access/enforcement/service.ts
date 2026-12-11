@@ -21,6 +21,7 @@ import type { ActorContextInput } from '../decision/authority.ts';
 import type { AccessDecision, AccessDecisionRequest, DecisionCapabilityPolicy } from '../decision/contract.ts';
 import {
   DecisionCheck,
+  checkAsOfProjection,
   decideAccess,
   decideAccessMany,
   resolveListAccess,
@@ -1253,7 +1254,7 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
         return candidates.value;
       }
       const answers = yield* Effect.option(
-        ports.check.checkBulk(
+        checkAsOfProjection(ports.authorityFor(input.scope), ports.check).checkBulk(
           candidates.value.map((legalEntityId) => ({
             permission: SELECT_PERMISSION,
             resource: {
