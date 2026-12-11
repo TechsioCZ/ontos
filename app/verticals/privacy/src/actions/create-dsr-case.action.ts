@@ -2,6 +2,8 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug create-dsr-case
 import type { ActionHandlerContext } from '@app/core-runtime';
+import { privacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
+import type { PrivacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Context, Effect, Layer } from 'effect';
 
@@ -56,6 +58,7 @@ export const DsrIntakeReceiptAuthorityUnavailableLive = Layer.succeed(
 
 export interface CreateDsrCaseServices extends Pick<PrivacyOperationRepositoryService, 'createDsrCase'> {
   readonly authority: DsrIntakeReceiptAuthorityService;
+  readonly staff: PrivacyStaffEntries;
 }
 
 export const handleCreateDsrCase = Effect.fn('CreateDsrCaseAction.handle')(function* handleCreateDsrCase(
@@ -75,6 +78,16 @@ export const handleCreateDsrCase = Effect.fn('CreateDsrCaseAction.handle')(funct
   const result = yield* context.services.createDsrCase(
     { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
     { actionInvocationId: context.actionInvocationId, caseRecord },
+  );
+  // The new Case is found through staff search from this same transaction.
+  yield* context.services.staff.dsrCase(
+    result,
+    scope.legalEntityId,
+    (cause) =>
+      new PrivacyOperationPersistenceError({
+        code: 'privacy_operation_persistence_unavailable',
+        reason: `The staff search entry was refused: ${cause._tag}`,
+      }),
   );
   yield* context.recordAuditEvidence({ operationKind: 'create-dsr-case', recordId: result.caseRef });
   return result;
@@ -120,9 +133,12 @@ export const createDsrCaseAction = defineAction(
       {
         authority: DsrIntakeReceiptAuthority,
         repository: privacyOperationRepositoryForScope(transaction, scope),
+        staff: privacyStaffEntries(transaction, scope),
       },
       { concurrency: 2 },
-    ).pipe(Effect.map(({ authority, repository }) => ({ authority, createDsrCase: repository.createDsrCase }))),
+    ).pipe(
+      Effect.map(({ authority, repository, staff }) => ({ authority, createDsrCase: repository.createDsrCase, staff })),
+    ),
 );
 
 // <generated-outbox-message-exports>

@@ -2,6 +2,8 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug create-processing-purpose
 import type { ActionHandlerContext } from '@app/core-runtime';
+import { privacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
+import type { PrivacyStaffEntries } from '../persistence/privacy-staff-entries.ts';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 
@@ -33,7 +35,9 @@ const AuditEvidenceSchema = Schema.Struct({
 });
 const domainEvents = {} as const;
 const MODULE_KEY = 'privacy.core' as const;
-type Services = Pick<ProcessingPurposeRepositoryService, 'create'>;
+type Services = Pick<ProcessingPurposeRepositoryService, 'create'> & {
+  readonly staff: PrivacyStaffEntries;
+};
 
 export const handleCreateProcessingPurpose = Effect.fn('CreateProcessingPurposeAction.handle')(
   function* createProcessingPurpose(
@@ -52,6 +56,20 @@ export const handleCreateProcessingPurpose = Effect.fn('CreateProcessingPurposeA
       legalEntityId,
       context.actionInvocationId,
       payload,
+    );
+    // The new Purpose is found through staff search from this same transaction.
+    yield* context.services.staff.processingPurpose(
+      {
+        businessCode: purpose.businessCode,
+        legalEntityId,
+        lifecycle: purpose.lifecycle,
+        purposeId: purpose.purposeRef.resourceId,
+      },
+      (cause) =>
+        new ProcessingPurposePersistenceUnavailable({
+          code: 'privacy_processing_purpose_persistence_unavailable',
+          reason: `The staff search entry was refused: ${cause._tag}`,
+        }),
     );
     yield* context.recordAuditEvidence({
       businessCode: purpose.businessCode,
@@ -99,7 +117,13 @@ export const createProcessingPurposeAction = defineAction(
   },
   handleCreateProcessingPurpose,
   (transaction, scope) =>
-    processingPurposeRepositoryForScope(transaction, scope).pipe(Effect.map(({ create }) => ({ create }))),
+    Effect.all(
+      {
+        repository: processingPurposeRepositoryForScope(transaction, scope),
+        staff: privacyStaffEntries(transaction, scope),
+      },
+      { concurrency: 1 },
+    ).pipe(Effect.map(({ repository, staff }) => ({ create: repository.create, staff }))),
 );
 
 // <generated-outbox-message-exports>
