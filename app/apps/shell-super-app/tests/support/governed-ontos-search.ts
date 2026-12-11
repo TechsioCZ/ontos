@@ -31,7 +31,7 @@ import {
 import type { ShellGovernedReadsService } from '../../api/modules/shell-governed-reads.ts';
 import { ShellResourceServicesFactoryLive } from '../../api/modules/shell-resources.ts';
 import { OntosSearchFactory } from '../../api/ontos-search/service.ts';
-import { prepareOntosSearch } from '../../api/ontos-search/discovery.ts';
+import { ontosSearchRelease, prepareOntosSearch } from '../../api/ontos-search/discovery.ts';
 import type { OntosSearchPages } from '../../api/ontos-search/service.ts';
 
 const unexpected = () => Effect.die('OntOS Search must not dispatch a legacy provider or private owner SQL');
@@ -125,7 +125,8 @@ export const makeGovernedOntosSearchTest = Effect.fn('test.makeGovernedOntosSear
           ShellResourceServicesFactoryLive,
           Layer.succeed(OntosSearchFactory, {
             admission: (dependencies) => ({
-              prepare: (operation, request) => prepareOntosSearch(dependencies, operation, request),
+              prepare: (operation, request) =>
+                prepareOntosSearch({ ...dependencies, release: ontosSearchRelease }, operation, request),
             }),
             pages: { page: input.page, suggest: unexpected },
           }),
