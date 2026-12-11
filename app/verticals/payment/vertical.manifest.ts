@@ -34,8 +34,10 @@ import { PaymentMethodApplicabilityApi } from './shared/apis/payment-method-appl
 import { paymentMethodApplicabilityRead } from './src/api/payment-method-applicability.read.ts';
 import { PaymentReconciliationDebtApi } from './shared/apis/payment-reconciliation-debt.ts';
 import { paymentReconciliationDebtRead } from './src/api/payment-reconciliation-debt.read.ts';
+import { paymentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 import { paymentResourceDescriptor } from './shared/resources/payment.ts';
 import { paymentRootResourceDescriptor } from './shared/resources/payment-root.ts';
+import { paymentStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { ProviderBindingRouteApi } from './shared/apis/provider-binding-route.ts';
 import { providerBindingRouteRead } from './src/api/provider-binding-route.read.ts';
 import { recordPaymentLocalEvidenceAction } from './src/actions/record-payment-local-evidence.action.ts';
@@ -45,7 +47,6 @@ import { requestPaymentOperationRecoveryAction } from './src/actions/request-pay
 import { requestPaymentRefundAction } from './src/actions/request-payment-refund.action.ts';
 import { rotateProviderCredentialAction } from './src/actions/rotate-provider-credential.action.ts';
 import { startPaymentCollectionAction } from './src/actions/start-payment-collection.action.ts';
-import { paymentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 // </generated-module-manifest-imports>
 
 const profilePaymentTermEvidence = ['payment.core.evidence.payment-term.current-profile-purchase'] as const;
@@ -217,26 +218,10 @@ export const paymentManifest: OntosModuleManifestInput = defineOntosModuleManife
       ],
       timelines: [],
     },
-    // OntOS Search adoption (F-4): a Payment is exact-lookup only (not searchable, exact lookup): it carries
-    // identifiers, amounts and correlation keys, no staff-searchable text, and staff read one Payment by its paymentId
-    // through the governed current-payment read. The Payment root holds no record of its own and has no read: nothing
-    // to search. The registry reports the Payment blocked with its reason until a Shell resource detail binds that read.
+    // OntOS Search adoption (F-4): a Payment is indexed under the governed current-payment read in its Selling Legal
+    // Entity, found by its references (payment id, purchase correlation, intent key) and its method and amount. The
+    // Payment root holds no record of its own and has no read: nothing to search.
     staffSearch: [
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: false,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'payment-id' },
-        unit: {
-          moduleId: paymentResourceDescriptor.owningModuleId,
-          resourceType: paymentResourceDescriptor.key,
-          writerModuleKey: paymentResourceDescriptor.owningModuleId,
-        },
-      },
       {
         declaration: {
           dimensions: ['legal-entity', 'record-key'],
@@ -252,6 +237,7 @@ export const paymentManifest: OntosModuleManifestInput = defineOntosModuleManife
           writerModuleKey: paymentRootResourceDescriptor.owningModuleId,
         },
       },
+      ...paymentStaffSearchRegistrations,
     ],
   },
   registeredWorkloadCalls: paymentRegisteredWorkloadCalls,
