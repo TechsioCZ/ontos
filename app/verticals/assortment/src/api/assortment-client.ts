@@ -25,6 +25,11 @@ export * from './issue-assortment-commitment-confirmation-action-client.ts';
 export * from './replace-applicability-binding-action-client.ts';
 export * from './replace-closed-assortment-boundary-action-client.ts';
 export * from './retire-rule-action-client.ts';
+export {
+  executeRebuildStaffSearch,
+  executeRebuildStaffSearchWithAuthorization,
+} from './rebuild-staff-search-action-client.ts';
+export type { RebuildStaffSearchActionClientOptions } from './rebuild-staff-search-action-client.ts';
 // </generated-action-http-client-exports>
 
 export * from './configuration-client.ts';

@@ -23,7 +23,12 @@ import { assortmentRuleRevisionCreatePermission } from './shared/permissions/ass
 import { assortmentProposedOwnerRequirements } from './src/adapters/assortment-proposed-owner-currentness.ts';
 import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
 // <generated-module-manifest-imports>
+import { ApplicabilityBindingDetailApi } from './shared/apis/applicability-binding-detail.ts';
+import { applicabilityBindingDetailRead } from './src/api/applicability-binding-detail.read.ts';
 import { applicabilityBindingResourceDescriptor } from './shared/resources/applicability-binding.ts';
+import { assortmentStaffSearchRegistrations } from './src/staff-search.registrations.ts';
+import { ClosedAssortmentBoundaryDetailApi } from './shared/apis/closed-assortment-boundary-detail.ts';
+import { closedAssortmentBoundaryDetailRead } from './src/api/closed-assortment-boundary-detail.read.ts';
 import { closedAssortmentBoundaryResourceDescriptor } from './shared/resources/closed-assortment-boundary.ts';
 import { ConfigurationApi } from './shared/apis/configuration.ts';
 import { createApplicabilityBindingAction } from './src/actions/create-applicability-binding.action.ts';
@@ -41,12 +46,17 @@ import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts
 import { ImportSymmyRuleActionApi } from './shared/apis/import-symmy-rule-action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
 import { PurchaseApi } from './shared/apis/purchase.ts';
+import { rebuildStaffSearchAction } from './src/actions/rebuild-staff-search.action.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
+import { RuleRevisionDetailApi } from './shared/apis/rule-revision-detail.ts';
+import { ruleRevisionDetailRead } from './src/api/rule-revision-detail.read.ts';
 import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision.ts';
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
+import { StableRuleDetailApi } from './shared/apis/stable-rule-detail.ts';
+import { stableRuleDetailRead } from './src/api/stable-rule-detail.read.ts';
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
@@ -58,8 +68,7 @@ import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
 import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
-import type { OntosOperationRequirementSchema, OntosResourceType } from '@app/core-runtime';
-import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
+import type { OntosOperationRequirementSchema } from '@app/core-runtime';
 import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
 import { guestBuildOperationRequirements } from './src/adapters/guest-build-owner-calls.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
@@ -153,40 +162,7 @@ const storefrontVisibilityRequirements = [storefrontProductListingRead, storefro
   },
 );
 
-/** The Assortment module: its manifest identity and the writer of its staff search units. */
 const assortmentModuleId = 'commerce.assortment';
-/** Every Assortment record is read through the configuration read, whose company scope is `required`. */
-const assortmentRecordVisibility = ['legal-entity', 'record-key'] as const;
-/** The record stops or starts being readable at an instant of its own, without a write. */
-const effectivePeriod = 'effective-period';
-/** A Tenant record without a Legal Entity that a `required` read serves under every selected company. */
-const everyLegalEntity = 'every-legal-entity';
-/** The record is readable only while the foreign owners it names attest currentness. */
-const foreignOwnerCurrentness = 'foreign-owner-currentness';
-
-/**
- * One Assortment record type in the OntOS Search staff corpus (F-3, F-8). Its only governed staff
- * read is the configuration read: a `detail` read with `legalEntityScope: 'required'`, so the unit's
- * company scope is `required` and its visibility depends on `dimensions` beyond the record and its
- * company. Core indexes none of them; an owner exact lookup makes the unit exact-lookup only,
- * otherwise it is blocked.
- */
-const configurationStaffUnit = (
-  resource: Pick<OntosResourceType, 'key'>,
-  dimensions: readonly string[],
-  exactLookup: boolean,
-  title: string,
-): OntosStaffSearchRegistrationInput => ({
-  declaration: {
-    dimensions: [...dimensions, ...assortmentRecordVisibility],
-    exactLookup,
-    fieldGrantsInexpressible: false,
-    legalEntityScope: 'required',
-    searchable: true,
-  },
-  fields: { body: [], identifiers: [], secondary: [], title },
-  unit: { moduleId: assortmentModuleId, resourceType: resource.key, writerModuleKey: assortmentModuleId },
-});
 
 export const assortmentManifest = defineOntosModuleManifest({
   activation: {
@@ -213,6 +189,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       endClosedAssortmentBoundaryAction,
       importSymmyRuleAction,
       issueAssortmentCommitmentConfirmationAction,
+      rebuildStaffSearchAction,
       replaceApplicabilityBindingAction,
       replaceClosedAssortmentBoundaryAction,
       retireRuleAction,
@@ -220,12 +197,16 @@ export const assortmentManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'applicability-binding-detail': ApplicabilityBindingDetailApi,
+      'closed-assortment-boundary-detail': ClosedAssortmentBoundaryDetailApi,
       configuration: ConfigurationApi,
       'decision-explanation': DecisionExplanationApi,
       'discovery-disclosure': DiscoveryDisclosureApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       purchase: PurchaseApi,
+      'rule-revision-detail': RuleRevisionDetailApi,
       'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
+      'stable-rule-detail': StableRuleDetailApi,
       'storefront-product-listing': StorefrontProductListingApi,
       'storefront-product-visibility': StorefrontProductVisibilityApi,
       'verify-guest-discovery-coverage': VerifyGuestDiscoveryCoverageApi,
@@ -254,6 +235,16 @@ export const assortmentManifest = defineOntosModuleManifest({
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
+        apiKey: 'applicability-binding-detail',
+        operationKey: 'applicabilityBindingDetail.execute',
+        registration: applicabilityBindingDetailRead,
+      },
+      {
+        apiKey: 'closed-assortment-boundary-detail',
+        operationKey: 'closedAssortmentBoundaryDetail.execute',
+        registration: closedAssortmentBoundaryDetailRead,
+      },
+      {
         apiKey: 'discovery-disclosure',
         operationKey: 'discoveryDisclosure.execute',
         registration: discoveryDisclosureRead,
@@ -264,10 +255,16 @@ export const assortmentManifest = defineOntosModuleManifest({
         registration: importSymmyRuleAction,
       },
       {
+        apiKey: 'rule-revision-detail',
+        operationKey: 'ruleRevisionDetail.execute',
+        registration: ruleRevisionDetailRead,
+      },
+      {
         apiKey: 'seal-guest-discovery-coverage',
         operationKey: 'sealGuestDiscoveryCoverage.execute',
         registration: sealGuestDiscoveryCoverageRead,
       },
+      { apiKey: 'stable-rule-detail', operationKey: 'stableRuleDetail.execute', registration: stableRuleDetailRead },
       {
         apiKey: 'storefront-product-listing',
         operationKey: 'storefrontProductListing.execute',
@@ -328,38 +325,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       ],
       timelines: [],
     },
-    staffSearch: [
-      // A Stable Rule is a Tenant record without a Legal Entity that the `required` configuration read
-      // serves under every selected company: a `required` unit's entry names one company, and an entry
-      // without one is admitted only tenant-wide, which a `required` read refuses (every-legal-entity).
-      // A Rule retired with a future effective instant stops being readable then, without a write
-      // (effective-period). The configuration read returns a live Rule: exact-lookup only.
-      configurationStaffUnit(stableRuleResourceDescriptor, [effectivePeriod, everyLegalEntity], true, 'stable-code'),
-      // A Binding and a Boundary are dated (effective-period) and always depend on the currentness of
-      // the foreign owners they name; the configuration read answers foreign currentness unavailable
-      // for every live one until those owners publish currentness contracts: blocked.
-      configurationStaffUnit(
-        applicabilityBindingResourceDescriptor,
-        [effectivePeriod, foreignOwnerCurrentness],
-        false,
-        'rule-revision',
-      ),
-      configurationStaffUnit(
-        closedAssortmentBoundaryResourceDescriptor,
-        [effectivePeriod, foreignOwnerCurrentness],
-        false,
-        'subject',
-      ),
-      // A Rule Revision is a Tenant record served under every selected company like its Rule
-      // (every-legal-entity), and one whose selector is not ALL is readable only while its foreign owners
-      // attest currentness. The configuration read returns an ALL-selector Revision: exact-lookup only.
-      configurationStaffUnit(
-        ruleRevisionResourceDescriptor,
-        [everyLegalEntity, foreignOwnerCurrentness],
-        true,
-        'revision',
-      ),
-    ],
+    staffSearch: [...assortmentStaffSearchRegistrations],
   },
   registeredWorkloadCalls: assortmentRegisteredWorkloadCalls,
   requirements: {
