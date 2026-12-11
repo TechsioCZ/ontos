@@ -19,7 +19,13 @@ import { admitDiscoveryGuest, readDiscoveryContext, unadmittedLaneKey } from './
 import type { DiscoveryContext, DiscoveryContextServices, DiscoveryRunContext } from './context.ts';
 import type { QueryUnavailable } from './outcome.ts';
 import { releaseProof, sameIdentity } from './release.ts';
-import type { DiscoveryReleaseEvidence, DiscoveryReleaseIdentity, VerifiedDiscoveryRelease } from './release.ts';
+import type {
+  DiscoveryReleaseContext,
+  DiscoveryReleaseEvidence,
+  DiscoveryReleaseIdentity,
+  VerifiedDiscoveryRelease,
+} from './release.ts';
+import { decideLivePage } from './live-decision.ts';
 import { decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
 import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } from './slice-directory.ts';
 
@@ -27,9 +33,11 @@ import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } f
  * Storefront search fast path (owner decision 2026-12-11, search OVERVIEW "Release protocol"). Per Search process it
  * keeps, per storefront slice key, the Guest admission Customer Context answered (with the three owner generations
  * read before it) and the serving lane with its effective configuration. A warm read then runs Core's page in its own
- * snapshot and ONE governed Search transaction with ONE fence statement; the verdict is decided here. Where the fence
- * cannot decide (Assortment policy moved, Catalog stale without a keyed suffix, an owner function unavailable) the
- * read takes the full path of today's release check instead.
+ * snapshot and ONE governed Search transaction with ONE fence statement (beside the Category and Content routine
+ * reads of Full Search and suggestions); the verdict is decided here. Where Assortment's policy moved past the seal,
+ * Assortment decides the page again live (`decide-guest-discovery-now`, one hop). Where the fence cannot decide
+ * (Catalog stale without a keyed suffix, an owner function unavailable, no live decision at the observed generation)
+ * the read takes the full path of today's release check instead.
  */
 
 /** A Guest admission is made again at least this often, whatever the generations say. */
@@ -105,8 +113,9 @@ export interface StorefrontFastHandle {
   /** Decide the release of a page from the one fence statement. */
   readonly release: <R>(
     evidence: DiscoveryReleaseEvidence,
-    besideCoverage: Effect.Effect<unknown> | undefined,
+    groupReads: DiscoveryReleaseContext['groupReads'],
     recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, R>,
+    call: DiscoveryReleaseContext['call'],
   ) => Effect.Effect<VerifiedDiscoveryRelease, Unavailable, R>;
 }
 
@@ -149,16 +158,32 @@ type OwnerDecision =
   | {
       readonly coverageEnd: DateTime.Utc;
       readonly kind: 'release';
+      /** Set when Assortment's policy moved past the seal: the generation the fence observed, to decide live. */
+      readonly livePolicyEpoch: string | undefined;
       readonly rejected: VerifiedDiscoveryRelease['rejectedProductRefs'];
     };
 
 const undecidedOwners: OwnerDecision = { kind: 'undecided' };
 
+/** The memoized admission still holds: its three generations unchanged, its ends ahead, the lane's slice and Market. */
+const admissionStands = (
+  fence: StorefrontFenceObservation,
+  admission: AdmissionMemo,
+  { guest, seal }: Pick<DiscoveryReleaseEvidence, 'guest' | 'seal'>,
+  now: DateTime.Utc,
+): boolean =>
+  Option.isSome(fence.generations) &&
+  sameGenerations(fence.generations.value, admission.generations) &&
+  admissionLive(admission, now) &&
+  admission.admitted.materialBasis?.basisKey === seal.sliceBasisKey &&
+  admission.admitted.marketId === guest.marketId;
+
 /**
  * The owners' verdict from the fence statement, decided in process. The admission stands while the three generations
  * it was made under are unchanged and its ends are ahead; Assortment's seal stands while the decision-set generation
- * is the seal's policy epoch (members cannot change without a new seal); Catalog decides with the same function and
- * verdict Assortment's coverage verification observes, including the catch-up drop list and its 5-minute bound.
+ * is the seal's policy epoch (members cannot change without a new seal), and a moved generation is returned to be
+ * decided live, as Assortment's coverage verification decides it; Catalog decides with the same function and verdict
+ * Assortment's coverage verification observes, including the catch-up drop list and its 5-minute bound.
  */
 const decideStorefrontFence = (
   fence: StorefrontFenceObservation,
@@ -167,16 +192,11 @@ const decideStorefrontFence = (
   now: DateTime.Utc,
 ): OwnerDecision => {
   const { admitted } = admission;
-  if (
-    Option.isNone(fence.generations) ||
-    !sameGenerations(fence.generations.value, admission.generations) ||
-    !admissionLive(admission, now) ||
-    admitted.materialBasis?.basisKey !== seal.sliceBasisKey ||
-    admitted.marketId !== guest.marketId
-  ) {
+  if (!admissionStands(fence, admission, { guest, seal }, now)) {
     return { kind: 'moved', part: 'admission' };
   }
-  if (Option.getOrUndefined(fence.policyEpoch) !== seal.policyEpoch) {
+  const policyEpoch = Option.getOrUndefined(fence.policyEpoch);
+  if (policyEpoch === undefined) {
     return undecidedOwners;
   }
   const verdict = Option.getOrUndefined(
@@ -206,6 +226,7 @@ const decideStorefrontFence = (
   return {
     coverageEnd,
     kind: 'release',
+    livePolicyEpoch: policyEpoch === seal.policyEpoch ? undefined : policyEpoch,
     rejected: current ? undefined : productRefs.filter(({ resourceId }) => dropped.has(resourceId)),
   };
 };
@@ -373,15 +394,18 @@ const makeHandle = ({
   const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope)));
   const release = Effect.fnUntraced(function* releaseFromFence<RR>(
     evidence: DiscoveryReleaseEvidence,
-    besideCoverage: Effect.Effect<unknown> | undefined,
+    groupReads: DiscoveryReleaseContext['groupReads'],
     recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, RR>,
+    call: DiscoveryReleaseContext['call'],
   ): Effect.fn.Return<VerifiedDiscoveryRelease, Unavailable, RR> {
-    // Owner calls of the same request (Full Search's and suggestions' Category and Content reads) end first: no
-    // transaction opens while a call is in flight.
-    if (besideCoverage !== undefined) {
-      yield* besideCoverage;
-    }
-    const observed = yield* Effect.exit(context.transaction((services) => observeStorefrontFence(services, evidence)));
+    // The same request's Category and Content routine reads run in this one transaction, before the fence statement.
+    const observed = yield* Effect.exit(
+      context.transaction((services) =>
+        groupReads === undefined
+          ? observeStorefrontFence(services, evidence)
+          : groupReads(services).pipe(Effect.andThen(observeStorefrontFence(services, evidence))),
+      ),
+    );
     if (Exit.isFailure(observed)) {
       return yield* undecided;
     }
@@ -401,7 +425,28 @@ const makeHandle = ({
     if (decision.kind === 'undecided') {
       return yield* undecided;
     }
-    return yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected);
+    if (decision.livePolicyEpoch === undefined) {
+      return yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected);
+    }
+    // Assortment's policy moved past the seal while the runner reseals: the page is decided again under the live
+    // policy, at the generation this fence observed, and a Product it does not admit now is dropped.
+    const rejected = new Set(decision.rejected?.map(({ resourceId }) => resourceId));
+    const live = yield* decideLivePage(call, {
+      guest: evidence.guest,
+      observedPolicyEpoch: decision.livePolicyEpoch,
+      productRefs: evidence.productRefs.filter(({ resourceId }) => !rejected.has(resourceId)),
+      seal: evidence.seal,
+    });
+    if (Option.isNone(live)) {
+      return yield* undecided;
+    }
+    const { eligibleProductIds, validUntil } = live.value;
+    return yield* releaseProof(
+      evidence,
+      scope,
+      earliest(decision.coverageEnd, validUntil),
+      evidence.productRefs.filter(({ resourceId }) => rejected.has(resourceId) || !eligibleProductIds.has(resourceId)),
+    );
   });
   return {
     configuration: lane.configuration,

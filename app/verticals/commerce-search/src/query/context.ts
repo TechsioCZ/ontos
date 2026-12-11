@@ -11,6 +11,7 @@ import type { GuestAdmissionContext } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable, readServingLane } from './slice-directory.ts';
 import type { StorefrontFastHandle } from './fast-path.ts';
+import type { GroupRoutineReads } from './group-readers.ts';
 import type {
   DiscoveryGuest,
   DiscoveryLaneKey,
@@ -27,6 +28,8 @@ export interface DiscoveryContext {
 
 export interface DiscoveryContextServices {
   readonly directory: SliceDirectory;
+  /** The Category and Content owners' routine reads of Full Search and suggestions; installed in production. */
+  readonly groups?: GroupRoutineReads;
   /** The storefront fast path's owner-function reads; the production read service factory installs them. */
   readonly storefrontFence?: StorefrontFenceReads;
 }

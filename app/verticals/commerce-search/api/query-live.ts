@@ -14,6 +14,8 @@ import { unavailableCounts } from '../src/query/core-query.ts';
 import type { DiscoveryListingTerms } from '../src/query/core-query.ts';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import type { DiscoveryResponse, QueryInvalid } from '../src/query/outcome.ts';
+import { storefrontGroupRoutineReads } from '../src/query/group-readers.ts';
+import type { GroupRoutineReads } from '../src/query/group-readers.ts';
 import { makeSliceDirectory, makeStorefrontFenceReads } from '../src/query/slice-directory.ts';
 import type { SliceDirectory, StorefrontFenceReads } from '../src/query/slice-directory.ts';
 import type { StorefrontListingRequest } from '@app/commerce-search-contracts/domain/storefront-search';
@@ -105,6 +107,7 @@ export const storefrontSuggestionsQueryOptions = { resolveTerms: resolveScopeTer
 export interface DiscoveryQueryServices {
   readonly configuration: QueryConfigurationReads;
   readonly directory: SliceDirectory;
+  readonly groups?: GroupRoutineReads;
   readonly storefrontFence?: StorefrontFenceReads;
 }
 
@@ -117,6 +120,7 @@ export const discoveryQueryServiceFactory: ReadServiceFactory<DiscoveryQueryServ
       }),
     ),
     directory: makeSliceDirectory(transaction),
+    groups: storefrontGroupRoutineReads(transaction),
     storefrontFence: makeStorefrontFenceReads(transaction),
   }));
 
