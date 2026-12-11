@@ -43,7 +43,7 @@ export const loadCounterpartiesClientWithAuthorization = (
   ...[credential, requestCorrelation, options = {}]: CounterpartiesSearchAuthorizedInvocation
 ) =>
   counterpartiesClient(Redacted.make(credential), requestCorrelation, options).pipe(
-    Effect.flatMap((client) => client.counterpartiesSearch.execute({ payload })),
+    Effect.flatMap((client) => client.counterpartiesSearch.execute({ headers: {}, payload })),
   );
 
 export const loadCounterpartiesClient = (

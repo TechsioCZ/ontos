@@ -1,0 +1,6334 @@
+{
+  "version": "8",
+  "dialect": "postgres",
+  "id": "6e2d6dd7-0014-4e3d-a02a-0bb5be52804a",
+  "prevIds": [
+    "0eadaf44-2da8-4262-9f48-1fd5c233b60a"
+  ],
+  "ddl": [
+    {
+      "name": "assortment",
+      "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_admission_set_entries",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_admission_sets",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_applicability_binding_end_facts",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_applicability_bindings",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "c14_rule_fixture_permits",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_closed_boundaries",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_closed_boundary_end_facts",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_collection_revisions",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_commitment_confirmations",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_decision_evidence",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_decision_set_fences",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "gateway_assertion_redemptions",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_guest_browse_contexts",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "guest_coverage_builds",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "guest_coverage_members",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "guest_coverage_pages",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "guest_coverage_seals",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_rule_retirement_facts",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_rule_revisions",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "assortment_stable_rules",
+      "entityType": "tables",
+      "schema": "assortment"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "admission_set_entry_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "admission_set_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "coverage_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_owner_module_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_resource_type",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "ordinal",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "admission_set_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "closed_boundary_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "purpose",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "set_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "collection_revision_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "applicability_binding_end_fact_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "applicability_binding_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effective_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "applicability_binding_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "rule_revision_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "binding_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "fixture_scope_version",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "customer_group_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "channel_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effective_from",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "command_digest",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "permit_digest",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "closed_boundary_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "purpose",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "channel_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effective_from",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "semantic_fingerprint",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "closed_boundary_end_fact_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "closed_boundary_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effective_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "basis_fingerprint",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "collection_revision_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "collection_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "aggregate_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "purpose",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "member_count",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "completeness",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content_hash",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "commitment_confirmation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_module_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_resource_type",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "prospective_meaning_json",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "constituent_fingerprint",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "constituent_json",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "candidate_json",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "decision_evidence_json",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issued_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "decision_evidence_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_fingerprint",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "outcome",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_json",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "decision_json",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "material_fingerprint",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "generation",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "audience",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "jti",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "redeemed_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "guest_browse_context_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "channel_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_association_revision",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_definition_revision_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_owner_revision",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_app_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_owner_revision",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "build_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "build_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "build_version",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "catalog_basis",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "channel",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "language_tag",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_app_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "slice_basis_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous_set_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous_digest",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "build_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "product_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "page_ordinal",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "coverage_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "classification_basis",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "policy_epoch",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "slice_basis_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_from",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_until",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "build_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "page_ordinal",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "catalog_basis",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "classification_basis",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "policy_epoch",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "slice_basis_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_from",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_until",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "after_product_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "through_product_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "terminal",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "changed_product_ids",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_digest",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "positives_digest",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "set_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "build_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "digest",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "catalog_basis",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "classification_basis",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "policy_epoch",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "slice_basis_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_from",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_until",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "page_count",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "member_count",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "sealed_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "rule_retirement_fact_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "stable_rule_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effective_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "rule_revision_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "stable_rule_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_number",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "purpose",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effect",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selector_kind",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selector_target_owner_module_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selector_target_resource_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selector_target_resource_type",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "semantic_fingerprint",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "stable_rule_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "stable_code",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "idempotency_key",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provenance_ref",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "binding_kind",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "channel_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "market_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "storefront_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_from",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "assortment_bindings_current_idx",
+      "entityType": "indexes",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "subject_kind",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "subject_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "purpose",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "channel_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "market_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "storefront_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_from",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "assortment_closed_boundaries_current_idx",
+      "entityType": "indexes",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attempt_module_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attempt_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attempt_resource_type",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "constituent_fingerprint",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "assortment_commitment_confirmations_active_idx",
+      "entityType": "indexes",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "request_fingerprint",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "assortment_decision_evidence_lookup_idx",
+      "entityType": "indexes",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "assortment_gateway_redemptions_expiry_idx",
+      "entityType": "indexes",
+      "schema": "assortment",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "stable_rule_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "assortment_rule_revisions_current_idx",
+      "entityType": "indexes",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "admission_set_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_admission_sets",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "admission_set_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_admission_entries_set_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_closed_boundaries",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_admission_sets_boundary_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "collection_revision_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_collection_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "collection_revision_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_admission_sets_collection_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "applicability_binding_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_applicability_bindings",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "applicability_binding_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_binding_end_facts_binding_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "rule_revision_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_rule_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "rule_revision_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_bindings_rule_revision_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_closed_boundaries",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_boundary_end_facts_boundary_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "aggregate_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_closed_boundaries",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_collection_revisions_boundary_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "previous_set_id",
+        "previous_digest"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "guest_coverage_seals",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "set_id",
+        "digest"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "guest_coverage_builds_previous_seal_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id",
+        "page_ordinal"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "guest_coverage_pages",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id",
+        "page_ordinal"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "guest_coverage_members_page_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "guest_coverage_builds",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "guest_coverage_pages_build_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "guest_coverage_builds",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "guest_coverage_seals_build_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "stable_rule_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_stable_rules",
+      "columnsTo": [
+        "tenant_id",
+        "stable_rule_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_rule_retirement_facts_rule_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "stable_rule_id"
+      ],
+      "schemaTo": "assortment",
+      "tableTo": "assortment_stable_rules",
+      "columnsTo": [
+        "tenant_id",
+        "stable_rule_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "assortment_rule_revisions_stable_rule_fk",
+      "entityType": "fks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "guest_browse_context_id"
+      ],
+      "nameExplicit": true,
+      "name": "assortment_guest_browse_contexts_pk",
+      "entityType": "pks",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "columns": [
+        "build_id",
+        "product_ref"
+      ],
+      "nameExplicit": true,
+      "name": "guest_coverage_members_pk",
+      "entityType": "pks",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "columns": [
+        "build_id",
+        "page_ordinal"
+      ],
+      "nameExplicit": true,
+      "name": "guest_coverage_pages_pk",
+      "entityType": "pks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "columns": [
+        "admission_set_entry_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_admission_set_entries_pkey",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "admission_set_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_admission_sets_pkey",
+      "schema": "assortment",
+      "table": "assortment_admission_sets",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "applicability_binding_end_fact_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_applicability_binding_end_facts_pkey",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "applicability_binding_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_applicability_bindings_pkey",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "permit_digest"
+      ],
+      "nameExplicit": false,
+      "name": "c14_rule_fixture_permits_pkey",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "closed_boundary_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_closed_boundaries_pkey",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "closed_boundary_end_fact_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_closed_boundary_end_facts_pkey",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "collection_revision_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_collection_revisions_pkey",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "commitment_confirmation_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_commitment_confirmations_pkey",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "decision_evidence_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_decision_evidence_pkey",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_decision_set_fences_pkey",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "build_id"
+      ],
+      "nameExplicit": false,
+      "name": "guest_coverage_builds_pkey",
+      "schema": "assortment",
+      "table": "guest_coverage_builds",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "set_id"
+      ],
+      "nameExplicit": false,
+      "name": "guest_coverage_seals_pkey",
+      "schema": "assortment",
+      "table": "guest_coverage_seals",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "rule_retirement_fact_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_rule_retirement_facts_pkey",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "rule_revision_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_rule_revisions_pkey",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "stable_rule_id"
+      ],
+      "nameExplicit": false,
+      "name": "assortment_stable_rules_pkey",
+      "schema": "assortment",
+      "table": "assortment_stable_rules",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "admission_set_entry_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_admission_entries_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "admission_set_id",
+        "ordinal"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_admission_entries_position_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "admission_set_id",
+        "coverage_kind",
+        "target_resource_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_admission_entries_semantics_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "admission_set_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_admission_sets_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_admission_sets_boundary_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "collection_revision_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_admission_sets_collection_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_admission_sets_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "applicability_binding_end_fact_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_binding_end_facts_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "applicability_binding_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_binding_end_facts_binding_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_binding_end_facts_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "applicability_binding_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_bindings_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_bindings_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_closed_boundaries_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_closed_boundaries_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_end_fact_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_boundary_end_facts_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "closed_boundary_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_boundary_end_facts_boundary_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_boundary_end_facts_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "collection_revision_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_collection_revisions_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "collection_kind",
+        "aggregate_id",
+        "revision"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_collection_revisions_aggregate_revision_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_collection_revisions_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "commitment_confirmation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_commitment_confirmations_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_commitment_confirmations_invocation_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "decision_evidence_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_decision_evidence_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "material_fingerprint"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_decision_evidence_material_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "issuer",
+        "audience",
+        "jti"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_gateway_redemptions_identity_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "guest_coverage_builds_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "build_id",
+        "page_ordinal"
+      ],
+      "nullsNotDistinct": false,
+      "name": "guest_coverage_pages_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "set_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "guest_coverage_seals_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "set_id",
+        "digest"
+      ],
+      "nullsNotDistinct": false,
+      "name": "guest_coverage_seals_scope_digest_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "build_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "guest_coverage_seals_build_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "rule_retirement_fact_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_rule_retirement_facts_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "stable_rule_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_rule_retirement_facts_rule_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_rule_retirement_facts_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "rule_revision_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_rule_revisions_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "stable_rule_id",
+        "revision_number"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_rule_revisions_stable_number_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_rule_revisions_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "stable_rule_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_stable_rules_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "stable_code"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_stable_rules_code_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "idempotency_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "assortment_stable_rules_idempotency_uk",
+      "entityType": "uniques",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "value": "\"coverage_kind\" in ('ALL', 'CATEGORY', 'PRODUCT', 'VARIANT', 'PACKAGE_OPTION')",
+      "name": "assortment_admission_entries_kind_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "value": "\"ordinal\" >= 0",
+      "name": "assortment_admission_entries_ordinal_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "value": "(\"coverage_kind\" = 'ALL' and \"target_owner_module_id\" is null and \"target_resource_id\" is null and \"target_resource_type\" is null) or (\"coverage_kind\" <> 'ALL' and \"target_resource_id\" is not null and \"target_resource_type\" is not null and (\"target_owner_module_id\" is null or \"target_owner_module_id\" ~ '^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$'))",
+      "name": "assortment_admission_entries_target_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "value": "\"purpose\" in ('VISIBILITY', 'PURCHASE')",
+      "name": "assortment_admission_sets_purpose_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "value": "\"set_kind\" in ('EMPTY', 'ENTRIES')",
+      "name": "assortment_admission_sets_kind_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "value": "\"binding_kind\" in ('SHARED', 'COMMERCE_CUSTOMER_GROUP', 'SUBJECT')",
+      "name": "assortment_bindings_kind_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "value": "(\"binding_kind\" = 'SHARED' and \"customer_group_resource_id\" is null and \"subject_kind\" is null and \"subject_resource_id\" is null) or (\"binding_kind\" = 'COMMERCE_CUSTOMER_GROUP' and \"customer_group_resource_id\" is not null and \"subject_kind\" is null and \"subject_resource_id\" is null) or (\"binding_kind\" = 'SUBJECT' and \"customer_group_resource_id\" is null and \"subject_kind\" in ('RETAIL_CUSTOMER_PROFILE', 'COUNTERPARTY') and \"subject_resource_id\" is not null)",
+      "name": "assortment_bindings_audience_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "value": "\"channel_resource_id\" = btrim(\"channel_resource_id\") and length(\"channel_resource_id\") between 1 and 1000",
+      "name": "assortment_bindings_channel_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "value": "\"fixture_scope_version\" is null or (\n        \"fixture_scope_version\" = 'C14_CANONICAL_V1'\n        and \"binding_kind\" = 'COMMERCE_CUSTOMER_GROUP'\n        and \"channel_resource_id\" in ('B2C', 'B2B')\n        and \"market_resource_id\" is not null\n        and \"storefront_resource_id\" is not null\n      )",
+      "name": "assortment_bindings_fixture_scope_version_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "value": "\"command_digest\" ~ '^[0-9a-f]{64}$'",
+      "name": "assortment_c14_permits_command_digest_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "value": "\"permit_digest\" ~ '^[0-9a-f]{64}$'",
+      "name": "assortment_c14_permits_permit_digest_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "c14_rule_fixture_permits"
+    },
+    {
+      "value": "\"subject_kind\" in ('RETAIL_CUSTOMER_PROFILE', 'COUNTERPARTY') and \"subject_resource_id\" = btrim(\"subject_resource_id\") and length(\"subject_resource_id\") > 0",
+      "name": "assortment_closed_boundaries_subject_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "value": "\"purpose\" in ('VISIBILITY', 'PURCHASE')",
+      "name": "assortment_closed_boundaries_purpose_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "value": "\"channel_resource_id\" = btrim(\"channel_resource_id\") and length(\"channel_resource_id\") between 1 and 1000",
+      "name": "assortment_closed_boundaries_channel_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "value": "\"collection_kind\" = 'CLOSED_BOUNDARY_ADMISSION_SET'",
+      "name": "assortment_collection_revisions_kind_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "value": "\"purpose\" in ('VISIBILITY', 'PURCHASE')",
+      "name": "assortment_collection_revisions_purpose_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "value": "\"revision\" > 0",
+      "name": "assortment_collection_revisions_revision_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "value": "\"member_count\" >= 0",
+      "name": "assortment_collection_revisions_member_count_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "value": "\"completeness\" = 'COMPLETE'",
+      "name": "assortment_collection_revisions_completeness_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "value": "\"content_hash\" ~ '^[0-9a-f]{64}$'",
+      "name": "assortment_collection_revisions_hash_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "value": "\"attempt_module_id\" = btrim(\"attempt_module_id\") and length(\"attempt_module_id\") between 1 and 200",
+      "name": "assortment_commitment_confirmations_attempt_module_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "value": "\"attempt_resource_id\" = btrim(\"attempt_resource_id\") and length(\"attempt_resource_id\") between 1 and 200",
+      "name": "assortment_commitment_confirmations_attempt_id_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "value": "\"attempt_resource_type\" = btrim(\"attempt_resource_type\") and length(\"attempt_resource_type\") between 1 and 200",
+      "name": "assortment_commitment_confirmations_attempt_type_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "value": "\"constituent_fingerprint\" ~ '^[0-9a-f]{64}$'",
+      "name": "assortment_commitment_confirmations_fingerprint_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "value": "\"expires_at\" > \"issued_at\" and \"expires_at\" <= \"issued_at\" + interval '30 seconds'",
+      "name": "assortment_commitment_confirmations_validity_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "value": "\"material_fingerprint\" ~ '^[0-9a-f]{64}$'",
+      "name": "assortment_decision_evidence_material_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "value": "\"request_fingerprint\" ~ '^[0-9a-f]{64}$'",
+      "name": "assortment_decision_evidence_fingerprint_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "value": "\"outcome\" in ('ELIGIBLE', 'INELIGIBLE')",
+      "name": "assortment_decision_evidence_outcome_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "value": "\"guest_browse_context_id\" ~ '^v1-[0-9a-f]{64}$'",
+      "name": "assortment_guest_browse_contexts_id_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "value": "\"channel_resource_id\" = 'B2C'",
+      "name": "assortment_guest_browse_contexts_channel_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "value": "\"market_association_revision\" > 0",
+      "name": "assortment_guest_browse_contexts_association_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "value": "(\"build_kind\" = 'COVER' and \"previous_set_id\" is null and \"previous_digest\" is null) or (\"build_kind\" = 'PATCH' and \"previous_set_id\" is not null and \"previous_digest\" is not null and \"previous_digest\" ~ '^v1-[0-9a-f]{64}$')",
+      "name": "guest_coverage_builds_kind_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"build_version\" between 1 and 9007199254740991",
+      "name": "guest_coverage_builds_version_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"channel\" = 'B2C'",
+      "name": "guest_coverage_builds_channel_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"catalog_basis\" = btrim(\"catalog_basis\") and length(\"catalog_basis\") between 1 and 1000",
+      "name": "guest_coverage_builds_catalog_basis_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"language_tag\" = btrim(\"language_tag\") and length(\"language_tag\") between 1 and 1000",
+      "name": "guest_coverage_builds_language_tag_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"market_id\" = btrim(\"market_id\") and length(\"market_id\") between 1 and 1000",
+      "name": "guest_coverage_builds_market_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"storefront_app_id\" = btrim(\"storefront_app_id\") and length(\"storefront_app_id\") between 1 and 1000",
+      "name": "guest_coverage_builds_storefront_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"slice_basis_key\" = btrim(\"slice_basis_key\") and length(\"slice_basis_key\") between 1 and 1000",
+      "name": "guest_coverage_builds_slice_basis_key_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "value": "\"coverage_ref\" = \"build_id\"::text || ':' || \"product_ref\"::text",
+      "name": "guest_coverage_members_coverage_ref_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "value": "\"classification_basis\" = btrim(\"classification_basis\") and length(\"classification_basis\") between 1 and 1000",
+      "name": "guest_coverage_members_classification_basis_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "value": "\"policy_epoch\" = btrim(\"policy_epoch\") and length(\"policy_epoch\") between 1 and 1000",
+      "name": "guest_coverage_members_policy_epoch_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "value": "\"slice_basis_key\" = btrim(\"slice_basis_key\") and length(\"slice_basis_key\") between 1 and 1000",
+      "name": "guest_coverage_members_slice_basis_key_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "value": "\"valid_until\" > \"valid_from\"",
+      "name": "guest_coverage_members_validity_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "value": "\"page_ordinal\" between 0 and 9007199254740991",
+      "name": "guest_coverage_pages_ordinal_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "(\"changed_product_ids\" is not null and cardinality(\"changed_product_ids\") <= 30 and array_position(\"changed_product_ids\", null) is null and \"after_product_id\" is null and \"through_product_id\" is null) or (\"changed_product_ids\" is null and (\"page_ordinal\" = 0) = (\"after_product_id\" is null) and ((\"through_product_id\" is null and \"terminal\") or (\"through_product_id\" is not null and (\"after_product_id\" is null or \"after_product_id\" < \"through_product_id\"))))",
+      "name": "guest_coverage_pages_interval_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"catalog_basis\" = btrim(\"catalog_basis\") and length(\"catalog_basis\") between 1 and 1000",
+      "name": "guest_coverage_pages_catalog_basis_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"classification_basis\" = btrim(\"classification_basis\") and length(\"classification_basis\") between 1 and 1000",
+      "name": "guest_coverage_pages_classification_basis_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"policy_epoch\" = btrim(\"policy_epoch\") and length(\"policy_epoch\") between 1 and 1000",
+      "name": "guest_coverage_pages_policy_epoch_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"slice_basis_key\" = btrim(\"slice_basis_key\") and length(\"slice_basis_key\") between 1 and 1000",
+      "name": "guest_coverage_pages_slice_basis_key_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"valid_until\" > \"valid_from\"",
+      "name": "guest_coverage_pages_validity_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"request_digest\" ~ '^v1-[0-9a-f]{64}$'",
+      "name": "guest_coverage_pages_request_digest_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"positives_digest\" ~ '^v1-[0-9a-f]{64}$'",
+      "name": "guest_coverage_pages_positives_digest_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "value": "\"digest\" ~ '^v1-[0-9a-f]{64}$'",
+      "name": "guest_coverage_seals_digest_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"catalog_basis\" = btrim(\"catalog_basis\") and length(\"catalog_basis\") between 1 and 1000",
+      "name": "guest_coverage_seals_catalog_basis_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"classification_basis\" = btrim(\"classification_basis\") and length(\"classification_basis\") between 1 and 1000",
+      "name": "guest_coverage_seals_classification_basis_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"policy_epoch\" = btrim(\"policy_epoch\") and length(\"policy_epoch\") between 1 and 1000",
+      "name": "guest_coverage_seals_policy_epoch_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"slice_basis_key\" = btrim(\"slice_basis_key\") and length(\"slice_basis_key\") between 1 and 1000",
+      "name": "guest_coverage_seals_slice_basis_key_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"valid_until\" > \"valid_from\"",
+      "name": "guest_coverage_seals_validity_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"page_count\" between 1 and 9007199254740991",
+      "name": "guest_coverage_seals_page_count_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"member_count\" between 0 and 9007199254740991",
+      "name": "guest_coverage_seals_member_count_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "value": "\"provenance_ref\" = btrim(\"provenance_ref\") and length(\"provenance_ref\") between 1 and 1000",
+      "name": "assortment_rule_retirement_facts_provenance_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "value": "\"revision_number\" > 0",
+      "name": "assortment_rule_revisions_number_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "value": "\"purpose\" in ('VISIBILITY', 'PURCHASE')",
+      "name": "assortment_rule_revisions_purpose_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "value": "\"effect\" in ('ALLOW', 'DENY')",
+      "name": "assortment_rule_revisions_effect_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "value": "\"selector_kind\" in ('ALL', 'CATEGORY', 'PRODUCT', 'VARIANT', 'PACKAGE_OPTION') and ((\"selector_kind\" = 'ALL' and \"selector_target_owner_module_id\" is null and \"selector_target_resource_id\" is null and \"selector_target_resource_type\" is null) or (\"selector_kind\" <> 'ALL' and \"selector_target_resource_id\" is not null and \"selector_target_resource_type\" is not null and (\"selector_target_owner_module_id\" is null or \"selector_target_owner_module_id\" ~ '^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$')))",
+      "name": "assortment_rule_revisions_selector_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "value": "\"purpose\" = 'PURCHASE' or \"selector_kind\" in ('ALL', 'CATEGORY', 'PRODUCT')",
+      "name": "assortment_rule_revisions_purpose_selector_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "value": "\"semantic_fingerprint\" ~ '^[0-9a-f]{64}$'",
+      "name": "assortment_rule_revisions_fingerprint_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "value": "\"provenance_ref\" = btrim(\"provenance_ref\") and length(\"provenance_ref\") between 1 and 1000",
+      "name": "assortment_rule_revisions_provenance_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "value": "\"stable_code\" ~ '^[a-z][a-z0-9._-]{0,127}$'",
+      "name": "assortment_stable_rules_code_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "value": "\"provenance_ref\" = btrim(\"provenance_ref\") and length(\"provenance_ref\") between 1 and 1000",
+      "name": "assortment_stable_rules_provenance_ck",
+      "entityType": "checks",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_set_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_set_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_admission_entries_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_admission_set_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_set_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_admission_entries_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_set_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_set_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_admission_set_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_set_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_admission_entries_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_set_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_set_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_admission_entries_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_set_entries\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_admission_set_entries\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_admission_entries_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_admission_set_entries\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_admission_set_entries\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_admission_entries_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_set_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_sets\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_sets\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_admission_sets_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_admission_sets\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_sets\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_admission_sets_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_sets\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_sets\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_admission_sets\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_sets\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_admission_sets_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_sets\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_admission_sets\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_admission_sets_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_admission_sets\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_admission_sets\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_admission_sets_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_admission_sets\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_admission_sets\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_admission_sets_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_admission_sets"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_binding_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_binding_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_binding_end_facts_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_applicability_binding_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_binding_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_binding_end_facts_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_binding_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_binding_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_applicability_binding_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_binding_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_binding_end_facts_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_binding_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_binding_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_binding_end_facts_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_binding_end_facts\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_applicability_binding_end_facts\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_binding_end_facts_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_applicability_binding_end_facts\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_applicability_binding_end_facts\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_binding_end_facts_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_binding_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_bindings_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_bindings_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_bindings_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_bindings_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_bindings_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = (select trust.current_legal_entity_id()) and \"assortment\".\"assortment_applicability_bindings\".\"fixture_scope_version\" is null and not starts_with(\"assortment\".\"assortment_applicability_bindings\".\"provenance_ref\", 'internal-c14-assortment:')",
+      "name": "assortment_bindings_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "public"
+      ],
+      "using": null,
+      "withCheck": "current_user <> session_user\n      and \"assortment\".\"assortment_applicability_bindings\".\"tenant_id\" = (select trust.current_tenant_id())\n      and \"assortment\".\"assortment_applicability_bindings\".\"provenance_ref\" ~ '^internal-c14-assortment:[0-9a-f]{64}$'\n      and \"assortment\".\"assortment_applicability_bindings\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_bindings_c14_fixture_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_applicability_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundaries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundaries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_closed_boundaries_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_closed_boundaries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundaries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_closed_boundaries_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundaries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundaries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_closed_boundaries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundaries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_closed_boundaries_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundaries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundaries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_closed_boundaries_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundaries\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_closed_boundaries\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_closed_boundaries_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_closed_boundaries\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_closed_boundaries\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_closed_boundaries_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundaries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundary_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundary_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_boundary_end_facts_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_closed_boundary_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundary_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_boundary_end_facts_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundary_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundary_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_closed_boundary_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundary_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_boundary_end_facts_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundary_end_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_closed_boundary_end_facts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_boundary_end_facts_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_closed_boundary_end_facts\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_closed_boundary_end_facts\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_boundary_end_facts_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_closed_boundary_end_facts\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_closed_boundary_end_facts\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_boundary_end_facts_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_closed_boundary_end_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_collection_revisions_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_collection_revisions_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_collection_revisions_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_collection_revisions_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_collection_revisions_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_collection_revisions\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_collection_revisions\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_collection_revisions_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_collection_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_commitment_confirmations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_commitment_confirmations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_commitment_confirmations_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_commitment_confirmations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_commitment_confirmations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_commitment_confirmations_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_commitment_confirmations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_commitment_confirmations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_commitment_confirmations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_commitment_confirmations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_commitment_confirmations_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_commitment_confirmations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_commitment_confirmations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_commitment_confirmations_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_commitment_confirmations\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_commitment_confirmations\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_commitment_confirmations_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_commitment_confirmations\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_commitment_confirmations\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_commitment_confirmations_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_commitment_confirmations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_decision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_decision_evidence\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_decision_evidence_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_decision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_decision_evidence\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_decision_evidence_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_decision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_decision_evidence\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_decision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_decision_evidence\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_decision_evidence_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_decision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_decision_evidence\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_decision_evidence_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_decision_evidence\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_decision_evidence\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "assortment_decision_evidence_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_decision_evidence\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"assortment_decision_evidence\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "assortment_decision_evidence_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_decision_set_fences\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_decision_set_fences_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_decision_set_fences\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_decision_set_fences_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_decision_set_fences\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_decision_set_fences\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_decision_set_fences_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_decision_set_fences\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_decision_set_fences_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "ALL",
+      "roles": [
+        "public"
+      ],
+      "using": "\"assortment\".\"assortment_decision_set_fences\".\"tenant_id\" = case when session_user = 'assortment_runtime' then (select trust.current_tenant_id()) else nullif(current_setting('ontos.tenant_id', true), '')::uuid end",
+      "withCheck": "\"assortment\".\"assortment_decision_set_fences\".\"tenant_id\" = case when session_user = 'assortment_runtime' then (select trust.current_tenant_id()) else nullif(current_setting('ontos.tenant_id', true), '')::uuid end",
+      "name": "assortment_decision_set_fences_owner_routine",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_decision_set_fences"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_guest_browse_contexts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_guest_browse_contexts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_guest_browse_contexts_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_guest_browse_contexts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_guest_browse_contexts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_guest_browse_contexts_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_guest_browse_contexts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_guest_browse_contexts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_guest_browse_contexts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_guest_browse_contexts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "assortment_guest_browse_contexts_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_guest_browse_contexts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"assortment\".\"assortment_guest_browse_contexts\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_guest_browse_contexts_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_guest_browse_contexts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"guest_coverage_builds\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_builds\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "guest_coverage_builds_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"guest_coverage_builds\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_builds\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "guest_coverage_builds_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_builds"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"guest_coverage_members\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_members\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "guest_coverage_members_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"guest_coverage_members\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_members\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "guest_coverage_members_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_members"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"guest_coverage_pages\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_pages\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "guest_coverage_pages_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"guest_coverage_pages\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_pages\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "guest_coverage_pages_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_pages"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"guest_coverage_seals\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_seals\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "withCheck": null,
+      "name": "guest_coverage_seals_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"guest_coverage_seals\".\"tenant_id\" = (select trust.current_tenant_id()) and \"assortment\".\"guest_coverage_seals\".\"legal_entity_id\" = (select trust.current_legal_entity_id())",
+      "name": "guest_coverage_seals_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "guest_coverage_seals"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_retirement_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_rule_retirement_facts_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_rule_retirement_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_rule_retirement_facts_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_retirement_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_rule_retirement_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_rule_retirement_facts_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_retirement_facts\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_rule_retirement_facts_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_retirement_facts\".\"tenant_id\" = (select trust.current_tenant_id())",
+      "withCheck": null,
+      "name": "assortment_rule_retirement_facts_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_rule_retirement_facts\".\"tenant_id\" = (select trust.current_tenant_id()) and (select trust.current_legal_entity_id()) is null",
+      "name": "assortment_rule_retirement_facts_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_retirement_facts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_rule_revisions_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_rule_revisions_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_rule_revisions_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_rule_revisions_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = (select trust.current_tenant_id())",
+      "withCheck": null,
+      "name": "assortment_rule_revisions_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = (select trust.current_tenant_id()) and (select trust.current_legal_entity_id()) is null and not starts_with(\"assortment\".\"assortment_rule_revisions\".\"provenance_ref\", 'internal-c14-assortment:')",
+      "name": "assortment_rule_revisions_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "public"
+      ],
+      "using": null,
+      "withCheck": "current_user <> session_user\n      and \"assortment\".\"assortment_rule_revisions\".\"tenant_id\" = (select trust.current_tenant_id())\n      and \"assortment\".\"assortment_rule_revisions\".\"provenance_ref\" ~ '^internal-c14-assortment:[0-9a-f]{64}$'\n      and true",
+      "name": "assortment_rule_revisions_c14_fixture_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_rule_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_stable_rules_scope_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_stable_rules_scope_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "assortment_stable_rules_scope_update",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "assortment_stable_rules_scope_delete",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = (select trust.current_tenant_id())",
+      "withCheck": null,
+      "name": "assortment_stable_rules_scope_request_select",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = (select trust.current_tenant_id()) and (select trust.current_legal_entity_id()) is null and \"assortment\".\"assortment_stable_rules\".\"stable_code\" !~ '^symmy-[0-9a-f]{64}$' and not starts_with(\"assortment\".\"assortment_stable_rules\".\"provenance_ref\", 'internal-c14-assortment:')",
+      "name": "assortment_stable_rules_scope_request_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "assortment_runtime"
+      ],
+      "using": "\"assortment\".\"assortment_stable_rules\".\"tenant_id\" = (select trust.current_tenant_id())",
+      "withCheck": "false",
+      "name": "assortment_stable_rules_request_lock",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "public"
+      ],
+      "using": null,
+      "withCheck": "current_user <> session_user\n      and \"assortment\".\"assortment_stable_rules\".\"tenant_id\" = (select trust.current_tenant_id())\n      and \"assortment\".\"assortment_stable_rules\".\"provenance_ref\" ~ '^internal-c14-assortment:[0-9a-f]{64}$'\n      and true",
+      "name": "assortment_stable_rules_c14_fixture_insert",
+      "entityType": "policies",
+      "schema": "assortment",
+      "table": "assortment_stable_rules"
+    }
+  ],
+  "renames": []
+}

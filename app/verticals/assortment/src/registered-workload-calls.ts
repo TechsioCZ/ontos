@@ -1,5 +1,7 @@
 import type { OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
 
+import { guestBuildWorkloadCalls } from './adapters/guest-build-owner-calls.ts';
+
 const commerceAssortmentSymmyFixtureCurrentness = 'commerce.assortment.symmy-fixture-currentness';
 const commerceAssortmentSymmyFixtureRuleImport = 'commerce.assortment.symmy-fixture-rule-import';
 const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
@@ -10,6 +12,8 @@ const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
  * declaration, and a tenant still needs an active registration of that workload.
  */
 export const assortmentRegisteredWorkloadCalls = [
+  // seal-guest-discovery-coverage.read.ts — the Catalog classification and Customer Context slice-basis calls of one build operation
+  ...guestBuildWorkloadCalls,
   // origin/main 5608aae1d: symmy-c14-policy-fixture.mts — requires Current owner facts and exact SQL enrollment before an internal Assortment import can persist
   {
     audience: 'catalog',

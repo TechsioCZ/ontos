@@ -140,7 +140,7 @@ const makeHarness = Effect.fn(function* makeHarness(
     readonly compositionIsolation?: 'read committed' | 'repeatable read';
     readonly contextPermissionDecision?: 'allowed' | 'denied' | 'unavailable';
     readonly failEvidence?: boolean;
-    readonly failTransactionTimestamp?: boolean;
+    readonly failOperationTime?: boolean;
     readonly legalEntityRows?: readonly { readonly legalName: string; readonly status: string }[];
     readonly modulePermissionDecision?: 'allowed' | 'denied' | 'unavailable';
     readonly omitOwnerAuthorizationOverlay?: boolean;
@@ -201,7 +201,7 @@ const makeHarness = Effect.fn(function* makeHarness(
   let authorityLocks = 0;
   let authorityReads = 0;
   let scopeInstalls = 0;
-  let transactionTimestampReadCount = 0;
+  let operationTimeReadCount = 0;
   let resourcePermissionChecks = 0;
   let tenantPermissionChecks = 0;
   const evidenceRows: EvidenceRow[] = [];
@@ -259,13 +259,16 @@ const makeHarness = Effect.fn(function* makeHarness(
       if (/^(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT)/u.test(text)) {
         options.sqlEvents?.push(text);
       }
-      if (text.includes("current_setting('transaction_isolation')")) {
-        return [{ isolation: options.compositionIsolation ?? 'read committed' }];
-      }
       if (text.includes('pg_advisory_xact_lock_shared')) {
         authorityLocks += 1;
         options.authorityEvents?.push('authority_locked');
-        return [];
+        // The governed opener takes the fence, reports the isolation and the connected role in one statement.
+        return text.includes("current_setting('transaction_isolation')")
+          ? [{ isolation: options.compositionIsolation ?? 'read committed', role: 'ontos_runtime' }]
+          : [];
+      }
+      if (text.includes("current_setting('transaction_isolation')")) {
+        return [{ isolation: options.compositionIsolation ?? 'read committed' }];
       }
       if (text.includes('application_composition_authority')) {
         authorityReads += 1;
@@ -289,14 +292,15 @@ const makeHarness = Effect.fn(function* makeHarness(
         scopeInstalls += 1;
         options.authorityEvents?.push('scope_installed');
       }
-      if (text.includes('transaction_timestamp')) {
-        transactionTimestampReadCount += 1;
-        if (options.failTransactionTimestamp === true) {
+      if (text.includes('statement_timestamp()')) {
+        // The governed opener's scope read-back, which also carries the trusted operation time.
+        operationTimeReadCount += 1;
+        if (options.failOperationTime === true) {
           return yield* new SqlError({
-            reason: new ConnectionError({ cause: new Error('transaction clock unavailable') }),
+            reason: new ConnectionError({ cause: new Error('statement clock unavailable') }),
           });
         }
-        return [{ operation_at: transactionOperationAt }];
+        return [{ ...databaseScopeRow(), operation_at: transactionOperationAt }];
       }
       if (text.includes('data_access_events')) {
         if (options.failEvidence === true) {
@@ -474,6 +478,7 @@ const makeHarness = Effect.fn(function* makeHarness(
     evidenceParameterRows: () => evidenceParameterRows,
     evidenceRows: () => evidenceRows,
     legalEntityReads: () => legalEntityReads,
+    operationTimeReads: () => operationTimeReadCount,
     ownerPermissionChecks,
     permissionChecks: () => ({
       businessPermissionChecks,
@@ -482,7 +487,6 @@ const makeHarness = Effect.fn(function* makeHarness(
     }),
     runtime,
     stages,
-    transactionTimestampReads: () => transactionTimestampReadCount,
   };
 });
 const registration = (items: readonly string[] = []) =>
@@ -955,7 +959,7 @@ it.effect('runs the owner authorization overlay inside the transaction before th
     expect(ownerInputs).toHaveLength(1);
     expect(ownerInputs[0]?.operation).toBe('read');
     expect(ownerInputs[0]?.operationAt).toEqual(DateTime.makeUnsafe(Date.parse('2026-09-28T09:00:00.000Z')));
-    expect(harness.transactionTimestampReads()).toBe(1);
+    expect(harness.operationTimeReads()).toBe(1);
     expect(ownerInputs[0]?.targets).toEqual([{ kind: 'module', moduleId: 'core.shell' }]);
     expect(handlerCalls).toBe(0);
     expect(harness.evidence()).toBe(1);
@@ -968,7 +972,7 @@ it.effect('fails closed before owner authorization when PostgreSQL cannot provid
     let handlerCalls = 0;
     const harness = yield* makeHarness({
       contextPermissionDecision: 'allowed',
-      failTransactionTimestamp: true,
+      failOperationTime: true,
       ownerAuthorizationOverlay: {
         authorize: () => {
           overlayCalls += 1;
@@ -998,7 +1002,7 @@ it.effect('fails closed before owner authorization when PostgreSQL cannot provid
     expect(Schema.is(OperationContextUnavailable)(failure)).toBe(true);
     expect(overlayCalls).toBe(0);
     expect(handlerCalls).toBe(0);
-    expect(harness.transactionTimestampReads()).toBe(1);
+    expect(harness.operationTimeReads()).toBe(1);
   }),
 );
 
@@ -1360,7 +1364,7 @@ it.effect('rejects stale, draining, sealed, migrated, expired, or missing Read a
       });
       expect(policyCalls).toBe(0);
       expect(harness.authorityCounts()).toEqual({ authorityLocks: 1, authorityReads: 1, scopeInstalls: 0 });
-      expect(harness.transactionTimestampReads()).toBe(0);
+      expect(harness.operationTimeReads()).toBe(0);
       expect(harness.evidence()).toBe(0);
       expect(harness.stages).toEqual(['input_decoded']);
     }
@@ -1441,7 +1445,7 @@ it.effect('leaves owner-local Reads independent from composition authority queri
   }),
 );
 
-it.effect('rejects unsafe Read transaction isolation before acquiring authority or executing owner code', () =>
+it.effect('rejects unsafe Read transaction isolation before reading authority or executing owner code', () =>
   Effect.gen(function* rejectSnapshotReadAuthority() {
     const harness = yield* makeHarness({ compositionIsolation: 'repeatable read' });
     const failure = yield* Effect.flip(
@@ -1453,7 +1457,9 @@ it.effect('rejects unsafe Read transaction isolation before acquiring authority 
       }),
     );
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
+    // The governed opener reads the isolation in its fence statement, so the shared lock is taken there and the
+    // refusal follows before the authority row, the scope or any owner code.
+    expect(harness.authorityCounts()).toEqual({ authorityLocks: 1, authorityReads: 0, scopeInstalls: 0 });
     expect(harness.stages).toEqual(['input_decoded']);
     expect(harness.evidence()).toBe(0);
   }),
@@ -3552,7 +3558,7 @@ it.effect('rejects recreated Core Reads, wrong receiver builds and every mismatc
 
 /** Controlled constructor definitions; the Shell integration exercises the real production factory. */
 const shellHostDefinitions = (onHandler: () => void, attest = false) => {
-  const make = (key: string, role: 'api' | 'search') =>
+  const make = (key: string, role: 'api' | 'search', schemaVersion: '1' | '2' = '1') =>
     defineRead(
       {
         accessKind: 'detail',
@@ -3572,7 +3578,7 @@ const shellHostDefinitions = (onHandler: () => void, attest = false) => {
         policies: [],
         readKey: key,
         resultSchema: Schema.String,
-        schemaVersion: '1',
+        schemaVersion,
       },
       () => {
         onHandler();
@@ -3586,7 +3592,8 @@ const shellHostDefinitions = (onHandler: () => void, attest = false) => {
     composition: make('core.shell.composition', 'api'),
     moduleTarget: make('core.shell.module-target', 'api'),
     resourceDetail: make('core.shell.resource-detail-timeline', 'api'),
-    search: make('core.shell.search', 'search'),
+    // The Shell's OntOS Search read is the `{ run }` read of schema version 2.
+    search: make('core.shell.search', 'search', '2'),
   };
 };
 

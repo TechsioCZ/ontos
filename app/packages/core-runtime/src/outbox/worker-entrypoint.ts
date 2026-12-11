@@ -82,7 +82,15 @@ export {
   tenantRlsPolicies,
 } from '../db/scoped-transaction.ts';
 export { DatabaseConfigLive, makeDatabaseConfigLive } from '../db/config.ts';
-export { configureDatabasePool } from '../db/pool-configuration.ts';
+export {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabasePool,
+} from '../db/pool-configuration.ts';
+export { OwnerDatabasePool } from '../db/owner-database-pool.ts';
+export type { DatabasePoolDeadlines, DatabasePoolSettings } from '../db/pool-configuration.ts';
 export { PARTY_REGISTRY_REQUEST_IDENTITY, PARTY_REGISTRY_WORKER_IDENTITY } from '../db/database-identity-manifest.ts';
 export { CorePersistenceLive } from '../runtime-infrastructure.ts';
 export { CoreSearchIngestion, CoreSearchIngestionLive } from '../search/ingestion.ts';
@@ -94,6 +102,8 @@ export {
   CoreSearchResourceRefSchema,
 } from '../search/projection.ts';
 export { CoreSearchWorkerSnapshot, CoreSearchWorkerSnapshotLive } from '../search/worker-snapshot.ts';
+// A worker that builds an owner's OntOS Search staff unit loads the owner manifest, whose search provider reads use it.
+export { CoreSearchQueryRuntime } from '../search/query-runtime.ts';
 export {
   defineOutboxWorker,
   extractOutboxWorkerSubscriptions,
@@ -107,7 +117,9 @@ export {
   OutboxWorkerInfrastructureLive,
   startOutboxWorkerHost,
 } from './process.ts';
-export { OutboxRepositoryLive } from './repository.ts';
+export { OutboxRepositoryLive, OutboxWakeLive } from './repository.ts';
+export { OutboxWake } from './wake.ts';
+export type { OutboxWakeRequest, OutboxWakeService } from './wake.ts';
 export {
   makeOutboxWorkerLegalEntityScopeFanout,
   OutboxWorkerLegalEntityScopeError,

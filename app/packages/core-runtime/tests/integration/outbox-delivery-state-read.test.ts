@@ -4,7 +4,7 @@ import { Effect, Match, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import type { CallRouteRequest, CoreRunRead, RouteAnswer } from '../../src/execution/contract.ts';
@@ -139,7 +139,7 @@ const openHarness = Effect.fn('DeliveryStateTest.harness')(function* openHarness
   const connections = yield* loadDatabaseConnectionPair();
   const admin = yield* makeTestPgClient(connections.admin.connectionString);
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-  const database = yield* makeCoreDatabase(configuration);
+  const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.worker);
   /** A module's call, as the kernel hands it to Core's in-process route: the calling module is in the execution facts. */
   const callAs = (access: TestAccessOutcome | Readonly<Record<string, TestAccessOutcome>>) => {
     const runtime = makeReadRuntime(

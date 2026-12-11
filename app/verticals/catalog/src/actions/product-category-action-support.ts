@@ -1,7 +1,7 @@
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
 
-import type { ProductCategoryRef } from '../../shared/resources/product-category.ts';
+import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
 import { CategoryRevisionConflict, CategoryReasonSchema } from '../../shared/actions/create-product-category.ts';
 import type { CreateProductCategoryResultSchema as CategoryMutationResultSchema } from '../../shared/actions/create-product-category.ts';
 import type { AddProductCategoryAssignmentResultSchema as CategoryAssignmentResultSchema } from '../../shared/actions/add-product-category-assignment.ts';

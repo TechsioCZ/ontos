@@ -1,7 +1,7 @@
 import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
 import { SetVariantLocalizedFactsPayloadSchema } from '@app/catalog/api/set-variant-localized-facts-action';
 import { ProductDescriptionSchema, ProductNameSchema } from '@app/catalog/domain/product';
-import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { Schema } from 'effect';
 

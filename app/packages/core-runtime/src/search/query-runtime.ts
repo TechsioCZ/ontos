@@ -6,6 +6,7 @@ import type { CoreSearchAuthorization } from './visibility.ts';
 
 import type {
   CoreSearchProjectionHit,
+  CoreSearchPage,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionUnavailable,
 } from './projection.ts';
@@ -25,6 +26,20 @@ export interface CoreSearchQueryRuntimeService {
     authorization?: CoreSearchAuthorization,
   ) => Effect.Effect<
     readonly CoreSearchProjectionHit[],
+    CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>
+  >;
+  /**
+   * Registered, coverage-verified projections only. Page order and totals come from the full
+   * authorized match relation, not from the returned page. Optional facet counts use that same
+   * filtered relation. Exact lexical slots are ANDed, with OR alternatives; phrases stay in one
+   * text value, and slots cannot be assembled across different aliases.
+   */
+  readonly searchPage: (
+    input: UnparsedCoreSearchInput,
+    scope: OperationalScope,
+    authorization?: CoreSearchAuthorization,
+  ) => Effect.Effect<
+    CoreSearchPage,
     CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>
   >;
 }

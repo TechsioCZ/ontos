@@ -7,6 +7,7 @@ import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -20,11 +21,13 @@ import {
   createCloudflareWorkerConfig,
 } from '../../packages/shared-contracts/tooling/modern-config.ts';
 
+const ASSORTMENT_HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_ASSORTMENT_HYPERDRIVE_ID';
 const HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_HYPERDRIVE_ID';
 const PARTY_REGISTRY_HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_PARTY_REGISTRY_HYPERDRIVE_ID';
 const GATEWAY_ISSUER_HYPERDRIVE_ID = 'ULTRAMODERN_CLOUDFLARE_GATEWAY_ISSUER_HYPERDRIVE_ID';
 const SPICEDB_VPC_SERVICE_ID = 'ULTRAMODERN_CLOUDFLARE_SPICEDB_VPC_SERVICE_ID';
 const COMPOSITION_KV_ID = 'ULTRAMODERN_CLOUDFLARE_COMPOSITION_KV_ID';
+const ASSORTMENT_HYPERDRIVE_CONFIG = 'assortment-hyperdrive-id';
 const HYPERDRIVE_CONFIG = 'hyperdrive-id';
 const PARTY_REGISTRY_HYPERDRIVE_CONFIG = 'party-registry-hyperdrive-id';
 const GATEWAY_ISSUER_HYPERDRIVE_CONFIG = 'gateway-issuer-hyperdrive-id';
@@ -45,7 +48,7 @@ const reader =
   (name: string): string | undefined =>
     values[name];
 
-it('binds every Worker to PostgreSQL, SpiceDB and the published active Application Composition', () => {
+it('binds a data-plane Worker to PostgreSQL, SpiceDB and the published active Application Composition', () => {
   expect(
     createCloudflareDataPlaneBindings(
       reader({
@@ -59,6 +62,25 @@ it('binds every Worker to PostgreSQL, SpiceDB and the published active Applicati
     vpcServices: [{ binding: 'SPICEDB', serviceId: SPICEDB_VPC_SERVICE }],
     wrangler: { hyperdrive: [{ binding: 'HYPERDRIVE', id: HYPERDRIVE_CONFIG }], kv_namespaces: [COMPOSITION_BINDING] },
   });
+});
+
+it('builds an infrastructure-only Worker without database, SpiceDB or composition credentials', () => {
+  const requested: string[] = [];
+  const config = createCloudflareWorkerConfig(
+    (name) => {
+      requested.push(name);
+      return reader({ [PUBLIC_URL]: CATALOG_ORIGIN })(name);
+    },
+    { cpuMs: CLOUDFLARE_WORKER_CPU_MS.vertical, hyperdrives: [], publicUrlVariable: PUBLIC_URL },
+  );
+  expect(config.vpcServices).toEqual([]);
+  expect(config.wrangler.hyperdrive).toEqual([]);
+  expect(config.wrangler.kv_namespaces).toEqual([]);
+  expect(config.wrangler.routes).toEqual([{ custom_domain: true, pattern: 'ontos-stage-catalog.stage.example.com' }]);
+  expect(config.wrangler.limits).toEqual({ cpu_ms: 100 });
+  expect(config.wrangler.workers_dev).toBe(false);
+  expect(config.wrangler.preview_urls).toBe(false);
+  expect(requested).toEqual([PUBLIC_URL, DEPLOYMENT_ENVIRONMENT]);
 });
 
 it('serves every Worker only on its custom domain, off workers.dev and preview URLs, and caps its CPU per request', () => {
@@ -225,6 +247,7 @@ it('generates Commerce without a retired mutable owner binding while preserving 
 });
 
 const IDENTITY_BINDING_VALUES = {
+  [ASSORTMENT_HYPERDRIVE_ID]: ASSORTMENT_HYPERDRIVE_CONFIG,
   [COMPOSITION_KV_ID]: COMPOSITION_KV,
   [GATEWAY_ISSUER_HYPERDRIVE_ID]: GATEWAY_ISSUER_HYPERDRIVE_CONFIG,
   [HYPERDRIVE_ID]: HYPERDRIVE_CONFIG,
@@ -262,11 +285,8 @@ it('binds the Shell Worker to the shared runtime and gateway issuer Hyperdrives'
   ]);
 });
 
-it('refuses a Worker build with no Hyperdrive, a duplicate binding or an identity without a Worker binding', () => {
+it('refuses a Worker build with a duplicate binding or an identity without a Worker binding', () => {
   const values = reader(IDENTITY_BINDING_VALUES);
-  expect(() => createCloudflareDataPlaneBindings(values, [])).toThrow(
-    'A Cloudflare Worker build needs at least one Hyperdrive binding',
-  );
   expect(() =>
     createCloudflareDataPlaneBindings(values, [
       SHARED_HYPERDRIVE,
@@ -278,7 +298,10 @@ it('refuses a Worker build with no Hyperdrive, a duplicate binding or an identit
   ).toThrow('has no Worker Hyperdrive binding');
 });
 
-it('refuses a dedicated-identity Worker build without its Hyperdrive ID', () => {
+it.each([
+  [ASSORTMENT_HYPERDRIVE_ID, ASSORTMENT_REQUEST_IDENTITY.cloudflareHyperdrive],
+  [PARTY_REGISTRY_HYPERDRIVE_ID, PARTY_REGISTRY_REQUEST_IDENTITY.cloudflareHyperdrive],
+] as const)('refuses a dedicated-identity Worker build without %s even if the shared ID is set', (name, hyperdrive) => {
   expect(() =>
     createCloudflareDataPlaneBindings(
       reader({
@@ -286,9 +309,9 @@ it('refuses a dedicated-identity Worker build without its Hyperdrive ID', () => 
         [HYPERDRIVE_ID]: HYPERDRIVE_CONFIG,
         [SPICEDB_VPC_SERVICE_ID]: SPICEDB_VPC_SERVICE,
       }),
-      [PARTY_REGISTRY_REQUEST_IDENTITY.cloudflareHyperdrive],
+      [hyperdrive],
     ),
-  ).toThrow(`${PARTY_REGISTRY_HYPERDRIVE_ID} is required for a Cloudflare Worker build`);
+  ).toThrow(`${name} is required for a Cloudflare Worker build`);
 });
 
 const appRoot = path.resolve(import.meta.dirname, '../..');
@@ -296,34 +319,119 @@ const TopologyUnitSchema = Schema.Struct({ id: Schema.String, path: Schema.Strin
 const topology = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ shell: TopologyUnitSchema, verticals: Schema.Array(TopologyUnitSchema) })),
 )(readFileSync(path.join(appRoot, 'topology/reference-topology.json'), 'utf-8'));
-const readUnitConfig = (unitPath: string) => readFileSync(path.join(appRoot, unitPath, 'modern.config.ts'), 'utf-8');
-const DEDICATED_IDENTITY_REFERENCE =
-  /\b(?:PARTY_REGISTRY_REQUEST_IDENTITY|PARTY_REGISTRY_WORKER_IDENTITY|SHELL_GATEWAY_ISSUER_IDENTITY)\b/u;
+const WorkerDeclarationsSchema = Schema.Array(
+  Schema.Struct({
+    dataPlane: Schema.Struct({
+      hyperdrive: Schema.Array(Schema.Struct({ binding: Schema.String, id: Schema.String })),
+      kvNamespaces: Schema.Array(Schema.Struct({ binding: Schema.String, id: Schema.String })),
+      vpcServices: Schema.Array(
+        Schema.Struct({
+          binding: Schema.String,
+          serviceId: Schema.String.pipe(Schema.brand('CloudflareVpcServiceId')),
+        }),
+      ),
+    }),
+    id: Schema.String,
+    infrastructureSurface: Schema.optional(
+      Schema.Struct({
+        actions: Schema.Array(Schema.Unknown),
+        api: Schema.Record(Schema.String, Schema.Unknown),
+        businessPermissions: Schema.Array(Schema.Unknown),
+        resourceTypes: Schema.Array(Schema.Unknown),
+      }),
+    ),
+  }),
+);
 
-// Each unit's Worker binds the Hyperdrives of exactly the database identities it serves: Party only
-// its request identity, the Shell the shared runtime and the gateway issuer, every other unit only the
-// shared runtime identity.
+// Inspect the real authored Cloudflare configuration, not a helper's name in source text.
+// Empty data-plane declarations require no published business API, actions, permissions or resources.
 it('declares each unit Worker Hyperdrive from the database identities it serves', () => {
-  const party = topology.verticals.find((unit) => unit.id === 'party-registry');
-  expect(party).toBeDefined();
-  const partyConfig = readUnitConfig(party?.path ?? '');
-  expect(partyConfig).toMatch(
-    /cloudflareHyperdrives:\s*\[\s*PARTY_REGISTRY_REQUEST_IDENTITY\.cloudflareHyperdrive\s*\]/u,
+  const units = [topology.shell, ...topology.verticals];
+  const loaded = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `
+        import path from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        import { loadUltramodernConfig } from '@modern-js/ultramodern-app-tools';
+        const declarations = [];
+        for (const unit of JSON.parse(process.argv[1])) {
+          const config = await loadUltramodernConfig({
+            appDirectory: path.resolve(unit.path),
+            command: 'build',
+            env: 'production',
+          });
+          const worker = config.deploy.worker;
+          let infrastructureSurface;
+          if (worker.wrangler.hyperdrive.length === 0) {
+            const exports = await import(pathToFileURL(path.resolve(unit.path, 'vertical.manifest.ts')).href);
+            infrastructureSurface = Object.values(exports).find(value => value?.publicSurface)?.publicSurface;
+            if (!infrastructureSurface) throw new Error(unit.id + ' has no module manifest');
+          }
+          declarations.push({
+            dataPlane: {
+              hyperdrive: worker.wrangler.hyperdrive,
+              kvNamespaces: worker.wrangler.kv_namespaces,
+              vpcServices: worker.vpcServices,
+            },
+            id: unit.id,
+            infrastructureSurface,
+          });
+        }
+        process.stdout.write(JSON.stringify(declarations));
+      `,
+      JSON.stringify(units),
+    ],
+    {
+      cwd: appRoot,
+      encoding: 'utf-8',
+      env: {
+        ...IDENTITY_BINDING_VALUES,
+        ...Object.fromEntries(
+          units.map(({ id }) => [
+            `ULTRAMODERN_PUBLIC_URL_${id.replaceAll('-', '_').toUpperCase()}`,
+            `https://${id}.example.test`,
+          ]),
+        ),
+        MODERNJS_DEPLOY: 'cloudflare',
+      },
+      timeout: 30_000,
+    },
   );
-  expect(partyConfig).not.toMatch(/\b(?:SHARED_RUNTIME_IDENTITY|SHELL_GATEWAY_ISSUER_IDENTITY)\b/u);
-
-  const shellConfig = readUnitConfig(topology.shell.path);
-  expect(shellConfig).toMatch(
-    /cloudflareHyperdrives:\s*\[\s*SHARED_RUNTIME_IDENTITY\.cloudflareHyperdrive,\s*SHELL_GATEWAY_ISSUER_IDENTITY\.cloudflareHyperdrive,?\s*\]/u,
-  );
-  expect(shellConfig).not.toMatch(/\bPARTY_REGISTRY_(?:REQUEST|WORKER)_IDENTITY\b/u);
-
-  for (const unit of topology.verticals.filter(({ id }) => id !== 'party-registry')) {
-    const config = readUnitConfig(unit.path);
-    expect(config, unit.id).toMatch(
-      /cloudflareHyperdrives:\s*\[\s*SHARED_RUNTIME_IDENTITY\.cloudflareHyperdrive\s*\]/u,
-    );
-    expect(config, unit.id).not.toMatch(DEDICATED_IDENTITY_REFERENCE);
+  const declarations = Schema.decodeUnknownSync(Schema.fromJsonString(WorkerDeclarationsSchema))(loaded);
+  expect(declarations.map(({ id }) => id)).toEqual(units.map(({ id }) => id));
+  for (const { dataPlane, id, infrastructureSurface } of declarations) {
+    const shared = { binding: 'HYPERDRIVE', id: HYPERDRIVE_CONFIG };
+    if (id === 'assortment') {
+      expect(dataPlane.hyperdrive, id).toEqual([
+        { binding: 'ASSORTMENT_HYPERDRIVE', id: ASSORTMENT_HYPERDRIVE_CONFIG },
+      ]);
+    } else if (id === 'party-registry') {
+      expect(dataPlane.hyperdrive, id).toEqual([
+        { binding: 'PARTY_REGISTRY_HYPERDRIVE', id: PARTY_REGISTRY_HYPERDRIVE_CONFIG },
+      ]);
+    } else if (id === topology.shell.id) {
+      expect(dataPlane.hyperdrive, id).toEqual([
+        shared,
+        { binding: 'GATEWAY_ISSUER_HYPERDRIVE', id: GATEWAY_ISSUER_HYPERDRIVE_CONFIG },
+      ]);
+    } else if (dataPlane.hyperdrive.length === 0) {
+      expect(infrastructureSurface, id).toEqual({
+        actions: [],
+        api: {},
+        businessPermissions: [],
+        resourceTypes: [],
+      });
+      expect(dataPlane.kvNamespaces, id).toEqual([]);
+      expect(dataPlane.vpcServices, id).toEqual([]);
+      continue;
+    } else {
+      expect(dataPlane.hyperdrive, id).toEqual([shared]);
+    }
+    expect(dataPlane.kvNamespaces, id).toEqual([COMPOSITION_BINDING]);
+    expect(dataPlane.vpcServices, id).toEqual([{ binding: 'SPICEDB', serviceId: SPICEDB_VPC_SERVICE }]);
   }
 });
 
@@ -336,6 +444,7 @@ it('loads the canonical identity facts synchronously and every Modern configurat
       '--input-type=module',
       '--eval',
       `
+        import { deepStrictEqual } from 'node:assert/strict';
         import { createRequire } from 'node:module';
         import path from 'node:path';
         const require = createRequire(import.meta.url);
@@ -344,7 +453,13 @@ it('loads the canonical identity facts synchronously and every Modern configurat
         const { createJiti } = pluginRequire('jiti');
         const jiti = createJiti(import.meta.url, { fsCache: false, requireCache: false, interopDefault: true });
         const facts = jiti('./packages/core-runtime/src/db/database-identity-manifest.ts');
-        if (facts.DATABASE_IDENTITIES.length !== 4) throw new Error('Missing canonical database identities');
+        deepStrictEqual(facts.DATABASE_IDENTITIES.map(({ id }) => id).sort(), [
+          'assortment_request',
+          'party_registry_request',
+          'party_registry_worker',
+          'shared_runtime',
+          'shell_gateway_issuer',
+        ]);
         const units = JSON.parse(process.argv[1]);
         for (const unit of units) {
           const configuration = await jiti.import(path.resolve(unit.path, 'modern.config.ts'));

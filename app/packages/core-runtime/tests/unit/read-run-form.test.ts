@@ -38,8 +38,9 @@ import { defineOntosModuleManifest } from '../../src/modules/manifest.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-registration.ts';
 import type { ReadHandlerResult } from '../../src/reads/context.ts';
-import type { AnyReadRegistration, ReadLoadContext } from '../../src/reads/definition.ts';
+import type { AnyReadRegistration, ReadLoadContext, ShellSystemReadAccess } from '../../src/reads/definition.ts';
 import { defineRead } from '../../src/reads/definition.ts';
+import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import {
   ReadEvidencePersistenceError,
@@ -52,7 +53,7 @@ import type { PersistReadEvidenceInput } from '../../src/reads/repository.ts';
 import { ReadRunEvidence } from '../../src/reads/run-evidence.ts';
 import type { ReadRunEvidenceService } from '../../src/reads/run-evidence.ts';
 import { executeRunFormRead } from '../../src/reads/run-form.ts';
-import { requireHostedModuleCallRoute } from '../../src/reads/runtime.ts';
+import { bindRunFormShellSystemReadAccess, requireHostedModuleCallRoute } from '../../src/reads/runtime.ts';
 import type { RunFormReadInput } from '../../src/reads/sdk-contract.ts';
 import { coreOperations } from '../../src/sdk/core-operations.ts';
 import { RequestExecutionSchema, callAnswer, declaredCall, moduleOperation } from '../../src/sdk/index.ts';
@@ -151,11 +152,11 @@ const answered = <Value>(value: Value) => readAnswer(value, { resultCount: 1 });
 
 /** Statements the scripted database answers; everything else answers no rows. */
 const answer = (statement: string): readonly object[] => {
+  if (statement.includes("current_setting('ontos.tenant_id', true) as tenant_id")) {
+    return [{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId }];
+  }
   if (statement.includes('statement_timestamp()')) {
     return [{ operation_at: operationAt }];
-  }
-  if (statement.includes("current_setting('ontos.tenant_id', true) as tenant_id")) {
-    return [{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }];
   }
   return [];
 };
@@ -1020,4 +1021,105 @@ it.effect('refuses to start a vertical host whose reads call another vertical wi
     yield* requireHostedModuleCallRoute(moduleHost, Option.some(route));
     yield* requireHostedModuleCallRoute(coreHost, Option.none());
   }),
+);
+
+/** A gate that records every question a Shell system read asks, with the transaction and instant it joined. */
+const recordingShellGate = () => {
+  const asked: {
+    readonly instant: DateTime.Utc | undefined;
+    readonly joined: boolean;
+    readonly now: Date;
+    readonly scope: OperationalScope;
+  }[] = [];
+  const gate: BoundAccessGate = {
+    decide: () => Effect.die('decide is not asked'),
+    decideMany: (questions, transaction, instant) =>
+      Effect.sync(() => {
+        for (const question of questions) {
+          asked.push({ instant, joined: transaction !== undefined, now: question.now, scope: question.scope });
+        }
+        return [];
+      }),
+    list: () => Effect.die('list is not asked'),
+    listMany: () => Effect.succeed([]),
+    selectableLegalEntities: () => Effect.succeed([]),
+  };
+  return { asked, gate };
+};
+
+/** The question a Shell system read asks, in a forged scope and at a forged time the gate must override. */
+const shellQuestion = {
+  carrier: {},
+  legalEntityScope: 'forbidden' as const,
+  now: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+  scope: { ...scope, correlationId: 'forged', tenantId: '20000000-0000-4000-8000-0000000000ff' },
+};
+
+const askShell = (access: ShellSystemReadAccess | undefined): Effect.Effect<Result> =>
+  access === undefined
+    ? Effect.succeed({ state: 'UNAVAILABLE' })
+    : access.decideMany([shellQuestion]).pipe(Effect.as({ state: 'CURRENT' as const }));
+
+/** The Shell gate the last owner transaction's service factory received. */
+interface ShellProbe {
+  retained?: ShellSystemReadAccess | undefined;
+}
+
+/**
+ * A `{ run }` read that asks the Shell gate its factory received inside its transaction, and again after
+ * that transaction ended when `afterTransaction`; `probe` keeps the gate the factory received.
+ */
+const shellProbeRead = (probe: ShellProbe, afterTransaction: boolean) =>
+  defineRead(
+    { ...descriptor(), calls },
+    {
+      run: (input: { readonly subject: string }, context: RunContext) =>
+        context
+          .transaction((owned) => owned.load(input.subject))
+          .pipe(
+            Effect.andThen((result) =>
+              afterTransaction ? askShell(probe.retained).pipe(Effect.as(result)) : Effect.succeed(result),
+            ),
+            Effect.map(answered),
+          ),
+    },
+    (_transaction, _scope, _revision, _listAccess, shellAccess?: ShellSystemReadAccess) =>
+      Effect.sync((): Services => {
+        probe.retained = shellAccess;
+        return { load: () => askShell(shellAccess) };
+      }),
+  );
+
+it.effect('binds a Shell system read gate to its owner transaction, at its instant and scope, never after it', () =>
+  Effect.scoped(
+    Effect.gen(function* shellGateOnRunForm() {
+      const probe: ShellProbe = {};
+      const shellRead = (afterTransaction: boolean) => shellProbeRead(probe, afterTransaction);
+      const { asked, gate } = recordingShellGate();
+      const harness = yield* makeRunFormHarness();
+      const bound: Partial<RunFormReadInput> = {
+        shellAccess: (opening, ownerScope) => bindRunFormShellSystemReadAccess(gate, opening, ownerScope),
+      };
+
+      // Any other read gets no Shell gate.
+      expect(yield* harness.execute(shellRead(false))).toEqual({ state: 'UNAVAILABLE' });
+      expect(probe.retained).toBeUndefined();
+
+      expect(yield* harness.execute(shellRead(false), bound)).toEqual({ state: 'CURRENT' });
+      expect(asked).toHaveLength(1);
+      const [first] = asked;
+      // Joined to the owner transaction, in the execution's scope, at the opener's trusted instant.
+      expect(first?.joined).toBe(true);
+      expect(first?.scope).toBe(scope);
+      expect(first?.now.getTime()).toBe(operationAt.getTime());
+      expect(first?.instant === undefined ? undefined : DateTime.toEpochMillis(first.instant)).toBe(
+        operationAt.getTime(),
+      );
+
+      // Retained past its transaction, the gate refuses: the read answers unavailable and asks nothing.
+      const exit = yield* Effect.exit(harness.execute(shellRead(true), bound));
+      expect(Schema.is(ReadHandlerUnavailable)(failureOf(exit))).toBe(true);
+      expect(asked).toHaveLength(2);
+    }),
+  ),
 );

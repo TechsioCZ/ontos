@@ -21,6 +21,8 @@ import {
   makeReadRuntimeLive,
   validateActiveApplicationCompositionSnapshot,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type {
   ActionHandlerContext,
@@ -306,7 +308,10 @@ export const nativeGovernedRuntimes = (
   snapshot: ActiveApplicationCompositionSnapshot,
   owner: ReturnType<typeof makeNativeExecutionRegistration>['registration'],
 ) => {
-  const persistence = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+  );
   const moduleGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
   );

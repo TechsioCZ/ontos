@@ -13,7 +13,7 @@ import {
 import type { AcceptPaymentTermSourceStatementPayload } from '../../shared/actions/accept-payment-term-source-statement.ts';
 import { PaymentTermAuditEvidenceSchema } from '../../shared/domain/payment-term.ts';
 import type { PaymentTermSourcePersistence } from '../persistence/payment-term-source-persistence.ts';
-import { paymentTermSourcePersistenceForScope } from '../persistence/payment-term-source-persistence.ts';
+import { paymentTermStaffSearchedSourcePersistenceForScope } from '../services/payment-term-staff-index.service.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
@@ -117,7 +117,7 @@ export const acceptPaymentTermSourceStatementAction = defineAction(
     schemaVersion: '1',
   },
   handleAcceptPaymentTermSourceStatement,
-  paymentTermSourcePersistenceForScope,
+  paymentTermStaffSearchedSourcePersistenceForScope,
 );
 // <generated-outbox-message-exports>
 export { AcceptPaymentTermSourceStatementPaymentTermCatalogSourceStatementDecidedV1OutboxPayloadSchema } from './accept-payment-term-source-statement-payment-term-catalog-source-statement-decided-v1.outbox-message.ts';

@@ -10,10 +10,13 @@ import type { KernelExecution, KernelSession, OwnerBinding } from './contract.ts
  * - Captures `Effect.context<Requirements>()` when it opens and provides it to every
  *   `KernelTransactions.open`, so `capabilities.transaction` needs only the body's own requirements.
  * - Authority before module code: decides the owner rule once with `KernelTransactions.checkOwner`
- *   (sequence 0) before returning the session, so a `{ run }` read with no transaction, or one that
+ *   (sequence 0) before returning the session, unless the caller decided it already (`ownerDecided`), so a `{ run }` read with no transaction, or one that
  *   calls first, never runs module code or a call for an execution its owner rule denies. Its failure
  *   (`owner_denied`, `owner_unavailable`, `composition_changed`, `database_unavailable`) is the failure
- *   of `open`; no session exists then.
+ *   of `open`; no session exists then. The check opens like every transaction of the session, through
+ *   the governed opener (`openGovernedTransaction`: composition fence, post-lock authority snapshot,
+ *   scope install and read-back, trusted post-wait time); it is never a substitute for the owner rule of
+ *   a later transaction, which `KernelTransactions.open` decides again in that transaction.
  * - Keeps one ledger per session: open-transaction flag, in-flight call count, call count,
  *   transaction count, start time, whether any transaction has ended (for `Placement`), the sticky
  *   owner denial, call records.
@@ -43,7 +46,18 @@ interface KernelSessionsService {
   readonly open: <Services, Calls extends DeclaredCalls, Requirements, Identity extends ExecutionIdentity>(
     execution: KernelExecution<Calls, Identity>,
     owner: OwnerBinding<Services, Requirements>,
+    options?: KernelSessionOpenOptions,
   ) => Effect.Effect<KernelSession<Services, Calls, Identity>, TransactionAborted, Requirements | Scope.Scope>;
+}
+
+/**
+ * `ownerDecided`: the caller already decided this execution's owner rule, allowed, in its own governed transaction
+ * before any module code (a `{ run }` read decides it in its admission transaction: the same fence, post-lock
+ * authority, scope install, seal and trusted time the opening check would pay again). The session then opens
+ * without the opening check; every later transaction still decides the owner rule again.
+ */
+export interface KernelSessionOpenOptions {
+  readonly ownerDecided?: boolean;
 }
 
 export class KernelSessions extends Context.Service<KernelSessions, KernelSessionsService>()(

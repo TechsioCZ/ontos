@@ -2,6 +2,7 @@ import type { ActionRuntime, OperationalScope, ReadServiceFactory } from '@app/c
 import { findPostgresFailure } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { and, asc, eq } from 'drizzle-orm';
 
 /* oxlint-disable anti-slop/no-conditional-empty-object-spread, effect-native/no-sequential-independent-yields, eslint/no-negated-condition, eslint/prefer-destructuring, perfectionist/sort-object-types, perfectionist/sort-objects, typescript/consistent-type-specifier-style -- Drizzle rows and optional SQL columns are decoded at this tenant-scoped persistence boundary; generated insert key order and transactional read ordering are intentional. expires: 2027-03-31. */
@@ -34,6 +35,7 @@ import type { CatalogActionRecovery } from '../api/catalog-action-result-recover
 import { CatalogPersistenceConflict, CatalogPersistenceUnavailable } from './errors.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
+import { writeCreatedProductStaffEntry, writeProductStaffEntry } from '../services/catalog-staff-index.service.ts';
 import {
   productLifecycleEvents,
   productLocalizedFacts,
@@ -406,14 +408,14 @@ export interface CatalogPersistence {
   ) => Effect.Effect<
     CorrectProductPersistenceOutcome,
     CatalogPersistenceConflict | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
   readonly create: (
     input: CreateProductPersistenceInput,
   ) => Effect.Effect<
     CreateProductPersistenceOutcome,
     CatalogPersistenceConflict | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
   readonly getCreatedByInvocation: (
     invocationId: string,
@@ -430,7 +432,7 @@ export interface CatalogPersistence {
   ) => Effect.Effect<
     ReactivateProductPersistenceOutcome,
     CatalogPersistenceConflict | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
   readonly recoverCreateProduct: (
     invocationId: string,
@@ -443,7 +445,7 @@ export interface CatalogPersistence {
   ) => Effect.Effect<
     RetireProductPersistenceOutcome,
     CatalogPersistenceConflict | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
   readonly update: (
     input: UpdateProductPersistenceInput,
@@ -624,6 +626,19 @@ export const catalogPersistenceForScope = (
     if (Option.isNone(product)) {
       return yield* unavailable();
     }
+    // The new Product's staff search entry is written in this same transaction.
+    yield* writeCreatedProductStaffEntry(
+      transaction,
+      scope,
+      {
+        description: input.description ?? null,
+        lifecycleState: 'DRAFT',
+        name: input.name ?? null,
+        productId,
+        revision: 1,
+      },
+      unavailable,
+    );
     return { _tag: 'created' as const, product: product.value, variantId };
   });
 
@@ -827,6 +842,8 @@ export const catalogPersistenceForScope = (
       tenantId,
     });
     const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    // A retired Product leaves staff search in this same transaction.
+    yield* writeProductStaffEntry(transaction, scope, input.productId, unavailable);
     return Option.isSome(resulting)
       ? { _tag: 'retired' as const, product: resulting.value }
       : { _tag: 'not_found' as const };
@@ -931,6 +948,8 @@ export const catalogPersistenceForScope = (
         tenantId,
       });
       const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+      // A reactivated Product is searchable again in this same transaction.
+      yield* writeProductStaffEntry(transaction, scope, input.productId, unavailable);
       return Option.isSome(resulting)
         ? { _tag: 'reactivated' as const, product: resulting.value }
         : { _tag: 'not_found' as const };
@@ -996,6 +1015,8 @@ export const catalogPersistenceForScope = (
       tenantId,
     });
     const resulting = yield* loadProduct(transaction, tenantId, input.productId, selectionEvidence);
+    // The corrected name or description reaches the Product's staff search entry in this same transaction.
+    yield* writeProductStaffEntry(transaction, scope, input.productId, unavailable);
     return Option.isSome(resulting)
       ? { _tag: 'corrected' as const, changed: true, product: resulting.value }
       : { _tag: 'not_found' as const };

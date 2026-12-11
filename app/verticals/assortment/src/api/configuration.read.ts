@@ -4,7 +4,7 @@ import type { ReadLoadContext, ReadHandlerResult } from '@app/core-runtime';
 import { Effect } from 'effect';
 import { ConfigurationRequestSchema, ConfigurationResponseSchema } from '../../shared/apis/configuration.ts';
 import type { ConfigurationRequest, ConfigurationResponse } from '../../shared/apis/configuration.ts';
-import { configurationCurrentnessFacts } from '../services/assortment-currentness.ts';
+import { configurationCurrentnessFacts } from '../services/assortment-currentness-target.ts';
 import {
   assortmentConfigurationReadService,
   assortmentConfigurationReadSourceForScope,

@@ -737,12 +737,36 @@ export const GatewayDelegatedContextRequestSchema = Schema.Struct({
 });
 export type GatewayDelegatedContextRequest = typeof GatewayDelegatedContextRequestSchema.Encoded;
 
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** A path on the Shell's origin: a document calls an owner through the Shell's module-API relay. */
+const DocumentApiBaseUrlSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(1000),
+  Schema.isPattern(/^\/(?!\/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/u),
+);
+
+/** An approved owner release's own API base: a canonical HTTPS (or loopback HTTP) origin and its `/<appId>-api`. */
+const OwnerApiBaseUrlSchema = Schema.String.check(
+  Schema.isMaxLength(1000),
+  Schema.makeFilter((value) => {
+    const url = URL.parse(value);
+    return url !== null &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' && (LOOPBACK_HOSTNAMES.has(url.hostname) || url.hostname.endsWith('.localhost')))) &&
+      url.username === '' &&
+      url.password === '' &&
+      url.search === '' &&
+      url.hash === '' &&
+      /^\/[a-z][a-z0-9-]*-api$/u.test(url.pathname) &&
+      value === url.href
+      ? undefined
+      : 'An owner API base is a canonical HTTPS (or loopback HTTP) origin and its /<appId>-api path';
+  }),
+);
+
 export const GatewayContextResponseSchema = Schema.Struct({
-  apiBaseUrl: Schema.String.check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(1000),
-    Schema.isPattern(/^\/(?!\/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/u),
-  ),
+  apiBaseUrl: DocumentApiBaseUrlSchema,
   compositionRevision,
   expiresAt: epochSeconds,
   machineContext: Schema.optionalKey(
@@ -756,6 +780,15 @@ export const GatewayContextResponseSchema = Schema.Struct({
   token: nonEmptyString,
 });
 export type GatewayContextResponse = Schema.Schema.Type<typeof GatewayContextResponseSchema>;
+
+/**
+ * A delegated mint's answer to a module caller: the same context, addressed to the approved owner release's own API
+ * base, which the caller calls directly; a delegation to the Shell keeps the Shell's own API path.
+ */
+export const GatewayDelegatedContextResponseSchema = Schema.Struct({
+  ...GatewayContextResponseSchema.fields,
+  apiBaseUrl: Schema.Union([DocumentApiBaseUrlSchema, OwnerApiBaseUrlSchema]),
+});
 
 export const GatewayAuthenticationRequiredProblemSchema = Schema.TaggedStruct('GatewayAuthenticationRequiredProblem', {
   ...problemDetailsFields,
@@ -860,7 +893,7 @@ export const GatewayContextApiGroup = HttpApiGroup.make('gatewayContext')
       ],
       headers: ApiKeyGatewayHeadersSchema,
       payload: GatewayDelegatedContextRequestSchema,
-      success: GatewayContextResponseSchema,
+      success: GatewayDelegatedContextResponseSchema,
     }),
   );
 

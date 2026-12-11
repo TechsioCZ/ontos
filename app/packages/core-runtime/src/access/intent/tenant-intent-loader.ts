@@ -47,6 +47,7 @@ import type {
   TeamMembershipQuery,
 } from '../decision/authority.ts';
 import { earliestDeadline } from '../decision/contract.ts';
+import { holderIdOf } from '../decision/selector.ts';
 import {
   AccessScopeIdSchema,
   AgentConnectionIdSchema,
@@ -116,13 +117,26 @@ export interface TenantIntentLoaderService {
    * answers with one built over `callerTransactions(transaction)`, so a decision taken inside an
    * owner Action's transaction reads that transaction instead of opening a second connection; a
    * reader already joined to a transaction is re-joined to the transaction named here.
+   *
+   * `operationAt` is the caller transaction's trusted instant (a governed opener's post-wait
+   * `operationAt`): when named, every time-dependent read of the joined reader (memberships,
+   * assignments, delegations, agent connections) is evaluated at exactly that instant instead of the
+   * application clock, so all questions of one transaction agree on every deadline.
    */
-  readonly joined?: (transaction: CoreTransaction) => TenantIntentLoaderService;
+  readonly joined?: (transaction: CoreTransaction, operationAt?: DateTime.Utc) => TenantIntentLoaderService;
   /** Claim down to what intent records, for one exact capability, holder and mode (guarantee 9). */
   readonly loadAuthorityCells: (
     scope: OperationalScope,
     query: AuthorityCellQuery,
   ) => Effect.Effect<readonly AuthorityCell[], AccessIntentError>;
+  /**
+   * `loadAuthorityCells` for many queries in ONE scoped read, answered in the asked order: each answer is exactly
+   * what that query alone reads at the same instant, and every query of one holder shares that holder's statements.
+   */
+  readonly loadAuthorityCellsMany: (
+    scope: OperationalScope,
+    queries: readonly AuthorityCellQuery[],
+  ) => Effect.Effect<readonly (readonly AuthorityCell[])[], AccessIntentError>;
   /** Same owner, scope-admin and delegated bases used by change commands (O81). */
   readonly loadConfigureBases: (
     scope: OperationalScope,
@@ -740,7 +754,10 @@ const newestEntryByKey = (
   return [...newest.values()];
 };
 
-const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoaderService => {
+const makeIntentLoaderOver = (
+  transactions: AccessTransactions,
+  operationAt?: DateTime.Utc,
+): TenantIntentLoaderService => {
   /**
    * Every read of this loader runs in one transaction under the caller's scope (O66, D13), and that
    * transaction is REPEATABLE READ when the source opens it: the loader never answers a request from
@@ -752,7 +769,8 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
     scope: OperationalScope,
     body: (transaction: CoreTransaction, at: Date) => Effect.Effect<Value, AccessIntentStoreFailure>,
   ) {
-    const at = yield* now();
+    // A fresh `Date` per read: a body that mutates its instant never moves the trusted one.
+    const at = operationAt === undefined ? yield* now() : DateTime.toDateUtc(operationAt);
     return yield* transactions.scopedRead(scope, new Set<string>(), (transaction) => body(transaction, at));
   });
 
@@ -825,13 +843,13 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
   });
 
   /**
-   * The catalog entries the pinned revisions reference, newest release first per key (O1); with a
-   * capability key, only that capability's entry.
+   * The catalog entries the pinned revisions reference, newest release first per key (O1); with
+   * capability keys, only those capabilities' entries.
    */
   const readCatalogEntries = Effect.fn('TenantIntentLoader.readCatalogEntries')(function* readCatalogEntriesEffect(
     transaction: CoreTransaction,
     snapshotIds: readonly string[],
-    capabilityKey?: string,
+    capabilityKeys?: readonly string[],
   ) {
     const ids = [...new Set(snapshotIds)];
     if (ids.length === 0) {
@@ -857,7 +875,9 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
           .where(
             and(
               inArray(accessCatalogEntries.catalogSnapshotId, ids),
-              capabilityKey === undefined ? undefined : eq(accessCatalogEntries.capabilityKey, capabilityKey),
+              capabilityKeys === undefined
+                ? undefined
+                : inArray(accessCatalogEntries.capabilityKey, [...new Set(capabilityKeys)]),
             ),
           ),
       ],
@@ -894,12 +914,17 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
     } satisfies AuthorityCell;
   });
 
-  /** The exact cells one holder holds for one capability and mode, each with its own end (D6). */
-  const readAuthorityCells = Effect.fn('TenantIntentLoader.readAuthorityCells')(function* readAuthorityCellsEffect(
+  /**
+   * The exact cells one holder holds in one scope for each asked capability and mode, each with its own end (D6),
+   * answered in the asked order. The holder's assignment, revision, grant, delegation and catalog reads are shared
+   * by every query, so the statements do not grow with the capabilities asked.
+   */
+  const readHolderCells = Effect.fn('TenantIntentLoader.readHolderCells')(function* readHolderCellsEffect(
     transaction: CoreTransaction,
-    query: AuthorityCellQuery,
+    queries: readonly [AuthorityCellQuery, ...AuthorityCellQuery[]],
     at: Date,
   ) {
+    const [query] = queries;
     const rows = yield* transaction
       .select(assignmentColumns)
       .from(accessAssignments)
@@ -916,7 +941,7 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
         ),
       );
     if (rows.length === 0) {
-      return [];
+      return queries.map((): readonly AuthorityCell[] => []);
     }
     const [revisions, grants, delegationRows] = yield* Effect.all(
       [
@@ -931,7 +956,9 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
           ),
         transaction
           .select({
+            capabilityKey: accessGrantIncarnations.capabilityKey,
             grantIncarnationId: accessGrantIncarnations.grantIncarnationId,
+            mode: accessGrantIncarnations.mode,
             roleId: accessGrantIncarnations.roleId,
             slot: accessGrantIncarnations.slot,
           })
@@ -941,8 +968,8 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
               eq(accessGrantIncarnations.tenantId, query.tenantId),
               eq(accessGrantIncarnations.scopeId, query.scopeId),
               eq(accessGrantIncarnations.status, 'active'),
-              eq(accessGrantIncarnations.capabilityKey, query.capabilityKey),
-              eq(accessGrantIncarnations.mode, query.mode),
+              inArray(accessGrantIncarnations.capabilityKey, [...new Set(queries.map((one) => one.capabilityKey))]),
+              inArray(accessGrantIncarnations.mode, [...new Set(queries.map((one) => one.mode))]),
               inArray(accessGrantIncarnations.roleId, [...new Set(rows.map((row) => row.roleId))]),
             ),
           ),
@@ -970,7 +997,7 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
     );
     const liveDelegations = yield* Effect.forEach(delegationRows, (row) => delegationOf(row), { concurrency: 1 });
     // Whether a delegation's money limit applies is the catalog's to say (D10b), so a delegated read
-    // loads the asked capability's entry from the releases its held revisions pin.
+    // loads the asked capabilities' entries from the releases its held revisions pin.
     const delegatedRevisionIds = new Set(delegatedRows.map((row) => row.roleRevisionId));
     const entries =
       delegatedRows.length === 0
@@ -980,23 +1007,73 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
             revisions.flatMap((revision) =>
               delegatedRevisionIds.has(revision.roleRevisionId) ? [revision.catalogSnapshotId] : [],
             ),
-            query.capabilityKey,
+            queries.map((one) => one.capabilityKey),
           );
-    const candidates = cellCandidates({
-      amountGoverned: Option.map(
-        Option.fromUndefinedOr(entries.find((entry) => entry.key === query.capabilityKey)),
-        (entry) => entry.amountInput !== undefined,
-      ),
-      capabilityKey: query.capabilityKey,
-      delegationById: new Map(liveDelegations.map((delegation) => [delegation.id, delegation] as const)),
-      envelopeByAssignment: new Map(envelopes.flat()),
-      grantOfCell: new Map(grants.map((grant) => [`${grant.roleId}|${grant.slot}`, grant.grantIncarnationId])),
-      holder: query.holder,
-      mode: query.mode,
-      revisionById: new Map(revisions.map((revision) => [revision.roleRevisionId, revision])),
-      rows,
+    const delegationById = new Map(liveDelegations.map((delegation) => [delegation.id, delegation] as const));
+    const envelopeByAssignment = new Map(envelopes.flat());
+    const revisionById = new Map(revisions.map((revision) => [revision.roleRevisionId, revision]));
+    // The grant rows of every asked capability and mode, kept apart so a query sees only its own incarnations.
+    const grantsOf = new Map<string, Map<string, string>>();
+    for (const grant of grants) {
+      const key = `${grant.capabilityKey}\u0000${grant.mode}`;
+      const known = grantsOf.get(key) ?? new Map<string, string>();
+      known.set(`${grant.roleId}|${grant.slot}`, grant.grantIncarnationId);
+      grantsOf.set(key, known);
+    }
+    return yield* Effect.forEach(
+      queries,
+      (one) =>
+        Effect.forEach(
+          cellCandidates({
+            amountGoverned: Option.map(
+              Option.fromUndefinedOr(entries.find((entry) => entry.key === one.capabilityKey)),
+              (entry) => entry.amountInput !== undefined,
+            ),
+            capabilityKey: one.capabilityKey,
+            delegationById,
+            envelopeByAssignment,
+            grantOfCell: grantsOf.get(`${one.capabilityKey}\u0000${one.mode}`) ?? new Map<string, string>(),
+            holder: one.holder,
+            mode: one.mode,
+            revisionById,
+            rows,
+          }),
+          (candidate) => decodeAuthorityCell(candidate),
+          { concurrency: 1 },
+        ),
+      { concurrency: 1 },
+    );
+  });
+
+  /**
+   * The cells of every query, answered in the asked order: the queries of one tenant, scope and holder are read
+   * together by `readHolderCells`, one holder after another inside the one transaction.
+   */
+  const readAuthorityCells = Effect.fn('TenantIntentLoader.readAuthorityCells')(function* readAuthorityCellsEffect(
+    transaction: CoreTransaction,
+    queries: readonly AuthorityCellQuery[],
+    at: Date,
+  ) {
+    const holders = new Map<string, [AuthorityCellQuery, ...AuthorityCellQuery[]]>();
+    for (const query of queries) {
+      const key = [query.tenantId, query.scopeId, holderIdOf(query.holder)].join('\u0000');
+      const held = holders.get(key);
+      if (held === undefined) {
+        holders.set(key, [query]);
+      } else {
+        held.push(query);
+      }
+    }
+    const groups = [...holders.values()];
+    const answers = yield* Effect.forEach(groups, (group) => readHolderCells(transaction, group, at), {
+      concurrency: 1,
     });
-    return yield* Effect.forEach(candidates, (candidate) => decodeAuthorityCell(candidate), { concurrency: 1 });
+    const answered = new Map<AuthorityCellQuery, readonly AuthorityCell[]>(
+      groups.flatMap((group, groupIndex) =>
+        group.map((query, index) => [query, answers[groupIndex]?.[index] ?? []] as const),
+      ),
+    );
+    return queries.map((query) => answered.get(query) ?? []);
   });
 
   /** The agent's fresh connection: its consented ceiling comes from the revision it is at (D13). */
@@ -1286,7 +1363,22 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
   )(function* loadAuthorityCellsEffect(scope: OperationalScope, query: AuthorityCellQuery) {
     yield* assertScope(scope, query.tenantId);
     return yield* readScoped<readonly AuthorityCell[]>(scope, (transaction, at) =>
-      readAuthorityCells(transaction, query, at),
+      readAuthorityCells(transaction, [query], at).pipe(Effect.map(([cells = []]) => cells)),
+    );
+  });
+
+  const loadAuthorityCellsMany: TenantIntentLoaderService['loadAuthorityCellsMany'] = Effect.fn(
+    'TenantIntentLoader.loadAuthorityCellsMany',
+  )(function* loadAuthorityCellsManyEffect(scope: OperationalScope, queries: readonly AuthorityCellQuery[]) {
+    yield* Effect.forEach(new Set(queries.map((query) => query.tenantId)), (tenantId) => assertScope(scope, tenantId), {
+      concurrency: 1,
+      discard: true,
+    });
+    if (queries.length === 0) {
+      return [];
+    }
+    return yield* readScoped<readonly (readonly AuthorityCell[])[]>(scope, (transaction, at) =>
+      readAuthorityCells(transaction, queries, at),
     );
   });
 
@@ -1346,8 +1438,10 @@ const makeIntentLoaderOver = (transactions: AccessTransactions): TenantIntentLoa
   );
 
   return Object.freeze({
-    joined: (transaction: CoreTransaction) => makeIntentLoaderOver(callerTransactions(transaction)),
+    joined: (transaction: CoreTransaction, joinedAt?: DateTime.Utc) =>
+      makeIntentLoaderOver(callerTransactions(transaction), joinedAt),
     loadAuthorityCells,
+    loadAuthorityCellsMany,
     loadConfigureBases,
     loadConnection,
     loadProjection,

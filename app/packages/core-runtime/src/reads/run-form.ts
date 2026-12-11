@@ -261,8 +261,10 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
 
   // 1. The owner side, closed over everything read-specific; the engine never sees a read.
   const owner: OwnerBinding<Services, Requirements> = {
-    build: (transaction, scope, compositionRevision) =>
-      serviceFactory(transaction, scope, compositionRevision, input.listAccess),
+    // A registered Shell system read gets its access gate bound to this owner transaction, after its owner
+    // rule allowed it: in that transaction's scope, at its trusted instant, and only while its body runs.
+    build: (transaction, scope, compositionRevision, opening) =>
+      serviceFactory(transaction, scope, compositionRevision, input.listAccess, input.shellAccess?.(opening, scope)),
     decide: (transaction, operationAt) =>
       overlay.authorize(transaction, Object.freeze({ ...input.ownerQuestion, operationAt })),
     seal: (transaction) =>
@@ -295,7 +297,17 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
   const observation: RunObservation<ResultSchema['Type'], HandlerError | TransactionAborted> = yield* input.lease(
     Effect.scoped(
       Effect.gen(function* observeRun() {
-        const opened = yield* Effect.exit(sessions.open(execution, owner));
+        // Decided at admission: a denial or an unavailable rule answers exactly as the opening check's would.
+        const decided = input.ownerDecidedAtAdmission;
+        if (decided === 'denied' || decided === 'unavailable') {
+          const reason = decided === 'denied' ? 'owner_denied' : 'owner_unavailable';
+          return {
+            callRecords: NO_CALL_RECORDS,
+            exit: Exit.fail(new TransactionAborted({ reason })),
+            ownerDenied: false,
+          };
+        }
+        const opened = yield* Effect.exit(sessions.open(execution, owner, { ownerDecided: decided === 'allowed' }));
         if (Exit.isFailure(opened)) {
           return { callRecords: NO_CALL_RECORDS, exit: Exit.failCause(opened.cause), ownerDenied: false };
         }

@@ -4,8 +4,9 @@ import {
   makeDatabaseConfigLive,
   PARTY_REGISTRY_REQUEST_IDENTITY,
 } from '@app/core-runtime';
+import { Reactivity } from 'effect/reactivity';
 import { addTestGatewayScopeGrantCleanup } from '@app/core-runtime/testing/gateway-scope-grant';
-import type { PgClient } from '@effect/sql-pg';
+import { PgClient } from '@effect/sql-pg';
 import { Context, Effect, Layer, Predicate, Redacted } from 'effect';
 import { ProbeRollback } from '../support/probe-rollback.ts';
 import type { SqlError } from 'effect/sql/SqlError';
@@ -17,6 +18,7 @@ import { makeTestPgClient } from '../../../../packages/core-runtime/tests/suppor
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import {
   hasPostgreSqlCode,
@@ -614,6 +616,8 @@ it.layer(roleBoundaryLayer, { excludeTestServices: true, timeout: 120_000 })((su
         yield* Layer.build(
           GatewayAssertionRedemptionLive.pipe(
             Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+            Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+            Layer.provide(Reactivity.layer),
             Layer.provide(makeDatabaseConfigLive(PARTY_REGISTRY_REQUEST_IDENTITY)),
           ),
         ),

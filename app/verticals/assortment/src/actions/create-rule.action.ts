@@ -3,7 +3,7 @@
 // @ontos-action-slug create-rule
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { assortmentCurrentnessFacts } from '../services/assortment-currentness.ts';
+import { assortmentCurrentnessFacts } from '../services/assortment-currentness-target.ts';
 import { createRuleCurrentnessTarget } from './policy-administration-support.ts';
 import { Effect, Schema } from 'effect';
 import { CreateRulePayloadSchema, CreateRuleResultSchema } from '../../shared/actions/policy-administration.ts';

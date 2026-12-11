@@ -2,21 +2,11 @@
 // @ontos-resource-owner commerce.catalog
 // @ontos-resource-slug brand
 import type { OntosResourceType } from '@app/core-runtime';
-import { Schema } from 'effect';
+
+export { BrandRefSchema } from '@app/catalog-selection-contracts/resources/brand';
+export type { BrandRef } from '@app/catalog-selection-contracts/resources/brand';
 
 /** A rename or lifecycle change retains this Tenant-owned Brand identity. */
-const checkedUuid = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
-const ResourceIdSchema = checkedUuid.pipe(Schema.brand('CatalogBrandResourceId'), Schema.decodeTo(checkedUuid));
-const TenantIdSchema = checkedUuid.pipe(Schema.brand('CatalogTenantId'), Schema.decodeTo(checkedUuid));
-
-export const BrandRefSchema = Schema.Struct({
-  moduleId: Schema.Literal('commerce.catalog'),
-  resourceId: ResourceIdSchema,
-  resourceType: Schema.Literal('commerce.catalog.brand'),
-  tenantId: TenantIdSchema,
-});
-export type BrandRef = typeof BrandRefSchema.Type;
-
 export const brandResourceDescriptor = {
   capabilities: {
     graphVisible: false,

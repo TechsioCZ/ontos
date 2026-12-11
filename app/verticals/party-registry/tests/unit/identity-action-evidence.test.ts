@@ -15,6 +15,7 @@ import { archivePartyAction } from '../../src/actions/archive-party.action.ts';
 import { unarchivePartyAction } from '../../src/actions/unarchive-party.action.ts';
 import { updatePartyAction } from '../../src/actions/update-party.action.ts';
 import { OrganizationBusinessPartyUpdatedSchema } from '../../shared/actions/update-party.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = Schema.decodeSync(TenantIdSchema)('11111111-1111-4111-8111-111111111111');
 const partyId = '22222222-2222-4222-8222-222222222222';
@@ -84,7 +85,7 @@ it.effect('Update Party records metadata-only invariant evidence with its event 
       },
     );
     assertInvariantEvidence(collector.snapshot());
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('Archive Party records metadata-only invariant evidence with its event and outbox', () =>
@@ -111,7 +112,7 @@ it.effect('Archive Party records metadata-only invariant evidence with its event
       },
     );
     assertInvariantEvidence(collector.snapshot());
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('Unarchive Party records metadata-only invariant evidence with its event and outbox', () =>
@@ -138,7 +139,7 @@ it.effect('Unarchive Party records metadata-only invariant evidence with its eve
       },
     );
     assertInvariantEvidence(collector.snapshot());
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('Unarchive review outcome commits once and replays without an unarchive event or outbox', () =>
@@ -190,7 +191,7 @@ it.effect('Unarchive review outcome commits once and replays without an unarchiv
     expect(snapshot.committed[0]?.evidence.dataAccessEvents.length).toBe(1);
     expect(snapshot.committed[0]?.evidence.domainEvents).toEqual([]);
     expect(snapshot.committed[0]?.evidence.outboxMessages).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect(
@@ -234,5 +235,5 @@ it.effect(
           expect(event?.payloadJson).toEqual({ partyRef: party.partyRef });
         }
       }
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
 );

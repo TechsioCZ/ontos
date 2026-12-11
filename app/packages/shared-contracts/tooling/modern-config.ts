@@ -44,6 +44,7 @@ const browserTargetTools: AppUserConfig['tools'] = {
 /**
  * The Hyperdrive bindings a Worker build declares: the `cloudflareHyperdrive` of each database
  * identity the Worker serves. `null` marks an identity without a Worker binding and fails the build.
+ * An explicit empty list declares an infrastructure-only Worker with no data-plane bindings.
  */
 type CloudflareHyperdriveBuildBindings = readonly DatabaseIdentity['cloudflareHyperdrive'][];
 
@@ -141,7 +142,6 @@ const DeclaredCloudflareHyperdrivesSchema = Struct({ binding: StringSchema, idVa
   OptionFromNullOr,
   ArraySchema,
   check(
-    isMinLength(1, { message: 'A Cloudflare Worker build needs at least one Hyperdrive binding' }),
     makeFilter((hyperdrives: readonly Option<CloudflareHyperdriveBinding>[]) =>
       hyperdrives.some(isOptionNone)
         ? 'A Cloudflare Worker build names a database identity that has no Worker Hyperdrive binding'
@@ -165,33 +165,43 @@ const cloudflareHyperdriveBindings = (envValue: BuildEnvironmentReader, declared
   }));
 
 /**
- * Every OntOS Worker reaches the private data plane through account objects: PostgreSQL through one
+ * A data-plane OntOS Worker reaches the private data plane through account objects: PostgreSQL through one
  * Hyperdrive binding per database identity it serves (`HYPERDRIVE` for the shared runtime role, read
  * by Core's `#database-runtime`), and SpiceDB's HTTP gateway through the `SPICEDB` Workers VPC binding
  * (Core's `#spicedb-transport`). It reads the published active Application Composition from the
  * `ONTOS_ACTIVE_APPLICATION_COMPOSITION` Workers KV binding through Core's conditional public source
- * module. Their IDs are reviewed build inputs.
+ * module. Their IDs are reviewed build inputs. An infrastructure-only Worker declares no database
+ * identities and receives none of these bindings or credential requirements.
  */
 export const createCloudflareDataPlaneBindings = (
   envValue: BuildEnvironmentReader,
   hyperdrives: CloudflareHyperdriveBuildBindings,
-) => ({
-  vpcServices: [
-    {
-      binding: 'SPICEDB',
-      serviceId: requiredCloudflareBuildValue(envValue, 'ULTRAMODERN_CLOUDFLARE_SPICEDB_VPC_SERVICE_ID'),
+) => {
+  const bindings = cloudflareHyperdriveBindings(envValue, hyperdrives);
+  return {
+    vpcServices:
+      bindings.length === 0
+        ? []
+        : [
+            {
+              binding: 'SPICEDB',
+              serviceId: requiredCloudflareBuildValue(envValue, 'ULTRAMODERN_CLOUDFLARE_SPICEDB_VPC_SERVICE_ID'),
+            },
+          ],
+    wrangler: {
+      hyperdrive: bindings,
+      kv_namespaces:
+        bindings.length === 0
+          ? []
+          : [
+              {
+                binding: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION',
+                id: requiredCloudflareBuildValue(envValue, 'ULTRAMODERN_CLOUDFLARE_COMPOSITION_KV_ID'),
+              },
+            ],
     },
-  ],
-  wrangler: {
-    hyperdrive: cloudflareHyperdriveBindings(envValue, hyperdrives),
-    kv_namespaces: [
-      {
-        binding: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION',
-        id: requiredCloudflareBuildValue(envValue, 'ULTRAMODERN_CLOUDFLARE_COMPOSITION_KV_ID'),
-      },
-    ],
-  },
-});
+  };
+};
 
 /**
  * CPU budgets per invocation. Workers Paid includes 30M CPU ms a month, so a runaway request is cut
@@ -294,7 +304,7 @@ export const createWorkspaceModernConfig = ({
 }: {
   appId: string;
   cloudflareCpuMs?: number;
-  /** The Hyperdrive bindings of the database identities this unit's Worker serves. */
+  /** The database identities this Worker serves; explicitly [] for an infrastructure-only unit. */
   cloudflareHyperdrives: CloudflareHyperdriveBuildBindings;
   /**
    * An `api-only` topology unit keeps domain code in `src/`, so it points Modern's web entries at an

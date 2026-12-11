@@ -1,4 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -12,6 +14,7 @@ import {
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
 import { localizedProductFactsPersistenceForScope } from '../../src/persistence/localized-product-facts-persistence.ts';
+import { recordingStaffWriters, withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const productId = '00000000-0000-4000-8000-000000000002';
@@ -42,6 +45,10 @@ const base = {
 };
 const selected = (rows: readonly object[]) => ({
   where: () => ({ for: () => ({ limit: () => Effect.succeed(rows) }), limit: () => Effect.succeed(rows) }),
+});
+/** A localized facts query whose rows are also read without a limit, as the staff entry reads them. */
+const localizedRows = (rows: readonly object[]) => ({
+  where: () => Object.assign(Effect.succeed(rows), selected(rows).where()),
 });
 
 describe('localized Product facts persistence', () => {
@@ -91,7 +98,7 @@ describe('localized Product facts persistence', () => {
       });
       for (const locale of ['cs-cz', 'x']) {
         const input = { ...base, locale, value: { facts: { name: 'Nový název' }, kind: 'SET' } as const };
-        expect(yield* service.changeProduct(input)).toEqual({ kind: 'INVALID' });
+        expect(yield* service.changeProduct(input).pipe(withUnrecordedStaffWrites)).toEqual({ kind: 'INVALID' });
         expect(yield* service.changeVariant({ ...input, variantRef })).toEqual({ kind: 'INVALID' });
       }
     }),
@@ -109,11 +116,13 @@ describe('localized Product facts persistence', () => {
       );
       // @ts-expect-error The transaction must not be used for invalid ownership.
       const service = localizedProductFactsPersistenceForScope(transaction, scope);
-      const result = yield* service.changeProduct({
-        ...base,
-        productRef: { ...productRef, tenantId: '00000000-0000-4000-8000-000000000099' },
-        value: { facts: { name: 'Police' }, kind: 'SET' },
-      });
+      const result = yield* service
+        .changeProduct({
+          ...base,
+          productRef: { ...productRef, tenantId: '00000000-0000-4000-8000-000000000099' },
+          value: { facts: { name: 'Police' }, kind: 'SET' },
+        })
+        .pipe(withUnrecordedStaffWrites);
       expect(result).toEqual({ kind: 'INVALID' });
     }),
   );
@@ -128,12 +137,22 @@ describe('localized Product facts persistence', () => {
             return Effect.succeed([]);
           },
         }),
-        select: () => ({ from: (table: unknown) => selected(table === products ? [{ productId }] : []) }),
+        select: () => ({
+          from: (table: unknown) =>
+            table === products
+              ? selected([{ description: null, lifecycleState: 'DRAFT', name: 'Legacy', productId, revision: 1 }])
+              : localizedRows([]),
+        }),
       };
+      const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
       // @ts-expect-error Only the exercised Drizzle query chains are mocked.
       const service = localizedProductFactsPersistenceForScope(transaction, scope);
-      const result = yield* service.changeProduct({ ...base, value: { facts: { name: 'Police' }, kind: 'SET' } });
+      const result = yield* service
+        .changeProduct({ ...base, value: { facts: { name: 'Police' }, kind: 'SET' } })
+        .pipe(Effect.provideService(CoreSearchStaffWriters, recordingStaffWriters(staffWrites)));
       expect(result).toEqual({ kind: 'CHANGED', revision: 1 });
+      // The Product's staff search entry is rewritten in the same transaction.
+      expect(staffWrites).toMatchObject([{ kind: 'upsert', resourceId: productId, title: 'Legacy' }]);
       expect(writes).toEqual([
         [
           productLocalizedFacts,
@@ -195,7 +214,9 @@ describe('localized Product facts persistence', () => {
       };
       // @ts-expect-error Only the exercised Drizzle query chains are mocked.
       const service = localizedProductFactsPersistenceForScope(transaction, scope);
-      const result = yield* service.changeProduct({ ...base, expectedRevision: 1, value: { kind: 'REMOVE' } });
+      const result = yield* service
+        .changeProduct({ ...base, expectedRevision: 1, value: { kind: 'REMOVE' } })
+        .pipe(withUnrecordedStaffWrites);
       expect(result).toEqual({ kind: 'TEXT_MINIMUM_CONFLICT' });
     }),
   );
@@ -232,11 +253,19 @@ describe('localized Product facts persistence', () => {
       };
       // @ts-expect-error Only the exercised Drizzle query chains are mocked.
       const service = localizedProductFactsPersistenceForScope(transaction, scope);
-      expect(yield* service.changeProduct({ ...base, value: { facts: { name: 'Police' }, kind: 'SET' } })).toEqual({
+      expect(
+        yield* service
+          .changeProduct({ ...base, value: { facts: { name: 'Police' }, kind: 'SET' } })
+          .pipe(withUnrecordedStaffWrites),
+      ).toEqual({
         kind: 'REPLAYED',
         revision: 1,
       });
-      expect(yield* service.changeProduct({ ...base, value: { facts: { name: 'Other' }, kind: 'SET' } })).toEqual({
+      expect(
+        yield* service
+          .changeProduct({ ...base, value: { facts: { name: 'Other' }, kind: 'SET' } })
+          .pipe(withUnrecordedStaffWrites),
+      ).toEqual({
         kind: 'INVALID',
       });
     }),

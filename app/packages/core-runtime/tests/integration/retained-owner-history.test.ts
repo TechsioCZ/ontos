@@ -5,7 +5,7 @@ import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { RetainedOwnerHistoryEnvelopeSchema } from '../../src/actions/retained-owner-history.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { actionInvocations, domainEvents, legalEntities, tenants } from '../../src/db/schema.ts';
 import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
@@ -23,8 +23,8 @@ const fixture = Effect.gen(function* historyFixture() {
   });
   yield* isolated.migrateCoreSchema();
   yield* isolated.migrateCoreSchema();
-  const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin);
-  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime);
+  const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
   const crypto = yield* SecureRandom.SecureRandom;
   const tenantId = yield* crypto.uuidV4();
   const legalEntityId = yield* crypto.uuidV4();

@@ -210,6 +210,7 @@ export const makeShellBff = (script: ShellBffScript) => {
     HttpApiBuilder.group(ShellBffDoubleApi, 'resources', (group) =>
       group
         .handle('search', ({ payload, request }) => answer('search', payload, request, script.search))
+        .handle('suggestions', ({ payload, request }) => answer('suggestions', payload, request, script.suggestions))
         .handle('resourceDetail', ({ payload, request }) =>
           answer('resourceDetail', payload, request, script.resourceDetail),
         )

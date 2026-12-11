@@ -73,6 +73,7 @@ import {
   catalogLocalOverrideRevisions,
   products,
 } from '../../src/database/schema.ts';
+import { UnrecordedStaffWritersLive } from '../support/recording-staff-writers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -304,6 +305,7 @@ it.live(
           ).pipe(Layer.provide(ActiveApplicationCompositionSourceLive), Layer.provide(FetchHttpClient.layer)),
         ),
         Layer.provide(redemption),
+        Layer.provide(UnrecordedStaffWritersLive),
         Layer.provide(accessLayer),
         Layer.provide(
           catalogSourceActionPersistenceFactoryLive.pipe(
@@ -498,12 +500,10 @@ it.live(
       assert(Schema.is(ActivateLocalOverrideActionIneligibleProblemSchema)(foreignPayloadFailure));
       expect(foreignPayloadFailure.code).toBe('catalog_source_request_invalid');
       expect(foreignPayloadFailure.status).toBe(422);
-      const forbiddenLegalEntity = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
-      expect(
-        Schema.is(ActivateLocalOverrideActionForbiddenProblemSchema)(
-          yield* activate(payload, undefined, forbiddenLegalEntity).pipe(Effect.flip),
-        ),
-      ).toBe(true);
+      // The tenant-scoped Action runs in the tenant context whatever company the caller selected: the
+      // same exact fact is already active there, and nothing changes.
+      const selectedLegalEntity = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+      expect((yield* activate(payload, undefined, selectedLegalEntity)).status).toBe('ALREADY_ACTIVE');
       const afterTargetControls = yield* observe();
       expect(afterTargetControls.products).toEqual(beforeTargetControls.products);
       expect(afterTargetControls.heads).toEqual(beforeTargetControls.heads);

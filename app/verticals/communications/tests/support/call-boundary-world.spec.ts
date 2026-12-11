@@ -1,4 +1,4 @@
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { CallRefusal } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
@@ -210,7 +210,7 @@ export const unknownAttemptOf = Effect.fnUntraced(function* unknown(world: World
 export const asDatabaseOwner = (statement: ReturnType<typeof sql>) =>
   Effect.gen(function* pastTheGuards() {
     const { admin } = yield* loadDatabaseConnectionPair();
-    const { executor } = yield* makeCoreDatabase(admin);
+    const { executor } = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
     yield* executor.transaction((transaction) =>
       transaction
         .execute(sql`set local session_replication_role = replica`)

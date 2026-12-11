@@ -33,7 +33,7 @@ import {
   staffAuthenticationNamespaceRegistryLayer,
 } from '../auth/staff-authentication-namespace.ts';
 import { AuthenticationNamespaceRegistry } from '../auth/external-identity/verifier.ts';
-import { makeCoreDatabase } from '../db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { NativeReadTestOwnerRegistration } from './native-read-owner-registration.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../db/database-identities.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair, parseDatabaseConnectionPair } from '../db/config.ts';
@@ -75,6 +75,8 @@ import type { OwnerPermissionAccessTarget, ResourceAccessTarget } from '../permi
 import { loadSpiceDbConfig } from '../permissions/config.ts';
 import { openSpiceDbGrpcRpc } from '../permissions/spicedb-grpc-rpc.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
+import type { CoreSearchStaffWriters } from '../search/foundation/contracts.ts';
+import { withFixtureStaffWriters } from './staff-writers.ts';
 
 export class NativeReadTestError extends Schema.TaggedError<NativeReadTestError>()('NativeReadTestError', {
   cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
@@ -308,8 +310,11 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
   yield* Effect.addFinalizer((exit) => Scope.close(resourcesScope, exit));
   const { admin, database } = yield* Effect.all(
     {
-      admin: makeCoreDatabase(configuration.admin).pipe(Scope.provide(resourcesScope), Effect.mapError(unavailable)),
-      database: makeCoreDatabase(configuration.runtime).pipe(
+      admin: makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator).pipe(
+        Scope.provide(resourcesScope),
+        Effect.mapError(unavailable),
+      ),
+      database: makeCoreDatabase(configuration.runtime, DATABASE_POOLS.ownerRequest).pipe(
         Scope.provide(resourcesScope),
         Effect.mapError(unavailable),
       ),
@@ -530,13 +535,17 @@ export const makeNativeReadTestContext = Effect.fn('NativeReadTestContext.make')
       transaction: ScopedTransactionExecutor,
       scope: OperationalScope,
     ) => Effect.Effect<Value, Failure, Requirements>,
-  ): Effect.fn.Return<Value, Failure | OperationContextError | SqlError, Requirements> {
+  ): Effect.fn.Return<
+    Value,
+    Failure | OperationContextError | SqlError,
+    Exclude<Requirements, CoreSearchStaffWriters>
+  > {
     const scope = yield* fixtureScope();
     const produce = Effect.fn('NativeReadTestContext.produce')(function* produce(
       transaction: CoreTransaction,
-    ): Effect.fn.Return<Value, Failure | OperationContextError, Requirements> {
+    ): Effect.fn.Return<Value, Failure | OperationContextError, Exclude<Requirements, CoreSearchStaffWriters>> {
       const scoped = yield* installOperationalScope(transaction, scope);
-      return yield* producer(scoped, scope);
+      return yield* withFixtureStaffWriters(producer(scoped, scope));
     });
     ownerProducerStarted = true;
     return yield* database.executor.transaction(produce);
@@ -805,7 +814,9 @@ export const withVerifiedNativeReadScope = Effect.fn('NativeReadTestContext.with
     const configuration = yield* loadDatabaseConfig({ envPath: '/dev/null', identity: SHARED_RUNTIME_IDENTITY }).pipe(
       Effect.mapError((cause) => unavailable(cause, 'Native verified Read runtime configuration failed')),
     );
-    const database = yield* makeCoreDatabase(configuration).pipe(Effect.mapError(unavailable));
+    const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest).pipe(
+      Effect.mapError(unavailable),
+    );
     const role = yield* database.executor.execute<{
       readonly rolbypassrls: boolean;
       readonly role_name: string;

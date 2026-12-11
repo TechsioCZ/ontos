@@ -1485,6 +1485,7 @@ const principalScopedAccessGate = (
       decide,
       decideMany: (inputs) => Effect.forEach(inputs, decide, { concurrency: 1 }),
       list: scripted.list,
+      listMany: scripted.listMany,
       selectableLegalEntities: scripted.selectableLegalEntities,
     },
     inertAccessEnforcementPorts(),

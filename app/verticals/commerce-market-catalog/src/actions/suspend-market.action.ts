@@ -12,10 +12,8 @@ import {
 import type { SuspendMarketPayload } from '../../shared/action-contracts.ts';
 import { OutboxPayloadSchema as MarketSuspendedOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-market-suspended-v1.ts';
 import type { MarketAdministrationService } from '../services/market-administration.service.ts';
-import {
-  MarketAdministrationPersistenceUnavailable,
-  marketAdministrationService,
-} from '../services/market-administration.service.ts';
+import { marketStaffSearchedService } from '../services/market-staff-index.service.ts';
+import { MarketAdministrationPersistenceUnavailable } from '../services/market-administration.service.ts';
 import { createSuspendMarketCommerceMarketCatalogMarketSuspendedV1OutboxMessage as createOutboxMessage } from './suspend-market-commerce-market-catalog-market-suspended-v1.outbox-message.ts';
 import {
   MODULE_KEY,
@@ -136,5 +134,5 @@ export const suspendMarketAction = defineAction(
     schemaVersion: '1',
   },
   handleSuspendMarket,
-  marketAdministrationService,
+  marketStaffSearchedService,
 );

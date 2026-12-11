@@ -23,6 +23,7 @@ import { createArchivePartyPartyRegistryPartyArchivedV1OutboxMessage } from './a
 // @ontos-action-owner party.registry
 // @ontos-action-slug archive-party
 import { recordPartyInvariantAccess, resolvePartyLifecycle } from './party-lifecycle-action-helpers.ts';
+import { indexingParty, partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { ArchivePartyPayload } from '../../shared/actions/archive-party.ts';
 const ErrorSchema = Schema.Union([
@@ -106,7 +107,7 @@ export const archivePartyAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       transition: (payload: ArchivePartyPayload) =>
         transitionPartyRecord(
           transaction,
@@ -114,6 +115,6 @@ export const archivePartyAction = defineAction(
           payload.partyRef.resourceId,
           payload.expectedRevision,
           'ARCHIVED',
-        ),
-    }),
+        ).pipe(indexingParty(indexParty, payload.partyRef.resourceId)),
+    })),
 );

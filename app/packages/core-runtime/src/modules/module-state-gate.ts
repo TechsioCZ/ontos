@@ -8,6 +8,7 @@ import type {
   ModuleEntrypointDescriptor,
   TenantModuleEntrypoint,
 } from './module-entrypoint.ts';
+import { moduleStateAllowsAccess } from './module-state-access.ts';
 import type { ModuleStateGateError } from './module-state-gate-errors.ts';
 import { ModuleStateCheckUnavailableError, ModuleStateDeniedError } from './module-state-gate-errors.ts';
 import type { ModuleStateSnapshot } from './module-state-snapshot.ts';
@@ -24,24 +25,14 @@ export type { ModuleStateSnapshot } from './module-state-snapshot.ts';
 const ModuleStateDecisionSchema = Schema.Literals(['allow', 'deny']);
 export type ModuleStateDecision = typeof ModuleStateDecisionSchema.Type;
 
-const allowedAccessByState: Readonly<Record<TenantModuleState, ReadonlySet<ModuleEntrypointAccess>>> = Object.freeze({
-  active: new Set<ModuleEntrypointAccess>(['background', 'historical_read', 'read', 'write']),
-  archived: new Set<ModuleEntrypointAccess>(['historical_read']),
-  deprecated: new Set<ModuleEntrypointAccess>(['historical_read', 'read']),
-  inactive: new Set<ModuleEntrypointAccess>(['historical_read']),
-  quarantined: new Set<ModuleEntrypointAccess>(),
-  read_only: new Set<ModuleEntrypointAccess>(['historical_read', 'read']),
-  suspended: new Set<ModuleEntrypointAccess>(['historical_read']),
-});
-
 export const decideModuleStateAccess = (
   state: TenantModuleState | null,
   access: ModuleEntrypointAccess,
-): ModuleStateDecision => (state !== null && allowedAccessByState[state].has(access) ? 'allow' : 'deny');
+): ModuleStateDecision => (state !== null && moduleStateAllowsAccess(state, access) ? 'allow' : 'deny');
 
 export const tenantStatesAllowingAccess = (access: ModuleEntrypointAccess): readonly TenantModuleState[] =>
   Object.freeze(
-    TENANT_MODULE_STATES.flatMap((state) => (allowedAccessByState[state].has(access) ? [state] : [])).toSorted(),
+    TENANT_MODULE_STATES.flatMap((state) => (moduleStateAllowsAccess(state, access) ? [state] : [])).toSorted(),
   );
 
 const ModuleStateSnapshotInvariantError = Schema.TaggedError<Error>()('ModuleStateSnapshotInvariantError', {

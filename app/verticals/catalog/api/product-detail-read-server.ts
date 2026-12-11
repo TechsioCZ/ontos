@@ -12,7 +12,7 @@ import {
   ProductDetailPolicyConflictProblemSchema,
   ProductDetailPolicyProblemSchema,
   ProductDetailUnavailableProblemSchema,
-} from '../shared/apis/product-detail.ts';
+} from '@app/catalog-selection-contracts/product-detail';
 import { productDetailRead } from '../src/api/product-detail.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

@@ -41,6 +41,7 @@ import type {
   RenameCategoryInput,
 } from '../../src/persistence/category-persistence.ts';
 import { CategoryRevisionConflict } from '../../shared/actions/create-product-category.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const otherTenantId = '99999999-9999-4999-8999-999999999999';
@@ -123,78 +124,82 @@ const removeContext = (compositionRevision: string, overrides: Partial<CategoryP
 
 describe('Catalog Product Category Actions', () => {
   it.effect('captures the decoded category result before the Action commit and does not rerun it on replay', () =>
-    Effect.gen(function* categoryCaptureTest() {
-      const captured: { actionInvocationId: string; result: unknown }[] = [];
-      const harness = yield* makeActionTestHarness({
-        access: 'allowed',
-        ownerRegistration: catalogRegistration,
-        services: [
-          bindActionTestServices(createProductCategoryAction, {
-            ...defaultServices,
-            captureResult: (actionInvocationId, result) =>
-              Effect.sync(() => {
-                captured.push({ actionInvocationId, result });
-              }),
-            createCategory: () => Effect.succeed({ _tag: 'created', category, changed: true, hierarchyRevision: 1 }),
-          }),
-        ],
-      });
-      const request = {
-        payload: { name: 'Wall shelves', reason: 'New classification' },
-        principal: {
-          authBindingId: '77777777-7777-4777-8777-777777777777',
-          authContextRef: 'better-auth-session:category-capture',
-          authMethod: 'session' as const,
-          principalId: scope.principalId,
-          tenantId,
-        },
-        registration: createProductCategoryAction,
-        transport: { correlationId: 'category-capture', idempotencyKey: 'category-capture-once' },
-      };
-      const result = yield* harness.runtime.runAction(request);
-      expect(captured).toEqual([{ actionInvocationId: expect.any(String), result }]);
-      expect(harness.snapshot().committed).toHaveLength(1);
-      yield* harness.runtime.runAction(request).pipe(Effect.flip);
-      expect(captured).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('does not commit a category Action when result capture fails', () =>
-    Effect.gen(function* categoryCaptureFailureTest() {
-      const harness = yield* makeActionTestHarness({
-        access: 'allowed',
-        ownerRegistration: catalogRegistration,
-        services: [
-          bindActionTestServices(createProductCategoryAction, {
-            ...defaultServices,
-            captureResult: () =>
-              Effect.fail(
-                new ActionTransactionError({
-                  code: 'action_transaction_failed',
-                  reason: 'Catalog result capture failed',
+    withUnrecordedStaffWrites(
+      Effect.gen(function* categoryCaptureTest() {
+        const captured: { actionInvocationId: string; result: unknown }[] = [];
+        const harness = yield* makeActionTestHarness({
+          access: 'allowed',
+          ownerRegistration: catalogRegistration,
+          services: [
+            bindActionTestServices(createProductCategoryAction, {
+              ...defaultServices,
+              captureResult: (actionInvocationId, result) =>
+                Effect.sync(() => {
+                  captured.push({ actionInvocationId, result });
                 }),
-              ),
-            createCategory: () => Effect.succeed({ _tag: 'created', category, changed: true, hierarchyRevision: 1 }),
-          }),
-        ],
-      });
-      const failure = yield* harness.runtime
-        .runAction({
+              createCategory: () => Effect.succeed({ _tag: 'created', category, changed: true, hierarchyRevision: 1 }),
+            }),
+          ],
+        });
+        const request = {
           payload: { name: 'Wall shelves', reason: 'New classification' },
           principal: {
             authBindingId: '77777777-7777-4777-8777-777777777777',
             authContextRef: 'better-auth-session:category-capture',
-            authMethod: 'session',
+            authMethod: 'session' as const,
             principalId: scope.principalId,
             tenantId,
           },
           registration: createProductCategoryAction,
-          transport: { correlationId: 'category-capture', idempotencyKey: 'category-capture-failure' },
-        })
-        .pipe(Effect.flip);
-      expect(failure).toMatchObject({ code: 'action_transaction_failed' });
-      expect(harness.snapshot().committed).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+          transport: { correlationId: 'category-capture', idempotencyKey: 'category-capture-once' },
+        };
+        const result = yield* harness.runtime.runAction(request);
+        expect(captured).toEqual([{ actionInvocationId: expect.any(String), result }]);
+        expect(harness.snapshot().committed).toHaveLength(1);
+        yield* harness.runtime.runAction(request).pipe(Effect.flip);
+        expect(captured).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('does not commit a category Action when result capture fails', () =>
+    withUnrecordedStaffWrites(
+      Effect.gen(function* categoryCaptureFailureTest() {
+        const harness = yield* makeActionTestHarness({
+          access: 'allowed',
+          ownerRegistration: catalogRegistration,
+          services: [
+            bindActionTestServices(createProductCategoryAction, {
+              ...defaultServices,
+              captureResult: () =>
+                Effect.fail(
+                  new ActionTransactionError({
+                    code: 'action_transaction_failed',
+                    reason: 'Catalog result capture failed',
+                  }),
+                ),
+              createCategory: () => Effect.succeed({ _tag: 'created', category, changed: true, hierarchyRevision: 1 }),
+            }),
+          ],
+        });
+        const failure = yield* harness.runtime
+          .runAction({
+            payload: { name: 'Wall shelves', reason: 'New classification' },
+            principal: {
+              authBindingId: '77777777-7777-4777-8777-777777777777',
+              authContextRef: 'better-auth-session:category-capture',
+              authMethod: 'session',
+              principalId: scope.principalId,
+              tenantId,
+            },
+            registration: createProductCategoryAction,
+            transport: { correlationId: 'category-capture', idempotencyKey: 'category-capture-failure' },
+          })
+          .pipe(Effect.flip);
+        expect(failure).toMatchObject({ code: 'action_transaction_failed' });
+        expect(harness.snapshot().committed).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it('keeps six exact tenant Actions idempotent and legal-entity independent', () => {
@@ -225,28 +230,30 @@ describe('Catalog Product Category Actions', () => {
   });
 
   it.effect('creates in trusted Tenant and emits one fact', () =>
-    Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      let recorded: CreateCategoryInput | undefined;
-      const run = createContext(compositionSnapshot.composition.revision, {
-        createCategory: (input) =>
-          Effect.sync(() => {
-            recorded = input;
-            return { _tag: 'created', category, changed: true, hierarchyRevision: 1 };
-          }),
-      });
-      const result = yield* handleCreateProductCategory(
-        { name: 'Wall shelves', reason: 'New classification' },
-        run.value,
-      );
-      expect(result.category.categoryRef).toEqual(categoryRef);
-      expect(recorded).toMatchObject({ name: 'Wall shelves', principalId: scope.principalId, tenantId });
-      expect(run.events).toHaveLength(1);
-      expect(run.reads).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* categoryActionTest() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        let recorded: CreateCategoryInput | undefined;
+        const run = createContext(compositionSnapshot.composition.revision, {
+          createCategory: (input) =>
+            Effect.sync(() => {
+              recorded = input;
+              return { _tag: 'created', category, changed: true, hierarchyRevision: 1 };
+            }),
+        });
+        const result = yield* handleCreateProductCategory(
+          { name: 'Wall shelves', reason: 'New classification' },
+          run.value,
+        );
+        expect(result.category.categoryRef).toEqual(categoryRef);
+        expect(recorded).toMatchObject({ name: 'Wall shelves', principalId: scope.principalId, tenantId });
+        expect(run.events).toHaveLength(1);
+        expect(run.reads).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('rejects a cross-tenant move before persistence', () =>
@@ -292,117 +299,125 @@ describe('Catalog Product Category Actions', () => {
   );
 
   it.effect('renames in place and emits only on change', () =>
-    Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      let recorded: RenameCategoryInput | undefined;
-      const renamed = { ...category, name: 'Shelves for walls', revision: 2 };
-      const run = renameContext(compositionSnapshot.composition.revision, {
-        renameCategory: (input) =>
-          Effect.sync(() => {
-            recorded = input;
-            return { _tag: 'renamed', category: renamed, changed: true, hierarchyRevision: 2 };
-          }),
-      });
-      const result = yield* handleRenameProductCategory(
-        { categoryRef, expectedRevision: 1, name: 'Shelves for walls', reason: 'Same meaning' },
-        run.value,
-      );
-      expect(result.category.categoryRef).toEqual(categoryRef);
-      expect(recorded).toMatchObject({ categoryId: categoryRef.resourceId, expectedRevision: 1, tenantId });
-      expect(run.events).toHaveLength(1);
-      const noChange = renameContext(compositionSnapshot.composition.revision, {
-        renameCategory: () =>
-          Effect.succeed({ _tag: 'renamed', category: renamed, changed: false, hierarchyRevision: 2 }),
-      });
-      expect(
-        (yield* handleRenameProductCategory(
-          { categoryRef, expectedRevision: 2, name: 'Shelves for walls', reason: 'Same meaning' },
-          noChange.value,
-        )).changed,
-      ).toBe(false);
-      expect(noChange.events).toHaveLength(0);
-    }),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* categoryActionTest() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        let recorded: RenameCategoryInput | undefined;
+        const renamed = { ...category, name: 'Shelves for walls', revision: 2 };
+        const run = renameContext(compositionSnapshot.composition.revision, {
+          renameCategory: (input) =>
+            Effect.sync(() => {
+              recorded = input;
+              return { _tag: 'renamed', category: renamed, changed: true, hierarchyRevision: 2 };
+            }),
+        });
+        const result = yield* handleRenameProductCategory(
+          { categoryRef, expectedRevision: 1, name: 'Shelves for walls', reason: 'Same meaning' },
+          run.value,
+        );
+        expect(result.category.categoryRef).toEqual(categoryRef);
+        expect(recorded).toMatchObject({ categoryId: categoryRef.resourceId, expectedRevision: 1, tenantId });
+        expect(run.events).toHaveLength(1);
+        const noChange = renameContext(compositionSnapshot.composition.revision, {
+          renameCategory: () =>
+            Effect.succeed({ _tag: 'renamed', category: renamed, changed: false, hierarchyRevision: 2 }),
+        });
+        expect(
+          (yield* handleRenameProductCategory(
+            { categoryRef, expectedRevision: 2, name: 'Shelves for walls', reason: 'Same meaning' },
+            noChange.value,
+          )).changed,
+        ).toBe(false);
+        expect(noChange.events).toHaveLength(0);
+      }),
+    ),
   );
 
   it.effect('preserves expected and actual revisions in a stale rename error', () =>
-    Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = renameContext(compositionSnapshot.composition.revision, {
-        renameCategory: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 3, reason: 'stale' }),
-      });
-      const error = yield* handleRenameProductCategory(
-        { categoryRef, expectedRevision: 1, name: 'Shelves', reason: 'Rename' },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(Schema.is(CategoryRevisionConflict)(error)).toBe(true);
-      expect(error).toMatchObject({ actualRevision: 3, categoryRef, expectedRevision: 1 });
-      expect(run.events).toHaveLength(0);
-    }),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* categoryActionTest() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const run = renameContext(compositionSnapshot.composition.revision, {
+          renameCategory: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 3, reason: 'stale' }),
+        });
+        const error = yield* handleRenameProductCategory(
+          { categoryRef, expectedRevision: 1, name: 'Shelves', reason: 'Rename' },
+          run.value,
+        ).pipe(Effect.flip);
+        expect(Schema.is(CategoryRevisionConflict)(error)).toBe(true);
+        expect(error).toMatchObject({ actualRevision: 3, categoryRef, expectedRevision: 1 });
+        expect(run.events).toHaveLength(0);
+      }),
+    ),
   );
 
   it.effect('rejects a cycle and dependency-blocked retirement without success events', () =>
-    Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const moved = moveContext(compositionSnapshot.composition.revision, {
-        moveCategory: () => Effect.succeed({ _tag: 'hierarchy_conflict', reason: 'Cycle' }),
-      });
-      const moveError = yield* handleMoveProductCategory(
-        {
-          categoryRef,
-          expectedRevision: 1,
-          parentRef: { ...categoryRef, resourceId: '44444444-4444-4444-8444-444444444444' },
-          reason: 'Move',
-        },
-        moved.value,
-      ).pipe(Effect.flip);
-      expect(moveError.code).toBe('category_conflict');
-      expect(moved.events).toHaveLength(0);
-      for (const reason of ['DIRECT_CHILDREN_REMAIN', 'DIRECT_ASSIGNMENTS_REMAIN']) {
-        const blocked = retireContext(compositionSnapshot.composition.revision, {
-          retireCategory: () => Effect.succeed({ _tag: 'reference_conflict', reason }),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* categoryActionTest() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const moved = moveContext(compositionSnapshot.composition.revision, {
+          moveCategory: () => Effect.succeed({ _tag: 'hierarchy_conflict', reason: 'Cycle' }),
         });
-        const error = yield* handleRetireProductCategory(
-          { categoryRef, expectedRevision: 1, reason: 'Retire' },
-          blocked.value,
+        const moveError = yield* handleMoveProductCategory(
+          {
+            categoryRef,
+            expectedRevision: 1,
+            parentRef: { ...categoryRef, resourceId: '44444444-4444-4444-8444-444444444444' },
+            reason: 'Move',
+          },
+          moved.value,
         ).pipe(Effect.flip);
-        expect(error.code).toBe('category_reference_conflict');
-        expect(blocked.events).toHaveLength(0);
-      }
-    }),
+        expect(moveError.code).toBe('category_conflict');
+        expect(moved.events).toHaveLength(0);
+        for (const reason of ['DIRECT_CHILDREN_REMAIN', 'DIRECT_ASSIGNMENTS_REMAIN']) {
+          const blocked = retireContext(compositionSnapshot.composition.revision, {
+            retireCategory: () => Effect.succeed({ _tag: 'reference_conflict', reason }),
+          });
+          const error = yield* handleRetireProductCategory(
+            { categoryRef, expectedRevision: 1, reason: 'Retire' },
+            blocked.value,
+          ).pipe(Effect.flip);
+          expect(error.code).toBe('category_reference_conflict');
+          expect(blocked.events).toHaveLength(0);
+        }
+      }),
+    ),
   );
 
   it.effect('retires only after resolution, retaining category identity', () =>
-    Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = retireContext(compositionSnapshot.composition.revision, {
-        retireCategory: () =>
-          Effect.succeed({
-            _tag: 'retired',
-            category: { ...category, lifecycle: 'RETIRED', revision: 2 },
-            changed: true,
-            hierarchyRevision: 2,
-          }),
-      });
-      const result = yield* handleRetireProductCategory(
-        { categoryRef, expectedRevision: 1, reason: 'Retire' },
-        run.value,
-      );
-      expect(result.category.categoryRef).toEqual(categoryRef);
-      expect(result.category.lifecycle).toBe('RETIRED');
-      expect(run.events).toHaveLength(1);
-    }),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* categoryActionTest() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const run = retireContext(compositionSnapshot.composition.revision, {
+          retireCategory: () =>
+            Effect.succeed({
+              _tag: 'retired',
+              category: { ...category, lifecycle: 'RETIRED', revision: 2 },
+              changed: true,
+              hierarchyRevision: 2,
+            }),
+        });
+        const result = yield* handleRetireProductCategory(
+          { categoryRef, expectedRevision: 1, reason: 'Retire' },
+          run.value,
+        );
+        expect(result.category.categoryRef).toEqual(categoryRef);
+        expect(result.category.lifecycle).toBe('RETIRED');
+        expect(run.events).toHaveLength(1);
+      }),
+    ),
   );
 
   it.effect('removes the last assignment without replacement and emits only on change', () =>

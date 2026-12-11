@@ -31,6 +31,9 @@ services:
   - hostname: commercemarketcatalog
     type: nodejs@24
     enableSubdomainAccess: true
+  - hostname: commercesearch
+    type: nodejs@24
+    enableSubdomainAccess: true
   - hostname: catalog
     type: nodejs@24
     enableSubdomainAccess: true
@@ -67,6 +70,8 @@ services:
   - hostname: symmyintegrationworker
     type: nodejs@24
   - hostname: communicationsworker
+    type: nodejs@24
+  - hostname: commercesearchworker
     type: nodejs@24
   # Stage-only services carry hard autoscaling ceilings, so a runaway container cannot grow the bill.
   - hostname: outboxworkerhost

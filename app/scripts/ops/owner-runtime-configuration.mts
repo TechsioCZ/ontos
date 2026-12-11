@@ -67,6 +67,7 @@ const ASSORTMENT_UNIT = 'assortment';
 const AVAILABILITY_UNIT = 'availability';
 const CART_UNIT = 'commerce-cart';
 const CUSTOMER_CONTEXT_UNIT = 'commerce-customer-context';
+const SEARCH_UNIT = 'commerce-search';
 const ORDER_UNIT = 'commerce-order';
 const PRICING_UNIT = 'pricing';
 const MARKET_CATALOG_UNIT = 'commerce-market-catalog';
@@ -75,6 +76,7 @@ const COMMUNICATIONS_UNIT = 'communications';
 const STOREFRONT_API_UNIT = 'commerce-storefront-api';
 const CONTENT_UNIT = 'content';
 const PAYMENT_UNIT = 'payment';
+const PAYMENT_TERM_CATALOG_UNIT = 'payment-term-catalog';
 const PARTY_REGISTRY_UNIT = 'party-registry';
 const PRIVACY_UNIT = 'privacy';
 const SYMMY_INTEGRATION_UNIT = 'symmy-integration';
@@ -103,6 +105,14 @@ export const SHELL_CREDENTIAL_VARIABLES: readonly string[] = ['ONTOS_PAYMENT_NOT
  * the deployment contract test derives the callers from both and fails when an entry is missing.
  */
 export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] = [
+  {
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(SEARCH_UNIT),
+    operatorValues: [],
+    unitId: SEARCH_UNIT,
+  },
   {
     apiDependencies: [shellGateway],
     credentialVariables: [],
@@ -282,6 +292,16 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // The public Shell origin Payment composes provider notification URLs from.
     operatorValues: [reference('ONTOS_PAYMENT_NOTIFICATION_BASE_URL')],
     unitId: PAYMENT_UNIT,
+  },
+  {
+    // Payment Term Catalog asks Customer Context which customer payment terms use a Payment Term before retiring it,
+    // with a context the Shell delegates to its module credential.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(PAYMENT_TERM_CATALOG_UNIT),
+    operatorValues: [],
+    unitId: PAYMENT_TERM_CATALOG_UNIT,
   },
   {
     apiDependencies: [shellGateway],

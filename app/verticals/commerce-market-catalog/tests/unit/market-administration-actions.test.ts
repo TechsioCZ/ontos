@@ -20,6 +20,7 @@ import { reviseStorefrontAssociationAction } from '../../src/actions/revise-stor
 import { suspendMarketAction } from '../../src/actions/suspend-market.action.ts';
 import { MarketRetirementPostAttempt } from '../../src/services/market-retirement-post-attempt.ts';
 import { commerceMarketCatalogRegistration } from '../../vertical.registration.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketId = '22222222-2222-4222-8222-222222222222';
@@ -236,7 +237,7 @@ describe('Market administration Actions', () => {
       expect(replay.evidence.auditEvidence).toMatchObject({ changed: false, completenessGeneration: 1 });
       expect(replay.evidence.domainEvents).toHaveLength(0);
       expect(replay.evidence.outboxMessages).toHaveLength(0);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('runs only local transition and receipt writes after locking the exact prepared admission', () =>
@@ -288,7 +289,7 @@ describe('Market administration Actions', () => {
       expect(calls).toEqual(['lock', 'transition', 'receipt']);
       expect(result).toMatchObject({ lifecycle: 'RETIRED', revision: 4 });
       expect(collector.snapshot().domainEvents).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   for (const scenario of [
@@ -368,7 +369,7 @@ describe('Market administration Actions', () => {
         expect(Predicate.isTagged(failure, expectedRejection[scenario])).toBe(true);
         expect(writes).toBe(0);
         expect(collector.snapshot().domainEvents).toHaveLength(0);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
     );
   }
 
@@ -404,6 +405,6 @@ describe('Market administration Actions', () => {
           expect(harness.snapshot().transactionCount).toBe(0);
           expect(harness.snapshot().stages).not.toContain('handler_executed');
         }
-      }),
+      }).pipe(withUnrecordedStaffWrites),
   );
 });

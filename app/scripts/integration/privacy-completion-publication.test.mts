@@ -38,7 +38,7 @@ import type { ChildProcessSpawner } from 'effect/process';
 import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
 import { parseDatabaseConnectionPair } from '../../packages/core-runtime/src/db/config.ts';
 import {
   applicationCompositionAuthority,
@@ -211,7 +211,12 @@ const makeFixture = Effect.fn('OperatorPublicationTest.makeFixture')(function* m
   // Restore only immutable Core migration receipts before exercising the real
   // operator expansion gateway; otherwise it would reapply already-present DDL.
   yield* owned.restoreCoreMigrationJournal();
-  const database = yield* makeCoreDatabase(owned.connections.admin);
+  // The operator's own pool, plus the commit-barrier session a test reserves from it and that test's
+  // observer of the parked COMMIT: neither may take a connection the publication needs.
+  const database = yield* makeCoreDatabase(owned.connections.admin, {
+    ...DATABASE_POOLS.operator,
+    maxConnections: DATABASE_POOLS.operator.maxConnections + 2,
+  });
   const [identity] = yield* database.executor.execute<{
     readonly databaseOid: string;
     readonly systemIdentifier: string;
@@ -844,7 +849,10 @@ it.live(
         { durableWorkAdmission: 'closed', phase: 'draining', revision: first.composition.revision },
       ]);
       expect(yield* fixture.observeOwner).toEqual(fixture.initialOwner);
-      const runtime = yield* makeCoreDatabase({ ...fixture.owned.connections.runtime, maxConnections: 1 });
+      const runtime = yield* makeCoreDatabase(fixture.owned.connections.runtime, {
+        ...DATABASE_POOLS.ownerRequest,
+        maxConnections: 1,
+      });
       const runtimeRejected = yield* runtime.executor
         .transaction((transaction) =>
           lockApplicationCompositionAuthority(transaction, target.composition.revision, 'write'),

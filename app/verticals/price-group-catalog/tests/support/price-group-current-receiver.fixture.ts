@@ -1,7 +1,11 @@
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
+import { FailedResponseSchema, version } from './price-group-current-failure.ts';
+import type { FailedResponseCode } from './price-group-current-failure.ts';
 import { CapabilityKeySchema } from '@app/core-runtime/access/ids';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
 import { priceGroupCatalogRegistration } from '../../vertical.registration.ts';
-import { priceGroupCurrentInputGuard } from './price-group-current-input.ts';
+import { catalogInputFrameLimitStage, priceGroupCurrentInputGuard } from './price-group-current-input.ts';
 import { Socket } from 'effect/socket';
 import { NodeSocket, NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
 import {
@@ -13,6 +17,9 @@ import {
   TrustedPrincipalContextSchema,
   makeActionRuntimeLive,
   parseDatabaseConnectionPair,
+  DATABASE_POOLS,
+  CoreDatabasePool,
+  OwnerDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermissionLive,
@@ -54,6 +61,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { createPriceGroupActionApiLive } from '../../api/create-price-group-action-server.ts';
 import { priceGroupCatalogOwnerAuthorizationOverlayLive } from '../../api/index.ts';
@@ -77,10 +85,10 @@ import {
   PriceGroupRetirementAcceptanceSchema,
 } from '../../shared/domain/price-group.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
+import { UnrecordedStaffWritersLive } from './unrecorded-staff-writers.ts';
 
 // Executable owner fixture only. No exports, foreign private imports, signing capability,
 // arbitrary payload, executor, callback, or permission mutation crosses this protocol.
-const version = 'ontos.price-group-current.fixture.v1' as const;
 const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const secret = Schema.RedactedFromValue(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)));
@@ -121,35 +129,7 @@ const MutationCommandSchema = Schema.Struct({
 const StopSchema = Schema.Struct({ type: Schema.Literal('stop'), version: Schema.Literal(version) }).annotate(strict);
 const CommandSchema = Schema.Union([BootstrapSchema, MutationCommandSchema, StopSchema]);
 const ResponseSchema = Schema.Union([
-  Schema.Struct({
-    code: Schema.optionalKey(
-      Schema.Literals([
-        'action_invocation_persistence_failed',
-        'action_permission_check_failed',
-        'action_policy_evaluation_failed',
-        'action_transaction_failed',
-        'price_group_persistence_unavailable',
-        'module_state_check_unavailable',
-        'operation_context_unavailable',
-      ]),
-    ),
-    stage: Schema.Literals([
-      'BOOTSTRAP_OWNED_DATABASE',
-      'BOOTSTRAP_CONFIGURATION',
-      'BOOTSTRAP_MIGRATION',
-      'BOOTSTRAP_RUNTIME',
-      'BOOTSTRAP_OTHER',
-      'CREATE_INVALID',
-      'CREATE_AUTHENTICATION',
-      'CREATE_FORBIDDEN',
-      'CREATE_CONFLICT',
-      'CREATE_UNAVAILABLE',
-      'CREATE_INTERNAL',
-      'CREATE_DECODE',
-    ]),
-    type: Schema.Literal('FAILED'),
-    version: Schema.Literal(version),
-  }),
+  FailedResponseSchema,
   Schema.Struct({
     buildMarker: text,
     compositionRevision: text,
@@ -228,7 +208,10 @@ const guardOwnedDatabase = Effect.fn('PriceGroupCurrentFixture.guardOwnedDatabas
     ['runtime', connections.runtime],
   ] as const) {
     const databaseContext = yield* Layer.build(
-      PriceGroupCatalogDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+      PriceGroupCatalogDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.ownerPrivate)),
+        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+      ),
     ).pipe(Effect.mapError(() => fail('database-identity-connect')));
     const database = Context.get(databaseContext, PriceGroupCatalogDatabase);
     const identity = yield* database.executor
@@ -359,7 +342,10 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   yield* demand(fixedCa === (bootstrap.spiceDb.caCertificate ?? ''), 'captured-spicedb-ca');
   yield* migrateOwner(bootstrap);
   const databaseConfig = Layer.succeed(DatabaseConfig, connections.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(databaseConfig));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(databaseConfig),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -401,6 +387,8 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
   const source = Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(encodedComposition) });
   const redemption = GatewayAssertionRedemptionLive.pipe(
     Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+    Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+    Layer.provide(Reactivity.layer),
     Layer.provide(databaseConfig),
   );
   const handlers = Layer.mergeAll(
@@ -411,7 +399,17 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
     validatePriceGroupCompatibilityReadApiLive,
   ).pipe(
     Layer.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(actions))),
-    Layer.provide(Layer.mergeAll(actions, reads, namespace, redemption, source, RequestSchemaProblemLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        actions,
+        reads,
+        namespace,
+        redemption,
+        source,
+        RequestSchemaProblemLive,
+        UnrecordedStaffWritersLive,
+      ),
+    ),
   );
   const app = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -457,25 +455,36 @@ const serveOwner = Effect.fn('PriceGroupCurrentFixture.serveOwner')(function* se
 const program = Effect.gen(function* priceGroupCurrentChild() {
   const { pull, send } = yield* connectParent;
   const commands = yield* Queue.bounded<typeof CommandSchema.Type | PriceGroupCurrentFixtureFailure>(8);
-  const acceptsInput = priceGroupCurrentInputGuard();
+  const guardInput = priceGroupCurrentInputGuard();
+  const decoder = new TextDecoder();
   yield* Stream.fromPull(Effect.succeed(pull)).pipe(
-    Stream.mapEffect((chunk) => demand(acceptsInput(chunk), 'private-input-limit').pipe(Effect.as(chunk))),
-    Stream.decodeText(),
-    Stream.splitLines,
-    Stream.mapEffect((line) =>
-      Schema.decodeUnknownEffect(Schema.fromJsonString(CommandSchema), {
-        onExcessProperty: 'error',
-      })(line),
+    Stream.flatMap((chunk) => Stream.fromIterable(guardInput(chunk))),
+    Stream.mapEffect((frame) =>
+      frame === catalogInputFrameLimitStage
+        ? Effect.fail(fail(frame))
+        : Schema.decodeUnknownEffect(Schema.fromJsonString(CommandSchema), {
+            onExcessProperty: 'error',
+          })(decoder.decode(frame)).pipe(Effect.mapError(() => fail('private-input'))),
     ),
     Stream.runForEach((command) => Queue.offer(commands, command)),
     Effect.andThen(Queue.offer(commands, fail('private-input-ended'))),
-    Effect.catch(() => Queue.offer(commands, fail('private-input'))),
+    Effect.catch((error) =>
+      Queue.offer(commands, Schema.is(PriceGroupCurrentFixtureFailure)(error) ? error : fail('private-input')),
+    ),
     Effect.forkScoped,
   );
   const next = Queue.take(commands).pipe(
-    Effect.flatMap((item) =>
-      Schema.is(PriceGroupCurrentFixtureFailure)(item) ? Effect.fail(item) : Effect.succeed(item),
-    ),
+    Effect.flatMap((item) => {
+      if (!Schema.is(PriceGroupCurrentFixtureFailure)(item)) {
+        return Effect.succeed(item);
+      }
+      if (item.stage === catalogInputFrameLimitStage) {
+        return send({ stage: catalogInputFrameLimitStage, type: 'FAILED', version }).pipe(
+          Effect.andThen(Effect.fail(item)),
+        );
+      }
+      return Effect.fail(item);
+    }),
   );
   const bootstrap = yield* next;
   if (bootstrap.type !== 'bootstrap') {
@@ -614,6 +623,82 @@ const program = Effect.gen(function* priceGroupCurrentChild() {
     });
     return yield* Effect.void;
   });
+  const mutateGroup = Effect.fn('PriceGroupCurrentFixture.mutateGroup')(function* mutateGroup(
+    command: typeof MutationCommandSchema.Type,
+    authorization: string,
+    group: typeof PriceGroupCreatedResultSchema.Type,
+    current: typeof PriceGroupDefinitionRevisionSchema.Type,
+  ) {
+    const expectedCurrent = {
+      catalogRevision: current.acceptedCatalogRevision,
+      definitionRevisionId: current.definitionRevisionId,
+      definitionRevisionNumber: current.revisionNumber,
+      meaningFingerprint: current.meaningFingerprint,
+      priceGroupRef: group.identity.priceGroupRef,
+    };
+    const now = yield* DateTime.now;
+    const effectiveAt = DateTime.formatIso(DateTime.add(now, { seconds: 2 }));
+    if (command.type === 'REVISE_G2') {
+      const payload = yield* Schema.decodeUnknownEffect(CreatePriceGroupDefinitionRevisionPayloadSchema)({
+        classificationPurpose: current.classificationPurpose,
+        compatibilityContracts: current.compatibilityContracts,
+        description: current.description,
+        displayName: 'Temporal assignment G2 revised display',
+        effectiveFrom: effectiveAt,
+        effectiveTo: null,
+        expectedCurrent,
+        reason: 'TEST #1248 change real Catalog generation without changing meaning',
+        semanticDecision: {
+          comparedDefinitionRevisionId: current.definitionRevisionId,
+          decision: 'SAME_MEANING',
+        },
+      });
+      const result = yield* executeCreatePriceGroupDefinitionRevisionWithAuthorization(
+        payload,
+        authorization,
+        command.requestId,
+        options(command),
+      ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(PriceGroupDefinitionRevisionSchema)));
+      secondRevision = result;
+      catalogRevision = result.acceptedCatalogRevision;
+      yield* send({ result, type: 'REVISED_G2', version });
+    } else {
+      const payload = yield* Schema.decodeUnknownEffect(RetirePriceGroupPayloadSchema)({
+        effectiveAt,
+        expectedCurrent,
+        reason: 'TEST #1248 retire real owner Catalog identity',
+      });
+      const result = yield* executeRetirePriceGroupWithAuthorization(
+        payload,
+        authorization,
+        command.requestId,
+        options(command),
+      ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(PriceGroupRetirementAcceptanceSchema)));
+      catalogRevision = result.acceptedCatalogRevision;
+      retired = true;
+      yield* send({ result, type: 'RETIRED_G2', version });
+    }
+  });
+  // A declared retire or revision problem answers the parent with its closed stage and owner code.
+  const mutationFailed = (stage: (typeof FailedResponseSchema.Type)['stage']) => () =>
+    send({ stage, type: 'FAILED', version });
+  const codedMutationFailed =
+    (stage: Exclude<(typeof FailedResponseSchema.Type)['stage'], typeof catalogInputFrameLimitStage>) =>
+    (error: { readonly code: FailedResponseCode }) =>
+      send({ code: error.code, stage, type: 'FAILED', version });
+  const mutationFailure = {
+    authentication: mutationFailed('MUTATION_AUTHENTICATION'),
+    commitIndeterminate: mutationFailed('MUTATION_COMMIT_INDETERMINATE'),
+    conflict: codedMutationFailed('MUTATION_CONFLICT'),
+    decode: mutationFailed('MUTATION_DECODE'),
+    forbidden: codedMutationFailed('MUTATION_FORBIDDEN'),
+    ineligible: codedMutationFailed('MUTATION_INELIGIBLE'),
+    internal: mutationFailed('MUTATION_INTERNAL'),
+    invalid: mutationFailed('MUTATION_INVALID'),
+    notFound: codedMutationFailed('MUTATION_NOT_FOUND'),
+    precondition: mutationFailed('MUTATION_PRECONDITION'),
+    unavailable: codedMutationFailed('MUTATION_UNAVAILABLE'),
+  };
   while (true) {
     const command = yield* next;
     if (command.type === 'stop') {
@@ -643,55 +728,31 @@ const program = Effect.gen(function* priceGroupCurrentChild() {
     if (second === undefined || secondRevision === undefined || retired) {
       return yield* fail('mutation-order');
     }
-    const expectedCurrent = {
-      catalogRevision: secondRevision.acceptedCatalogRevision,
-      definitionRevisionId: secondRevision.definitionRevisionId,
-      definitionRevisionNumber: secondRevision.revisionNumber,
-      meaningFingerprint: secondRevision.meaningFingerprint,
-      priceGroupRef: second.identity.priceGroupRef,
-    };
-    const now = yield* DateTime.now;
-    const effectiveAt = DateTime.formatIso(DateTime.add(now, { seconds: 2 }));
-    if (command.type === 'REVISE_G2') {
-      const payload = yield* Schema.decodeUnknownEffect(CreatePriceGroupDefinitionRevisionPayloadSchema)({
-        classificationPurpose: secondRevision.classificationPurpose,
-        compatibilityContracts: secondRevision.compatibilityContracts,
-        description: secondRevision.description,
-        displayName: 'Temporal assignment G2 revised display',
-        effectiveFrom: effectiveAt,
-        effectiveTo: null,
-        expectedCurrent,
-        reason: 'TEST #1248 change real Catalog generation without changing meaning',
-        semanticDecision: {
-          comparedDefinitionRevisionId: secondRevision.definitionRevisionId,
-          decision: 'SAME_MEANING',
-        },
-      });
-      const result = yield* executeCreatePriceGroupDefinitionRevisionWithAuthorization(
-        payload,
-        authorization,
-        command.requestId,
-        options(command),
-      ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(PriceGroupDefinitionRevisionSchema)));
-      secondRevision = result;
-      catalogRevision = result.acceptedCatalogRevision;
-      yield* send({ result, type: 'REVISED_G2', version });
-    } else {
-      const payload = yield* Schema.decodeUnknownEffect(RetirePriceGroupPayloadSchema)({
-        effectiveAt,
-        expectedCurrent,
-        reason: 'TEST #1248 retire real owner Catalog identity',
-      });
-      const result = yield* executeRetirePriceGroupWithAuthorization(
-        payload,
-        authorization,
-        command.requestId,
-        options(command),
-      ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(PriceGroupRetirementAcceptanceSchema)));
-      catalogRevision = result.acceptedCatalogRevision;
-      retired = true;
-      yield* send({ result, type: 'RETIRED_G2', version });
-    }
+    yield* mutateGroup(command, authorization, second, secondRevision).pipe(
+      Effect.catchTags({
+        CreatePriceGroupDefinitionRevisionActionAuthenticationProblem: mutationFailure.authentication,
+        CreatePriceGroupDefinitionRevisionActionCommitIndeterminateProblem: mutationFailure.commitIndeterminate,
+        CreatePriceGroupDefinitionRevisionActionConflictProblem: mutationFailure.conflict,
+        CreatePriceGroupDefinitionRevisionActionForbiddenProblem: mutationFailure.forbidden,
+        CreatePriceGroupDefinitionRevisionActionIneligibleProblem: mutationFailure.ineligible,
+        CreatePriceGroupDefinitionRevisionActionInternalProblem: mutationFailure.internal,
+        CreatePriceGroupDefinitionRevisionActionInvalidProblem: mutationFailure.invalid,
+        CreatePriceGroupDefinitionRevisionActionNotFoundProblem: mutationFailure.notFound,
+        CreatePriceGroupDefinitionRevisionActionPreconditionProblem: mutationFailure.precondition,
+        CreatePriceGroupDefinitionRevisionActionUnavailableProblem: mutationFailure.unavailable,
+        RetirePriceGroupActionAuthenticationProblem: mutationFailure.authentication,
+        RetirePriceGroupActionCommitIndeterminateProblem: mutationFailure.commitIndeterminate,
+        RetirePriceGroupActionConflictProblem: mutationFailure.conflict,
+        RetirePriceGroupActionForbiddenProblem: mutationFailure.forbidden,
+        RetirePriceGroupActionIneligibleProblem: mutationFailure.ineligible,
+        RetirePriceGroupActionInternalProblem: mutationFailure.internal,
+        RetirePriceGroupActionInvalidProblem: mutationFailure.invalid,
+        RetirePriceGroupActionNotFoundProblem: mutationFailure.notFound,
+        RetirePriceGroupActionPreconditionProblem: mutationFailure.precondition,
+        RetirePriceGroupActionUnavailableProblem: mutationFailure.unavailable,
+        SchemaError: mutationFailure.decode,
+      }),
+    );
   }
 });
 

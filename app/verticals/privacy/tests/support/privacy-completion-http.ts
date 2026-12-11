@@ -18,6 +18,8 @@ import {
   makeActionRuntimeLive,
   ReadRuntimeLive,
   TenantModuleStateServiceLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermissionLive,
@@ -264,24 +266,38 @@ const serve = Effect.scoped(
       }),
     });
     const source = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));
-    const moduleState = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+    const moduleState = TenantModuleStateServiceLive.pipe(
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
+    );
     const gate = ModuleStateGateLive.pipe(Layer.provide(moduleState));
     const entrypoint = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
     // The one access gate this suite scripts (C04 harness shape); the legacy pair stays beside it
     // until the runners stop requiring `ActionPermission`/`ContextAccess` (C14).
     const accessGate = makePrivacyCompletionAccessGate();
     const scope = OperationalScopeResolverLive.pipe(
-      Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessGate.layer)),
+      Layer.provide(
+        Layer.mergeAll(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+          ContextAccessLive,
+          accessGate.layer,
+        ),
+      ),
     );
     const infrastructure = Layer.mergeAll(
-      CorePersistenceLive,
+      CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
       ContextAccessLive,
       gate,
       entrypoint,
       scope,
       ActionRepositoryLive,
       ActionPermissionLive,
-      ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provideMerge(CorePersistenceLive)),
+      ActionAuthorizationPreflightDatabaseLive.pipe(
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
+      ),
       ActiveApplicationCompositionConfigLive.pipe(Layer.provide(source)),
       accessGate.layer,
     );
@@ -291,7 +307,15 @@ const serve = Effect.scoped(
       Layer.provide(Layer.mergeAll(DatabaseConfigLive, NodeCrypto.layer)),
     );
     const read = ReadRuntimeLive.pipe(
-      Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, entrypoint, scope, accessGate.layer)),
+      Layer.provide(
+        Layer.mergeAll(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+          ContextAccessLive,
+          entrypoint,
+          scope,
+          accessGate.layer,
+        ),
+      ),
       Layer.provide(Layer.mergeAll(DatabaseConfigLive, NodeCrypto.layer)),
     );
     const api = makePrivacyApiRuntime(read, action, redemption);

@@ -1,0 +1,429 @@
+import { Match, Option, Order, Schema } from 'effect';
+import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+
+import { storefrontEndpoints } from './annotations.ts';
+import { StorefrontChannelBoundary } from './channel-boundary.ts';
+import {
+  anonymousSearchCodes,
+  anonymousVisitor,
+  edgeTest,
+  publicRead,
+  STOREFRONT_PRODUCT_SEARCH,
+  STOREFRONT_SEARCH,
+  STOREFRONT_SEARCH_SUGGESTIONS,
+} from './endpoint-facts.ts';
+import { storefrontProblemSchemas } from './problems.ts';
+
+/*
+ * The public questions and answers of Storefront Search: a Product search, a Full Search of Products, Categories and
+ * Content, and suggestions for the text typed so far. Each is a question (ADR-0037, decision 8, proposed): the whole
+ * question is the JSON body of one POST that answers 200 and creates nothing, so the text a customer typed never
+ * travels in a URL, a header, a correlation id or a log. These schemas belong to this edge: the
+ * edge maps every question to Commerce Search and projects every answer field by field, so a change of the owner's
+ * contract never changes this one unseen.
+ */
+
+/** The most items one page answers, and the most a storefront may ask for with `limit`. */
+export const STOREFRONT_SEARCH_PAGE_MAXIMUM = 24;
+/** The most filters of one kind a Product search states. */
+export const STOREFRONT_SEARCH_FILTER_MAXIMUM = 20;
+
+const notNul = '\u0000';
+/** Text a question may carry: well-formed UTF-16 (no unpaired surrogate) and no U+0000. */
+const representable = Schema.makeFilter((value: string) => value.isWellFormed() && !value.includes(notNul));
+
+/**
+ * A public identifier is a lower-case UUID selector the owners check; it grants nothing. Anything else, including a
+ * UUID-shaped text with no UUID version and variant, identifies nothing and is an invalid request.
+ */
+const selector = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
+const attributeId = Schema.toEncoded(selector.pipe(Schema.brand('AttributeId')));
+const attributeValueId = Schema.toEncoded(selector.pipe(Schema.brand('AttributeValueId')));
+const brandId = Schema.toEncoded(selector.pipe(Schema.brand('BrandId')));
+const categoryId = Schema.toEncoded(selector.pipe(Schema.brand('CategoryId')));
+const packageId = Schema.toEncoded(selector.pipe(Schema.brand('PackageId')));
+const productId = Schema.toEncoded(selector.pipe(Schema.brand('ProductId')));
+const unitId = Schema.toEncoded(selector.pipe(Schema.brand('ProductUnitId')));
+const variantId = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));
+
+const canonicalLocales = Option.liftThrowable((tag: string) => Intl.getCanonicalLocales(tag));
+
+/**
+ * One well-formed BCP 47 language tag, in any spelling `Intl` accepts (`cs-cz` as well as `cs-CZ`); `cs_CZ` or a list
+ * is no language tag. Matched exactly against stored texts; no fallback language is substituted.
+ */
+const locale = Schema.String.check(
+  Schema.isMinLength(2),
+  Schema.isMaxLength(64),
+  Schema.isTrimmed(),
+  Schema.makeFilter((tag: string) => Option.exists(canonicalLocales(tag), (tags) => tags.length === 1)),
+);
+/** The text the customer typed, kept byte for byte (an exact code spelling included). */
+const query = Schema.String.check(Schema.isMaxLength(200), representable);
+/** Opaque and held by the client; the owner checks it again on every continuation. */
+const pageCursor = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024), representable);
+const pageLimit = Schema.Int.check(Schema.isBetween({ maximum: STOREFRONT_SEARCH_PAGE_MAXIMUM, minimum: 1 }));
+const name = Schema.String.check(Schema.isMinLength(1));
+const count = Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 }));
+/** An exact decimal in text form; a measured value is never rounded or converted. */
+const decimal = Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u));
+type Decimal = typeof decimal.Type;
+
+/** The sign, whole digits and significant fraction digits of a decimal: `-0.10` and `0.1` differ only in spelling. */
+const decimalParts = (value: Decimal) => {
+  const negative = value.startsWith('-');
+  const [whole = '', fraction = ''] = (negative ? value.slice(1) : value).split('.');
+  const significant = fraction.slice(0, fraction.split('').findLastIndex((digit) => digit !== '0') + 1);
+  return { fraction: significant, negative: negative && (whole !== '0' || significant !== ''), whole };
+};
+
+/** One spelling per exact value. */
+const canonicalDecimal = (value: Decimal): string => {
+  const { fraction, negative, whole } = decimalParts(value);
+  const magnitude = fraction === '' ? whole : `${whole}.${fraction}`;
+  return negative ? `-${magnitude}` : magnitude;
+};
+
+/** Magnitudes in order: more whole digits first, then the digits themselves (no leading or trailing zero to skew). */
+const compareMagnitudes = Order.combineAll<ReturnType<typeof decimalParts>>([
+  Order.mapInput(Order.Number, ({ whole }) => whole.length),
+  Order.mapInput(Order.String, ({ whole }) => whole),
+  Order.mapInput(Order.String, ({ fraction }) => fraction),
+]);
+
+/** Exact order of two decimals, digit by digit: no floating point number rounds them. */
+const compareDecimals = (left: Decimal, right: Decimal) => {
+  const leftParts = decimalParts(left);
+  const rightParts = decimalParts(right);
+  if (leftParts.negative !== rightParts.negative) {
+    return leftParts.negative ? -1 : 1;
+  }
+  return leftParts.negative ? compareMagnitudes(rightParts, leftParts) : compareMagnitudes(leftParts, rightParts);
+};
+
+/** The value of an attribute, as a facet answers it and a filter asks for it. */
+const attributeValueVariants = [
+  Schema.Struct({ kind: Schema.Literal('controlled'), valueId: attributeValueId }),
+  Schema.Struct({
+    kind: Schema.Literal('text'),
+    text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), Schema.isTrimmed(), representable),
+  }),
+  Schema.Struct({ amount: decimal, kind: Schema.Literal('measurement'), unitId }),
+  /** A state Catalog recorded explicitly; never the text of the same spelling and never a missing value. */
+  Schema.Struct({ kind: Schema.Literal('special'), state: Schema.Literals(['UNKNOWN', 'NONE', 'NOT_APPLICABLE']) }),
+] as const;
+export const StorefrontSearchAttributeValueSchema = Schema.Union(attributeValueVariants);
+export type StorefrontSearchAttributeValue = typeof StorefrontSearchAttributeValueSchema.Type;
+
+/** The exact value an attribute value states: a measured value in its unit, whatever the spelling of its amount. */
+const attributeValueKey = (value: StorefrontSearchAttributeValue): string =>
+  Match.value(value).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      controlled: ({ kind, valueId }) => `${kind}:${valueId}`,
+      measurement: ({ amount, kind, unitId: unit }) => `${kind}:${unit}:${canonicalDecimal(amount)}`,
+      special: ({ kind, state }) => `${kind}:${state}`,
+      text: ({ kind, text }) => `${kind}:${text}`,
+    }),
+  );
+
+/** A range states at least one bound, and a lower bound never above the upper one. */
+const attributeRange = Schema.Struct({
+  max: Schema.optionalKey(decimal),
+  min: Schema.optionalKey(decimal),
+  unitId,
+}).check(
+  Schema.makeFilter(({ max, min }) =>
+    max === undefined ? min !== undefined : min === undefined || compareDecimals(min, max) <= 0,
+  ),
+);
+
+/** An attribute filter asks for distinct listed values or for one range in one unit, never both. */
+const StorefrontSearchAttributeFilterSchema = Schema.Struct({
+  attributeId,
+  range: Schema.optionalKey(attributeRange),
+  values: Schema.optionalKey(
+    Schema.Array(StorefrontSearchAttributeValueSchema).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(50),
+      Schema.makeFilter((values) => new Set(values.map(attributeValueKey)).size === values.length),
+    ),
+  ),
+}).check(Schema.makeFilter(({ range, values }) => (range === undefined) !== (values === undefined)));
+export type StorefrontSearchAttributeFilter = typeof StorefrontSearchAttributeFilterSchema.Type;
+
+const filterList = <Item extends Schema.Top>(item: Item) =>
+  Schema.optionalKey(Schema.Array(item).check(Schema.isMaxLength(STOREFRONT_SEARCH_FILTER_MAXIMUM)));
+
+export const StorefrontSearchFiltersSchema = Schema.Struct({
+  attributes: filterList(StorefrontSearchAttributeFilterSchema),
+  brandIds: filterList(brandId),
+  categoryIds: filterList(categoryId),
+});
+export type StorefrontSearchFilters = typeof StorefrontSearchFiltersSchema.Type;
+
+/** The orders a storefront may ask for. */
+export const StorefrontSearchSortSchema = Schema.Literals(['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC']);
+export type StorefrontSearchSort = typeof StorefrontSearchSortSchema.Type;
+
+const hasFilter = (filters: StorefrontSearchFilters | undefined) =>
+  (filters?.attributes?.length ?? 0) + (filters?.brandIds?.length ?? 0) + (filters?.categoryIds?.length ?? 0) > 0;
+
+/**
+ * A Product search: a query, a browse of at least one filter, or both. `facets: true` asks for the facet groups of the
+ * answer; left out, the answer has none. `limit` is at most 24.
+ */
+export const StorefrontProductSearchRequestSchema = Schema.Struct({
+  cursor: Schema.optionalKey(pageCursor),
+  facets: Schema.optionalKey(Schema.Boolean),
+  filters: Schema.optionalKey(StorefrontSearchFiltersSchema),
+  limit: Schema.optionalKey(pageLimit),
+  locale,
+  query: Schema.optionalKey(query),
+  sort: Schema.optionalKey(StorefrontSearchSortSchema),
+}).check(Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)));
+export type StorefrontProductSearchRequest = typeof StorefrontProductSearchRequestSchema.Type;
+
+/** A Full Search of Products, Categories and Content for one query; `cursor` and `limit` page the Products. */
+export const StorefrontSearchRequestSchema = Schema.Struct({
+  cursor: Schema.optionalKey(pageCursor),
+  limit: Schema.optionalKey(pageLimit),
+  locale,
+  query,
+});
+export type StorefrontSearchRequest = typeof StorefrontSearchRequestSchema.Type;
+
+/** Suggestions for the text typed so far. */
+export const StorefrontSearchSuggestionsRequestSchema = Schema.Struct({
+  locale,
+  query: query.check(Schema.isMinLength(1)),
+});
+export type StorefrontSearchSuggestionsRequest = typeof StorefrontSearchSuggestionsRequestSchema.Type;
+
+/** The text that matched: which public field, and how. An attribute is never named in a match. */
+const textMatch = Schema.Struct({
+  field: Schema.Literals([
+    'ATTRIBUTE',
+    'BRAND_NAME',
+    'CATEGORY_TITLE',
+    'PRODUCT_DESCRIPTION',
+    'PRODUCT_TITLE',
+    'VARIANT_AXIS_VALUE',
+  ]),
+  kind: Schema.Literal('text'),
+  mechanism: Schema.Literals(['DIRECT', 'EXACT_TITLE', 'MORPHOLOGY', 'PREFIX', 'SYNONYM', 'TYPO']),
+});
+/** A code matched; `historical` when it is a code the Product's Variant no longer carries. */
+const codeMatch = Schema.Struct({
+  code: Schema.Literals(['GTIN', 'SKU']),
+  historical: Schema.Boolean,
+  kind: Schema.Literal('code'),
+});
+/** An applied filter the Product satisfies; the filter's kind only, never its value. */
+const filterMatch = Schema.Struct({
+  filter: Schema.Literals(['ATTRIBUTE', 'BRAND', 'CATEGORY']),
+  kind: Schema.Literal('filter'),
+});
+export const StorefrontSearchMatchSchema = Schema.Union([textMatch, codeMatch, filterMatch]);
+export type StorefrontSearchMatch = typeof StorefrontSearchMatchSchema.Type;
+
+/**
+ * The one Variant, or selectable package of a Variant, a match names unambiguously. It is a hint for opening the
+ * Product, never a selection or a purchase grant.
+ */
+export const StorefrontSearchTargetSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('variant'), variantId }),
+  Schema.Struct({ kind: Schema.Literal('package'), packageId, variantId }),
+]);
+export type StorefrontSearchTarget = typeof StorefrontSearchTargetSchema.Type;
+
+/** One Product, once however many of its Variants matched, with why it matched. */
+export const StorefrontSearchProductSchema = Schema.Struct({
+  matches: Schema.Array(StorefrontSearchMatchSchema),
+  name,
+  productId,
+  target: Schema.optionalKey(StorefrontSearchTargetSchema),
+});
+export type StorefrontSearchProduct = typeof StorefrontSearchProductSchema.Type;
+
+export const StorefrontSearchCategorySchema = Schema.Struct({ categoryId, name });
+export type StorefrontSearchCategory = typeof StorefrontSearchCategorySchema.Type;
+
+/** One published Content unit: the use (`useKey`) and language it is published for. */
+export const StorefrontSearchContentSchema = Schema.Struct({
+  contentId: Schema.toEncoded(name.pipe(Schema.brand('ContentId'))),
+  language: name,
+  name,
+  useKey: Schema.toEncoded(name.pipe(Schema.brand('ContentUseKey'))),
+});
+export type StorefrontSearchContent = typeof StorefrontSearchContentSchema.Type;
+
+const products = Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM));
+
+/** One page of Products. `total` is present only when the count is exact; `nextCursor` only when more follow. */
+const productPageFields = {
+  items: products,
+  nextCursor: Schema.optionalKey(pageCursor),
+  total: Schema.optionalKey(count),
+};
+
+const facetKey = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('category') }),
+  Schema.Struct({ kind: Schema.Literal('brand') }),
+  Schema.Struct({ attributeId, kind: Schema.Literal('attribute') }),
+]);
+export const StorefrontSearchFacetValueSchema = Schema.Union([
+  Schema.Struct({ categoryId, kind: Schema.Literal('category') }),
+  Schema.Struct({ brandId, kind: Schema.Literal('brand') }),
+  ...attributeValueVariants,
+]);
+export type StorefrontSearchFacetValue = typeof StorefrontSearchFacetValueSchema.Type;
+
+/**
+ * One facet group: the values with the number of Products the answer would have with each added, or the range of one
+ * measured attribute in one unit. An unknown value is never zero.
+ */
+export const StorefrontSearchFacetSchema = Schema.Union([
+  Schema.Struct({
+    key: facetKey,
+    kind: Schema.Literal('values'),
+    values: Schema.Array(Schema.Struct({ count, value: StorefrontSearchFacetValueSchema })),
+  }),
+  Schema.Struct({ key: facetKey, kind: Schema.Literal('range'), max: decimal, min: decimal, unitId }),
+]);
+export type StorefrontSearchFacet = typeof StorefrontSearchFacetSchema.Type;
+
+/**
+ * The facet groups a Product search asked for. `unavailable` when Search cannot count them yet: the Products are still
+ * answered, and an unknown count is never stated as zero.
+ */
+export const StorefrontSearchFacetsSchema = Schema.Union([
+  Schema.Struct({ items: Schema.Array(StorefrontSearchFacetSchema), state: Schema.Literal('ready') }),
+  Schema.Struct({ state: Schema.Literal('unavailable') }),
+]);
+export type StorefrontSearchFacets = typeof StorefrontSearchFacetsSchema.Type;
+
+/** A question without searchable text answers no result; it is not a refusal. */
+export const StorefrontSearchEmptyQuerySchema = Schema.Struct({ state: Schema.Literal('empty_query') });
+/** Only an explicit Tenant or Storefront setting turns a group off; readiness never does. */
+export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Literal('disabled') });
+
+export const StorefrontProductSearchResultsSchema = Schema.Struct({
+  ...productPageFields,
+  facets: Schema.optionalKey(StorefrontSearchFacetsSchema),
+  sort: StorefrontSearchSortSchema,
+  state: Schema.Literal('results'),
+});
+export type StorefrontProductSearchResults = typeof StorefrontProductSearchResultsSchema.Type;
+
+/**
+ * The answer of a Product search. A cursor that no longer belongs to the serving result is the declared refusal
+ * SEARCH_RESTART_REQUIRED: start again from the first page.
+ */
+export const StorefrontProductSearchResponseSchema = Schema.Union([
+  StorefrontSearchEmptyQuerySchema,
+  StorefrontProductSearchResultsSchema,
+]);
+export type StorefrontProductSearchResponse = typeof StorefrontProductSearchResponseSchema.Type;
+
+const readyGroup = <Item extends Schema.Top>(item: Item) =>
+  Schema.Union([
+    Schema.Struct({ items: Schema.Array(item), state: Schema.Literal('ready') }),
+    StorefrontSearchDisabledSchema,
+  ]);
+export const StorefrontSearchCategoryGroupSchema = readyGroup(StorefrontSearchCategorySchema);
+export type StorefrontSearchCategoryGroup = typeof StorefrontSearchCategoryGroupSchema.Type;
+export const StorefrontSearchContentGroupSchema = readyGroup(StorefrontSearchContentSchema);
+export type StorefrontSearchContentGroup = typeof StorefrontSearchContentGroupSchema.Type;
+
+export const StorefrontSearchResultsSchema = Schema.Struct({
+  categories: StorefrontSearchCategoryGroupSchema,
+  content: StorefrontSearchContentGroupSchema,
+  products: Schema.Struct(productPageFields),
+  state: Schema.Literal('results'),
+});
+export type StorefrontSearchResults = typeof StorefrontSearchResultsSchema.Type;
+
+/** The answer of a Full Search; a stale cursor is SEARCH_RESTART_REQUIRED, as for a Product search. */
+export const StorefrontSearchResponseSchema = Schema.Union([
+  StorefrontSearchEmptyQuerySchema,
+  StorefrontSearchResultsSchema,
+]);
+export type StorefrontSearchResponse = typeof StorefrontSearchResponseSchema.Type;
+
+/** Each group appears at most once. */
+export const StorefrontSearchSuggestionsSchema = Schema.Struct({
+  groups: Schema.Array(
+    Schema.Union([
+      Schema.Struct({ group: Schema.Literal('PRODUCTS'), items: Schema.Array(StorefrontSearchProductSchema) }),
+      Schema.Struct({ group: Schema.Literal('CATEGORIES'), items: Schema.Array(StorefrontSearchCategorySchema) }),
+      Schema.Struct({ group: Schema.Literal('CONTENT'), items: Schema.Array(StorefrontSearchContentSchema) }),
+    ]),
+  ).check(Schema.makeFilter((groups) => new Set(groups.map(({ group }) => group)).size === groups.length)),
+  state: Schema.Literal('suggestions'),
+});
+export type StorefrontSearchSuggestions = typeof StorefrontSearchSuggestionsSchema.Type;
+
+export const StorefrontSearchSuggestionsResponseSchema = Schema.Union([
+  StorefrontSearchEmptyQuerySchema,
+  StorefrontSearchDisabledSchema,
+  StorefrontSearchSuggestionsSchema,
+]);
+export type StorefrontSearchSuggestionsResponse = typeof StorefrontSearchSuggestionsResponseSchema.Type;
+
+/** A restarted continuation is the one refusal a paged question adds. */
+const pagedSearchCodes = [...anonymousSearchCodes, 'SEARCH_RESTART_REQUIRED'] as const;
+
+/** The edge's own test drives each question through the boundary, with Storefront Registry and Search scripted. */
+const searchTests = [edgeTest('search-routes', 'RD-01')];
+
+const searchEndpoints = [
+  HttpApiEndpoint.post('list', '/storefront/v1/product-searches', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontProductSearchRequestSchema,
+    success: StorefrontProductSearchResponseSchema,
+  }),
+  HttpApiEndpoint.post('full', '/storefront/v1/searches', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontSearchRequestSchema,
+    success: StorefrontSearchResponseSchema,
+  }),
+  HttpApiEndpoint.post('suggestions', '/storefront/v1/search-suggestions', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontSearchSuggestionsRequestSchema,
+    success: StorefrontSearchSuggestionsResponseSchema,
+  }),
+] as const;
+
+export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
+  HttpApiGroup.make('search')
+    .add(...searchEndpoints)
+    .middleware(StorefrontChannelBoundary)
+    .annotateMerge(
+      storefrontEndpoints(searchEndpoints, {
+        full: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: pagedSearchCodes,
+          ownerOperations: [STOREFRONT_SEARCH],
+          positive: searchTests,
+          purpose:
+            'A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state.',
+        }),
+        list: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: pagedSearchCodes,
+          ownerOperations: [STOREFRONT_PRODUCT_SEARCH],
+          positive: searchTests,
+          purpose:
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Unlike `products.list`, the unfiltered catalogue page, it searches, filters, sorts and counts. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
+        }),
+        suggestions: publicRead({
+          audience: anonymousVisitor,
+          errorCodes: anonymousSearchCodes,
+          ownerOperations: [STOREFRONT_SEARCH_SUGGESTIONS],
+          positive: searchTests,
+          purpose:
+            'A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing.',
+        }),
+      }),
+    ),
+);

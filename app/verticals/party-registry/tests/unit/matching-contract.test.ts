@@ -19,6 +19,7 @@ import { resolveDuplicateCandidateCreateAction } from '../../src/actions/resolve
 import { resolveDuplicateCandidateMatchAction } from '../../src/actions/resolve-duplicate-candidate-match.action.ts';
 import { partyGuestBindingFailure } from '../../src/policies/create-party-without-strong-identifier.policy.ts';
 import { tenantIdentityWriteLockKey } from '../../src/services/party-identifier-claim.service.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const evidenceTenantId = Schema.decodeSync(TenantIdSchema)('10000000-0000-4000-8000-000000000001');
 const evidencePrincipalId = Schema.decodeSync(PrincipalIdSchema)('30000000-0000-4000-8000-000000000001');
@@ -60,7 +61,7 @@ it.effect('reviewed Create records metadata-only invariant evidence and commits 
     expect(collector.snapshot().dataAccessEvents[0]?.evidenceCaptureMode).toBe('metadata_only');
     expect(collector.snapshot().domainEvents.length).toBe(1);
     expect(collector.snapshot().outboxMessages.length).toBe(1);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('reviewed duplicate confirmation records safe invariant evidence without executing merge', () =>

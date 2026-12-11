@@ -13,14 +13,16 @@ import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projec
 import { AccessProjectionWriterLive } from '@app/core-runtime/access/intent/projection-writer';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
-import { CoreDatabaseLive } from '@app/core-runtime/db/client';
+import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { readStageAccountsFileContents } from '@app/core-runtime/install/stage-accounts-file';
 import { loadStageContextBootstrapConfiguration } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { InstallationRuntime } from '@app/core-runtime/install/stage-context-bootstrap';
-import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
+import { ActiveApplicationCompositionConfigLive, DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
+import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import type { DatabaseConnectionError } from '@app/core-runtime';
 import { Console, Effect, Exit, FileSystem, Layer, Path, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 
 import { AuthConfig } from '../api/auth/config.ts';
 import { AuthDatabaseLive } from '../api/auth/db/client.ts';
@@ -30,6 +32,7 @@ import {
   bootstrapStageAccountsFromEnvironment,
   loadStageAccountsConfiguration,
 } from '../api/auth/stage-accounts-bootstrap-runtime-infrastructure.ts';
+import { ShellInstalledModuleCatalogLive, installedModuleCatalog } from '../api/modules/installed-module-catalog.ts';
 
 /** Reads the operator accounts file named by `ONTOS_STAGE_ACCOUNTS_FILE`; its values are never logged. */
 const readAccountsFile: StageAccountsFileReader = (path) =>
@@ -100,7 +103,10 @@ const stageInstallationRuntime = Effect.gen(function* buildStageInstallationRunt
   );
   // The privileged pool is opened once, at the startup root: a database that cannot be opened is a defect
   // of the process, not a decision of the bootstrap.
-  const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)));
+  const database = CoreDatabaseLive.pipe(
+    Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  );
   // The engine transport belongs to this run: it is opened with the layer and closed when the run ends.
   const engine = Layer.effect(
     AccessProjectionCompiler,
@@ -127,8 +133,31 @@ const stageInstallationRuntime = Effect.gen(function* buildStageInstallationRunt
   >;
 });
 
+/**
+ * The deployment contracts of the running composition, read from the active Application Composition the
+ * Shell serves: each stage tenant's OntOS Search corpus is reconciled with exactly them.
+ */
+const stageCompositionContracts = installedModuleCatalog.pipe(
+  Effect.provide(
+    ShellInstalledModuleCatalogLive.pipe(
+      Layer.provide(ActiveApplicationCompositionConfigLive),
+      Layer.provide(ActiveApplicationCompositionSourceLive),
+      Layer.provide(FetchHttpClient.layer),
+    ),
+  ),
+  Effect.map(({ contracts }) => contracts),
+  Effect.mapError(
+    () =>
+      new StageAccountsBootstrapError({
+        code: 'stage_accounts_configuration_invalid',
+        reason: 'The active Application Composition could not be loaded',
+      }),
+  ),
+);
+
 const program = Effect.gen(function* bootstrapStageAccountsProgram() {
   const { modules } = yield* stageAccessModules;
+  const contracts = yield* stageCompositionContracts;
   const configuration = yield* loadStageAccountsConfiguration(readAccountsFile);
   // A pool that cannot be opened is this command's failure, reported with the reason it recorded.
   const runtime = yield* stageInstallationRuntime.pipe(
@@ -140,7 +169,10 @@ const program = Effect.gen(function* bootstrapStageAccountsProgram() {
         }),
     ),
   );
-  const result = yield* bootstrapStageAccountsFromEnvironment(readAccountsFile, { modules }).pipe(
+  const result = yield* bootstrapStageAccountsFromEnvironment(readAccountsFile, {
+    composition: { contracts },
+    modules,
+  }).pipe(
     Effect.provide(runtime),
     Effect.provide(
       AuthDatabaseLive.pipe(

@@ -4,7 +4,7 @@ import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
-import { DatabaseConfig, makeContextPermissionRelationshipMutationLive } from '@app/core-runtime';
+import { DatabaseConfig, makeContextPermissionRelationshipMutationLive, DATABASE_POOLS } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -42,6 +42,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { partyRegistryCommandsLive, partyRegistryCommandRecoveryLive } from '../../api/party-command-server.ts';
 import { partyCorrectionReadApiLive } from '../../api/party-correction-read-server.ts';
@@ -111,7 +112,7 @@ const makeFixture = Effect.gen(function* makeFixture() {
   );
   const adminContext = yield* Layer.build(adminLayer);
   const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(adminContext));
-  const { executor: admin } = yield* makePartyDatabase(connections.admin);
+  const { executor: admin } = yield* makePartyDatabase(connections.admin, DATABASE_POOLS.operator);
   const principal = fixture.manager;
   const contextPermissions = yield* makeContextPermissionRelationshipMutationLive();
   const moduleTarget = { moduleId: 'party.registry', permission: 'module.access' };
@@ -128,6 +129,8 @@ const makeFixture = Effect.gen(function* makeFixture() {
   const authorization = (actor = principal) => gateway.authorization(actor);
   const redemption = GatewayAssertionRedemptionLive.pipe(
     Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+    Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+    Layer.provide(Reactivity.layer),
     Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
   );
   const api = HttpApi.make('PartyRegistryApi')

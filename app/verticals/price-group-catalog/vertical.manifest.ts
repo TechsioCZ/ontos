@@ -8,9 +8,12 @@ import { createPriceGroupAction } from './src/actions/create-price-group.action.
 import { CreatePriceGroupActionApi } from './shared/apis/create-price-group-action.ts';
 import { createPriceGroupDefinitionRevisionAction } from './src/actions/create-price-group-definition-revision.action.ts';
 import { CreatePriceGroupDefinitionRevisionActionApi } from './shared/apis/create-price-group-definition-revision-action.ts';
+import { ListPriceGroupsApi } from './shared/apis/list-price-groups.ts';
+import { listPriceGroupsRead } from './src/api/list-price-groups.read.ts';
 import { PriceGroupCatalogHeadApi } from './shared/apis/price-group-catalog-head.ts';
 import { priceGroupCatalogHeadRead } from './src/api/price-group-catalog-head.read.ts';
 import { priceGroupCatalogRootResourceDescriptor } from './shared/resources/price-group-catalog-root.ts';
+import { priceGroupCatalogStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { PriceGroupDefinitionApi } from '@app/price-group-catalog-contracts/price-group-definition';
 import { priceGroupDefinitionRead } from './src/api/price-group-definition.read.ts';
 import { priceGroupResourceDescriptor } from './shared/resources/price-group.ts';
@@ -28,6 +31,8 @@ import { pricingPriceGroupReadPermission } from './shared/permissions/pricing-pr
 import { pricingPriceGroupRetirePermission } from './shared/permissions/pricing-price-group-retire.ts';
 import { pricingPriceGroupRevisionCreatePermission } from './shared/permissions/pricing-price-group-revision-create.ts';
 
+const priceGroupCatalogModuleId = 'pricing.price-group-catalog';
+
 export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -38,7 +43,7 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
   module: {
     description: 'Price Group Catalog business capability.',
     displayName: 'Price Group Catalog',
-    id: 'pricing.price-group-catalog',
+    id: priceGroupCatalogModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -54,6 +59,7 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
       // <generated-module-manifest-apis>
       'create-price-group-action': CreatePriceGroupActionApi,
       'create-price-group-definition-revision-action': CreatePriceGroupDefinitionRevisionActionApi,
+      'list-price-groups': ListPriceGroupsApi,
       'price-group-catalog-head': PriceGroupCatalogHeadApi,
       'price-group-definition': PriceGroupDefinitionApi,
       'price-group-result-lookup': PriceGroupResultLookupApi,
@@ -87,6 +93,7 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
         operationKey: 'createPriceGroupDefinitionRevisionAction.execute',
         registration: createPriceGroupDefinitionRevisionAction,
       },
+      { apiKey: 'list-price-groups', operationKey: 'listPriceGroups.execute', registration: listPriceGroupsRead },
       {
         apiKey: 'price-group-catalog-head',
         operationKey: 'priceGroupCatalogHead.execute',
@@ -153,6 +160,30 @@ export const priceGroupCatalogManifest: OntosModuleManifestInput = defineOntosMo
       ],
       timelines: [],
     },
+    staffSearch: [
+      // Indexed, tenant-scoped (F-8), registered in the generated slot below: a Price Group carries no legal
+      // entity, exactly as every Price Group read refuses one. It is listed under the staff LIST read
+      // `pricing.price-group-catalog.price-group.list` (no row selector), and every Action that changes a Price
+      // Group (create, definition revision, retire) writes its entry in its own transaction.
+      // Nothing to search: the catalog root is the Tenant's one implicit catalog head, a revision fence
+      // with no searchable text of its own.
+      {
+        declaration: {
+          dimensions: ['record-key'],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'catalog-revision' },
+        unit: {
+          moduleId: priceGroupCatalogRootResourceDescriptor.owningModuleId,
+          resourceType: priceGroupCatalogRootResourceDescriptor.key,
+          writerModuleKey: priceGroupCatalogRootResourceDescriptor.owningModuleId,
+        },
+      },
+      ...priceGroupCatalogStaffSearchRegistrations,
+    ],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

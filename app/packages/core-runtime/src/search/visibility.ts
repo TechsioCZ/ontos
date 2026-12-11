@@ -1,6 +1,6 @@
 import type { AnyColumn, SQL } from 'drizzle-orm';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { Match } from 'effect';
+import { Match, Schema } from 'effect';
 
 import type { ListAccessCondition, ListAccessPredicate, ListRowProjection } from '../access/decision/list-access.ts';
 import { evaluateListAccessPredicate } from '../access/decision/list-access.ts';
@@ -15,6 +15,15 @@ import { PrincipalIdSchema, RecordKeySchema } from '../access/ids.ts';
  */
 export const CORE_SEARCH_TEXT_FIELDS = ['searchableText', 'temporalSearchableText', 'title'] as const;
 export type CoreSearchTextField = (typeof CORE_SEARCH_TEXT_FIELDS)[number];
+
+export const SearchTitleEvidenceSchema = Schema.Array(
+  Schema.Struct({
+    resourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(Schema.brand('ResourceId')),
+    sourceRevision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+    title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+  }),
+).check(Schema.makeFilter((rows) => new Set(rows.map(({ resourceId }) => resourceId)).size === rows.length));
+export type SearchTitleEvidence = typeof SearchTitleEvidenceSchema.Encoded;
 
 /**
  * What the caller's own gate already decided about one search query. Both parts are answers the
@@ -31,6 +40,8 @@ export interface CoreSearchAuthorization {
    * ordering, counting and limiting, so a row the caller may not read never becomes a candidate.
    */
   readonly listAccess?: ListAccessPredicate;
+  /** Fresh owner-approved title-only set, not public query input. All entries must match the pinned index generation. */
+  readonly titleEvidence?: SearchTitleEvidence;
 }
 
 /** The only owner facts Core Search records for one document's row visibility. */

@@ -8,7 +8,10 @@ import { expect, it } from 'effect-rstest';
 
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { gatewayRelayExchanges } from '../../api/auth/db/schema.ts';
-import { makeGatewayDelegationExchangeLedger } from '../../api/auth/gateway-delegation-exchanges.service.ts';
+import {
+  makeGatewayDelegationExchangeLedger,
+  sweepExpiredGatewayDelegationExchanges,
+} from '../../api/auth/gateway-delegation-exchanges.service.ts';
 
 it.live(
   'durably rejects replay across separate ledger instances, including changed request tuples and concurrent claims',
@@ -113,6 +116,8 @@ it.live('retains a consumed slot throughout source clock skew and cleans only fu
         requestFingerprint: 'c'.repeat(64),
         sourceJti,
       });
+      // A reservation removes no other slot; the background sweep removes only fully expired ones.
+      yield* sweepExpiredGatewayDelegationExchanges(database.executor);
       const rows = yield* database.executor
         .select()
         .from(gatewayRelayExchanges)

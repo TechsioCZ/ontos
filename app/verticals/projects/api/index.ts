@@ -4,6 +4,8 @@ import {
   makeActionRuntimeLive,
   ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive as GovernedContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive as GovernedCorePersistenceLive,
   DatabaseConfigLive as GovernedDatabaseConfigLive,
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
@@ -32,13 +34,24 @@ import type { OperationContext } from '../shared/api.ts';
 import { ultramodernDeliveryUnit, ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
+import { PgClient as GovernedPgClient } from '@effect/sql-pg';
+import { Reactivity as GovernedReactivity } from 'effect/reactivity';
 // </generated-governed-http-handler-support-imports>
 import { projectDestinationAuthorityLive } from '../src/access/project-destination-authority.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { projectStaffIndexUnit } from '../src/search/project.staff-index.ts';
+import { ProjectStaffFirstBuildLive } from '../src/services/project-staff-index.service.ts';
+import { projectsStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
 // <generated-governed-http-handler-imports>
 import { archiveProjectActionApiLive } from './archive-project-action-server.ts';
 import { createProjectActionApiLive } from './create-project-action-server.ts';
+import { listProjectsReadApiLive } from './list-projects-read-server.ts';
 import { moveProjectActionApiLive } from './move-project-action-server.ts';
 import { projectOwnerCandidatesReadApiLive } from './project-owner-candidates-read-server.ts';
 import { readProjectReadApiLive } from './read-project-read-server.ts';
@@ -46,8 +59,13 @@ import { unarchiveProjectActionApiLive } from './unarchive-project-action-server
 import { updateProjectActionApiLive } from './update-project-action-server.ts';
 // </generated-governed-http-handler-imports>
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
 );
 const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
   GovernedReadLayer.provide(governedTenantModuleStateServiceLive),
@@ -55,17 +73,17 @@ const governedModuleStateGateLive = GovernedModuleStateGateLive.pipe(
 const accessEnforcementLive = AccessDecisionLive.pipe(
   GovernedReadLayer.provideMerge(AccessEnforcementPortsLive),
   GovernedReadLayer.provide(TenantIntentLoaderLive),
-  GovernedReadLayer.provide(GovernedCorePersistenceLive),
+  GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
 );
 const governedReadRuntimeDependenciesLive = GovernedReadLayer.mergeAll(
-  GovernedCorePersistenceLive,
+  governedCorePersistenceLive,
   GovernedContextAccessLive,
   GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
   GovernedOperationalScopeResolverLive.pipe(
     GovernedReadLayer.provide(
-      GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
+      GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
     ),
   ),
   accessEnforcementLive,
@@ -107,7 +125,7 @@ const governedOwnerAuthorizationLive = projectDestinationAuthorityLive.pipe(
 const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, projectsBackendRegistration).pipe(
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
-      GovernedCorePersistenceLive,
+      governedCorePersistenceLive,
       ActionRepositoryLive,
       ActionPermissionLive,
       GovernedContextAccessLive,
@@ -115,10 +133,10 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
       GovernedModuleEntrypointGatewayLive.pipe(GovernedReadLayer.provide(governedModuleStateGateLive)),
       GovernedOperationalScopeResolverLive.pipe(
         GovernedReadLayer.provide(
-          GovernedReadLayer.mergeAll(GovernedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
+          GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedContextAccessLive, accessEnforcementLive),
         ),
       ),
-      ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provideMerge(GovernedCorePersistenceLive)),
+      ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provideMerge(governedCorePersistenceLive)),
       activeApplicationCompositionLive,
       accessEnforcementLive,
       governedOwnerAuthorizationLive,
@@ -127,10 +145,25 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
 );
 
+/**
+ * Projects' OntOS Search staff writers: its Action handlers write the Project entries in their own transactions, and
+ * the first build fills the unit Core provisioned, each as Projects' own writer only.
+ */
+const projectStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: projectsStaffSearchDeployment,
+  writerModuleKey: projectStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Project staff unit for every Tenant Core provisioned it in. */
+const projectStaffFirstBuildLive = ProjectStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, projectStaffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
   archiveProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  listProjectsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   moveProjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   projectOwnerCandidatesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   readProjectReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -141,11 +174,28 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
+      GovernedActionPrincipalVerifierLive,
+      GovernedGatewayAssertionRedemptionLive.pipe(
+        GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive),
+        GovernedReadLayer.provide(GovernedPgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, GovernedReactivity.layer)),
+      ),
+    ),
+  ),
+  GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-      GovernedGatewayAssertionRedemptionLive,
+      GovernedGatewayAssertionRedemptionLive.pipe(
+        GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive),
+        GovernedReadLayer.provide(GovernedPgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, GovernedReactivity.layer)),
+      ),
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(projectStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(projectStaffFirstBuildLive),
   GovernedReadLayer.provide(GovernedContextAccessLive),
 );
 

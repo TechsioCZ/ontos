@@ -956,7 +956,11 @@ export const describeNativeSqlDatabase = (
   const configKeys =
     config === undefined
       ? undefined
-      : objectKeys(environment, config, new Set(['url', 'connectTimeout', 'startupParameters', 'maxConnections']));
+      : objectKeys(
+          environment,
+          config,
+          new Set(['url', 'acquireTimeout', 'connectTimeout', 'startupParameters', 'maxConnections']),
+        );
   if (
     configKeys?.has('url') !== true ||
     !hasClosedNativeInstance(environment, client) ||

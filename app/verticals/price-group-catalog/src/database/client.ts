@@ -1,6 +1,6 @@
 /* oxlint-disable effect-native/no-effect-provide-in-library -- Native Drizzle executor construction is the owner database factory boundary; expires: 2027-03-31. */
-import type { DatabasePoolDeadlines } from '@app/core-runtime';
-import { DatabaseConfig, configureDatabasePool } from '@app/core-runtime';
+import type { DatabasePoolSettings } from '@app/core-runtime';
+import { DatabaseConfig, OwnerDatabasePool, configureDatabasePool, observeDatabasePool } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import type { Scope } from 'effect';
@@ -26,24 +26,22 @@ type ContextServiceContract<Service> =
   Service extends Context.Key<infer _Identifier, infer Contract> ? Contract : never;
 
 export const makePriceGroupCatalogDatabase = Effect.fn('PriceGroupCatalogDatabase.make')(function* makeDatabase(
-  configuration: ContextServiceContract<typeof DatabaseConfig> & {
-    readonly maxConnections?: number;
-    readonly poolDeadlines?: Partial<DatabasePoolDeadlines>;
-  },
+  configuration: ContextServiceContract<typeof DatabaseConfig>,
+  pool: DatabasePoolSettings,
 ): Effect.fn.Return<
   ContextServiceContract<typeof PriceGroupCatalogDatabase>,
   PriceGroupCatalogDatabaseConnectionError,
   Scope.Scope
 > {
-  const poolConfiguration = yield* configureDatabasePool(
-    Redacted.make(configuration.connectionString),
-    configuration.poolDeadlines,
-  ).pipe(Effect.mapError((error) => new PriceGroupCatalogDatabaseConnectionError({ reason: error.reason })));
+  const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString), pool).pipe(
+    Effect.mapError((error) => new PriceGroupCatalogDatabaseConnectionError({ reason: error.reason })),
+  );
   const reactivity = yield* Reactivity.make;
-  const client = yield* PgClient.make({ ...poolConfiguration, maxConnections: configuration.maxConnections }).pipe(
+  const client = yield* PgClient.make(poolConfiguration).pipe(
     Effect.provideService(Reactivity.Reactivity, reactivity),
     Effect.mapError(connectionFailure),
   );
+  yield* observeDatabasePool(pool)(client.poolStats);
   return {
     executor: yield* makeWithDefaults({ relations: priceGroupCatalogRelations }).pipe(
       Effect.provideService(PgClient.PgClient, client),
@@ -55,6 +53,7 @@ export const PriceGroupCatalogDatabaseLive = Layer.effect(
   PriceGroupCatalogDatabase,
   Effect.gen(function* makePriceGroupCatalogDatabaseService() {
     const configuration = yield* DatabaseConfig;
-    return yield* makePriceGroupCatalogDatabase(configuration);
+    const pool = yield* OwnerDatabasePool;
+    return yield* makePriceGroupCatalogDatabase(configuration, pool);
   }),
 );

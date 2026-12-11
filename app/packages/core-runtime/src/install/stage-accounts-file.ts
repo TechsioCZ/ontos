@@ -52,6 +52,7 @@ const StageAccountSchema = Schema.Struct({
 export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.storefront-client',
   'commerce.storefront-registry.storefront-client',
+  'commerce.search.discovery-projection',
   'core.identity-provider',
   'core.media.ingest',
   'payment.source-ingress',
@@ -66,6 +67,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.catalog.symmy-variant-gtin-recovery',
   'commerce.catalog.symmy-variant-localized-facts',
   'commerce.catalog.symmy-variant-localized-facts-recovery',
+  'commerce.assortment.discovery-build-facts',
   'commerce.assortment.symmy-fixture-currentness',
   'commerce.inventory.source-write',
   'commerce.inventory.source-read',
@@ -86,6 +88,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'party.registry.invitation-original-address-read',
   'party.registry.source-write',
   'party.registry.source-read',
+  'commerce.customer-context.discovery-build-facts',
   'commerce.customer-context.source-write',
   'commerce.customer-context.source-profile-proof',
   'commerce.customer-context.source-read',
@@ -233,7 +236,13 @@ export const parseStageAccountsFile = Effect.fn('StageAccountsFile.parse')(funct
       'A core system workload is never bound from this file: enroll it with core.identity.change-system-workload-enrollment',
     );
   }
-  if (tenantWorkloads.some(({ principalId }) => !activePrincipalIdSet.has(principalId))) {
+  if (
+    file.tenants.some(
+      ({ accounts: tenantAccounts, workloads }) =>
+        workloads?.some(({ principalId }) => !tenantAccounts.some((account) => account.principalId === principalId)) ===
+        true,
+    )
+  ) {
     return yield* invalid('Every registered workload needs a principal of its own tenant');
   }
   if (

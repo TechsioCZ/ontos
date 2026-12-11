@@ -4,7 +4,7 @@ import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema } from '
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import {
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
@@ -62,8 +62,8 @@ const fixture = Effect.gen(function* completionFixture() {
   const claimFixture = makeNativeOutboxWorkerFixture(workers);
   const snapshot = yield* loadActiveApplicationComposition(claimFixture.authority);
   yield* isolated.publishInitialComposition(snapshot);
-  const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin);
-  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime);
+  const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.worker);
   const tenantId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
   yield* runtime.insert(tenants).values({
     defaultLocale: 'en',

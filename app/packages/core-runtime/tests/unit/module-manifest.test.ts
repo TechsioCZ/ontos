@@ -14,9 +14,11 @@ import {
   decodeOntosModuleDeploymentContract,
   defineOntosModuleManifest,
   projectOntosModuleOperationContracts,
+  projectOntosStaffSearchRegistrations,
   validateOntosModuleExecutableReferences,
   validateOntosModuleManifestFields,
 } from '../../src/modules/manifest.ts';
+import type { OntosStaffSearchRegistrationInput } from '../../src/modules/manifest.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { fixtureActionAccess, fixtureReadAccess } from '../support/access-declaration-fixtures.ts';
 import {
@@ -35,6 +37,7 @@ import { ONTOS_SHELL_CONTRIBUTION_ABI } from '../../src/modules/application-comp
 import { toModuleAccessObjectId, toResourceAccessObjectId } from '../../src/permissions/context-access.ts';
 import { toSpiceDbActionObjectId } from '../../src/permissions/service.ts';
 import { CoreSearchResourceRefSchema } from '../../src/search/projection.ts';
+import { admitCoreSearchStaffRegistration } from '../../src/search/foundation/contracts.ts';
 import { makeApplicationCompositionSnapshotFixture } from '../../src/testing/module-contract.ts';
 
 const componentValue = () => null;
@@ -1079,4 +1082,293 @@ it('refuses a protected Action contract that carries no access at all (O62)', ()
       accessWorkload: { reason: 'machine provisioning only', workloads: ['property.machine-provisioner'] },
     }),
   ).toBe(true);
+});
+
+const staffSearchRegistration = (unit: { moduleId: string; resourceType: string; writerModuleKey: string }) => ({
+  declaration: {
+    dimensions: ['legal-entity', 'record-key'],
+    exactLookup: true,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required' as const,
+    searchable: true,
+  },
+  fields: { body: ['notes'], identifiers: ['code'], secondary: ['address'], title: 'name' },
+  unit,
+});
+const ownUnit = { moduleId: 'property.registry', resourceType: 'property.unit', writerModuleKey: 'property.registry' };
+const staffSearchSurface = (staffSearch: readonly OntosStaffSearchRegistrationInput[]) => ({
+  ...searchableUnitSurface('property.registry.unit.search'),
+  staffSearch,
+});
+
+it('declares staff search registrations and carries them unchanged into the deployment contract', () => {
+  const registration = staffSearchRegistration(ownUnit);
+  const manifest = defineOntosModuleManifest({
+    ...emptyManifestInput(),
+    publicSurface: staffSearchSurface([registration]),
+  });
+  expect(manifest.publicSurface.staffSearch).toStrictEqual([registration]);
+  expect(Object.isFrozen(manifest.publicSurface.staffSearch?.[0]?.fields.identifiers)).toBe(true);
+  // A module without staff search keeps the slot absent.
+  expect(defineOntosModuleManifest(emptyManifestInput()).publicSurface).not.toHaveProperty('staffSearch');
+
+  const { resourceTypes, search } = manifest.publicSurface;
+  const contract = {
+    deployment: { appId: 'property-registry', buildMarker: 'build-1' },
+    manifest: {
+      ...emptyManifestInput(),
+      publicSurface: {
+        actions: [],
+        api: [],
+        components: [],
+        events: [],
+        reports: [],
+        resourceTypes,
+        search,
+        shellContributions: emptyManifestInput().publicSurface.shellContributions,
+        staffSearch: manifest.publicSurface.staffSearch,
+      },
+    },
+    runtime: { outboxSubscriptions: [] },
+    schemaVersion: ONTOS_MODULE_CONTRACT_SCHEMA_VERSION,
+  };
+  const decoded = decodeOntosModuleDeploymentContract(contract);
+  expect(decoded.manifest.publicSurface.staffSearch).toStrictEqual([registration]);
+  const wire = Schema.fromJsonString(OntosModuleDeploymentContractSchema);
+  expect(Schema.decodeSync(wire)(Schema.encodeSync(wire)(decoded))).toStrictEqual(decoded);
+
+  // The serialized slot keeps strict keys and the same ownership and uniqueness rules.
+  const withStaffSearch = (staffSearch: readonly object[]) => ({
+    ...contract,
+    manifest: { ...contract.manifest, publicSurface: { ...contract.manifest.publicSurface, staffSearch } },
+  });
+  expect(() => decodeOntosModuleDeploymentContract(withStaffSearch([{ ...registration, listRead: {} }]))).toThrow();
+  expect(() => decodeOntosModuleDeploymentContract(withStaffSearch([registration, registration]))).toThrow();
+  expect(() =>
+    decodeOntosModuleDeploymentContract(
+      withStaffSearch([staffSearchRegistration({ ...ownUnit, moduleId: 'billing.invoice' })]),
+    ),
+  ).toThrow();
+});
+
+it('refuses duplicate, foreign, foreign-written, undeclared and widened staff search registrations', () => {
+  const define = (staffSearch: readonly ReturnType<typeof staffSearchRegistration>[]) => () =>
+    defineOntosModuleManifest({ ...emptyManifestInput(), publicSurface: staffSearchSurface(staffSearch) });
+  expect(define([staffSearchRegistration(ownUnit), staffSearchRegistration(ownUnit)])).toThrow(
+    /duplicate staff search unit property\.unit/u,
+  );
+  expect(define([staffSearchRegistration({ ...ownUnit, moduleId: 'billing.invoice' })])).toThrow(
+    /must be owned and written by manifest module property\.registry/u,
+  );
+  expect(define([staffSearchRegistration({ ...ownUnit, writerModuleKey: 'billing.invoice' })])).toThrow(
+    /must be owned and written by manifest module property\.registry/u,
+  );
+  expect(define([staffSearchRegistration({ ...ownUnit, resourceType: 'property.building' })])).toThrow(
+    /undeclared resource type property\.building/u,
+  );
+});
+
+const UNIT_NOTES_GATE = 'property.registry.unit.read-notes';
+const notesGroup = {
+  fieldClass: 'notes',
+  fields: ['notes'],
+  key: UNIT_NOTES_GATE,
+  kind: 'field_read' as const,
+  modes: ['run' as const],
+  placement: { group: 'property', level: 'extended' as const },
+  risk: 'sensitive' as const,
+  selectors: [],
+};
+
+/** The owner's governed LIST read of units, with one field read group over the notes. */
+const unitListRead = (
+  overrides: {
+    readonly accessKind?: 'detail' | 'list';
+    readonly legalEntityScope?: 'optional' | 'required';
+    readonly owner?: string;
+    readonly resource?: string;
+    readonly returnsCode?: boolean;
+  } = {},
+) => {
+  const owner = overrides.owner ?? 'property.registry';
+  const item = {
+    address: Schema.String,
+    name: Schema.String,
+    notes: Schema.optionalKey(Schema.String),
+  };
+  return defineRead(
+    {
+      accessDeclaration: { ...fixtureReadAccess(owner), key: `${owner}.${overrides.resource ?? 'unit'}.list` },
+      accessFieldGroups: [{ ...notesGroup, key: `${owner}.unit.read-notes` }],
+      accessKind: overrides.accessKind ?? 'list',
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'read',
+        authorization: { kind: 'protected' },
+        entrypointKey: `${owner}.api.units`,
+        moduleKey: owner,
+        role: 'api',
+      }),
+      evidencePolicy: { captureMode: 'metadata_only', policyKey: `${owner}.units.evidence.v1` },
+      inputSchema: Schema.Struct({}),
+      legalEntityScope: overrides.legalEntityScope ?? 'required',
+      owningModuleKey: owner,
+      policies: [],
+      readKey: `${owner}.api.units`,
+      resultSchema: Schema.Array(
+        Schema.Struct(overrides.returnsCode === false ? item : { ...item, code: Schema.String }),
+      ),
+      schemaVersion: '1',
+    },
+    () => Effect.succeed({ evidence: { resultCount: 0 }, result: [] }),
+    () => Effect.succeed({}),
+  );
+};
+
+const coveringGates = (notes: readonly string[] = [UNIT_NOTES_GATE], code: readonly string[] = []) => [
+  { field: 'name', gates: [] },
+  { field: 'address', gates: [] },
+  { field: 'notes', gates: notes },
+  { field: 'code', gates: code },
+];
+
+type BoundListRead = NonNullable<OntosStaffSearchRegistrationInput['listRead']>;
+
+const boundSurface = (listRead: BoundListRead) =>
+  staffSearchSurface([{ ...staffSearchRegistration(ownUnit), listRead }]);
+
+const defineBound = (listRead: BoundListRead) => () =>
+  defineOntosModuleManifest({ ...emptyManifestInput(), publicSurface: boundSurface(listRead) });
+
+const projectAdmissions = (listRead?: BoundListRead) =>
+  projectOntosStaffSearchRegistrations(
+    defineOntosModuleManifest({
+      ...emptyManifestInput(),
+      publicSurface:
+        listRead === undefined ? staffSearchSurface([staffSearchRegistration(ownUnit)]) : boundSurface(listRead),
+    }),
+  )?.map(admitCoreSearchStaffRegistration);
+
+it('resolves a staff unit list read against the read registration and publishes its descriptor binding', () => {
+  const read = unitListRead();
+  const manifest = defineOntosModuleManifest({
+    ...emptyManifestInput(),
+    publicSurface: boundSurface({ fieldGates: coveringGates(), read }),
+  });
+  // The in-process manifest keeps the read registration itself; the deployment form is projected from it.
+  expect(manifest.publicSurface.staffSearch?.[0]?.listRead?.read).toBe(read);
+  const [projected] = projectOntosStaffSearchRegistrations(manifest) ?? [];
+  expect(projected?.listRead).toStrictEqual({
+    accessDeclaration: read.descriptor.accessDeclaration,
+    accessFieldGroups: read.descriptor.accessFieldGroups,
+    fieldGates: coveringGates(),
+    readKey: 'property.registry.api.units',
+  });
+  expect(projected === undefined ? undefined : admitCoreSearchStaffRegistration(projected)).toStrictEqual({
+    kind: 'indexed',
+  });
+
+  const { resourceTypes, search } = manifest.publicSurface;
+  const contract = {
+    deployment: { appId: 'property-registry', buildMarker: 'build-1' },
+    manifest: {
+      ...emptyManifestInput(),
+      publicSurface: {
+        ...emptyManifestInput().publicSurface,
+        api: [],
+        components: [],
+        resourceTypes,
+        search,
+        staffSearch: projectOntosStaffSearchRegistrations(manifest),
+      },
+    },
+    runtime: { outboxSubscriptions: [] },
+    schemaVersion: ONTOS_MODULE_CONTRACT_SCHEMA_VERSION,
+  };
+  expect(decodeOntosModuleDeploymentContract(contract).manifest.publicSurface.staffSearch?.[0]?.listRead?.readKey).toBe(
+    'property.registry.api.units',
+  );
+  // An installed contract whose binding is incoherent is refused, never classified weaker.
+  const tampered = (listRead: { readonly fieldGates?: BoundListRead['fieldGates']; readonly readKey?: string }) => ({
+    ...contract,
+    manifest: {
+      ...contract.manifest,
+      publicSurface: {
+        ...contract.manifest.publicSurface,
+        staffSearch: [{ ...projected, listRead: { ...projected?.listRead, ...listRead } }],
+      },
+    },
+  });
+  expect(() => decodeOntosModuleDeploymentContract(tampered({ readKey: 'billing.invoice.api.units' }))).toThrow();
+  expect(() => decodeOntosModuleDeploymentContract(tampered({ fieldGates: coveringGates().slice(1) }))).toThrow();
+  expect(() =>
+    decodeOntosModuleDeploymentContract(tampered({ fieldGates: coveringGates(['property.registry.unit.read-other']) })),
+  ).toThrow();
+  // An installed binding that drops the gate governing a mapped field is refused, never indexed without it.
+  expect(() => decodeOntosModuleDeploymentContract(tampered({ fieldGates: coveringGates([]) }))).toThrow();
+  // So is one whose declaration governs another resource of the same owner.
+  const building = unitListRead({ resource: 'building' }).descriptor.accessDeclaration;
+  expect(() =>
+    decodeOntosModuleDeploymentContract({
+      ...contract,
+      manifest: {
+        ...contract.manifest,
+        publicSurface: {
+          ...contract.manifest.publicSurface,
+          staffSearch: [{ ...projected, listRead: { ...projected?.listRead, accessDeclaration: building } }],
+        },
+      },
+    }),
+  ).toThrow();
+});
+
+it('refuses a staff list read of another owner, of another company scope, that lists nothing or covers fields wrongly', () => {
+  const define = defineBound;
+  // A copied declaration is not a binding: the owner names the read registration itself.
+  const copied = {
+    accessDeclaration: fixtureReadAccess('property.registry'),
+    fieldGates: coveringGates(),
+    read: unitListRead(),
+  };
+  expect(define(copied)).toThrow(/unsupported private field accessDeclaration/u);
+  expect(define({ fieldGates: coveringGates(), read: unitListRead({ legalEntityScope: 'optional' }) })).toThrow(
+    /declares the required company scope against the optional scope of its list read/u,
+  );
+  expect(define({ fieldGates: coveringGates(), read: unitListRead({ owner: 'billing.invoice' }) })).toThrow(
+    /list read must be owned by manifest module property\.registry/u,
+  );
+  expect(define({ fieldGates: coveringGates(), read: unitListRead({ accessKind: 'detail' }) })).toThrow(
+    /does not list records/u,
+  );
+  expect(define({ fieldGates: coveringGates().slice(1), read: unitListRead() })).toThrow(
+    /field gates do not cover exactly its mapped fields/u,
+  );
+  expect(define({ fieldGates: [...coveringGates(), { field: 'name', gates: [] }], read: unitListRead() })).toThrow(
+    /field gates do not cover exactly its mapped fields/u,
+  );
+  expect(define({ fieldGates: coveringGates(['property.registry.unit.read-other']), read: unitListRead() })).toThrow(
+    /not a field read group of its list read/u,
+  );
+  // The notes are governed by the read's notes group: leaving that gate out would expose them to a caller denied it.
+  expect(define({ fieldGates: coveringGates([]), read: unitListRead() })).toThrow(
+    /omits a field read group that governs its mapped field notes/u,
+  );
+  // A real LIST read of the same owner, for another of its resources, is not this unit's list read.
+  expect(define({ fieldGates: coveringGates(), read: unitListRead({ resource: 'building' }) })).toThrow(
+    /not a read declaration of module property\.registry for its resource/u,
+  );
+  // A mapped field the read does not return cannot be proved ungoverned.
+  expect(define({ fieldGates: coveringGates(), read: unitListRead({ returnsCode: false }) })).toThrow(
+    /maps field code, which its list read property\.registry\.api\.units does not return/u,
+  );
+});
+
+it('admits a registration as indexed only with a representable bound list read', () => {
+  const project = projectAdmissions;
+  // Absent binding: the owner serves an exact lookup, so the unit is exact-lookup only, never indexed.
+  expect(project()?.[0]?.kind).toBe('exact-lookup-only');
+  // A gated identifier cannot be hidden by any weight class.
+  expect(
+    project({ fieldGates: coveringGates([UNIT_NOTES_GATE], [UNIT_NOTES_GATE]), read: unitListRead() })?.[0]?.kind,
+  ).toBe('exact-lookup-only');
+  expect(project({ fieldGates: coveringGates(), read: unitListRead() })?.[0]?.kind).toBe('indexed');
 });

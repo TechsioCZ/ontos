@@ -16,6 +16,8 @@ import {
   PriceGroupOwnedDatabaseCertificateSchema,
   PriceGroupTemporalBootstrapSchema,
   PriceGroupTemporalResponseSchema,
+  receivePriceGroupTemporalReply,
+  receiverExitedStage,
   guardPriceGroupOwnedDatabase,
   priceGroupTemporalClosedEnvironment,
   priceGroupTemporalProtocol,
@@ -39,7 +41,7 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { PriceGroupCreatedResultSchema } from '@app/price-group-catalog-contracts/price-group';
@@ -453,10 +455,12 @@ const services = NodeServices.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
 );
+
 class TemporalNativeFailure extends Schema.TaggedError<TemporalNativeFailure>()('TemporalNativeFailure', {
   stage: Schema.String,
 }) {}
 const fail = (stage: string) => new TemporalNativeFailure({ stage });
+
 const requireCondition = (condition: boolean, stage: string) => (condition ? Effect.void : Effect.fail(fail(stage)));
 const MarkerSchema = Schema.Struct({
   appId: Schema.Literals(['commerce-customer-context', 'party-registry', 'price-group-catalog']),
@@ -834,25 +838,17 @@ const startReceiver = Effect.fn('TemporalNative.startReceiver')(function* startR
     }),
     Effect.forkScoped,
   );
-  const receive = Effect.raceFirst(
-    channel.next,
-    child.exitCode.pipe(Effect.flatMap(() => Effect.fail(fail('receiver-exited')))),
-  ).pipe(
-    Effect.flatMap((response) => {
-      if (response.type === 'FAILED') {
-        const stage = response.code === undefined ? response.stage : `${response.stage}:${response.code}`;
-        return Effect.fail(fail(stage));
-      }
-      return Effect.succeed(response);
-    }),
+  yield* Effect.raceFirst(
+    channel.awaitPeer,
+    child.exitCode.pipe(Effect.flatMap(() => Effect.fail(fail(receiverExitedStage)))),
   );
+  const receive = receivePriceGroupTemporalReply(channel.next, child.isRunning, fail);
 
   const send = (command: Schema.Json) =>
     Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(command).pipe(
       Effect.flatMap((line) =>
         (Schema.is(Schema.Struct({ type: Schema.Literal('stop') }))(command) ? channel.beginClose : Effect.void).pipe(
           Effect.andThen(channel.send(line)),
-          Effect.raceFirst(child.exitCode.pipe(Effect.flatMap(() => Effect.fail(fail('receiver-exited'))))),
         ),
       ),
     );
@@ -958,6 +954,14 @@ const makeTemporalNative = Effect.fn('TemporalNative.make')(function* makeTempor
     }),
     (resource) => Effect.orDie(resource.close()),
   );
+  // Party writes a staff entry for every Party it creates, so the tenant's staff corpus is provisioned for the
+  // Composition as an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+    principalId: fixture.manager.principalId,
+    snapshot,
+    tenantId: fixture.tenantId,
+  });
   yield* diagnosticStage('P_FIXTURE_DONE');
   const actor = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   const authority = yield* makeAuthority(
@@ -2775,10 +2779,15 @@ const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapByteBudge
       type: Schema.Literal('BOOTED'),
       version: Schema.Literal('ontos.price-group-current.fixture.v1'),
     });
+    const failureSchema = Schema.Struct({
+      stage: Schema.Literal('CATALOG_INPUT_FRAME_LIMIT'),
+      type: Schema.Literal('FAILED'),
+      version: Schema.Literal('ontos.price-group-current.fixture.v1'),
+    });
     for (const wireByteLength of [524_288, 524_289]) {
       yield* Effect.scoped(
         Effect.gen(function* checkActualReceiverBoundary() {
-          const channel = yield* openPriceGroupTemporalChannel(readySchema);
+          const channel = yield* openPriceGroupTemporalChannel(Schema.Union([readySchema, failureSchema]));
           const child = yield* ChildProcess.make(process.execPath, [catalog.artifact], {
             cwd: catalog.directory,
             env: {
@@ -2793,19 +2802,24 @@ const bootstrapByteBudgetScenario = Effect.fn('TemporalNative.bootstrapByteBudge
           yield* Stream.runDrain(child.stderr).pipe(Effect.forkScoped);
           yield* Stream.runDrain(child.stdout).pipe(Effect.forkScoped);
           // JSON whitespace preserves every actual authority, owner contract and credential byte.
-          // channel.send appends the one newline included in the receiver's cumulative byte budget.
+          // channel.send appends the one newline included in the receiver's per-frame byte budget.
           const paddedLine = `${' '.repeat(wireByteLength - bootstrapByteLength)}${bootstrapLine}`;
           expect(new TextEncoder().encode(`${paddedLine}\n`).byteLength).toBe(wireByteLength);
+          yield* channel.send(paddedLine);
           if (wireByteLength === 524_288) {
-            yield* channel.send(paddedLine);
-            const ready = yield* channel.next;
-            expect(ready.compositionRevision).toBe(native.snapshot.composition.revision);
-            expect(ready.buildMarker).toBe(catalog.marker.buildMarker);
+            expect(yield* channel.next).toMatchObject({
+              buildMarker: catalog.marker.buildMarker,
+              compositionRevision: native.snapshot.composition.revision,
+              type: 'BOOTED',
+            });
           } else {
-            yield* channel.send(paddedLine).pipe(Effect.ignore);
-            const result = yield* channel.next.pipe(Effect.exit);
-            expect(Exit.isFailure(result)).toBe(true);
+            // A final reply must remain readable after the child has exited.
             expect(Number(yield* child.exitCode)).not.toBe(0);
+            expect(yield* channel.next).toEqual({
+              stage: 'CATALOG_INPUT_FRAME_LIMIT',
+              type: 'FAILED',
+              version: 'ontos.price-group-current.fixture.v1',
+            });
           }
         }),
       );

@@ -1,0 +1,51 @@
+import type { AnyOutboxWorkerRegistration } from '@app/core-runtime';
+
+// <generated-outbox-worker-imports>
+import { observeAssortmentBindingCreatedWorker } from './observe-assortment-binding-created.worker.ts';
+import { observeAssortmentBindingEndedWorker } from './observe-assortment-binding-ended.worker.ts';
+import { observeAssortmentBindingReplacedWorker } from './observe-assortment-binding-replaced.worker.ts';
+import { observeAssortmentBoundaryCreatedWorker } from './observe-assortment-boundary-created.worker.ts';
+import { observeAssortmentBoundaryEndedWorker } from './observe-assortment-boundary-ended.worker.ts';
+import { observeAssortmentBoundaryReplacedWorker } from './observe-assortment-boundary-replaced.worker.ts';
+import { observeAssortmentRuleCreatedWorker } from './observe-assortment-rule-created.worker.ts';
+import { observeAssortmentRuleRetiredWorker } from './observe-assortment-rule-retired.worker.ts';
+import { observeAssortmentRuleRevisionCreatedWorker } from './observe-assortment-rule-revision-created.worker.ts';
+import { observeCatalogBrandDescriptiveChangedWorker } from './observe-catalog-brand-descriptive-changed.worker.ts';
+import { observeCatalogPackageDefinitionRevisedWorker } from './observe-catalog-package-definition-revised.worker.ts';
+import { observeCatalogProductConfigurationPublishedWorker } from './observe-catalog-product-configuration-published.worker.ts';
+import { observeCatalogProductDescriptionChangedWorker } from './observe-catalog-product-description-changed.worker.ts';
+import { observeCatalogProductLifecycleChangedWorker } from './observe-catalog-product-lifecycle-changed.worker.ts';
+import { observeCatalogProductRelationshipChangedWorker } from './observe-catalog-product-relationship-changed.worker.ts';
+import { observeCatalogProductUnitRevisedWorker } from './observe-catalog-product-unit-revised.worker.ts';
+import { observeCatalogSelectionSourceChangedWorker } from './observe-catalog-selection-source-changed.worker.ts';
+import { observeCatalogSetCompositionRevisedWorker } from './observe-catalog-set-composition-revised.worker.ts';
+import { observeCatalogVariantAxesChangedWorker } from './observe-catalog-variant-axes-changed.worker.ts';
+import { observeCustomerContextMarketBootstrapPolicyChangedWorker } from './observe-customer-context-market-bootstrap-policy-changed.worker.ts';
+import { runSearchProjectionWorkWorker } from './run-search-projection-work.worker.ts';
+// </generated-outbox-worker-imports>
+
+export const outboxWorkers = Object.freeze([
+  // <generated-outbox-worker-registrations>
+  observeAssortmentBindingCreatedWorker,
+  observeAssortmentBindingEndedWorker,
+  observeAssortmentBindingReplacedWorker,
+  observeAssortmentBoundaryCreatedWorker,
+  observeAssortmentBoundaryEndedWorker,
+  observeAssortmentBoundaryReplacedWorker,
+  observeAssortmentRuleCreatedWorker,
+  observeAssortmentRuleRetiredWorker,
+  observeAssortmentRuleRevisionCreatedWorker,
+  observeCatalogBrandDescriptiveChangedWorker,
+  observeCatalogPackageDefinitionRevisedWorker,
+  observeCatalogProductConfigurationPublishedWorker,
+  observeCatalogProductDescriptionChangedWorker,
+  observeCatalogProductLifecycleChangedWorker,
+  observeCatalogProductRelationshipChangedWorker,
+  observeCatalogProductUnitRevisedWorker,
+  observeCatalogSelectionSourceChangedWorker,
+  observeCatalogSetCompositionRevisedWorker,
+  observeCatalogVariantAxesChangedWorker,
+  observeCustomerContextMarketBootstrapPolicyChangedWorker,
+  runSearchProjectionWorkWorker,
+  // </generated-outbox-worker-registrations>
+]) satisfies readonly AnyOutboxWorkerRegistration[];

@@ -41,7 +41,16 @@ import { catalogSelectionPackageUnitBasisForScope } from '../../src/persistence/
 import {
   CATALOG_TABLES,
   catalogRelations,
+  discoveryFieldGrantRevisions,
+  discoveryFieldGrants,
+  discoveryLocalizedLabelRevisions,
+  discoveryLocalizedLabels,
+  discoveryUnitBindingRevisions,
+  discoveryUnitBindings,
   gatewayAssertionRedemptions,
+  productInventoryEpochs,
+  searchSourceEpochs,
+  searchSourceImpacts,
   setCompositions,
   setCompositionRevisions,
   setCompositionComponents,
@@ -87,6 +96,7 @@ import {
   Match,
   Option,
   Redacted,
+  Ref,
   Result,
   Schema,
   Stream,
@@ -123,6 +133,7 @@ import {
   variantAxisPersistenceForScope,
 } from '../../src/persistence/variant-axis-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 class ProductAxisReceiverFailure extends Schema.TaggedError<ProductAxisReceiverFailure>()(
   'ProductAxisReceiverFailure',
@@ -157,15 +168,17 @@ const produceCatalogSelection = Effect.fn('SetEffectiveRevision.produceSelection
   const evidenceRefs: readonly [string, ...string[]] = ['fixture:1270:observed-matte-sample'];
   const absentText = Option.getOrUndefined(Option.none<string>());
   const catalog = yield* catalogPersistenceForScope(transaction, scope);
-  const created = yield* catalog.create({
-    actionInvocationId: yield* nextId,
-    description: absentText,
-    name: 'Observed sample',
-    principalId,
-    reason,
-    tenantId: scope.tenantId,
-    variantId: absentText,
-  });
+  const created = yield* catalog
+    .create({
+      actionInvocationId: yield* nextId,
+      description: absentText,
+      name: 'Observed sample',
+      principalId,
+      reason,
+      tenantId: scope.tenantId,
+      variantId: absentText,
+    })
+    .pipe(withUnrecordedStaffWrites);
   const createdResult = yield* Match.value(created).pipe(
     Match.tag('created', (result) => Effect.succeed(result)),
     Match.orElse(() =>
@@ -432,16 +445,18 @@ const produceCatalogSelection = Effect.fn('SetEffectiveRevision.produceSelection
       Effect.fail(new ProductAxisReceiverFailure({ reason: 'Catalog producer did not return confirmed' })),
     ),
   );
-  const localized = yield* localizedProductFactsPersistenceForScope(transaction, scope).changeProduct({
-    actionInvocationId: yield* nextId,
-    evidenceRefs,
-    expectedRevision: 0,
-    locale: 'en',
-    principalId,
-    productRef,
-    reason,
-    value: { facts: { name: 'Observed sample' }, kind: 'SET' },
-  });
+  const localized = yield* localizedProductFactsPersistenceForScope(transaction, scope)
+    .changeProduct({
+      actionInvocationId: yield* nextId,
+      evidenceRefs,
+      expectedRevision: 0,
+      locale: 'en',
+      principalId,
+      productRef,
+      reason,
+      value: { facts: { name: 'Observed sample' }, kind: 'SET' },
+    })
+    .pipe(withUnrecordedStaffWrites);
   yield* demand(
     Match.value(localized).pipe(
       Match.when({ kind: 'CHANGED' }, () => true),
@@ -516,14 +531,16 @@ const produceCatalogSelection = Effect.fn('SetEffectiveRevision.produceSelection
   }
   const categories = yield* categoryPersistenceForScope(transaction, scope);
   const categoryId = yield* nextId;
-  yield* categories.createCategory({
-    actionInvocationId: yield* nextId,
-    categoryId,
-    name: `Samples ${yield* nextId}`,
-    principalId,
-    reason,
-    tenantId: scope.tenantId,
-  });
+  yield* categories
+    .createCategory({
+      actionInvocationId: yield* nextId,
+      categoryId,
+      name: `Samples ${yield* nextId}`,
+      principalId,
+      reason,
+      tenantId: scope.tenantId,
+    })
+    .pipe(withUnrecordedStaffWrites);
   yield* categories.addAssignment({
     actionInvocationId: yield* nextId,
     categoryId,
@@ -644,6 +661,7 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   );
   const runOwnerBootstrap = Effect.fn('SetEffectiveRevision.runOwnerBootstrap')(function* runOwnerBootstrap(
     mode: 'migrate' | 'verify',
+    expectedFailure?: string,
   ) {
     yield* guardOwned();
     const child = yield* ChildProcess.make(
@@ -665,15 +683,28 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
         stdout: 'pipe',
       },
     );
-    const [code] = yield* Effect.all([child.exitCode, Stream.runDrain(child.stdout), Stream.runDrain(child.stderr)], {
-      concurrency: 3,
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: '20 seconds',
-        orElse: () => Effect.fail(new ProductAxisReceiverFailure({ reason: 'Owned Catalog bootstrap timed out' })),
-      }),
+    const [code, stdout, stderr] = yield* Effect.all(
+      [
+        child.exitCode,
+        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+      ],
+      { concurrency: 3 },
     );
-    yield* demand(code === 0, 'Owned normal Catalog migration or verification failed');
+    const secrets = [admin, runtime]
+      .flatMap(({ connectionString }) => {
+        const { password } = new URL(connectionString);
+        return [connectionString, password, decodeURIComponent(password)];
+      })
+      .filter((secret) => secret.length > 0);
+    let diagnostic = `${stdout}\n${stderr}`;
+    for (const secret of secrets) {
+      diagnostic = diagnostic.replaceAll(secret, '[REDACTED]');
+    }
+    yield* demand(
+      expectedFailure === undefined ? code === 0 : code !== 0 && diagnostic.includes(expectedFailure),
+      `Unexpected result from owned Catalog ${mode} (exit ${code}): ${diagnostic.slice(-8000)}`,
+    );
     yield* guardOwned();
   });
   yield* runOwnerBootstrap('migrate');
@@ -700,13 +731,48 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   // No global roles, passwords, default privileges, RLS settings or source database are changed.
   yield* catalogAdmin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
   const tenantTables = CATALOG_TABLES.filter((table) => table !== gatewayAssertionRedemptions);
+  const readOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
+    productInventoryEpochs,
+    searchSourceEpochs,
+    searchSourceImpacts,
+  ];
+  const appendOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
+    discoveryFieldGrantRevisions,
+    discoveryLocalizedLabelRevisions,
+    discoveryUnitBindingRevisions,
+  ];
+  const headTables: readonly (typeof tenantTables)[number][] = [
+    discoveryFieldGrants,
+    discoveryLocalizedLabels,
+    discoveryUnitBindings,
+  ];
+  const writableTenantTables = tenantTables.filter(
+    (table) =>
+      !(readOnlyTenantTables.includes(table) || appendOnlyTenantTables.includes(table) || headTables.includes(table)),
+  );
+  // Discovery owner decisions keep the migration's append-only ACL: read and append, nothing else.
   yield* Effect.forEach(
-    tenantTables,
+    appendOnlyTenantTables,
+    (table) => catalogAdmin.execute(sql`grant select,insert on table ${table} to ${runtimeRole}`, 'objects'),
+    { concurrency: 1, discard: true },
+  );
+  // The epochs and the impact ledger are fence-maintained; keep the migrations' read-only runtime boundary.
+  yield* Effect.forEach(
+    readOnlyTenantTables,
+    (table) => catalogAdmin.execute(sql`grant select on table ${table} to ${runtimeRole}`, 'objects'),
+    { concurrency: 1, discard: true },
+  );
+  yield* Effect.forEach(
+    headTables,
+    (table) => catalogAdmin.execute(sql`grant select,insert,update on table ${table} to ${runtimeRole}`, 'objects'),
+    { concurrency: 1, discard: true },
+  );
+  yield* Effect.forEach(
+    writableTenantTables,
     (table) =>
       catalogAdmin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
     { concurrency: 1, discard: true },
   );
-  yield* catalogAdmin.execute(sql`grant usage,select on all sequences in schema catalog to ${runtimeRole}`, 'objects');
   const [acl] = yield* adminClient<{
     can_create: boolean;
     can_use: boolean;
@@ -715,7 +781,9 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     tables: number;
   }>`select count(*)::integer as tables,
     count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
-    count(*) filter (where c.relname <> 'gateway_assertion_redemptions'
+    count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs',
+        'search_source_epochs','search_source_impacts','discovery_field_grants',
+        'discovery_localized_labels','discovery_unit_bindings')
       and has_table_privilege(${runtime.user},c.oid,'SELECT')
       and has_table_privilege(${runtime.user},c.oid,'INSERT')
       and has_table_privilege(${runtime.user},c.oid,'UPDATE')
@@ -727,10 +795,39 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   expect(acl).toEqual({
     can_create: false,
     can_use: true,
-    complete: tenantTables.length,
+    complete: writableTenantTables.length,
     forced: tenantTables.length,
     tables: CATALOG_TABLES.length,
   });
+  const [inventory] = yield* adminClient<{ valid: boolean }>`select
+    (count(*) = ${readOnlyTenantTables.length} and bool_and(
+      has_table_privilege(${runtime.user},c.oid,'SELECT')
+      and not has_table_privilege(${runtime.user},c.oid,'INSERT')
+      and not has_table_privilege(${runtime.user},c.oid,'UPDATE')
+      and not has_table_privilege(${runtime.user},c.oid,'DELETE')
+      and not has_table_privilege(${runtime.user},c.oid,'TRUNCATE')
+      and not has_table_privilege(${runtime.user},c.oid,'REFERENCES')
+      and not has_table_privilege(${runtime.user},c.oid,'TRIGGER')
+    )) as valid
+    from pg_class c join pg_namespace n on n.oid=c.relnamespace
+    where n.nspname='catalog' and c.relkind='r' and c.relname in
+      ('product_inventory_epochs','search_source_epochs','search_source_impacts')`;
+  expect(inventory).toEqual({ valid: true });
+  const [decisions] = yield* adminClient<{ valid: boolean }>`select
+    (count(*) = ${appendOnlyTenantTables.length} and bool_and(
+      has_table_privilege(${runtime.user},c.oid,'SELECT')
+      and has_table_privilege(${runtime.user},c.oid,'INSERT')
+      and not has_table_privilege(${runtime.user},c.oid,'UPDATE')
+      and not has_table_privilege(${runtime.user},c.oid,'DELETE')
+      and not has_table_privilege(${runtime.user},c.oid,'TRUNCATE')
+      and not has_table_privilege(${runtime.user},c.oid,'REFERENCES')
+      and not has_table_privilege(${runtime.user},c.oid,'TRIGGER')
+    )) as valid
+    from pg_class c join pg_namespace n on n.oid=c.relnamespace
+    where n.nspname='catalog' and c.relkind='r' and c.relname in
+      ('discovery_field_grant_revisions','discovery_localized_label_revisions',
+        'discovery_unit_binding_revisions')`;
+  expect(decisions).toEqual({ valid: true });
   const [replay] = yield* adminClient<{ valid: boolean }>`select
     (count(*) = 1 and bool_and(
       not c.relrowsecurity and not c.relforcerowsecurity
@@ -748,12 +845,10 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname='catalog' and c.relname='gateway_assertion_redemptions' and c.relkind='r'`;
   expect(replay?.valid).toBe(true);
-  const [sequences] = yield* adminClient<{ missing: number }>`select count(*)::integer as missing
-    from pg_class c join pg_namespace n on n.oid=c.relnamespace
-    where n.nspname='catalog' and c.relkind='S'
-      and not (has_sequence_privilege(${runtime.user},c.oid,'USAGE')
-        and has_sequence_privilege(${runtime.user},c.oid,'SELECT'))`;
-  expect(sequences?.missing).toBe(0);
+  const [sequence] = yield* adminClient<{ protected: boolean }>`select
+    not has_sequence_privilege(${runtime.user}, c.oid, 'USAGE,SELECT,UPDATE') as protected
+    from pg_class c where c.oid='catalog.search_source_impacts_impact_seq_seq'::regclass and c.relkind='S'`;
+  expect(sequence?.protected).toBe(true);
   yield* guardOwned();
   yield* runOwnerBootstrap('verify');
   yield* isolated.publishInitialComposition(composition);
@@ -1014,6 +1109,7 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     ) => Effect.Effect<Value, Failure, Requirements>,
   ) => fixture.prepareOwner(program).pipe(Effect.provideContext(fixtureContext));
   return {
+    adminClient,
     alternate,
     authorization,
     baseUrl,
@@ -1029,6 +1125,7 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     owner,
     produced,
     read,
+    runOwnerBootstrap,
     selected,
   };
 });
@@ -1644,12 +1741,8 @@ it.live(
       expect(afterFailure.invocations.filter(({ status }) => status === 'succeeded')).toHaveLength(
         beforeEvidence.invocations.filter(({ status }) => status === 'succeeded').length,
       );
-      const forbiddenLegalEntity = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
-      expect(
-        Schema.is(SelectionEvidenceForbiddenProblemSchema)(
-          yield* owner.read(selection, forbiddenLegalEntity).pipe(Effect.flip),
-        ),
-      ).toBe(true);
+      const companySelected = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+      expect((yield* owner.read(selection, companySelected)).evidence).toMatchObject({ status: 'VALID' });
       // v2: the one access gate decides this read (O62), so the principal with no assignment is
       // named on the fixture's own per-request owner seam (see `live-access-authority`).
       deniedAccess.deny(fixture.denied.principalId, 'commerce.catalog.selection-evidence.read');
@@ -1708,4 +1801,182 @@ it.live(
       expect((yield* owner.read(selection)).evidence).toMatchObject({ status: 'VALID' });
       expect(yield* state()).toEqual(before);
     }).pipe(Effect.provide(nativeServices)),
+);
+
+it.live(
+  'appends discovery decisions in order and rejects a head that does not name its latest decision at commit',
+  () =>
+    Effect.gen(function* discoveryHeadGuards() {
+      const owner = yield* makeSetEffectiveFixture();
+      const { tenantId } = owner.fixture;
+      const grantId = yield* nextId;
+      const principalId = yield* nextId;
+      const decidedAt = DateTime.toEpochMillis(yield* DateTime.now);
+      const head = {
+        currentRevision: 1,
+        field: 'NAME',
+        grantId,
+        resourceId: yield* nextId,
+        resourceType: 'commerce.catalog.product',
+        scope: 'B2C_GUEST_DISCOVERY',
+        tenantId,
+        use: 'DISPLAY',
+      };
+      const decision = Effect.fn('SetEffectiveRevision.discoveryDecision')(function* discoveryDecision(
+        revision: number,
+        state: 'GRANTED' | 'REVOKED',
+      ) {
+        return {
+          actingPrincipalId: principalId,
+          actionInvocationId: yield* nextId,
+          effectiveFrom: new Date(decidedAt + revision),
+          evidenceRefs: [`test:1599-discovery-decision-${revision}`],
+          grantId,
+          reason: `Owner decision ${revision}`,
+          revision,
+          state,
+          tenantId,
+        };
+      });
+      const advance = (transaction: ScopedTransactionExecutor, currentRevision: number) =>
+        transaction
+          .update(discoveryFieldGrants)
+          .set({ currentRevision })
+          .where(eq(discoveryFieldGrants.grantId, grantId));
+      const ledger = () =>
+        owner.owner((transaction) =>
+          Effect.gen(function* readDiscoveryLedger() {
+            const heads = yield* transaction
+              .select()
+              .from(discoveryFieldGrants)
+              .where(eq(discoveryFieldGrants.grantId, grantId));
+            const decisions = yield* transaction
+              .select()
+              .from(discoveryFieldGrantRevisions)
+              .where(eq(discoveryFieldGrantRevisions.grantId, grantId))
+              .orderBy(discoveryFieldGrantRevisions.revision);
+            return { decisions, heads };
+          }),
+        );
+      const rejected = Effect.fn('SetEffectiveRevision.rejectedDiscoveryWrite')(function* rejectedDiscoveryWrite<
+        Failure,
+      >(write: (transaction: ScopedTransactionExecutor) => Effect.Effect<unknown, Failure>) {
+        // The marker is set only after every statement of the write was accepted, so a failure
+        // with the marker set was raised by the deferred guard at commit.
+        const statementsAccepted = yield* Ref.make(false);
+        const result = yield* Effect.exit(
+          owner.owner((transaction) => write(transaction).pipe(Effect.andThen(Ref.set(statementsAccepted, true)))),
+        );
+        return {
+          code: Exit.isFailure(result)
+            ? Option.getOrNull(Option.map(findPostgresFailure(result.cause), ({ code }) => code))
+            : null,
+          failed: Exit.isFailure(result),
+          statementsAccepted: yield* Ref.get(statementsAccepted),
+        };
+      });
+      const atCommit = { code: '23514', failed: true, statementsAccepted: true };
+      const atStatement = { ...atCommit, statementsAccepted: false };
+
+      // A head cannot be created at a later revision, with or without a decision of that number.
+      const premature = yield* decision(2, 'GRANTED');
+      expect(
+        yield* rejected((transaction) =>
+          Effect.gen(function* createLaterHead() {
+            yield* transaction.insert(discoveryFieldGrants).values({ ...head, currentRevision: 2 });
+            yield* transaction.insert(discoveryFieldGrantRevisions).values(premature);
+          }),
+        ),
+      ).toEqual(atStatement);
+      // A head without any decision is accepted as a statement and rejected at commit.
+      expect(yield* rejected((transaction) => transaction.insert(discoveryFieldGrants).values(head))).toEqual(atCommit);
+      expect(yield* ledger()).toEqual({ decisions: [], heads: [] });
+
+      const first = yield* decision(1, 'GRANTED');
+      yield* owner.owner((transaction) =>
+        Effect.gen(function* createDiscoveryHead() {
+          yield* transaction.insert(discoveryFieldGrants).values(head);
+          yield* transaction.insert(discoveryFieldGrantRevisions).values(first);
+        }),
+      );
+      const created = yield* ledger();
+      expect(created.heads.map((row) => row.currentRevision)).toEqual([1]);
+      expect(created.decisions).toHaveLength(1);
+
+      // An atomic append-and-advance commits and keeps the earlier decision unchanged.
+      const second = yield* decision(2, 'REVOKED');
+      yield* owner.owner((transaction) =>
+        Effect.gen(function* appendAndAdvance() {
+          yield* transaction.insert(discoveryFieldGrantRevisions).values(second);
+          yield* advance(transaction, 2);
+        }),
+      );
+      const advanced = yield* ledger();
+      expect(advanced.heads.map((row) => [row.currentRevision, row.use])).toEqual([[2, 'DISPLAY']]);
+      expect(advanced.decisions.map((row) => [row.revision, row.state, row.actionInvocationId])).toEqual([
+        [1, 'GRANTED', first.actionInvocationId],
+        [2, 'REVOKED', second.actionInvocationId],
+      ]);
+      expect(advanced.decisions[0]).toEqual(created.decisions[0]);
+
+      // The use a grant was decided for is identity.
+      expect(
+        yield* rejected((transaction) =>
+          transaction
+            .update(discoveryFieldGrants)
+            .set({ use: 'FACET' })
+            .where(eq(discoveryFieldGrants.grantId, grantId)),
+        ),
+      ).toEqual({ code: '55000', failed: true, statementsAccepted: false });
+      // The pointer never moves back to an earlier decision.
+      expect(yield* rejected((transaction) => advance(transaction, 1))).toEqual({
+        code: '55000',
+        failed: true,
+        statementsAccepted: false,
+      });
+      // Naming a decision that does not exist fails at commit.
+      expect(yield* rejected((transaction) => advance(transaction, 3))).toEqual(atCommit);
+      // Appending a newer decision without advancing the head fails at commit.
+      const unadvanced = yield* decision(3, 'GRANTED');
+      expect(
+        yield* rejected((transaction) => transaction.insert(discoveryFieldGrantRevisions).values(unadvanced)),
+      ).toEqual(atCommit);
+      // A skipped revision is rejected even when the head is advanced to it in the same transaction.
+      const skipped = yield* decision(4, 'GRANTED');
+      expect(
+        yield* rejected((transaction) =>
+          Effect.gen(function* skipRevision() {
+            yield* transaction.insert(discoveryFieldGrantRevisions).values(skipped);
+            yield* advance(transaction, 4);
+          }),
+        ),
+      ).toEqual(atStatement);
+      // An earlier revision number cannot be recorded after a later decision exists.
+      const backfilled = yield* decision(1, 'REVOKED');
+      expect(
+        yield* rejected((transaction) => transaction.insert(discoveryFieldGrantRevisions).values(backfilled)),
+      ).toEqual(atStatement);
+      expect(yield* ledger()).toEqual(advanced);
+    }).pipe(Effect.provide(nativeServices)),
+);
+
+it.live('rejects Catalog source stamp schema drift in the installed database', () =>
+  Effect.gen(function* discoverySourceStampSchemaDrift() {
+    const { adminClient, runOwnerBootstrap } = yield* makeSetEffectiveFixture();
+    const reason = 'Catalog discovery heads, immutable owner decisions or read-only source stamps differ';
+
+    yield* adminClient`grant update (epoch) on catalog.search_source_epochs to ontos_runtime`;
+    const [acl] = yield* adminClient<{ column_update: boolean; table_update: boolean }>`select
+      has_column_privilege('ontos_runtime','catalog.search_source_epochs','epoch','UPDATE') as column_update,
+      has_table_privilege('ontos_runtime','catalog.search_source_epochs','UPDATE') as table_update`;
+    expect(acl).toEqual({ column_update: true, table_update: false });
+    yield* runOwnerBootstrap('verify', reason);
+    yield* adminClient`revoke update (epoch) on catalog.search_source_epochs from ontos_runtime`;
+    yield* runOwnerBootstrap('verify');
+
+    yield* adminClient`alter table catalog.search_source_epochs
+      drop constraint catalog_search_source_epochs_epoch_ck,
+      add constraint catalog_search_source_epochs_epoch_ck check (epoch >= 0)`;
+    yield* runOwnerBootstrap('verify', reason);
+  }).pipe(Effect.provide(nativeServices)),
 );

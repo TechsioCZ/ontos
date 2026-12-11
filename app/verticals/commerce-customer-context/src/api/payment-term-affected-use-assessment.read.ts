@@ -180,6 +180,12 @@ export const paymentTermAffectedUseAssessmentEntrypoint = defineTenantModuleEntr
 
 export const paymentTermAffectedUseAssessmentRead = defineRead(
   {
+    accessActor: {
+      callers: ['payment-term-catalog'],
+      reason:
+        "Payment Term Catalog assesses the affected uses of a retiring Payment Term under the retiring user's rights.",
+      subject: 'rights',
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.payment-term-use.assess',
       kind: 'read',

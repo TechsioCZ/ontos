@@ -50,7 +50,7 @@ import {
 } from '../../src/permissions/service.ts';
 import { testOperationalScopeResolver as baseTestOperationalScopeResolver } from '../fixtures/operational-scope.ts';
 import { openActionRuntimeOptions, makeTestOperationOwner } from '../support/action-runtime-options.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { injectStatementFaults } from '../support/database-faults.ts';
 import { TestWriteError } from '../support/permission-write-error.ts';
 import {
@@ -145,7 +145,7 @@ const withDatabase = <Value, Error, Requirements>(
     Effect.gen(function* databaseScope() {
       const suite = yield* PermissionSuite;
       const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-      const database = yield* makeCoreDatabase(configuration);
+      const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
       return yield* operation(database, suite);
     }),
   );

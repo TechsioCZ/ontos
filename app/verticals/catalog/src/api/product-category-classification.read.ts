@@ -15,7 +15,7 @@ import type {
   ProductCategoryClassificationRequest,
   ProductCategoryClassificationResponse,
 } from '../../shared/apis/product-category-classification.ts';
-import type { ProductCategoryRef } from '../../shared/resources/product-category.ts';
+import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
 import { categoryClassificationPersistenceForScope } from '../persistence/category-classification-persistence.ts';
 import type { CategoryClassificationPersistence } from '../persistence/category-classification-persistence.ts';
 

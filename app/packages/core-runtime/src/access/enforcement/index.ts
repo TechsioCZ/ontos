@@ -42,6 +42,13 @@ export { AccessIntentLive, decisionAuthorityOf } from './intent-reader.ts';
 export { DecisionCheck } from '../decision/engine.ts';
 export { DecisionCheckLive } from './enforcement-live.ts';
 export type { AccessLegalEntityCandidates } from './legal-entities.ts';
+export type { ListAccessDimension, ListManyInput, UnitListAccess, UnitListUnsupportedDimension } from './list-many.ts';
+export {
+  LIST_ACCESS_DIMENSIONS,
+  ListAccessDimensionSchema,
+  listAccessDimensionsOf,
+  unitListAccessOf,
+} from './list-many.ts';
 export {
   LegalEntityCandidates,
   LegalEntityCandidatesLive,
@@ -66,7 +73,7 @@ export type {
 export { AccessWorkloadBindingSourceLive, makeDrizzleAccessWorkloadBindings } from '../workloads/bindings.ts';
 export { AccessWorkloadBindingStoreLive, makeAccessWorkloadBindingDrizzleStore } from '../workloads/binding-store.ts';
 export type { TestAccessDecision, TestAccessDecisionSpec, TestGateAnswer } from './testing.ts';
-export { makeTestAccessDecision } from './testing.ts';
+export { listManyOverList, makeTestAccessDecision } from './testing.ts';
 
 export { readScopedSystemWorkloadEnrollment } from '../workloads/system-enrollment.ts';
 export { readWorkerWorkloadPrincipalEligibility } from '../../outbox/workload-principal-eligibility.ts';
@@ -94,3 +101,5 @@ export { readScopedSourceAdmissionEnrollment } from '../workloads/source-admissi
 export type { SourceAdmissionEnrollmentFact } from '../workloads/source-admission-enrollment.ts';
 
 export { readVerifiedGatewayRecovery } from '../../auth/system-principal-context-provenance.ts';
+
+export { withAdmissionReads } from './admission-reads.ts';

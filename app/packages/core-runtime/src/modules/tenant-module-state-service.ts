@@ -6,8 +6,11 @@ import type { ActionAuthMethod } from '../db/schema.ts';
 import { tenantModuleStateChanges, tenantModuleStates, tenants } from '../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
+import type { CoreSearchStaffRebuildTarget } from '../search/foundation/contracts.ts';
+import { provisionOntosSearchStaffCorpus } from '../search/foundation/staff-provisioning.ts';
 import type { InstalledModuleCatalog } from './catalog.ts';
 import { tenantModuleIntrinsicDependencyClosure } from './module-dependency-contracts.ts';
+import { moduleStateAllowsAccess } from './module-state-access.ts';
 
 import { unsatisfiedTenantModuleDependency as unsatisfiedDependency } from './tenant-module-state-unsatisfied-dependency-error.ts';
 import type { OntosModuleId } from './manifest.ts';
@@ -262,6 +265,122 @@ const persistenceUnavailable = (cause?: unknown) => {
   return error;
 };
 
+/** The installed composition a staff search reconciliation reads the registrations from. */
+export type TenantStaffSearchComposition = Pick<InstalledModuleCatalog, 'contracts'>;
+
+/** The transaction a reconciliation runs in: the state change's or the install's, with the tenant's scope. */
+export type TenantStaffSearchTransaction = Pick<ScopedTransactionExecutor, 'delete' | 'insert' | 'select'>;
+
+/**
+ * The complete staff search registrations of a module in `state`: its installed ones while the state admits
+ * reads (active, read only, deprecated), as Shell discovery searches exactly those modules, and none in a
+ * state that denies reads. A read-admitting state change therefore keeps every unit with its epochs.
+ */
+const staffSearchRegistrationsOf = (
+  composition: TenantStaffSearchComposition,
+  moduleKey: string,
+  state: TenantModuleState,
+) =>
+  moduleStateAllowsAccess(state, 'read')
+    ? (composition.contracts.find(({ manifest }) => manifest.module.id === moduleKey)?.manifest.publicSurface
+        .staffSearch ?? [])
+    : [];
+
+/**
+ * Reconciles one module's OntOS Search staff units of the tenant with the installed composition, in the
+ * caller's transaction and under the tenant serialization the caller holds (decision 3). The result is
+ * the module's admitted units left without a serving epoch, each with its registration fingerprint.
+ */
+const reconcileModuleStaffSearch = Effect.fn('TenantModuleStateService.reconcileModuleStaffSearch')(
+  function* reconcileModuleStaffSearchEffect(
+    transaction: TenantStaffSearchTransaction,
+    input: {
+      readonly composition: TenantStaffSearchComposition;
+      readonly moduleKey: string;
+      readonly state: TenantModuleState;
+      readonly tenantId: string;
+    },
+  ): Effect.fn.Return<readonly CoreSearchStaffRebuildTarget[], TenantModuleStatePersistenceUnavailableError> {
+    const provisioned = yield* provisionOntosSearchStaffCorpus(transaction, {
+      moduleKey: input.moduleKey,
+      registrations: staffSearchRegistrationsOf(input.composition, input.moduleKey, input.state),
+      tenantId: input.tenantId,
+    }).pipe(Effect.mapError(persistenceUnavailable));
+    return provisioned.rebuild;
+  },
+);
+
+/**
+ * The one idempotent reconciliation of a tenant's OntOS Search staff corpus with the installed composition
+ * (F-8, decision 3), for every path that establishes module state without a state change: a fresh or
+ * repeated install, and the release step after a migration for tenants whose modules are already active,
+ * before the new composition's owner writers take traffic. It takes the tenant lock every state change
+ * takes, reads the tenant's current module states and reconciles every module that has a state or
+ * registers staff search: the units of a module whose state admits reads become exactly its admitted
+ * registrations, and any other module (a former contributor, one whose state denies reads, or one whose
+ * admitted set became empty) has none. The caller's
+ * transaction must carry the tenant's operational scope. The result is every admitted unit left without
+ * a serving epoch, in module order.
+ */
+export const reconcileTenantStaffSearch = Effect.fn('TenantModuleStateService.reconcileTenantStaffSearch')(
+  function* reconcileTenantStaffSearchEffect(
+    transaction: TenantStaffSearchTransaction,
+    input: { readonly composition: TenantStaffSearchComposition; readonly tenantId: string },
+  ): Effect.fn.Return<
+    readonly CoreSearchStaffRebuildTarget[],
+    TenantModuleStatePersistenceUnavailableError | TenantModuleStateTenantMissingError
+  > {
+    const locked = yield* transaction
+      .select({ tenantId: tenants.tenantId })
+      .from(tenants)
+      .where(eq(tenants.tenantId, input.tenantId))
+      .for('update')
+      .pipe(Effect.mapError(persistenceUnavailable));
+    if (locked.length === 0) {
+      return yield* new TenantModuleStateTenantMissingError({
+        code: 'tenant_module_state_tenant_missing',
+        reason: 'The tenant whose staff search corpus is reconciled does not exist',
+      });
+    }
+    const rows = yield* transaction
+      .select({ moduleKey: tenantModuleStates.moduleKey, state: tenantModuleStates.state })
+      .from(tenantModuleStates)
+      .where(eq(tenantModuleStates.tenantId, input.tenantId))
+      .pipe(Effect.mapError(persistenceUnavailable));
+    const states = new Map(
+      yield* Effect.forEach(
+        rows,
+        (row) =>
+          Schema.decodeUnknownEffect(TenantModuleStateSchema)(row.state).pipe(
+            Effect.map((state) => [row.moduleKey, state] as const),
+            Effect.mapError(persistenceUnavailable),
+          ),
+        { concurrency: 1 },
+      ),
+    );
+    const moduleKeys = [
+      ...new Set([
+        ...states.keys(),
+        ...input.composition.contracts.flatMap(({ manifest }) =>
+          manifest.publicSurface.staffSearch === undefined ? [] : [manifest.module.id],
+        ),
+      ]),
+    ].toSorted();
+    const rebuild = yield* Effect.forEach(
+      moduleKeys,
+      (moduleKey) =>
+        reconcileModuleStaffSearch(transaction, {
+          composition: input.composition,
+          moduleKey,
+          state: states.get(moduleKey) ?? 'inactive',
+          tenantId: input.tenantId,
+        }),
+      { concurrency: 1 },
+    );
+    return rebuild.flat();
+  },
+);
+
 export const persistTenantModuleStateChange = Effect.fn('TenantModuleStateService.persistTenantModuleStateChange')(
   function* persistTenantModuleStateChangeEffect(
     transaction: ScopedTransactionExecutor,
@@ -399,6 +518,16 @@ export const persistTenantModuleStateChange = Effect.fn('TenantModuleStateServic
         return yield* persistenceUnavailable();
       }
     }
+
+    // Every state change reconciles the module's OntOS Search staff units with the installed composition in
+    // this same transaction (F-8, decision 3): its complete admitted registrations while its state admits
+    // reads, none otherwise. Owner writes are refused until then, never provisioned on a business write.
+    yield* reconcileModuleStaffSearch(transaction, {
+      composition: input.catalog,
+      moduleKey: input.moduleKey,
+      state: input.newState,
+      tenantId: input.tenantId,
+    });
 
     return {
       moduleKey: input.moduleKey,

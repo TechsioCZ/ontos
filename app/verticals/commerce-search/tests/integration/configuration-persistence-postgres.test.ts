@@ -1,0 +1,833 @@
+import {
+  findPostgresFailure,
+  loadDatabaseConnectionPair,
+  TrustedPrincipalContextSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime';
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { PgClient } from '@effect/sql-pg';
+import { defineRelations } from 'drizzle-orm';
+import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import { Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
+import { Reactivity } from 'effect/reactivity';
+import { expect, it } from 'effect-rstest';
+
+import {
+  ConfigurationScopeSchema,
+  ConfigurationTargetSchema,
+  OptionsLayerSchema,
+} from '../../shared/configuration/policy.ts';
+import { makeConfigurationRepository } from '../../src/configuration/persistence/configuration-persistence.ts';
+import type {
+  ConfigurationStorageCodecs,
+  SaveDraftInput,
+  WithCurrentAssessment,
+} from '../../src/configuration/persistence/configuration-persistence.ts';
+import { StaleDraft, StaleGeneration, StaleValidation } from '../../src/configuration/lifecycle/errors.ts';
+import type { SliceMetricLayout } from '../../src/configuration/lifecycle/lane-routines.ts';
+import {
+  readConfigurationLaneInventory,
+  SliceMetricLayoutSchema,
+} from '../../src/configuration/lifecycle/lane-routines.ts';
+import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
+import type {
+  ConfigurationAssessmentInputs,
+  ConfigurationCommands,
+} from '../../src/configuration/lifecycle/operations.ts';
+import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
+import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryProfileFingerprint } from '../../src/configuration/policy/profile.ts';
+import { runRoutines } from '../../src/projection/run/routines.sql.ts';
+import { verifyCommerceSearchSchema } from '../../scripts/verify-db-schema.mts';
+
+const principalId = 'b7aef147-023e-450e-889b-df0650604500';
+const firstInvocation = '5584903d-2331-4832-9070-027242943585';
+const ruleList = Schema.Array(Schema.String).check(
+  Schema.isMaxLength(200),
+  Schema.makeFilter((rules) => new Set(rules).size === rules.length),
+);
+const lexiconLayerFields = { definitions: Schema.Array(Schema.String), retirements: Schema.Array(Schema.String) };
+const lexicon = Schema.Struct({
+  layers: Schema.Array(
+    Schema.Union([
+      ConfigurationTargetSchema.members[0].mapFields((fields) => ({ ...fields, ...lexiconLayerFields })),
+      ConfigurationTargetSchema.members[1].mapFields((fields) => ({ ...fields, ...lexiconLayerFields })),
+    ]),
+  ),
+  schemaVersion: Schema.Literal(1),
+});
+const basisSchema = Schema.Struct({
+  owner: Schema.Struct({ revision: Schema.NumberFromString }),
+  scopes: Schema.Array(Schema.String),
+});
+const codecs: ConfigurationStorageCodecs<
+  typeof lexicon.Type,
+  typeof ruleList.Type,
+  typeof basisSchema.Type,
+  string,
+  string
+> = {
+  basis: basisSchema,
+  lexicon,
+  merchandisingRules: ruleList,
+  problem: Schema.Literal('NOT_READY'),
+  warning: Schema.Literal('LIMIT'),
+};
+type Draft = SaveDraftInput<typeof lexicon.Type, typeof ruleList.Type>;
+const input: Draft = {
+  actionInvocationId: firstInvocation,
+  businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+  editedSection: 'OPTIONS',
+  editedTarget: { kind: 'TENANT' },
+  expectedDraftVersion: 0,
+  sections: {
+    lexicon: { layers: [], schemaVersion: 1 },
+    merchandising: { layers: [], schemaVersion: 1 },
+    options: { layers: [{ kind: 'TENANT', options: { membershipMode: 'RANK_ONLY' } }], schemaVersion: 1 },
+  },
+};
+const makeScope = (tenantId: string) =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authBindingId: firstInvocation,
+        authContextRef: 'search-config-test',
+        authMethod: 'session',
+        principalId,
+        tenantId,
+      }),
+      correlationId: 'search-config-test',
+    },
+    'a'.repeat(64),
+  );
+const relations = defineRelations({});
+const boundedSession = (client: PgClient.PgClient) => client`set local statement_timeout = '10s'`;
+
+const waitForBlock = (
+  observer: PgClient.PgClient,
+  waiter: number,
+  blocker: number,
+  polls = 1000,
+): Effect.Effect<unknown, unknown> =>
+  observer<{
+    blocked: boolean;
+  }>`select ${blocker}::integer = any(pg_blocking_pids(${waiter}::integer)) as blocked`.pipe(
+    Effect.flatMap(([row]) => {
+      if (row?.blocked === true) {
+        return Effect.void;
+      }
+      return polls > 1
+        ? waitForBlock(observer, waiter, blocker, polls - 1)
+        : Effect.fail('Expected PostgreSQL lock wait');
+    }),
+  );
+const backend = (client: PgClient.PgClient) =>
+  client<{ pid: number }>`select pg_backend_pid() as pid`.pipe(
+    Effect.flatMap(([row]) =>
+      row === undefined ? Effect.fail('Missing PostgreSQL backend ID') : Effect.succeed(row.pid),
+    ),
+  );
+// Bound lock failures at PostgreSQL; Effect's live test deadline also bounds the barriers.
+const databaseFor = (session: PgClient.PgClient) =>
+  makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, session));
+const connect = (url: string) => PgClient.make({ maxConnections: 1, url: Redacted.make(url) });
+const ready = { basis: { owner: { revision: 1 }, scopes: [] }, outcome: 'READY', problems: [], warnings: [] } as const;
+const repository = (executor: Parameters<typeof makeConfigurationRepository>[0]) =>
+  makeConfigurationRepository(executor, { codecs, principalId });
+const fenced: WithCurrentAssessment<
+  typeof lexicon.Type,
+  typeof ruleList.Type,
+  typeof basisSchema.Type,
+  string,
+  string,
+  never,
+  never
+> = (_revision, _sections, _target, _transition, resume) => resume({ ...ready, targetRetirementIds: [] });
+
+it.live('persists draft, validation and activation with CAS and denies rewriting retained rows as runtime', () =>
+  Effect.gen(function* configurationLifecycle() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const client = yield* connect(connections.runtime.connectionString);
+    const db = yield* makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
+    const tenantId = crypto.randomUUID();
+    const scope = makeScope(tenantId);
+    const run = <A, E, R>(use: (repo: ReturnType<typeof repository>) => Effect.Effect<A, E, R>) =>
+      db.transaction((transaction) =>
+        installOperationalScope(transaction, scope).pipe(Effect.flatMap((executor) => use(repository(executor)))),
+      );
+    const [identity] = yield* client<{ role: string }>`select current_user as role`;
+    expect(identity?.role).toBe('ontos_runtime');
+    const revision = yield* run((repo) => repo.saveDraft(input));
+    expect(yield* run((repo) => repo.loadSections(revision.revisionId))).toEqual(input.sections);
+    expect(
+      Schema.is(StaleDraft)(
+        yield* Effect.flip(run((repo) => repo.saveDraft({ ...input, actionInvocationId: crypto.randomUUID() }))),
+      ),
+    ).toBe(true);
+    const request = {
+      actionInvocationId: crypto.randomUUID(),
+      expectedGeneration: 0,
+      revisionId: revision.revisionId,
+      target: input.editedTarget,
+    };
+    const validation = yield* run((repo) => repo.recordValidation(request, () => Effect.succeed(ready)));
+    const lesser = '10000000-0000-4000-8000-000000000001';
+    const greater = '10000000-0000-4000-8000-000000000002';
+    const recordedAt = '2099-01-01T00:00:00Z';
+    yield* client.withTransaction(
+      Effect.gen(function* insertTiedValidations() {
+        yield* client`select set_config('ontos.tenant_id', ${tenantId}, true)`;
+        yield* Effect.forEach(
+          [greater, lesser],
+          (id) => client`insert into commerce_search.configuration_validations
+          (tenant_id, validation_id, action_invocation_id, basis, basis_fingerprint, observed_generation,
+           outcome, principal_id, problems, recorded_at, revision_fingerprint, revision_id, warnings)
+          select tenant_id, ${id}, ${crypto.randomUUID()}, basis, basis_fingerprint, observed_generation,
+           outcome, principal_id, problems, ${recordedAt}::timestamptz, revision_fingerprint, revision_id, warnings
+          from commerce_search.configuration_validations where tenant_id = ${tenantId}
+            and validation_id = ${validation.validationId}`,
+          { discard: true },
+        );
+      }),
+    );
+    expect((yield* run((repo) => repo.loadLatestValidation(revision.revisionId)))?.validationId).toBe(greater);
+    const activate = {
+      ...request,
+      actionInvocationId: crypto.randomUUID(),
+      operation: 'ACTIVATE',
+      validationId: greater,
+    } as const;
+    const previousHead = yield* run((repo) => repo.loadHead());
+    expect(
+      Schema.is(StaleValidation)(
+        yield* Effect.flip(
+          run((repo) =>
+            repo.commitActivation(
+              { ...activate, actionInvocationId: crypto.randomUUID(), validationId: lesser },
+              fenced,
+            ),
+          ),
+        ),
+      ),
+    ).toBe(true);
+    expect(yield* run((repo) => repo.loadHead())).toEqual(previousHead);
+    const activation = yield* run((repo) => repo.commitActivation(activate, fenced));
+    expect(activation.generation).toBe(1);
+    expect((yield* run((repo) => repo.loadHead())).activeGeneration).toBe(1);
+    expect(
+      Schema.is(StaleGeneration)(
+        yield* Effect.flip(
+          run((repo) => repo.commitActivation({ ...activate, actionInvocationId: crypto.randomUUID() }, fenced)),
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      Schema.is(StaleGeneration)(
+        yield* Effect.flip(
+          run((repo) =>
+            repo.recordValidation({ ...request, actionInvocationId: crypto.randomUUID() }, () => Effect.succeed(ready)),
+          ),
+        ),
+      ),
+    ).toBe(true);
+
+    yield* Effect.forEach(
+      [
+        'update commerce_search.configuration_sections set body = body',
+        'update commerce_search.configuration_revisions set revision_number = revision_number',
+        'update commerce_search.configuration_validations set outcome = outcome',
+        'update commerce_search.configuration_activations set generation = generation',
+        'delete from commerce_search.lexicon_rule_retirements',
+      ],
+      (statement) =>
+        Effect.gen(function* denyMutation() {
+          const denied = yield* Effect.flip(
+            client.withTransaction(
+              client`select set_config('ontos.tenant_id', ${tenantId}, true)`.pipe(
+                Effect.andThen(client.unsafe(statement)),
+              ),
+            ),
+          );
+          expect(Option.getOrNull(findPostgresFailure(denied))?.code).toBe('42501');
+        }),
+      { discard: true },
+    );
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+const stamp = 'lane-proof';
+const languageTag = 'en';
+const emptyLayout = { metricBindings: {}, metrics: [] } satisfies SliceMetricLayout;
+const profileForLayout = ({ metrics }: SliceMetricLayout) =>
+  discoveryProfileFingerprint({
+    analyzer: { kind: 'none' },
+    group: 'PRODUCTS',
+    language: languageTag,
+    metrics,
+    options: discoveryDefaultsV1.options,
+  });
+const defaultProfile = profileForLayout(emptyLayout);
+const encodeMetricLayout = Schema.encodeSync(Schema.fromJsonString(SliceMetricLayoutSchema));
+const clearConfigurationFixture = (admin: PgClient.PgClient, tenantId: string) =>
+  Effect.all(
+    [
+      admin`update commerce_search.discovery_slices set serving_lane_id = null, state = 'PLANNED'
+      where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.slice_run_pages where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.slice_runs where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.slice_lanes where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.projection_runners where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.discovery_slices where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.configuration_heads where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.configuration_validations where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.configuration_revisions where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.configuration_sections where tenant_id = ${tenantId}`,
+    ],
+    { concurrency: 1, discard: true },
+  ).pipe(Effect.orDie);
+const seedConfigurationLane = Effect.fn('CommerceSearch.seedConfigurationLane')(function* seedConfigurationLane(
+  admin: PgClient.PgClient,
+  tenantId: string,
+  seller: string,
+  storefront: string,
+  p1: string,
+  serving: boolean,
+  metricLayout: SliceMetricLayout = emptyLayout,
+) {
+  const slice = crypto.randomUUID();
+  const lane = crypto.randomUUID();
+  yield* admin`insert into commerce_search.discovery_slices
+        (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel,
+         subject_class, state, planned_from)
+        values (${tenantId}, ${seller}, ${slice}, ${storefront}, 'sample-market', ${languageTag}, 'B2C', 'GUEST', 'PLANNED',
+         jsonb_build_object('metricLayout', ${encodeMetricLayout(metricLayout)}::jsonb))`;
+  yield* admin`insert into commerce_search.slice_lanes
+        (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings, analyzer_identity,
+         catalog_basis, classification_basis, coverage_digest, coverage_set_id, policy_epoch, slice_basis_key,
+         valid_from, valid_until, core_active_revision, core_invalidation_revision)
+        values (${tenantId}, ${slice}, ${lane}, ${p1}, ${serving ? 'SERVING' : 'VERIFIED'}, '{}'::jsonb, ${stamp}, '{}'::jsonb, ${stamp},
+         ${stamp}, ${crypto.randomUUID()}, ${stamp}, ${stamp}, '2026-01-01'::timestamptz, '2099-01-01'::timestamptz, 1, 0)`;
+  if (serving) {
+    yield* admin`update commerce_search.discovery_slices set serving_lane_id = ${lane}, state = 'ACTIVE'
+          where tenant_id = ${tenantId} and slice_id = ${slice}`;
+  }
+  return { lane, slice };
+});
+const assessmentInputs = Effect.fn('CommerceSearch.postgresAssessmentInputs')(function* postgresAssessmentInputs(
+  tenantId: string,
+  storefronts: readonly string[],
+) {
+  const grantPairs = yield* Effect.forEach(
+    storefronts,
+    (storefrontAppId) =>
+      resolveEffectivePolicy({
+        businessDefaults: discoveryDefaultsV1,
+        revisionId: stamp,
+        scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag, storefrontAppId, tenantId }),
+        section: { layers: [], schemaVersion: 1 },
+      }).pipe(
+        Effect.flatMap(effectiveCapabilityRequirements),
+        Effect.map(({ catalogUses }) => [storefrontAppId, catalogUses] as const),
+      ),
+    { concurrency: 1 },
+  );
+  const grants = new Map(grantPairs);
+  const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+  return {
+    allocateLaneId: Effect.sync(() => crypto.randomUUID()),
+    capabilities: {
+      ...commerceSearchCapabilityStates,
+      'catalog.category-public': installed,
+      'catalog.search-source': installed,
+      'content.publication': installed,
+      'pricing.listing-price': installed,
+    },
+    lexiconBounds: { maxAlternatives: 4, maxDirections: 10, maxPhraseTokens: 4, maxRules: 20 },
+    scopeFacts: ({ storefrontAppId }) =>
+      Option.map(Option.fromNullishOr(grants.get(storefrontAppId)), (catalogGrants) => ({
+        analyzer: { id: 'core.fold-only', version: 'v1' },
+        catalog: { grants: catalogGrants, protectedIdentityTerms: [], revision: stamp },
+        profileAnalyzer: { kind: 'none' },
+        sliceLayout: () => ({ metricBindings: {}, metrics: [] }),
+      })),
+  } satisfies ConfigurationAssessmentInputs;
+});
+
+it.live('reads each persisted metric layout through tenant-wide lane inventory', () =>
+  Effect.gen(function* persistedMetricLayouts() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const client = yield* connect(connections.runtime.connectionString);
+    const db = yield* makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
+    const tenantId = crypto.randomUUID();
+    const seller = crypto.randomUUID();
+    const scope = makeScope(tenantId);
+    const priceLayout = { metricBindings: { price: 'price' }, metrics: ['price'] } satisfies SliceMetricLayout;
+    yield* Effect.addFinalizer(() => clearConfigurationFixture(admin, tenantId));
+    const priceProfile = yield* profileForLayout(priceLayout);
+    const emptyProfile = yield* defaultProfile;
+    const priced = yield* seedConfigurationLane(
+      admin,
+      tenantId,
+      seller,
+      'store-priced',
+      priceProfile,
+      true,
+      priceLayout,
+    );
+    const empty = yield* seedConfigurationLane(admin, tenantId, seller, 'store-empty', emptyProfile, false);
+    const inventory = yield* db.transaction((transaction) =>
+      boundedSession(client).pipe(
+        Effect.andThen(installOperationalScope(transaction, scope)),
+        Effect.flatMap(readConfigurationLaneInventory),
+      ),
+    );
+    expect(
+      inventory.map(({ language_tag, metric_layout, slice_id, storefront_app_id }) => [
+        slice_id,
+        storefront_app_id,
+        language_tag,
+        metric_layout,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        [priced.slice, 'store-priced', languageTag, priceLayout],
+        [empty.slice, 'store-empty', languageTag, emptyLayout],
+      ]),
+    );
+    expect(inventory).toHaveLength(2);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('activates only the targeted storefront across sellers and refuses seller configuration sessions', () =>
+  Effect.gen(function* configurationLanes() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const client = yield* connect(connections.runtime.connectionString);
+    const db = yield* makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
+    const tenantId = crypto.randomUUID();
+    const sellers = [crypto.randomUUID(), crypto.randomUUID()] as const;
+    const storeOne = 'store-one';
+    const storeTwo = 'store-two';
+    const p1 = yield* defaultProfile;
+    const sellerClient = yield* connect(connections.runtime.connectionString);
+    const observer = yield* connect(connections.admin.connectionString);
+    const activationPid = yield* backend(client);
+    const sellerPid = yield* backend(sellerClient);
+    const blockerPid = yield* backend(admin);
+    const scope = makeScope(tenantId);
+    yield* Effect.addFinalizer(() => clearConfigurationFixture(admin, tenantId));
+    const first = yield* seedConfigurationLane(admin, tenantId, sellers[0], storeOne, p1, true);
+    const second = yield* seedConfigurationLane(admin, tenantId, sellers[1], storeOne, p1, true);
+    const other = yield* seedConfigurationLane(admin, tenantId, sellers[0], storeTwo, p1, false);
+    const tenantWide = <A, E, R>(use: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E, R>) =>
+      db.transaction((transaction) =>
+        boundedSession(client).pipe(Effect.andThen(installOperationalScope(transaction, scope)), Effect.flatMap(use)),
+      );
+    const state = Effect.gen(function* readState() {
+      const slices = yield* admin<{ lane: string | null; slice: string; state: string }>`select slice_id as slice,
+        serving_lane_id as lane, state from commerce_search.discovery_slices where tenant_id = ${tenantId}`;
+      const lanes = yield* admin<{ lane: string; state: string }>`select lane_id as lane, state
+        from commerce_search.slice_lanes where tenant_id = ${tenantId}`;
+      return {
+        lanes: Object.fromEntries(lanes.map((row) => [row.lane, row.state])),
+        slices: Object.fromEntries(slices.map((row) => [row.slice, { lane: row.lane, state: row.state }])),
+      };
+    });
+
+    const inventory = yield* tenantWide(readConfigurationLaneInventory);
+    expect(
+      inventory.map(({ language_tag, slice_id, storefront_app_id }) => [slice_id, storefront_app_id, language_tag]),
+    ).toEqual(
+      expect.arrayContaining([
+        [first.slice, storeOne, languageTag],
+        [second.slice, storeOne, languageTag],
+        [other.slice, storeTwo, languageTag],
+      ]),
+    );
+    expect(inventory).toHaveLength(3);
+
+    const inputs = yield* assessmentInputs(tenantId, [storeOne, storeTwo]);
+    const command = <A, E>(use: (commands: ConfigurationCommands) => Effect.Effect<A, E>) =>
+      tenantWide((executor) =>
+        makeConfigurationCommands(executor, scope, crypto.randomUUID()).pipe(Effect.flatMap(use)),
+      );
+    const target = Schema.decodeUnknownSync(ConfigurationTargetSchema)({
+      kind: 'STOREFRONT',
+      storefrontAppId: storeOne,
+    });
+    const layer = Schema.decodeUnknownSync(OptionsLayerSchema)({
+      ...target,
+      options: { fields: [{ key: { kind: 'PRODUCT_DESCRIPTION' }, typo: true }] },
+    });
+    const { revisionId } = yield* command((commands) =>
+      commands.saveSectionDraft({
+        actionInvocationId: crypto.randomUUID(),
+        edit: { options: [layer], section: 'OPTIONS' },
+        expectedDraftVersion: 0,
+        target,
+      }),
+    );
+    const validate = () =>
+      command((commands) =>
+        commands.validateRevision(
+          {
+            actionInvocationId: crypto.randomUUID(),
+            expectedGeneration: 0,
+            revisionId,
+            target,
+          },
+          inputs,
+        ),
+      );
+    expect((yield* validate()).outcome).not.toBe('READY');
+    const [, seller] = sellers;
+    const inSellerSession = <A, E, R>(sessionSeller: string, statement: Effect.Effect<A, E, R>) =>
+      sellerClient.withTransaction(
+        sellerClient`select set_config('ontos.tenant_id', ${tenantId}, true),
+        set_config('ontos.legal_entity_id', ${sessionSeller}, true)`.pipe(
+          Effect.andThen(boundedSession(sellerClient)),
+          Effect.andThen(statement),
+        ),
+      );
+    const runner = 'configuration-publication-runner';
+    const prepared = yield* admin<{
+      bindings: string;
+      fingerprint: string;
+      lane: string;
+      predecessor: string;
+      seller: string;
+      slice: string;
+    }>`select l.attribute_role_bindings::text as bindings, l.profile_fingerprint as fingerprint,
+        l.lane_id as lane, l.seal_revision::text as predecessor, s.selling_legal_entity_id as seller, l.slice_id as slice
+      from commerce_search.slice_lanes l join commerce_search.discovery_slices s using (tenant_id, slice_id)
+      where l.tenant_id = ${tenantId} and l.state = 'REQUESTED'`;
+    expect(new Set(prepared.map(({ slice }) => slice))).toEqual(new Set([first.slice, second.slice]));
+    expect(prepared).toHaveLength(2);
+    const beforeActivation = yield* state;
+    yield* Effect.forEach(
+      prepared,
+      ({ bindings, lane, predecessor, seller: candidateSeller }) =>
+        inSellerSession(
+          candidateSeller,
+          Effect.gen(function* sealCandidate() {
+            const run = crypto.randomUUID();
+            expect(
+              yield* sellerClient`select * from commerce_search.commerce_search_claim_runner_lease(
+          ${tenantId}, ${candidateSeller}, ${runner}, 60000)`,
+            ).toEqual([{ applied: true }]);
+            expect(
+              yield* sellerClient`select * from commerce_search.commerce_search_claim_slice_run(
+          ${tenantId}, ${candidateSeller}, ${lane}, ${run}, ${crypto.randomUUID()}, 1::bigint, ${runner}, 60000)`,
+            ).toEqual([{ runId: run }]);
+            expect(
+              yield* sellerClient`select * from commerce_search.commerce_search_seal_lane(
+          ${tenantId}, ${candidateSeller}, ${lane}, '{}'::jsonb, ${crypto.randomUUID()},
+          ${stamp}, ${stamp}, ${stamp}, ${stamp}, '2026-01-01'::timestamptz, '2099-01-01'::timestamptz,
+          ${stamp}, ${runner}, ${predecessor}::bigint, ${bindings}::jsonb, 1::bigint, 0::bigint, null::timestamptz)`,
+            ).toEqual([{ applied: true }]);
+          }),
+        ),
+      { discard: true },
+    );
+    const { outcome, validationId } = yield* validate();
+    expect(outcome).toBe('READY');
+    const [candidate] = prepared;
+    const lockedLane = yield* candidate === undefined
+      ? Effect.fail('No verified lane to pause activation')
+      : Effect.succeed(candidate);
+    const p2 = lockedLane.fingerprint;
+    expect(p2).not.toBe(p1);
+    const activate = command((commands) =>
+      commands.activateConfiguration(
+        {
+          actionInvocationId: crypto.randomUUID(),
+          expectedGeneration: 0,
+          operation: { kind: 'ACTIVATE', revisionId, validationId },
+          target,
+        },
+        inputs,
+      ),
+    );
+    const newSlice = crypto.randomUUID();
+    const enroll = inSellerSession(
+      seller,
+      sellerClient`select * from commerce_search.commerce_search_upsert_slice_plan(
+      ${tenantId}, ${seller}, ${newSlice}, ${storeOne}, 'new-market', ${languageTag},
+      '{"metricLayout":{"metricBindings":{},"metrics":[]}}'::jsonb)`,
+    );
+    const held = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<boolean>();
+    const blocker = yield* Effect.forkScoped(
+      admin.withTransaction(
+        Effect.gen(function* holdVerifiedLane() {
+          yield* admin`select 1 from commerce_search.slice_lanes where tenant_id = ${tenantId}
+        and lane_id = ${lockedLane.lane} for update`;
+          yield* Deferred.succeed(held, true);
+          yield* Deferred.await(release);
+        }),
+      ),
+    );
+    yield* Deferred.await(held);
+    const activation = yield* Effect.forkScoped(activate);
+    // Promotion is waiting on the verified lane: inventory and reassessment have already completed.
+    yield* waitForBlock(observer, activationPid, blockerPid);
+    const enrollment = yield* Effect.forkScoped(enroll);
+    yield* waitForBlock(observer, sellerPid, activationPid);
+    yield* Deferred.succeed(release, true);
+    yield* Fiber.join(blocker);
+    expect((yield* Fiber.join(activation)).generation).toBe(1);
+    expect(yield* Fiber.join(enrollment)).toEqual([{ sliceId: newSlice }]);
+    const activated = yield* state;
+    expect(
+      prepared.map(({ lane, slice }) => ({ lane: activated.lanes[lane], slice: activated.slices[slice] })),
+    ).toEqual(prepared.map(({ lane }) => ({ lane: 'SERVING', slice: { lane, state: 'ACTIVE' } })));
+    expect(activated.lanes[other.lane]).toBe(beforeActivation.lanes[other.lane]);
+    expect(activated.slices[other.slice]).toEqual(beforeActivation.slices[other.slice]);
+
+    expect(
+      yield* inSellerSession(
+        seller,
+        sellerClient`select * from commerce_search.commerce_search_claim_runner_lease(
+        ${tenantId}, ${seller}, ${runner}, 60000)`,
+      ),
+    ).toEqual([{ applied: true }]);
+    const verifyForNewSlice = (fingerprint: string) =>
+      Effect.gen(function* stageVerifiedLane() {
+        const lane = crypto.randomUUID();
+        yield* admin`insert into commerce_search.slice_lanes
+        (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings, analyzer_identity,
+         catalog_basis, classification_basis, coverage_digest, coverage_set_id, policy_epoch, slice_basis_key,
+         valid_from, valid_until, core_active_revision, core_invalidation_revision)
+        select tenant_id, ${newSlice}, ${lane}, ${fingerprint}, 'VERIFIED', attribute_role_bindings, analyzer_identity,
+          catalog_basis, classification_basis, coverage_digest, coverage_set_id, policy_epoch, slice_basis_key,
+          valid_from, valid_until, core_active_revision, core_invalidation_revision from commerce_search.slice_lanes where tenant_id = ${tenantId}
+          and lane_id = ${lockedLane.lane}`;
+        yield* admin`insert into commerce_search.slice_runs
+          (tenant_id, lane_id, run_id, generation_key, rebuild_version, status, lease_owner, lease_expires_at, recovery_epoch)
+          values (${tenantId}, ${lane}, ${lane}, ${crypto.randomUUID()}, 1, 'ACTIVATED', ${runner},
+            clock_timestamp() + interval '1 minute', 0)`;
+        return lane;
+      });
+    const publish = (lane: string, generation: number, fingerprint: string) =>
+      inSellerSession(
+        seller,
+        sellerClient`select * from commerce_search.commerce_search_promote_lane(
+        ${tenantId}, ${seller}, ${lane}, '{}'::jsonb, ${generation}, ${fingerprint})`,
+      );
+    const staleLane = yield* verifyForNewSlice(p1);
+    expect(yield* publish(staleLane, 0, p1)).toEqual([]);
+    const refused = yield* state;
+    expect(refused.lanes[staleLane]).toBe('VERIFIED');
+    expect(refused.slices[newSlice]).toEqual({ lane: null, state: 'PLANNED' });
+    const currentLane = yield* verifyForNewSlice(p2);
+    expect(yield* publish(currentLane, 1, p2)).toEqual([{ applied: true }]);
+    const promoted = {
+      lanes: {
+        [currentLane]: 'SERVING',
+        [first.lane]: 'RETIRED',
+        [other.lane]: 'VERIFIED',
+        [second.lane]: 'RETIRED',
+        [staleLane]: 'VERIFIED',
+        ...Object.fromEntries(prepared.map(({ lane }) => [lane, 'SERVING'])),
+      },
+      slices: {
+        [newSlice]: { lane: currentLane, state: 'ACTIVE' },
+        [other.slice]: { lane: null, state: 'PLANNED' },
+        ...Object.fromEntries(prepared.map(({ lane, slice }) => [slice, { lane, state: 'ACTIVE' }])),
+      },
+    };
+    expect(yield* state).toEqual(promoted);
+
+    const sellerSession = (statement: Effect.Effect<unknown, unknown>) =>
+      Effect.flip(
+        client.withTransaction(
+          client`select set_config('ontos.tenant_id', ${tenantId}, true),
+            set_config('ontos.legal_entity_id', ${sellers[0]}, true)`.pipe(Effect.andThen(statement)),
+        ),
+      ).pipe(Effect.map((failure) => expect(Option.getOrNull(findPostgresFailure(failure))?.code).toBe('42501')));
+    yield* sellerSession(
+      client`select * from commerce_search.commerce_search_promote_configuration_lane(
+        ${tenantId}, ${other.lane}, '{}'::jsonb)`,
+    );
+    yield* sellerSession(
+      client`select * from commerce_search.commerce_search_configuration_lane_inventory(${tenantId})`,
+    );
+    expect(yield* state).toEqual(promoted);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('re-resolves RESET after a concurrent draft save and historical validation commit', () =>
+  Effect.gen(function* resetRace() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const writer = yield* connect(connections.runtime.connectionString);
+    const resetter = yield* connect(connections.runtime.connectionString);
+    const writerPid = yield* backend(writer);
+    const resetterPid = yield* backend(resetter);
+    yield* resetter`set statement_timeout = '10s'`;
+    const tenantId = crypto.randomUUID();
+    const scope = makeScope(tenantId);
+    yield* Effect.addFinalizer(() => clearConfigurationFixture(admin, tenantId));
+    const storefront = 'reset-store';
+    const p1 = yield* defaultProfile;
+    yield* seedConfigurationLane(admin, tenantId, crypto.randomUUID(), storefront, p1, true);
+    const writeDb = yield* databaseFor(writer);
+    const resetDb = yield* databaseFor(resetter);
+    const run = <A, E, R>(database: typeof writeDb, use: (commands: ConfigurationCommands) => Effect.Effect<A, E, R>) =>
+      database.transaction((transaction) =>
+        installOperationalScope(transaction, scope).pipe(
+          Effect.flatMap((executor) => makeConfigurationCommands(executor, scope, crypto.randomUUID())),
+          Effect.flatMap(use),
+        ),
+      );
+    const target = { kind: 'TENANT' } as const;
+    const inputs = yield* assessmentInputs(tenantId, [storefront]);
+    const save = (
+      commands: ConfigurationCommands,
+      version: number,
+      options: readonly (typeof OptionsLayerSchema.Type)[],
+    ) =>
+      commands.saveSectionDraft({
+        actionInvocationId: crypto.randomUUID(),
+        edit: {
+          options,
+          section: 'OPTIONS',
+        },
+        expectedDraftVersion: version,
+        target,
+      });
+    const r1 = yield* run(writeDb, (commands) => save(commands, 0, []));
+    const validateR1 = (commands: ConfigurationCommands) =>
+      commands.validateRevision(
+        {
+          actionInvocationId: crypto.randomUUID(),
+          expectedGeneration: 0,
+          revisionId: r1.revisionId,
+          target,
+        },
+        inputs,
+      );
+    expect((yield* run(writeDb, validateR1)).outcome).toBe('READY');
+    const paused = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<boolean>();
+    const saving = yield* Effect.forkScoped(
+      run(writeDb, (commands) =>
+        Effect.gen(function* holdNewDraft() {
+          const next = Schema.decodeUnknownSync(OptionsLayerSchema)({
+            ...target,
+            options: { wordPrefixEnabled: false },
+          });
+          const r2 = yield* save(commands, 1, [next]);
+          expect((yield* validateR1(commands)).outcome).toBe('READY');
+          yield* Deferred.succeed(paused, true);
+          yield* Deferred.await(release);
+          return r2;
+        }),
+      ),
+    );
+    yield* Deferred.await(paused);
+    const reset = yield* Effect.forkScoped(
+      Effect.flip(
+        run(resetDb, (commands) =>
+          commands.activateConfiguration(
+            {
+              actionInvocationId: crypto.randomUUID(),
+              expectedGeneration: 0,
+              operation: { kind: 'RESET' },
+              target,
+            },
+            inputs,
+          ),
+        ),
+      ),
+    );
+    yield* waitForBlock(admin, resetterPid, writerPid);
+    yield* Deferred.succeed(release, true);
+    const r2 = yield* Fiber.join(saving);
+    expect(r2.revisionId).not.toBe(r1.revisionId);
+    const rejection = yield* Fiber.join(reset);
+    expect(Schema.is(StaleValidation)(rejection) ? rejection.reason : rejection).toBe(
+      'Activation requires a validated draft head',
+    );
+    expect(
+      yield* admin`select active_generation as generation, draft_version as draft
+      from commerce_search.configuration_heads where tenant_id = ${tenantId}`,
+    ).toEqual([{ draft: 2, generation: 0 }]);
+    expect(
+      yield* admin`select revision_id from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
+    ).toEqual([]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+const rejectGrant = (client: PgClient.PgClient, statements: readonly string[], reason: string) => {
+  const verify = verifyCommerceSearchSchema.pipe(Effect.provideService(PgClient.PgClient, client));
+  const rollback = 'rollback privilege proof';
+  return Effect.gen(function* checkGrant() {
+    const result = yield* Effect.flip(
+      client.withTransaction(
+        Effect.gen(function* temporaryGrant() {
+          yield* Effect.forEach(statements, (statement) => client.unsafe(statement), { discard: true });
+          expect(yield* Effect.flip(verify)).toMatchObject({ reason });
+          return yield* Effect.fail(rollback);
+        }),
+      ),
+    );
+    expect(result).toBe(rollback);
+    yield* verify;
+  });
+};
+
+it.live('schema verifier rejects direct and inherited column-level grant options independently', () =>
+  Effect.gen(function* rejectGrantOptions() {
+    const { admin } = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const client = yield* connect(admin.connectionString);
+    const verify = verifyCommerceSearchSchema.pipe(Effect.provideService(PgClient.PgClient, client));
+    yield* verify;
+    const role = `commerce_search_test_${crypto.randomUUID().replaceAll('-', '')}`;
+    yield* rejectGrant(
+      client,
+
+      ['grant select on commerce_search.gateway_assertion_redemptions to ontos_runtime with grant option'],
+      'Commerce Search runtime privileges mismatch on gateway_assertion_redemptions',
+    );
+    yield* rejectGrant(
+      client,
+
+      [
+        `create role ${role}`,
+        `grant select (tenant_id) on commerce_search.configuration_sections to ${role} with grant option`,
+        `grant ${role} to ontos_runtime with inherit true`,
+      ],
+      'Commerce Search runtime privileges mismatch on configuration_sections',
+    );
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('schema verifier rejects inherited column INSERT and unrelated routine EXECUTE independently', () =>
+  Effect.gen(function* rejectExtraGrants() {
+    const { admin } = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const client = yield* connect(admin.connectionString);
+    yield* verifyCommerceSearchSchema.pipe(Effect.provideService(PgClient.PgClient, client));
+    const role = `commerce_search_test_${crypto.randomUUID().replaceAll('-', '')}`;
+    const { name, parameters } = runRoutines.nextSliceVersion;
+    const signature = `commerce_search.${name}(${parameters.map(({ type }) => type).join(', ')})`;
+    yield* rejectGrant(
+      client,
+      [
+        `create role ${role}`,
+        `grant insert (tenant_id) on commerce_search.discovery_slices to ${role}`,
+        `grant ${role} to ontos_runtime with inherit true`,
+      ],
+      'Commerce Search runtime privileges mismatch on discovery_slices',
+    );
+    yield* rejectGrant(
+      client,
+      [`create role ${role}`, `grant execute on function ${signature} to ${role}`],
+      `Commerce Search routine scope mismatch: ${signature}`,
+    );
+  }).pipe(Effect.provide(Reactivity.layer)),
+);

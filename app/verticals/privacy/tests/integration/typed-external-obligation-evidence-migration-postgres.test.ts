@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
@@ -46,7 +46,7 @@ const statementsOf = Effect.fn('TypedEvidenceMigrationTest.statementsOf')(functi
 const asOwner = (statements: readonly ReturnType<typeof sql>[]) =>
   Effect.gen(function* ownerTransaction() {
     const { admin } = yield* loadDatabaseConnectionPair();
-    const { executor } = yield* makeCoreDatabase(admin);
+    const { executor } = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
     yield* executor.transaction((transaction) =>
       Effect.forEach(statements, (statement) => transaction.execute(statement), { discard: true }),
     );

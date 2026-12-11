@@ -75,7 +75,7 @@ const authorization = {
 it.effect('Party adapter queries only the Core-owned Party projection and maps alias context', () =>
   Effect.gen(function* partyAdapterQuery() {
     const calls: unknown[] = [];
-    const core: CoreSearchQueryRuntimeService = {
+    const core: Pick<CoreSearchQueryRuntimeService, 'search'> = {
       search: (input, searchScope, searchAuthorization) => {
         calls.push(input);
         expect(searchScope).toBe(scope);
@@ -119,7 +119,7 @@ it.effect('Party adapter queries only the Core-owned Party projection and maps a
 it.effect('Counterparty adapter uses trusted Legal Entity, effective time, role facet and safe periods', () =>
   Effect.gen(function* counterpartyAdapterQuery() {
     const calls: unknown[] = [];
-    const core: CoreSearchQueryRuntimeService = {
+    const core: Pick<CoreSearchQueryRuntimeService, 'search'> = {
       search: (input, searchScope, searchAuthorization) => {
         calls.push(input);
         expect(searchScope).toBe(scope);
@@ -176,7 +176,7 @@ it.effect('Counterparty adapter uses trusted Legal Entity, effective time, role 
 
 it.effect('Party adapter fails closed when a generic projection returns the wrong resource contract', () =>
   Effect.gen(function* invalidProjectionContract() {
-    const core: CoreSearchQueryRuntimeService = {
+    const core: Pick<CoreSearchQueryRuntimeService, 'search'> = {
       search: () => Effect.succeed([wrongResourceHit]),
     };
 

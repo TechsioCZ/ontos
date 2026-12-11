@@ -9,6 +9,7 @@ import {
 } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -206,6 +207,11 @@ export const parties = enableGovernedRls(
       lastName: text('last_name'),
       businessName: text('business_name'),
       revision: integer('revision').default(1).notNull(),
+      /*
+       * The revision of the Party's OntOS Search staff entry (`src/services/party-staff-index.service.ts`):
+       * allocated in the owner transaction of every change of the entry's facts, strictly growing.
+       */
+      staffEntryRevision: bigint('staff_entry_revision', { mode: 'bigint' }).default(1n).notNull(),
       createdAt: createdAt(),
       updatedAt: updatedAt(),
       archivedAt: timestamp('archived_at', { withTimezone: true }),
@@ -233,6 +239,7 @@ export const parties = enableGovernedRls(
         sql`${table.businessName} is null or (${table.businessName} = btrim(${table.businessName}) and length(${table.businessName}) > 0)`,
       ),
       check('party_parties_revision_ck', sql`${table.revision} > 0`),
+      check('party_parties_staff_entry_revision_ck', sql`${table.staffEntryRevision} > 0`),
       ...gatewayScopedTenantRlsPolicies('party_parties_tenant', table.tenantId, PARTY_REGISTRY_REQUEST_IDENTITY.role),
       sessionScopedTenantReadRlsPolicy('party_parties_tenant', table.tenantId, PARTY_REGISTRY_WORKER_IDENTITY.role),
     ],

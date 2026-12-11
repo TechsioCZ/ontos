@@ -2,13 +2,13 @@ import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import { AssortmentProductClassificationFactsV1Schema } from '../../shared/apis/assortment-product-classification-v1.ts';
+import { AssortmentProductClassificationFactsV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import type {
   AssortmentProductClassificationObservationV1,
   AssortmentProductClassificationV1OperationRequest,
   AssortmentProductClassificationV1ResponseSchema,
-} from '../../shared/apis/assortment-product-classification-v1.ts';
+} from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { productCategoryHierarchyRevisions, products } from '../database/schema.ts';
 import { CategoryPersistenceUnavailable } from './category-persistence.ts';
 import { categoryClassificationPersistenceForScope } from './category-classification-persistence.ts';

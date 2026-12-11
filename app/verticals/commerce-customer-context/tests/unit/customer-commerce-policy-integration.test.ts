@@ -93,14 +93,14 @@ const makePolicyReadAuthorizationHarness = Effect.fn(function* makePolicyReadAut
   const routineCalls: string[] = [];
   const database = {
     executor: yield* makeTestDatabase((text) => {
-      if (text.includes('transaction_timestamp')) {
-        return Effect.succeed([{ operation_at: new Date(at) }]);
-      }
       if (text.includes('data_access_events')) {
         return Effect.succeed([]);
       }
       if (text.includes('current_setting')) {
-        return Effect.succeed([{ legal_entity_id: legalEntityId, role: 'ontos_runtime', tenant_id: tenantId }]);
+        // The governed opener's scope read-back also carries the trusted operation time.
+        return Effect.succeed([
+          { legal_entity_id: legalEntityId, operation_at: new Date(at), role: 'ontos_runtime', tenant_id: tenantId },
+        ]);
       }
       for (const [routineName, result] of options.routineResults ?? []) {
         if (text.includes(routineName)) {

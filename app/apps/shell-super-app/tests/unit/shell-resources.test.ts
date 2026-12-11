@@ -1,29 +1,19 @@
 import type { TenantModuleState } from '@app/core-runtime';
-import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
-import { DateTime, Duration, Effect, Option, Schema } from 'effect';
+import type { CoreSearchStaffUnitRegistration } from '@app/core-runtime/search/foundation/contracts';
+import { DateTime, Duration, Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
+import { OntosSearchReadInputSchema } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import {
   attachShellMedia,
   makeShellResourceDetail,
-  makeShellSearch,
   ResourceRefSchema,
-  ShellProviderUnavailableError,
   ShellTimelineEntrySchema,
 } from '../../api/modules/shell-resources.ts';
 import type { ShellProviderAssertionIssuer } from '../../api/modules/shell-resources.ts';
-import type { ShellAccessGate } from '../../api/modules/shell-access-decisions.ts';
-import {
-  cell,
-  makeAuthority,
-  makeCheck,
-  person,
-  principalHolder,
-  tenant,
-} from '../../../../packages/core-runtime/tests/unit/access-decision-support.ts';
 import { makeShellTestAccessGate, shellTestScope } from '../support/access-decision-double.ts';
 import type { ShellTestAccess } from '../support/access-decision-double.ts';
 
@@ -33,6 +23,14 @@ const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
 const principalId = '30000000-0000-4000-8000-000000000001';
 const context = shellTestScope({ legalEntityId, principalId, tenantId });
+
+it('rejects oversized search input before it becomes a provider outage', () => {
+  const accepts = Schema.is(OntosSearchReadInputSchema);
+  const payload = { compositionRevision: 'a'.repeat(64), query: 'a'.repeat(200) };
+  expect(accepts(payload)).toBe(true);
+  expect(accepts({ ...payload, query: 'a'.repeat(201) })).toBe(false);
+  expect(accepts({ ...payload, query: '' })).toBe(true);
+});
 const tenantContext = shellTestScope({ principalId, tenantId });
 const ref = Schema.decodeUnknownSync(ResourceRefSchema)({
   moduleId,
@@ -191,13 +189,13 @@ const dependencies = (input: {
   const state = input.state ?? 'active';
   return {
     access: makeShellTestAccessGate({
-      answers: { [RESOURCE_DETAIL_KEY]: input.access, [SEARCH_KEY]: input.access, ...input.extraAnswers },
+      answers: { [RESOURCE_DETAIL_KEY]: input.access, ...input.extraAnswers },
     }),
     catalog: catalog(),
     issueAssertion: () => {
-      const authorization = `Bearer test-${assertion}`;
+      const authorization = Redacted.make(`Bearer test-${assertion}`);
       assertion += 1;
-      return Effect.succeed(authorization);
+      return Effect.succeed({ apiBaseUrl: '/shell-super-app-api/module-api/test/release/test-api', authorization });
     },
     moduleStates: {
       getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) =>
@@ -205,554 +203,6 @@ const dependencies = (input: {
     },
   };
 };
-
-/** One resource reference as a provider returns it on the wire: plain ids the Shell decodes itself. */
-interface ProviderResourceRef {
-  readonly moduleId: string;
-  readonly resourceId: string;
-  readonly resourceType: string;
-  readonly tenantId?: string;
-}
-
-/** One counterparty result a search provider may return; the Shell decodes it at its own boundary. */
-interface CounterpartyProviderResult {
-  readonly collision: {
-    readonly counterpartyRefs: readonly ProviderResourceRef[];
-    readonly kind: 'CANONICAL_PARTY_COUNTERPARTY_COLLISION';
-  };
-  readonly currentRoles: readonly ('CUSTOMER' | 'SUPPLIER')[];
-  readonly legalEntity: { readonly legalEntityId: string; readonly tenantId: string };
-  readonly party: {
-    readonly archived: boolean;
-    readonly matchedViaAlias: boolean;
-    readonly ref: ProviderResourceRef;
-    readonly title?: string;
-  };
-  readonly ref: ProviderResourceRef;
-}
-
-/** Runs one search whose provider returns exactly the value handed in (E-BATCH needs no batching here). */
-const counterpartyProviderSearch = (value: CounterpartyProviderResult) =>
-  makeShellSearch(dependencies({ access: 'allowed' }), { search: () => Effect.succeed([value]) }).search(
-    context,
-    'canonical',
-  );
-
-it.effect('search treats empty input as empty without touching providers or the gate', () =>
-  Effect.gen(function* searchTreatsEmptyInputAsEmpty() {
-    let calls = 0;
-    const baseline = dependencies({ access: 'allowed' });
-    const search = makeShellSearch(baseline, {
-      search: () => {
-        calls += 1;
-        return Effect.succeed([]);
-      },
-    });
-    expect(yield* search.search(context, '   ')).toEqual({
-      partial: false,
-      results: [],
-    });
-    expect(calls).toBe(0);
-    expect(baseline.access.decisions).toEqual([]);
-  }),
-);
-
-it.effect('search asks every eligible provider in one batched decision', () =>
-  Effect.gen(function* searchAsksEveryProviderInOneBatch() {
-    const baseline = dependencies({ access: 'allowed' });
-    const result = yield* makeShellSearch(baseline, { search: () => Effect.succeed([]) }).search(context, 'unit');
-    expect(result).toEqual({ partial: false, results: [] });
-    // E-BATCH: one provider, one engine snapshot, no single-question call.
-    expect({ batches: baseline.access.batches.length, singles: baseline.access.singleDecisions.length }).toEqual({
-      batches: 1,
-      singles: 0,
-    });
-    expect(baseline.access.batches[0]?.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([SEARCH_KEY]);
-  }),
-);
-
-it.effect('omits a provider its declaration denies and reports partial provider failure', () =>
-  Effect.gen(function* omitsDeniedProviderAndReportsPartialFailure() {
-    let calls = 0;
-    expect(
-      yield* makeShellSearch(dependencies({ access: 'denied' }), {
-        search: () => {
-          calls += 1;
-          return Effect.succeed([{ ref, title: 'Unit 1' }]);
-        },
-      }).search(context, ' unit '),
-    ).toEqual({ partial: false, results: [] });
-    expect(calls).toBe(0);
-
-    const installed = yield* catalog();
-    const [contract] = installed.contracts;
-    if (contract === undefined) {
-      throw new TypeError('The search fixture must install its module contract');
-    }
-    const backupSearchKey = 'property.registry.backup-unit-search';
-    const backupDeclarationKey = 'property.registry.backup.search';
-    const catalogWithBackupSearch = yield* makeInstalledModuleCatalogLoader(
-      makeCompositionSnapshot([
-        {
-          ...contract,
-          manifest: {
-            ...contract.manifest,
-            publicSurface: {
-              ...contract.manifest.publicSurface,
-              search: [
-                ...contract.manifest.publicSurface.search,
-                {
-                  accessFiltering: 'resource_permission' as const,
-                  key: backupSearchKey,
-                  legalEntityScope: 'required' as const,
-                  owningModuleId: moduleId,
-                  resourceType,
-                },
-              ],
-              shellContributions: {
-                ...contract.manifest.publicSurface.shellContributions,
-                search: [
-                  ...contract.manifest.publicSurface.shellContributions.search,
-                  {
-                    accessDeclaration: declaration(backupDeclarationKey),
-                    contributionKey: 'property.registry.search.backup-unit',
-                    entrypoint: {
-                      ...entrypoint('search'),
-                      entrypointKey: 'property.registry.search.backup',
-                    },
-                    searchKey: backupSearchKey,
-                  },
-                ],
-              },
-            },
-          },
-        },
-      ]),
-    );
-    const baseline = dependencies({ access: 'allowed', extraAnswers: { [backupDeclarationKey]: 'allowed' } });
-    const partial = makeShellSearch(
-      { ...baseline, catalog: Effect.succeed(catalogWithBackupSearch) },
-      {
-        search: ({ searchKey }) =>
-          searchKey === backupSearchKey
-            ? Effect.fail(new ShellProviderUnavailableError())
-            : Effect.succeed([{ ref, title: 'Unit 1' }]),
-      },
-    );
-    expect(yield* partial.search(context, 'unit')).toEqual({
-      partial: true,
-      results: [{ kind: 'resource', ref, title: 'Unit 1' }],
-    });
-    expect(baseline.access.batches[0]).toHaveLength(2);
-  }),
-);
-
-const partyModuleId = 'party.registry';
-const partyResourceType = 'party.registry.party';
-const PARTY_SEARCH_KEY = 'party.registry.party.search';
-
-const partyContract = {
-  ...propertyContract,
-  deployment: { ...propertyContract.deployment, appId: 'party-registry' },
-  manifest: {
-    ...propertyContract.manifest,
-    module: { ...propertyContract.manifest.module, id: partyModuleId },
-    publicSurface: {
-      ...propertyContract.manifest.publicSurface,
-      actions: [],
-      api: [],
-      resourceTypes: [
-        {
-          capabilities: {
-            graphVisible: false,
-            linkable: true,
-            mediaAttachable: false,
-            searchable: true,
-            timelineVisible: false,
-          },
-          description: 'A party.',
-          key: partyResourceType,
-          label: 'Party',
-          owningModuleId: partyModuleId,
-        },
-      ],
-      search: [
-        {
-          accessFiltering: 'tenant_scope' as const,
-          key: PARTY_SEARCH_KEY,
-          legalEntityScope: 'optional' as const,
-          owningModuleId: partyModuleId,
-          requestFilters: ['includeArchived'] as const,
-          resourceType: partyResourceType,
-        },
-      ],
-      shellContributions: {
-        mediaAttachments: [],
-        navigation: [],
-        pages: [],
-        publicComponents: [],
-        reports: [],
-        resourceDetails: [],
-        search: [
-          {
-            accessDeclaration: declaration(PARTY_SEARCH_KEY),
-            contributionKey: 'party.registry.search.party',
-            entrypoint: {
-              access: 'read' as const,
-              authorization: { kind: 'protected' as const },
-              entrypointKey: 'party.registry.search.party',
-              moduleKey: partyModuleId,
-              role: 'search' as const,
-              scope: 'tenant' as const,
-            },
-            searchKey: PARTY_SEARCH_KEY,
-          },
-        ],
-        timelines: [],
-      },
-    },
-  },
-};
-
-/**
- * The REAL decision engine over a fixed authority, for the R5b-4 proof: `held` seeds one cell for the
- * Party search capability, and the engine's own list/decide paths answer the question.
- */
-const realAccess = (held: boolean): ShellAccessGate => {
-  const authority = {
-    cells: held ? [cell({ capability: PARTY_SEARCH_KEY, holder: principalHolder(person) })] : [],
-  };
-  return makeAccessDecisionService({
-    authorityFor: () => makeAuthority(authority).port,
-    check: makeCheck({ authority }).port,
-    decisionLog: { record: () => Effect.void },
-    legalEntities: { listCandidateIds: () => Effect.succeed([]) },
-    principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
-  });
-};
-
-it.effect(
-  'a tenant-scoped Party search needs no Legal Entity, is decided in the tenant context and forwards only declared filters',
-  () =>
-    Effect.gen(function* tenantScopedPartySearchNeedsNo() {
-      const partyCatalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([partyContract]));
-      const calls: unknown[] = [];
-      const baseline = dependencies({ access: 'allowed' });
-      const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed' } });
-      const result = yield* makeShellSearch(
-        { ...baseline, access, catalog: Effect.succeed(partyCatalog) },
-        {
-          search: (input) => {
-            calls.push(input);
-            return Effect.succeed([
-              {
-                archived: true,
-                matchedViaAlias: true,
-                ref: {
-                  moduleId: partyModuleId,
-                  resourceId: 'party-1',
-                  resourceType: partyResourceType,
-                  tenantId,
-                },
-                title: 'Canonical Party',
-              },
-            ]);
-          },
-        },
-      ).search(tenantContext, {
-        includeArchived: true,
-        query: ' party ',
-        role: 'CUSTOMER',
-      });
-
-      expect(access.batches[0]?.[0]?.legalEntityScope).toBe('optional');
-      expect(calls[0]).toMatchObject({ includeArchived: true, query: 'party' });
-      expect(calls[0]).not.toHaveProperty('role');
-      expect(result).toEqual({
-        partial: false,
-        results: [
-          {
-            archived: true,
-            kind: 'party',
-            matchedViaAlias: true,
-            ref: {
-              moduleId: partyModuleId,
-              resourceId: 'party-1',
-              resourceType: partyResourceType,
-              tenantId,
-            },
-            title: 'Canonical Party',
-          },
-        ],
-      });
-    }),
-);
-
-it.effect(
-  'refuses a company-scoped search provider without a selected company while the tenant-scoped one still answers',
-  () =>
-    Effect.gen(function* companyScopedSearchWithoutCompanyIsRefused() {
-      // O78 negative control: the scope comes from the descriptor's own `legalEntityScope`, so the
-      // company-scoped property provider is refused (no company selected) and its handler never runs,
-      // while the tenant-scoped party provider is decided in the tenant context and does run.
-      const both = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([propertyContract, partyContract]));
-      const calls: string[] = [];
-      const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed', [SEARCH_KEY]: 'allowed' } });
-      const result = yield* makeShellSearch(
-        { ...dependencies({ access: 'allowed' }), access, catalog: Effect.succeed(both) },
-        {
-          search: ({ searchKey }) => {
-            calls.push(searchKey);
-            return Effect.succeed([
-              {
-                archived: false,
-                matchedViaAlias: false,
-                ref: { moduleId: partyModuleId, resourceId: 'party-1', resourceType: partyResourceType, tenantId },
-                title: 'Tenant Party',
-              },
-            ]);
-          },
-        },
-      ).search(tenantContext, 'party');
-
-      // The company-scoped provider is refused and never called; only the tenant-scoped one runs.
-      expect(calls).toEqual([PARTY_SEARCH_KEY]);
-      expect([...new Set(access.batches[0]?.map(({ legalEntityScope }) => legalEntityScope))].toSorted()).toEqual([
-        'optional',
-        'required',
-      ]);
-      expect(result).toEqual({
-        partial: false,
-        results: [
-          {
-            archived: false,
-            kind: 'party',
-            matchedViaAlias: false,
-            ref: { moduleId: partyModuleId, resourceId: 'party-1', resourceType: partyResourceType, tenantId },
-            title: 'Tenant Party',
-          },
-        ],
-      });
-    }),
-);
-
-it.effect('admits a record-scoped search provider through the list gate, not a targetless decide (R5b-4)', () =>
-  Effect.gen(function* recordScopedSearchProviderUsesTheListGate() {
-    // The REAL decision engine: a Party search declaration that names the `all` selector is admitted
-    // through the list gate, so its holder sees results and a non-holder does not. A targetless
-    // `decide` would refuse both with `deny.target_required` (R5b-4).
-    const searchWithAll = {
-      ...partyContract,
-      manifest: {
-        ...partyContract.manifest,
-        publicSurface: {
-          ...partyContract.manifest.publicSurface,
-          shellContributions: {
-            ...partyContract.manifest.publicSurface.shellContributions,
-            search: partyContract.manifest.publicSurface.shellContributions.search.map((contribution) => ({
-              ...contribution,
-              accessDeclaration: { ...contribution.accessDeclaration, selectors: ['all' as const] },
-            })),
-          },
-        },
-      },
-    };
-    const scopedCatalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([searchWithAll]));
-    const scopedContext = shellTestScope({ principalId: person, tenantId: tenant });
-    const held = {
-      archived: false,
-      matchedViaAlias: false,
-      ref: { moduleId: partyModuleId, resourceId: 'party-1', resourceType: partyResourceType, tenantId: tenant },
-      title: 'Held Party',
-    };
-    const search = (withGrant: boolean) =>
-      makeShellSearch(
-        {
-          ...dependencies({ access: 'allowed' }),
-          access: realAccess(withGrant),
-          catalog: Effect.succeed(scopedCatalog),
-        },
-        { search: () => Effect.succeed([held]) },
-      ).search(scopedContext, 'party');
-
-    // The holder of the `all` selector sees the record through the list gate.
-    expect(yield* search(true)).toEqual({
-      partial: false,
-      results: [{ ...held, kind: 'party' }],
-    });
-    // The non-holder is refused: no results, and the provider never runs.
-    expect(yield* search(false)).toEqual({ partial: false, results: [] });
-  }),
-);
-
-it.effect('search fails only when every eligible provider fails', () =>
-  Effect.gen(function* searchFailsOnlyWhenEveryEligible() {
-    const effect = makeShellSearch(dependencies({ access: 'allowed' }), {
-      search: () => Effect.fail(new ShellProviderUnavailableError()),
-    }).search(context, 'unit');
-    expect(Schema.is(ShellProviderUnavailableError)(yield* Effect.flip(effect))).toBe(true);
-  }),
-);
-
-it.effect('Counterparty search preserves both identities, selected scope, roles and collision metadata', () =>
-  Effect.gen(function* CounterpartySearchPreservesBothIdentitiesSelected() {
-    const [contract] = (yield* catalog()).contracts;
-    if (contract === undefined) {
-      throw new Error('The test catalog must include one installed contract');
-    }
-    const filteredCatalog = yield* makeInstalledModuleCatalogLoader(
-      makeCompositionSnapshot([
-        {
-          ...contract,
-          manifest: {
-            ...contract.manifest,
-            publicSurface: {
-              ...contract.manifest.publicSurface,
-              search: contract.manifest.publicSurface.search.map((descriptor) => ({
-                ...descriptor,
-                requestFilters: ['includeArchived', 'role'] as const,
-              })),
-            },
-          },
-        },
-      ]),
-    );
-    const counterpartyRef = { ...ref, tenantId };
-    const canonicalPartyRef = {
-      ...ref,
-      resourceId: 'party-1',
-      resourceType: 'property.registry.party',
-      tenantId,
-    };
-    const collision = {
-      counterpartyRefs: [counterpartyRef, { ...counterpartyRef, resourceId: 'unit-2' }],
-      kind: 'CANONICAL_PARTY_COUNTERPARTY_COLLISION',
-    };
-    const value = {
-      collision,
-      currentRoles: ['CUSTOMER', 'SUPPLIER'],
-      legalEntity: { legalEntityId, tenantId },
-      party: {
-        archived: true,
-        matchedViaAlias: true,
-        ref: canonicalPartyRef,
-        title: 'Canonical Party',
-      },
-      ref: counterpartyRef,
-    };
-    const calls: unknown[] = [];
-    const baseline = dependencies({ access: 'allowed' });
-    const search = makeShellSearch(
-      { ...baseline, catalog: Effect.succeed(filteredCatalog) },
-      {
-        search: (input) => {
-          calls.push(input);
-          return Effect.succeed([value]);
-        },
-      },
-    );
-    const result = yield* search.search(context, {
-      includeArchived: true,
-      query: 'canonical',
-      role: 'CUSTOMER',
-    });
-    expect(calls[0]).toMatchObject({
-      includeArchived: true,
-      role: 'CUSTOMER',
-    });
-    // O25: the provider filters its own rows, so the Shell keeps the collision metadata it received.
-    expect(result).toEqual({
-      partial: false,
-      results: [{ ...value, kind: 'counterparty', title: 'Canonical Party' }],
-    });
-    expect(yield* search.search(tenantContext, 'canonical')).toEqual({
-      partial: false,
-      results: [],
-    });
-    expect(calls).toHaveLength(1);
-  }),
-);
-
-it.effect('never returns a provider-supplied nested identity outside its own surface or tenant', () =>
-  Effect.gen(function* providerSuppliedForeignNestedIdentityIsDropped() {
-    const counterpartyRef: ProviderResourceRef = { ...ref, tenantId };
-    const canonicalPartyRef: ProviderResourceRef = {
-      ...ref,
-      resourceId: 'party-1',
-      resourceType: 'property.registry.party',
-      tenantId,
-    };
-    const authorized: CounterpartyProviderResult = {
-      collision: {
-        counterpartyRefs: [counterpartyRef],
-        kind: 'CANONICAL_PARTY_COUNTERPARTY_COLLISION',
-      },
-      currentRoles: ['CUSTOMER'],
-      legalEntity: { legalEntityId, tenantId },
-      party: { archived: true, matchedViaAlias: true, ref: canonicalPartyRef, title: 'Canonical Party' },
-      ref: counterpartyRef,
-    };
-
-    // Positive control: the result with only its own nested identity is returned whole, so the
-    // negative cases below prove a real drop and not a broken fixture.
-    expect((yield* counterpartyProviderSearch(authorized)).results).toHaveLength(1);
-
-    const foreignTenantId = '10000000-0000-4000-8000-0000000000ff';
-    for (const { marker, nested } of [
-      // Another module's identity: the Shell never forwards a foreign owner's nested record.
-      { marker: 'other.registry', nested: { ...counterpartyRef, moduleId: 'other.registry' } },
-      // Another resource type of the same module: still not this provider's surface.
-      { marker: 'property.registry.other', nested: { ...counterpartyRef, resourceType: 'property.registry.other' } },
-      // Another tenant: a cross-tenant nested identity is never the caller's to read.
-      { marker: foreignTenantId, nested: { ...counterpartyRef, tenantId: foreignTenantId } },
-    ]) {
-      const result = yield* counterpartyProviderSearch({
-        ...authorized,
-        collision: { counterpartyRefs: [nested], kind: 'CANONICAL_PARTY_COUNTERPARTY_COLLISION' },
-      });
-      // O25: the provider filters its own rows, so the Shell never re-checks per-record read; but a
-      // nested identity outside this provider's own module, resource type or tenant is never
-      // returned. The unauthorized identity must not appear anywhere in the response.
-      expect(result).toEqual({ partial: false, results: [] });
-      expect(JSON.stringify(result)).not.toContain(marker);
-    }
-  }),
-);
-
-it.effect('keeps a search row whose governed Party name the caller may not read, after the named rows (O17)', () =>
-  Effect.gen(function* searchRowWithoutVisibleName() {
-    const named: CounterpartyProviderResult = {
-      collision: { counterpartyRefs: [{ ...ref, tenantId }], kind: 'CANONICAL_PARTY_COUNTERPARTY_COLLISION' },
-      currentRoles: ['CUSTOMER'],
-      legalEntity: { legalEntityId, tenantId },
-      party: {
-        archived: false,
-        matchedViaAlias: false,
-        ref: { ...ref, resourceId: 'party-1', resourceType: 'property.registry.party', tenantId },
-        title: 'Named Party',
-      },
-      ref: { ...ref, tenantId },
-    };
-    const { title: _hidden, ...unnamedParty } = named.party;
-    const unnamed: CounterpartyProviderResult = {
-      ...named,
-      collision: { counterpartyRefs: [{ ...ref, resourceId: 'unit-0', tenantId }], kind: named.collision.kind },
-      party: unnamedParty,
-      ref: { ...ref, resourceId: 'unit-0', tenantId },
-    };
-    const result = yield* makeShellSearch(dependencies({ access: 'allowed' }), {
-      search: () => Effect.succeed([unnamed, named]),
-    }).search(context, 'canonical');
-    // The provider redacted the name, so the row carries no title instead of failing the whole provider.
-    expect(result).toEqual({
-      partial: false,
-      results: [
-        { ...named, kind: 'counterparty', title: 'Named Party' },
-        { ...unnamed, kind: 'counterparty' },
-      ],
-    });
-  }),
-);
 
 it.effect('treats a missing tenant module-state record as hidden rather than authorization uncertainty', () =>
   Effect.gen(function* treatsAMissingTenantModuleState() {
@@ -762,14 +212,6 @@ it.effect('treats a missing tenant module-state record as hidden rather than aut
       ...baseline,
       moduleStates: { getTenantModuleStates: () => Effect.succeed([]) },
     };
-    expect(
-      yield* makeShellSearch(hiddenDependencies, {
-        search: () => {
-          calls += 1;
-          return Effect.succeed([{ ref, title: 'Unit 1' }]);
-        },
-      }).search(context, 'unit'),
-    ).toEqual({ partial: false, results: [] });
     const gateway = {
       detail: () => {
         calls += 1;
@@ -788,21 +230,7 @@ it.effect('treats a missing tenant module-state record as hidden rather than aut
   }),
 );
 
-it.effect('search fails closed when a provider decision is unavailable', () =>
-  Effect.gen(function* searchFailsClosedForUncertainty() {
-    expect(
-      Schema.is(ShellProviderUnavailableError)(
-        yield* Effect.flip(
-          makeShellSearch(dependencies({ access: 'unavailable' }), {
-            search: () => Effect.succeed([{ ref, title: 'Unit 1' }]),
-          }).search(context, 'unit'),
-        ),
-      ),
-    ).toBe(true);
-  }),
-);
-
-it.effect('expired composition authority blocks search and resource providers despite granted permissions', () =>
+it.effect('expired composition authority blocks resource providers despite granted permissions', () =>
   Effect.gen(function* expiredAuthorityBlocksProviders() {
     const snapshot = yield* makeCompositionSnapshot([propertyContract], 1);
     const baseline = dependencies({ access: 'allowed' });
@@ -812,13 +240,6 @@ it.effect('expired composition authority blocks search and resource providers de
     };
     let providerCalls = 0;
     yield* TestClock.adjust(Duration.millis(2));
-    const search = makeShellSearch(expiredDependencies, {
-      search: () => {
-        providerCalls += 1;
-        return Effect.succeed([{ ref, title: 'Unit 1' }]);
-      },
-    });
-    expect(Schema.is(ShellProviderUnavailableError)(yield* Effect.flip(search.search(context, 'unit')))).toBe(true);
     const detail = makeShellResourceDetail(expiredDependencies, {
       detail: () => {
         providerCalls += 1;
@@ -1102,11 +523,11 @@ it.effect('acquires a fresh audience-scoped assertion for each provider attempt'
     };
     const result = yield* makeShellResourceDetail(capturedDependencies, {
       detail: ({ authorization }) => {
-        authorizations.push(authorization);
+        authorizations.push(Redacted.value(authorization));
         return Effect.succeed({ fields: [], title: 'Unit 1' });
       },
       timeline: ({ authorization }) => {
-        authorizations.push(authorization);
+        authorizations.push(Redacted.value(authorization));
         return Effect.succeed({ entries: [], projectionLagging: false });
       },
     }).resolve(context, ref);
@@ -1120,30 +541,140 @@ it.effect('acquires a fresh audience-scoped assertion for each provider attempt'
   }),
 );
 
-it.effect('search issues assertions for the release captured by its single catalog load', () =>
-  Effect.gen(function* searchCapturesApprovedRelease() {
-    const approved = yield* catalog();
-    const assertions: Parameters<ShellProviderAssertionIssuer['issueAssertion']>[0][] = [];
-    const baseline = dependencies({ access: 'allowed' });
-    let catalogLoads = 0;
-    const result = yield* makeShellSearch(
-      {
-        ...baseline,
-        catalog: Effect.sync(() => {
-          catalogLoads += 1;
-          return approved;
+/* ------------------------------------------------------------------------------------------------ */
+/* Opening a discovery hit: a reference, then a separate, freshly authorized owner detail          */
+/* ------------------------------------------------------------------------------------------------ */
+
+const LIST_KEY = 'property.registry.unit.list';
+
+/** The owner's staff registration of the unit, in the company scope it declares for its records. */
+const staffRegistration = (legalEntityScope: 'forbidden' | 'required'): CoreSearchStaffUnitRegistration => ({
+  declaration: {
+    dimensions: ['record-key'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope,
+    searchable: true,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title: 'name' },
+  unit: { moduleId, resourceType, writerModuleKey: moduleId },
+});
+
+/** The registration slot as the manifest serializes it next to the public surface of the module. */
+const withStaffSearch = <Surface extends object>(
+  surface: Surface,
+  staffSearch: readonly CoreSearchStaffUnitRegistration[],
+): Surface => ({ ...surface, staffSearch });
+
+/** The installed catalog with the owner's staff registration beside its decoded public surface. */
+const registeredCatalog = (legalEntityScope: 'forbidden' | 'required') =>
+  catalog().pipe(
+    Effect.map((loaded) => {
+      const contracts = loaded.contracts.map((contract) => ({
+        ...contract,
+        manifest: {
+          ...contract.manifest,
+          publicSurface: withStaffSearch(contract.manifest.publicSurface, [staffRegistration(legalEntityScope)]),
+        },
+      }));
+      return {
+        ...loaded,
+        contracts,
+        getByModuleId: (id: string) => contracts.find((contract) => contract.manifest.module.id === id),
+      };
+    }),
+  );
+
+/** A hit exactly as discovery returns it: a typed reference of the caller's tenant. */
+const hit = Schema.decodeUnknownSync(ResourceRefSchema)({ moduleId, resourceId: 'unit-7', resourceType, tenantId });
+
+/** A recording owner transport: every detail and timeline call it is asked. */
+const recordingOwner = () => {
+  const calls: string[] = [];
+  return {
+    calls,
+    gateway: {
+      detail: () =>
+        Effect.sync(() => {
+          calls.push('detail');
+          return { fields: [], title: 'Unit 7' };
         }),
-        issueAssertion: (input) => {
-          assertions.push(input);
-          return baseline.issueAssertion();
+      timeline: () =>
+        Effect.sync(() => {
+          calls.push('timeline');
+          return { entries: [], projectionLagging: false };
+        }),
+    },
+  };
+};
+
+it.effect('opens an allowed hit through the owner transport only after its admission, never during it', () =>
+  Effect.gen(function* allowedHitOpens() {
+    const owner = recordingOwner();
+    const opened = makeShellResourceDetail(dependencies({ access: 'allowed' }), owner.gateway);
+    const admission = yield* opened.admit(context, hit);
+    expect(admission.outcome).toBe('allowed');
+    // The admission is immutable data: no owner call, no assertion, nothing to run later.
+    expect(owner.calls).toEqual([]);
+    const result = yield* opened.open(context, hit, admission);
+    expect(result).toMatchObject({ detail: { fields: [], title: 'Unit 7' }, outcome: 'resolved' });
+    expect(owner.calls).toEqual(['detail']);
+  }),
+);
+
+it.effect('a hit the caller may list but not open is forbidden without an owner call', () =>
+  Effect.gen(function* listAllowedDetailDenied() {
+    const owner = recordingOwner();
+    const listOnly = dependencies({ access: 'denied', extraAnswers: { [LIST_KEY]: 'allowed' } });
+    expect(yield* makeShellResourceDetail(listOnly, owner.gateway).resolve(context, hit)).toEqual({
+      outcome: 'forbidden',
+    });
+    // The owner's own detail declaration decided, never the list grant the hit was found under.
+    expect(listOnly.access.singleDecisions.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([
+      RESOURCE_DETAIL_KEY,
+    ]);
+    expect(owner.calls).toEqual([]);
+  }),
+);
+
+it.effect('a tenant-scoped hit opens without a selected company, decided in the tenant context', () =>
+  Effect.gen(function* tenantScopedHitOpens() {
+    const owner = recordingOwner();
+    const tenantScoped = { ...dependencies({ access: 'allowed' }), catalog: registeredCatalog('forbidden') };
+    const result = yield* makeShellResourceDetail(tenantScoped, owner.gateway).resolve(tenantContext, hit);
+    expect(result.outcome).toBe('resolved');
+    expect(tenantScoped.access.singleDecisions[0]?.legalEntityScope).toBe('forbidden');
+    expect(owner.calls).toEqual(['detail']);
+    // A company-scoped registration still needs the company: no owner call without one.
+    const companyScoped = { ...dependencies({ access: 'allowed' }), catalog: registeredCatalog('required') };
+    expect(yield* makeShellResourceDetail(companyScoped, owner.gateway).resolve(tenantContext, hit)).toEqual({
+      outcome: 'unavailable',
+    });
+    expect(owner.calls).toEqual(['detail']);
+  }),
+);
+
+it.effect('a hit whose owner installs no detail binding stays unsupported: not found, no owner call', () =>
+  Effect.gen(function* missingBinding() {
+    const owner = recordingOwner();
+    const unbound = {
+      ...propertyContract,
+      manifest: {
+        ...propertyContract.manifest,
+        publicSurface: {
+          ...propertyContract.manifest.publicSurface,
+          shellContributions: { ...propertyContract.manifest.publicSurface.shellContributions, resourceDetails: [] },
         },
       },
-      { search: () => Effect.succeed([{ ref, title: 'Unit 1' }]) },
-    ).search(context, 'unit');
-    expect(result).toEqual({ partial: false, results: [{ kind: 'resource', ref, title: 'Unit 1' }] });
-    expect(catalogLoads).toBe(1);
-    expect(assertions).toEqual([
-      { appId: 'property-registry', compositionRevision: approved.composition.revision, context },
-    ]);
+    };
+    const baseline = {
+      ...dependencies({ access: 'allowed' }),
+      catalog: makeInstalledModuleCatalogLoader(makeCompositionSnapshot([unbound])),
+    };
+    expect(yield* makeShellResourceDetail(baseline, owner.gateway).resolve(context, hit)).toEqual({
+      outcome: 'not_found',
+    });
+    expect(owner.calls).toEqual([]);
+    expect(baseline.access.decisions).toEqual([]);
   }),
 );

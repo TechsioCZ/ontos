@@ -11,7 +11,11 @@ import { observeCustomerGroupSourceNativeFixture } from '@app/commerce-customer-
 import { applyCustomerGroupMembershipSourceRequestIdentity } from '@app/commerce-customer-context/domain/native-action-request-identity';
 import { registerSystemWorkload } from '@app/core-runtime';
 import { computeActionRequestHash } from '@app/core-runtime/access/enforcement';
-import { matchTestCoreOutbox, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import {
+  awaitTestCoreOutboxMessageLock,
+  matchTestCoreOutbox,
+  testCoreDatabase,
+} from '@app/core-runtime/testing/owner-evidence';
 import { makeOwnedSymmySubmitWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { ProcessingPurposeRefSchema } from '@app/privacy/resources/processing-purpose';
@@ -1014,6 +1018,11 @@ it.live(
             yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
               Effect.provideService(PgClient.PgClient, runtimeClient),
             );
+            yield* awaitTestCoreOutboxMessageLock({
+              jobId: pinOnlyJob.jobId,
+              tenantId,
+              topic: 'integration.symmy.job-admitted.v1',
+            }).pipe(Effect.provideService(PgClient.PgClient, runtimeClient));
           }
           if (mode !== 'first_group_route' && mode !== 'unpinned_release') {
             // Stop at the native claim/dispatch boundary: use the actual delivery and public request

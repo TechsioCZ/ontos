@@ -12,6 +12,8 @@ import {
   OperationalScopeResolver,
   makeActionRuntimeLive,
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   GatewayAssertionRedemptionService,
@@ -72,18 +74,26 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Ref, Context, Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { commerceMarketCatalogApi, commerceMarketCatalogOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceMarketCatalogBackendRegistration } from '../vertical.runtime-declaration.ts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { marketStaffIndexUnit } from '../src/search/market.staff-index.ts';
+import { MarketStaffFirstBuildLive } from '../src/services/market-staff-index.service.ts';
+import { commerceMarketCatalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { ActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { retirementUnavailable, retirementPreflightUnavailable } from './market-retirement-runtime.ts';
 import {
-  GatewayAssertionRedemptionLive,
   GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // <generated-governed-http-handler-imports>
 import { activateMarketActionApiLive } from './activate-market-action-server.ts';
@@ -92,6 +102,8 @@ import { assortmentFixtureMarketAssociationReadApiLive } from './assortment-fixt
 import { createMarketActionApiLive } from './create-market-action-server.ts';
 import { currentMarketCatalogReadApiLive } from './current-market-catalog-read-server.ts';
 import { eligibleMarketTuplesReadApiLive } from './eligible-market-tuples-read-server.ts';
+import { guestProjectionMarketTupleReadApiLive } from './guest-projection-market-tuple-read-server.ts';
+import { listMarketsReadApiLive } from './list-markets-read-server.ts';
 import { marketHistoryReadApiLive } from './market-history-read-server.ts';
 import { marketRetirementEffectRecoveryReadApiLive } from './market-retirement-effect-recovery-read-server.ts';
 import { pricingCurrentMarketEvidenceReadApiLive } from './pricing-current-market-evidence-read-server.ts';
@@ -109,6 +121,11 @@ import {
   commerceMarketCatalogCorsAllowedOrigins,
   resolveCommerceMarketCatalogShellOrigin,
 } from './runtime-support.ts';
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const commerceMarketCatalogReadinessLayer = HttpApiBuilder.group(commerceMarketCatalogApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
@@ -151,7 +168,7 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive: Layer.Layer<
   | AccessDecisionGate
@@ -165,12 +182,12 @@ const accessEnforcementLive: Layer.Layer<
 > = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const nativeCompositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
@@ -184,7 +201,7 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
   Layer.provide(nativeCompositionSourceLive),
 );
 type CommerceMarketCatalogActionRuntimeDependencyLayers =
-  | typeof CorePersistenceLive
+  | typeof corePersistenceLive
   | typeof ContextAccessLive
   | typeof ActionRepositoryLive
   | typeof ActionPermissionLive
@@ -201,9 +218,9 @@ export const commerceMarketCatalogActionRuntimeDependenciesLive: Layer.Layer<
     | typeof ActiveApplicationCompositionSourceLive
     | typeof DatabaseConfigLive
   >,
-  Layer.Services<typeof CorePersistenceLive> | SecureRandom.SecureRandom
+  Layer.Services<typeof corePersistenceLive> | SecureRandom.SecureRandom
 > = Layer.mergeAll(
-  CorePersistenceLive,
+  corePersistenceLive,
   ContextAccessLive,
   ActionRepositoryLive,
   ActionPermissionLive,
@@ -229,7 +246,7 @@ const productionReadRuntimeLive = makeReadRuntimeLive(
 ).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -558,6 +575,22 @@ const productionActionRuntimeLive = MarketRetirementActionRuntimeLive.pipe(
 
 const productionGatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
+);
+
+/**
+ * Market Catalog's OntOS Search staff writers: its Market Actions write the Market entries in their own transactions,
+ * and the first build fills the unit Core provisioned, each as Market Catalog's own writer only.
+ */
+const marketStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: commerceMarketCatalogStaffSearchDeployment,
+  writerModuleKey: marketStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Market staff unit for every Tenant Core provisioned it in. */
+const marketStaffFirstBuildLive = MarketStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, marketStaffWritersLive)),
   Layer.provide(DatabaseConfigLive),
 );
 
@@ -568,12 +601,22 @@ type CommerceMarketCatalogApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The OntOS Search staff writers the Actions write their entries with. */
+  staffWriters: Layer.Layer<CoreSearchStaffWriters>,
+  /** The first build of the Market staff unit; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof marketStaffFirstBuildLive>>,
 ];
 
 export const makeCommerceMarketCatalogApiRuntime = (
   ...args: CommerceMarketCatalogApiRuntimeArguments
 ): EffectBffDefinition<typeof commerceMarketCatalogApi> & EffectBffRuntime<typeof commerceMarketCatalogApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [
+    governedReadRuntimeLive,
+    governedActionRuntimeLive,
+    gatewayAssertionRedemption,
+    staffWriters,
+    staffFirstBuild,
+  ] = args;
   const actionPrincipalVerifierLive = ActionPrincipalVerifierLive.pipe(Layer.provide(governedActionRuntimeLive));
   const apiHandlersLive = Layer.mergeAll(
     commerceMarketCatalogReadinessLayer,
@@ -584,6 +627,8 @@ export const makeCommerceMarketCatalogApiRuntime = (
     createMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     currentMarketCatalogReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     eligibleMarketTuplesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    guestProjectionMarketTupleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listMarketsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketRetirementEffectRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     pricingCurrentMarketEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -595,7 +640,12 @@ export const makeCommerceMarketCatalogApiRuntime = (
     suspendMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     verifyMarketEligibilityV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(staffWriters),
+    // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
+    Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -637,6 +687,7 @@ export const commerceMarketCatalogApiRuntimeFromContext = Effect.gen(
       Layer.succeed(ReadRuntime, readRuntime),
       Layer.succeed(ActionRuntime, actionRuntime),
       Layer.succeed(GatewayAssertionRedemptionService, redemption),
+      Layer.succeed(CoreSearchStaffWriters, yield* CoreSearchStaffWriters),
     );
   },
 );
@@ -645,6 +696,8 @@ const apiRuntime = makeCommerceMarketCatalogApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
+  marketStaffWritersLive,
+  marketStaffFirstBuildLive,
 );
 
 export default apiRuntime;

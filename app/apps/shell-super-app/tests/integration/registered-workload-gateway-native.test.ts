@@ -38,6 +38,7 @@ import {
   OntosRegisteredWorkloadCallSchema,
   OntosRegisteredWorkloadCallsSchema,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import {
   AccessDecisionGate,
@@ -116,6 +117,7 @@ import {
   issueOrganizationProcessingReadGatewayContextAssertion,
   makeGatewayIssuerLayer,
 } from '../../api/auth/gateway-issuer.ts';
+import { loadGatewayDelegationAuthority } from '../../api/auth/gateway-delegation-authority.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
 import { GatewayDelegationError } from '../../api/auth/gateway-delegation-errors.ts';
 import { issueDelegatedGatewayContextAssertion } from '../../api/auth/gateway-delegation-issuer.ts';
@@ -852,12 +854,13 @@ const nativeMachineGate = (database: Effect.Success<ReturnType<typeof makeCoreDa
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: unavailableHumanPort,
+      readCellsMany: unavailableHumanPort,
       readConnection: unavailableHumanPort,
       readScope: unavailableHumanPort,
       readTeamIds: unavailableHumanPort,
     }),
     check: { checkBulk: unavailableHumanPort },
-    decisionLog: { record: unavailableHumanPort },
+    decisionLog: { record: unavailableHumanPort, recordAll: unavailableHumanPort },
     legalEntities: { listCandidateIds: unavailableHumanPort },
     principalKinds: makeDrizzleAccessPrincipalKinds(database),
     workloadBindings: makeDrizzleAccessWorkloadBindings(database),
@@ -915,12 +918,12 @@ it.live(
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         });
-        const admin = yield* makeCoreDatabase(fixture.connections.admin);
-        const runtime = yield* makeCoreDatabase(fixture.connections.runtime);
+        const admin = yield* makeCoreDatabase(fixture.connections.admin, DATABASE_POOLS.operator);
+        const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.ownerRequest);
         const partyConfiguration = yield* parseDatabaseConfig({
           DATABASE_URL: replaceIdentity(fixture.connections.runtime.connectionString, 'party_registry_runtime'),
         });
-        const party = yield* makeCoreDatabase(partyConfiguration);
+        const party = yield* makeCoreDatabase(partyConfiguration, DATABASE_POOLS.ownerRequest);
         const reactivity = yield* Reactivity.make;
         const issuerClient = yield* PgClient.make({
           url: Redacted.make(replaceIdentity(fixture.connections.runtime.connectionString, 'shell_gateway_issuer')),
@@ -1795,26 +1798,45 @@ it.live(
             ).toBe(true);
             const admitted = yield* admit();
             const witness = Option.getOrThrow(Option.fromNullishOr(admitted.organizationProcessingWitness));
+            // The witness is the subject here: every attempt gets its own mint of the Shell delegation
+            // authority, bound to its approved catalog and its exchange ledger.
+            const authority = yield* loadGatewayDelegationAuthority;
+            const exchanges = ['01', '02', '03', '04'].values();
+            const mint = () => {
+              const exchangeId = `c0000000-0000-4000-8000-0000000000${exchanges.next().value ?? '00'}`;
+              return authority.mint({
+                exchangeId,
+                expiresAtEpochSeconds: sourceEvidence.sourceValidity.expiresAt,
+                requestFingerprint: 'c'.repeat(64),
+                sourceJti: exchangeId,
+              });
+            };
             const copiedWitness = structuredClone(witness);
             Object.setPrototypeOf(copiedWitness, Object.getPrototypeOf(witness));
             expect(takeAdmittedOrganizationProcessingRead(copiedWitness)).toBeUndefined();
             expect(
-              Exit.isFailure(yield* Effect.exit(issueOrganizationProcessingReadGatewayContextAssertion(copiedWitness))),
+              Exit.isFailure(
+                yield* Effect.exit(issueOrganizationProcessingReadGatewayContextAssertion(copiedWitness, mint())),
+              ),
             ).toBe(true);
             const taken = Option.getOrThrow(Option.fromNullishOr(takeAdmittedOrganizationProcessingRead(witness)));
             expect(Reflect.set(taken.sourceValidity, 'expiresAt', taken.sourceValidity.expiresAt + 86_400)).toBe(false);
             expect(Reflect.set(taken.principal, 'principalId', originalPrincipal)).toBe(false);
             expect(Reflect.set(taken.workload, 'entrypointKey', targetKey)).toBe(false);
             expect(
-              Exit.isFailure(yield* Effect.exit(issueOrganizationProcessingReadGatewayContextAssertion(witness))),
+              Exit.isFailure(
+                yield* Effect.exit(issueOrganizationProcessingReadGatewayContextAssertion(witness, mint())),
+              ),
             ).toBe(true);
             const actualWitness = Option.getOrThrow(
               Option.fromNullishOr((yield* admit()).organizationProcessingWitness),
             );
-            const signed = yield* issueOrganizationProcessingReadGatewayContextAssertion(actualWitness);
+            const signed = yield* issueOrganizationProcessingReadGatewayContextAssertion(actualWitness, mint());
             expect(decodeJwt(signed.token).exp).toBe(sourceEvidence.sourceValidity.expiresAt);
             expect(
-              Exit.isFailure(yield* Effect.exit(issueOrganizationProcessingReadGatewayContextAssertion(actualWitness))),
+              Exit.isFailure(
+                yield* Effect.exit(issueOrganizationProcessingReadGatewayContextAssertion(actualWitness, mint())),
+              ),
             ).toBe(true);
           }).pipe(
             Effect.provide(signer),

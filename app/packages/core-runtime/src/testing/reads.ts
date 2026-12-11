@@ -24,6 +24,9 @@ import type {
 import type { CallRoute, CallRouteRequest } from '../execution/contract.ts';
 import type { CoreTransaction } from '../db/types.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
+import { sealSelectedWorkloadDecision } from '../access/enforcement/workload-admission.ts';
+import type { GateInput } from '../access/enforcement/contract.ts';
+import type { AccessDecision } from '../access/decision/contract.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
 import type { ReadRuntimeOptions, ReadRuntimeStage } from '../reads/runtime.ts';
 import { scriptedPgClientLayer } from './scripted-pg-client.ts';
@@ -62,6 +65,12 @@ export interface ReadTestHarnessOptions {
   readonly scope: OperationalScope;
   /** The scope admission answer on its own, for a test that scripts a gate answer *and* a refused scope. */
   readonly scopeAccess?: ContextAccessDecision;
+  /**
+   * The subject workload keys the scripted gate seals as selected on every allowed decision, as the live gate
+   * does for an enrolled workload subject. Absent means the gate seals none, so an owner factory reads the
+   * workload branch as not selected.
+   */
+  readonly selectedWorkloads?: readonly string[];
 }
 
 const scopeValuesSchema = Schema.Tuple([Schema.String, Schema.String]);
@@ -125,9 +134,15 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       }
       if (
         text ===
-        'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1'
+        "select current_setting('transaction_isolation') as isolation, current_user::text as role from pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) as composition_fence"
       ) {
-        return [{ phase: 'active', revision: options.compositionRevision, subscriptionsJson: [], unexpired: true }];
+        return [{ isolation: 'read committed', role: connection.role }];
+      }
+      if (
+        text ===
+        'select "core"."application_composition_authority"."phase" as phase, "core"."application_composition_authority"."revision" as revision, "core"."application_composition_authority"."valid_until" > clock_timestamp() as unexpired from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = \'active\''
+      ) {
+        return [{ phase: 'active', revision: options.compositionRevision, unexpired: true }];
       }
       if (text === "select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', $2, true)") {
         [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(
@@ -140,6 +155,19 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id"
       ) {
         return [{ legal_entity_id: scope.legalEntityId, role: connection.role, tenant_id: scope.tenantId }];
+      }
+      if (
+        text ===
+        "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id, statement_timestamp() as operation_at"
+      ) {
+        return [
+          {
+            legal_entity_id: scope.legalEntityId,
+            operation_at: options.operationTime,
+            role: connection.role,
+            tenant_id: scope.tenantId,
+          },
+        ];
       }
       if (
         text ===
@@ -158,9 +186,19 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         return [{ legal_entity_id: scope.legalEntityId, role: connection.role, tenant_id: scope.tenantId }];
       }
       if (
-        text === 'select transaction_timestamp() as operation_at' ||
-        text === 'select statement_timestamp() as operation_at'
+        text ===
+        "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, statement_timestamp() as operation_at"
       ) {
+        return [
+          {
+            legal_entity_id: scope.legalEntityId,
+            operation_at: options.operationTime,
+            role: connection.role,
+            tenant_id: scope.tenantId,
+          },
+        ];
+      }
+      if (text === 'select transaction_timestamp() as operation_at') {
         return [{ operation_at: options.operationTime }];
       }
       if (text.startsWith('insert into "core"."data_access_events"')) {
@@ -252,7 +290,33 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       ),
     recheckWrite: () => Effect.void,
   });
-  const scriptedGate = makeScriptedBoundAccessGate(options.access ?? options.permissionDecision ?? 'denied').bound;
+  const baseGate = makeScriptedBoundAccessGate(options.access ?? options.permissionDecision ?? 'denied').bound;
+  const { selectedWorkloads } = options;
+  const sealSelected = (input: GateInput, answer: AccessDecision) =>
+    selectedWorkloads === undefined
+      ? answer
+      : sealSelectedWorkloadDecision(answer, { carrier: input.carrier, scope: input.scope }, selectedWorkloads);
+  const sealedGate: BoundAccessGate = {
+    ...baseGate,
+    decide: (input, transaction) =>
+      baseGate.decide(input, transaction).pipe(Effect.map((answer) => sealSelected(input, answer))),
+  };
+  const { decideMany: decideManyOf } = baseGate;
+  const scriptedGate: BoundAccessGate =
+    decideManyOf === undefined
+      ? sealedGate
+      : {
+          ...sealedGate,
+          decideMany: (inputs, transaction) =>
+            decideManyOf(inputs, transaction).pipe(
+              Effect.map((answers) =>
+                answers.map((answer, at) => {
+                  const input = inputs[at];
+                  return input === undefined ? answer : sealSelected(input, answer);
+                }),
+              ),
+            ),
+        };
   const observe = (transaction: CoreTransaction | undefined) => {
     gateTransactions.push(transaction === undefined ? 'none' : 'owned');
   };

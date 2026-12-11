@@ -14,7 +14,6 @@ import {
   loadActiveApplicationComposition,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime/modules/active-application-composition';
-import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { executePartyDetailWithAuthorization } from '@app/party-registry/api/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { ResendEmailDeliveryConfigLive, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
@@ -34,6 +33,8 @@ import {
   loadDatabaseConnectionPair,
   loadDatabaseConfig,
   SHARED_RUNTIME_IDENTITY,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { extractOutboxWorkerSubscriptions } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -737,7 +738,7 @@ const resolveRetainedParty = (
     serverPartyObservation.stage = 'GATEWAY_ISSUED';
     if (
       gateway.compositionRevision !== scope.compositionRevision ||
-      new URL(gateway.apiBaseUrl).pathname !== moduleReleaseApiBaseUrl(retainedPartyAppId, party.deployment.buildMarker)
+      gateway.apiBaseUrl !== new URL(`/${retainedPartyAppId}-api`, party.backend.baseUrl).href
     ) {
       return yield* new ProfilePersistenceDependencyFailure({
         reason: 'The actual Party gateway release does not match the owned server scope',
@@ -1018,7 +1019,10 @@ const serve = Effect.scoped(
       return Response.json({ id: 'owned-native-verification-delivery' });
     };
     const compositionSource = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));
-    const core = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+    const core = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(DatabaseConfigLive),
+    );
     const ownerTransactions = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
       Layer.provide(ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provide(core))),
     );

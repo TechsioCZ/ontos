@@ -19,6 +19,9 @@ import { Widget } from './src/components/widget.tsx';
 import { privacyRuntimeManifest } from './vertical.runtime-declaration.ts';
 import { privacyRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
+/** The staff visibility every Privacy record has: its Legal Entity and the record itself. */
+const privacyOwnRecord = ['legal-entity', 'record-key'] as const;
+
 export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...privacyRuntimeManifest,
   activation: {
@@ -60,6 +63,135 @@ export const privacyManifest: OntosModuleManifestInput = defineOntosModuleManife
     search: [
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
+    ],
+    // OntOS Search adoption (F-4): Processing Purposes and Privacy Notice Versions are exact-lookup only, because
+    // the text a read answers is the version effective at the requested instant. Every other Privacy record carries
+    // only references and digests, no staff-searchable text. Privacy Subjects and Processing Activities are
+    // exact-lookup only through their governed reads by reference. Legal Basis and Responsibility Assignments are
+    // read by processing scope, never by their own reference, and Identity Reconciliations and Notice
+    // Acknowledgements have no staff read: nothing to search. The registry reports each exact-lookup-only unit
+    // blocked with its reason until a Shell resource detail binds its read.
+    staffSearch: [
+      {
+        declaration: {
+          dimensions: [...privacyOwnRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'reconciliation-id' },
+        unit: {
+          moduleId: identityReconciliationResourceDescriptor.owningModuleId,
+          resourceType: identityReconciliationResourceDescriptor.key,
+          writerModuleKey: identityReconciliationResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...privacyOwnRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'assignment-id' },
+        unit: {
+          moduleId: legalBasisAssignmentResourceDescriptor.owningModuleId,
+          resourceType: legalBasisAssignmentResourceDescriptor.key,
+          writerModuleKey: legalBasisAssignmentResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...privacyOwnRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'acknowledgement-id' },
+        unit: {
+          moduleId: privacyNoticeAcknowledgementResourceDescriptor.owningModuleId,
+          resourceType: privacyNoticeAcknowledgementResourceDescriptor.key,
+          writerModuleKey: privacyNoticeAcknowledgementResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['effective-period', ...privacyOwnRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'content-identity' },
+        unit: {
+          moduleId: privacyNoticeVersionResourceDescriptor.owningModuleId,
+          resourceType: privacyNoticeVersionResourceDescriptor.key,
+          writerModuleKey: privacyNoticeVersionResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...privacyOwnRecord],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'assignment-id' },
+        unit: {
+          moduleId: privacyResponsibilityAssignmentResourceDescriptor.owningModuleId,
+          resourceType: privacyResponsibilityAssignmentResourceDescriptor.key,
+          writerModuleKey: privacyResponsibilityAssignmentResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...privacyOwnRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'subject-ref' },
+        unit: {
+          moduleId: privacySubjectResourceDescriptor.owningModuleId,
+          resourceType: privacySubjectResourceDescriptor.key,
+          writerModuleKey: privacySubjectResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: [...privacyOwnRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'activity-id' },
+        unit: {
+          moduleId: processingActivityResourceDescriptor.owningModuleId,
+          resourceType: processingActivityResourceDescriptor.key,
+          writerModuleKey: processingActivityResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['effective-period', ...privacyOwnRecord],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: true,
+        },
+        fields: { body: [], identifiers: ['business-code'], secondary: [], title: 'meaning' },
+        unit: {
+          moduleId: processingPurposeResourceDescriptor.owningModuleId,
+          resourceType: processingPurposeResourceDescriptor.key,
+          writerModuleKey: processingPurposeResourceDescriptor.owningModuleId,
+        },
+      },
     ],
   },
   registeredWorkloadCalls: privacyRegisteredWorkloadCalls,

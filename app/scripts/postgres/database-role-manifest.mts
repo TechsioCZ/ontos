@@ -1,7 +1,9 @@
 /// <reference types="node" />
 
+import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../verticals/assortment/src/db/database-grants.ts';
 import {
   BEARER_ASSERTION_ROLE_SETTINGS,
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -70,6 +72,13 @@ export const DATABASE_ROLE_GRANT_MANIFEST: readonly DatabaseRoleGrantManifestEnt
       tables: [],
     },
     identity: SHELL_GATEWAY_ISSUER_IDENTITY,
+    kind: 'explicit',
+    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+  },
+  {
+    databaseTemporary: false,
+    grants: ASSORTMENT_REQUEST_DATABASE_GRANTS,
+    identity: ASSORTMENT_REQUEST_IDENTITY,
     kind: 'explicit',
     roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
   },

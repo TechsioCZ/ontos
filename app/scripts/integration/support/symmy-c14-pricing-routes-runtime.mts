@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
@@ -188,6 +189,13 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
         values(${tenantId},${module.moduleId},'active')`;
     }
+    // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      principalId: systemId,
+      snapshot,
+      tenantId,
+    });
     const workloads = [
       'integration.symmy-admit',
       'integration.symmy-poll',

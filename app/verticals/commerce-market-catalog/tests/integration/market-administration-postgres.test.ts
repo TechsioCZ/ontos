@@ -489,6 +489,16 @@ it.live('enforces CAS, idempotency, temporal associations, terminal retirement, 
         'transitioned',
         { changed: true, generation: 8, lifecycle: 'RETIRED', revision: 5 },
       );
+      const listed = oneOutcome(
+        yield* scoped(runtime, (transaction) =>
+          transaction.execute(
+            sql`select * from commerce_market_catalog.list_markets(${tenantId}::uuid, null, ${marketId}::uuid, 1)`,
+            'objects',
+          ),
+        ),
+      );
+      expect(listed).toMatchObject({ lifecycle: 'ACTIVE', version: '5' });
+      expect(listed['retirementEffectiveAtEpochMillis']).toBe(Date.parse(retirementEffectiveAt));
       expectOutcome(
         oneOutcome(yield* transition('ACTIVE', 'e3463000-0000-4000-8000-000000000013', '2032-02-01T00:00:00.000Z', 5)),
         'invalid_lifecycle_transition',
@@ -575,6 +585,7 @@ it.live('limits forced Tenant RLS tables to governed routines and exact admissio
         executable_routines: [
           'associate_storefront(uuid, uuid, jsonb)',
           'create_market(uuid, uuid, jsonb)',
+          'list_markets(uuid, uuid, uuid, integer)',
           'read_current_market_catalog(uuid, uuid, jsonb)',
           'read_market_eligibility_snapshot(uuid, jsonb)',
           'read_market_history(uuid, uuid, jsonb)',

@@ -19,7 +19,7 @@ import type { ActionRuntimeService } from '../../src/actions/runtime.ts';
 import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import type { DecisionAuthorityPort } from '../../src/access/decision/authority.ts';
 import { WorkloadKeySchema } from '../../src/authorization/access-declaration.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
@@ -175,6 +175,7 @@ interface AssetRow {
 
 const unavailableAuthority: DecisionAuthorityPort = {
   readCells: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
+  readCellsMany: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readConfigureBases: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readConnection: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readScope: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
@@ -211,7 +212,7 @@ const openHarness = Effect.fn('CoreMediaUploadTest.harness')(function* openHarne
   const connections = yield* loadDatabaseConnectionPair();
   const admin = yield* makeTestPgClient(connections.admin.connectionString);
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-  const database = yield* makeCoreDatabase(configuration);
+  const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
   const storage = yield* makeInMemoryObjectStorage();
   // The machine path of the real seam over the real principal-kind and workload-binding tables. Only the
   // identity and registry reads are live here: no access intent exists, and the workload path never asks for any.
@@ -220,7 +221,7 @@ const openHarness = Effect.fn('CoreMediaUploadTest.harness')(function* openHarne
   const enforcementPorts: AccessEnforcementPorts = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: { checkBulk: () => Effect.fail(accessDecisionUnavailable('no engine in this suite')) },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => unavailableAuthority },
     principalKinds: makeDrizzleAccessPrincipalKinds({ executor: database.executor }),
     privacyDispatchLiveness,

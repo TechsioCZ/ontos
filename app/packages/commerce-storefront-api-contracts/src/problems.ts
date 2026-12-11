@@ -103,6 +103,7 @@ export const StorefrontConflictProblemSchema = problemSchema(
     'CONTENT_CHANGES_RESTART_REQUIRED',
     'MARKET_SELECTION_REQUIRED',
     'PROFILE_RECONCILIATION_REQUIRED',
+    'SEARCH_RESTART_REQUIRED',
   ]),
 );
 export const StorefrontActionAlreadyCommittedProblemSchema = problemSchema(
@@ -182,6 +183,7 @@ export const StorefrontUnavailableProblemSchema = retryableProblemSchema(
     'CONTENT_UNAVAILABLE',
     'CUSTOMER_DATA_UNAVAILABLE',
     'PRODUCT_DATA_UNAVAILABLE',
+    'SEARCH_UNAVAILABLE',
     'STOREFRONT_CONFIGURATION_UNAVAILABLE',
   ]),
 );

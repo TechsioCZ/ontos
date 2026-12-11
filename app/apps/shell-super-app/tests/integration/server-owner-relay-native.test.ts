@@ -58,6 +58,7 @@ import {
 } from '@app/party-registry/api/client';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import {
   grantTestTenantOwnerAccess,
   liveFixtureSpiceDb,
@@ -1205,7 +1206,7 @@ const fixtureStorefrontIssuer = Effect.fn('ServerOwnerRelayNative.fixtureStorefr
           ONTOS_GATEWAY_ISSUER: input.gateway.issuer,
           ONTOS_GATEWAY_PRIVATE_JWK: Redacted.value(input.gateway.privateJwk),
         }),
-      }).pipe(Layer.provide(GatewayScopeGrantRegistrarLive)),
+      }).pipe(Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer)))),
     ).pipe(Effect.mapError(fixtureSigningFailure));
     return Context.get(issuerContext, GatewayIssuer);
   },
@@ -1285,7 +1286,8 @@ const exerciseMarketBootstrap = Effect.fn('ServerOwnerRelayNative.exerciseMarket
         storefrontId,
         'B2C',
         DateTime.formatIso(response.evaluatedAt),
-        'all-sellers',
+        // A storefront client reads Markets for its signed seller only, never every seller of the Storefront.
+        core.legalEntityId,
         'guest-or-unrestricted',
         'none',
         'none',
@@ -3619,6 +3621,14 @@ it.live(
             expect(authority?.revision).toBe(current.composition.revision);
             expect(authority?.phase).toBe('active');
             expect(authority?.durableWorkAdmission).toBe('open');
+            // Party writes its Manufacturer staff entries, so the tenant's staff corpus is provisioned for the
+            // published Composition as an activation leaves it.
+            yield* provisionFixtureStaffSearch({
+              adminConnectionString: Redacted.make(connections.admin.connectionString),
+              principalId: fixture.core.manager.principalId,
+              snapshot: approved,
+              tenantId: fixture.core.tenantId,
+            });
 
             yield* grantNativeIdentityAdministration(fixture.core);
             const crypto = yield* SecureRandom.SecureRandom;
@@ -4523,6 +4533,14 @@ it.live(
             expect(authority?.revision).toBe(current.composition.revision);
             expect(authority?.phase).toBe('active');
             expect(authority?.durableWorkAdmission).toBe('open');
+            // Party writes staff entries for the Parties it creates, so the tenant's staff corpus is provisioned
+            // for the published Composition as an activation leaves it.
+            yield* provisionFixtureStaffSearch({
+              adminConnectionString: Redacted.make(connections.admin.connectionString),
+              principalId: fixture.core.manager.principalId,
+              snapshot: approved,
+              tenantId: fixture.core.tenantId,
+            });
 
             yield* grantNativeIdentityAdministration(fixture.core);
             const crypto = yield* SecureRandom.SecureRandom;
@@ -5315,6 +5333,14 @@ it.live(
             expect(authority?.revision).toBe(current.composition.revision);
             expect(authority?.phase).toBe('active');
             expect(authority?.durableWorkAdmission).toBe('open');
+            // Party writes staff entries for the Parties it creates, so the tenant's staff corpus is provisioned
+            // for the published Composition as an activation leaves it.
+            yield* provisionFixtureStaffSearch({
+              adminConnectionString: Redacted.make(connections.admin.connectionString),
+              principalId: fixture.core.manager.principalId,
+              snapshot: approved,
+              tenantId: fixture.core.tenantId,
+            });
 
             yield* grantNativeIdentityAdministration(fixture.core);
             const crypto = yield* SecureRandom.SecureRandom;

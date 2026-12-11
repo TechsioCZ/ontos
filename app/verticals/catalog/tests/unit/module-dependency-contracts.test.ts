@@ -6,6 +6,7 @@ import { removeProductManufacturerAction } from '../../src/actions/remove-produc
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
 import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
+import { assortmentProductCurrentRead } from '../../src/api/assortment-product-current.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
 import { createVariantRecoveryRead } from '../../src/api/create-variant-recovery.read.ts';
 import { setVariantLocalizedFactsRecoveryRead } from '../../src/api/set-variant-localized-facts-recovery.read.ts';
@@ -72,6 +73,7 @@ describe('Catalog owner-authored dependency contracts', () => {
         'assortmentProductClassificationBatchV1.execute',
         assortmentProductClassificationBatchV1Read,
       ],
+      ['assortment-product-current', 'assortmentProductCurrent.execute', assortmentProductCurrentRead],
     ] as const) {
       expect(safe.operationContracts).toContainEqual({
         apiKey: `commerce.catalog.${apiKey}`,
@@ -138,17 +140,60 @@ describe('Catalog owner-authored dependency contracts', () => {
   it('validates all actual consumer registrations and publishes only safe own provider claims', () => {
     const safe = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
     expect(safe.requirements).toEqual(catalogManifest.requirements);
-    expect(safe.operationContracts).toHaveLength(38);
-    expect(safe.operationContracts).toEqual(
-      expect.arrayContaining(
-        [
-          'govern-variant-axes-recovery',
-          'confirm-variant-combination-recovery',
-          'set-product-localized-facts-recovery',
-          'set-product-unit-target-divisibility-recovery',
-          'decide-product-type-unnecessary-recovery',
-        ].map((apiKey) => expect.objectContaining({ apiKey: `commerce.catalog.${apiKey}` })),
-      ),
+    expect(safe.operationContracts.map(({ apiKey }) => apiKey).toSorted()).toEqual(
+      [
+        'confirm-gtin-action',
+        'confirm-gtin-recovery',
+        'gtin-current',
+        'add-product-category-assignment-action',
+        'govern-variant-axes-action',
+        'confirm-variant-combination-action',
+        'set-product-localized-facts-action',
+        'set-product-unit-target-divisibility-action',
+        'decide-product-type-unnecessary-action',
+        'selection-evidence',
+        'quantity-preparation',
+        'quantity-basis-compatibility',
+        'pricing-purpose-equivalence',
+        'product-variant-snapshot',
+        'assortment-product-classification-v1',
+        'bind-initial-variant-source-action',
+        'correct-product-action',
+        'update-product-action',
+        'set-variant-localized-facts-action',
+        'create-variant-action',
+        'create-product-action',
+        'correct-product-recovery',
+        'update-product-recovery',
+        'set-variant-localized-facts-recovery',
+        'create-variant-recovery',
+        'create-product-recovery',
+        'bind-initial-variant-source-recovery',
+        'add-product-category-assignment-recovery',
+        'govern-variant-axes-recovery',
+        'confirm-variant-combination-recovery',
+        'set-product-localized-facts-recovery',
+        'set-product-unit-target-divisibility-recovery',
+        'decide-product-type-unnecessary-recovery',
+        'catalog-source-product-page',
+        'catalog-source-products',
+        'assortment-product-classification-batch-v1',
+        'customer-product-detail',
+        'customer-product-page',
+        'assortment-product-current',
+        'catalog-product-inventory',
+        'catalog-search-currentness',
+        'catalog-search-source',
+        'discovery-classifications',
+        'govern-discovery-authority-recovery',
+        'guest-product-classification',
+        'product-detail',
+        'public-category-search',
+        'list-product-categories',
+        'list-products',
+      ]
+        .map((apiKey) => `commerce.catalog.${apiKey}`)
+        .toSorted(),
     );
     for (const contract of safe.operationContracts) {
       expect(contract.entrypoint.moduleKey).toBe('commerce.catalog');

@@ -37,6 +37,47 @@ export interface StorefrontClientKey {
   readonly tenantId: string;
 }
 
+/** The limits one Storefront Client gets on one instance. */
+export interface ClientLimits {
+  readonly inFlight: number;
+  readonly requestRate: ClientRequestRate;
+}
+
+/** The application and Tenant a named limit applies to, as the verified token states them. */
+const LimitedStorefrontAppIdSchema = Schema.String.check(Schema.isMinLength(1)).pipe(
+  Schema.brand('LimitedStorefrontAppId'),
+);
+const LimitedTenantIdSchema = Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('LimitedTenantId'));
+
+const ClientLimitsEntrySchema = Schema.Struct({
+  inFlight: Schema.Int.check(Schema.isGreaterThan(0)),
+  requestRate: ClientRequestRateSchema,
+  storefrontAppId: LimitedStorefrontAppIdSchema,
+  tenantId: LimitedTenantIdSchema,
+});
+
+/**
+ * Limits of named Storefront Clients instead of the deployment's defaults, for example the dedicated client a capacity
+ * run measures with: `[{ "tenantId", "storefrontAppId", "inFlight", "requestRate": { "requests", "windowSeconds" } }]`.
+ * Every other client keeps the defaults. Absent means none; a stated unusable value is an error.
+ */
+export const clientLimitEntries = Config.schema(
+  Schema.fromJsonString(Schema.Array(ClientLimitsEntrySchema)),
+  'ONTOS_STOREFRONT_CLIENT_LIMITS',
+).pipe(Config.withDefault([]));
+
+/** The limits of one verified client: its named entry, or the deployment's defaults. */
+export const clientLimitsOf = (
+  client: StorefrontClientKey,
+  defaults: ClientLimits,
+  entries: readonly (typeof ClientLimitsEntrySchema.Type)[],
+): ClientLimits => {
+  const named = entries.find(
+    ({ storefrontAppId, tenantId }) => storefrontAppId === client.storefrontAppId && tenantId === client.tenantId,
+  );
+  return named === undefined ? defaults : { inFlight: named.inFlight, requestRate: named.requestRate };
+};
+
 interface SlotRequest<Refusal, RefusalRequirements> {
   readonly client: StorefrontClientKey;
   readonly limit: number;

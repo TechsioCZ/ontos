@@ -1,4 +1,9 @@
-import { ACCESS_DECISION_REQUEST_GRANTS, PARTY_REGISTRY_REQUEST_IDENTITY, TRUST_ROUTINES } from '@app/core-runtime';
+import {
+  ACCESS_DECISION_REQUEST_GRANTS,
+  PARTY_REGISTRY_REQUEST_IDENTITY,
+  STRUCTURED_SEARCH_STAFF_ROUTINES,
+  TRUST_ROUTINES,
+} from '@app/core-runtime';
 import type { DatabaseRoleGrants, DatabaseTableGrant } from '@app/core-runtime';
 
 /**
@@ -29,10 +34,10 @@ const PARTY_TABLES = [
 
 /**
  * SECURITY DEFINER routine in schema contacts that deletes only expired gateway assertion redemptions.
- * The request role prunes through it and holds no DELETE on the table.
+ * The generated redemption runtime sweeps through it; the request role holds no DELETE on the table.
  */
-export const PRUNE_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE =
-  'contacts.prune_expired_gateway_assertion_redemptions(timestamp with time zone)';
+const SWEEP_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE =
+  'contacts.sweep_expired_gateway_assertion_redemptions(double precision,integer)';
 
 const CONTACTS_PROFILE_TABLES = ['organization_engagement_profiles', 'person_engagement_profiles'] as const;
 
@@ -124,7 +129,7 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
         table: 'contacts.gateway_assertion_redemptions',
         privileges: ['select', 'insert'],
         reason:
-          'Party auth/gateway-assertion-redemption-runtime records single-use gateway assertion jti values; pruning goes through the contacts prune routine',
+          'Party auth/gateway-assertion-redemption-runtime records single-use gateway assertion jti values; the expiry sweep goes through the contacts sweep routine',
       },
       {
         table: 'core.tenants',
@@ -217,9 +222,10 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     ...TRUST_ROUTINES.flatMap(({ executableBy, signature }) =>
       executableBy.includes(PARTY_REGISTRY_REQUEST_IDENTITY.role) ? [signature] : [],
     ),
-    PRUNE_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
+    SWEEP_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
     'party.issue_ico_correlation_witness(uuid)',
     'party.observe_ico_correlation_coverage(uuid[],jsonb)',
+    ...STRUCTURED_SEARCH_STAFF_ROUTINES,
   ],
   acceptedFindings: [],
 };
@@ -227,6 +233,12 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
 export const PARTY_REGISTRY_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
   schemas: ['party', 'core', 'public'],
   tables: [
+    {
+      table: 'core.search_projection_invalidations',
+      privileges: ['select', 'insert'],
+      reason:
+        'Core search/persistence.invalidateTransaction reads and appends Party projection invalidation receipts; tenant session scope plus Party source and writer RLS apply, with no UPDATE or DELETE',
+    },
     ...PARTY_REGISTRY_WORKER_PARTY_TABLES.map((table) => ({
       table,
       privileges: ['select'] as const,
@@ -312,12 +324,14 @@ export const PARTY_REGISTRY_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
     },
   ],
   sequences: [],
-  routines: [],
+  // The worker runs the Party unit's first staff search build tenant-wide under its session scope.
+  routines: [...STRUCTURED_SEARCH_STAFF_ROUTINES],
   acceptedFindings: [
     {
       code: 'runtime_role_can_forge_trusted_context',
-      objects: [...PARTY_REGISTRY_WORKER_PARTY_TABLES, ...WORKER_SEARCH_TABLES],
-      reason: 'Outbox worker excluded from the trusted path: no issuer artifact; multi-tenant by design',
+      objects: [...PARTY_REGISTRY_WORKER_PARTY_TABLES, ...WORKER_SEARCH_TABLES, 'core.search_projection_invalidations'],
+      reason:
+        'Outbox worker excluded from the trusted path: no issuer artifact; multi-tenant by design. Search invalidation receipts retain the same tenant session scope and require both Party source and writer; SELECT and INSERT only',
     },
   ],
 };

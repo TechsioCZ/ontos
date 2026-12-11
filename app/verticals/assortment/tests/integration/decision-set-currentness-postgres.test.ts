@@ -38,11 +38,18 @@ import {
 import { AssortmentCustomerGroupMembershipSetSchema } from '../../shared/domain/ports/owner-evidence.ts';
 import {
   AssortmentGovernedDecisionSchema,
+  AssortmentOwnerResourceRefSchema,
   AssortmentVisibilityRequestSchema,
 } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { assortmentDecisionEvidenceRepositoryForScope } from '../../src/services/decision-evidence.repository.ts';
 import { assortmentDecisionExplanationReadService } from '../../src/services/decision-explanation-read.service.ts';
+
+import { AssortmentDiscoveryDisclosureContextSchema } from '../../shared/domain/disclosure-contracts.ts';
+import {
+  produceDiscoveryDisclosure,
+  resolveDiscoveryVisibility,
+} from '../../src/services/discovery-disclosure.service.ts';
 
 const historicalEvidenceUnavailable = () =>
   new AssortmentPolicyPersistenceUnavailable({
@@ -246,6 +253,118 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
           }),
         ),
       ).toEqual({ state: 'CURRENT', version: 1 });
+
+      const guestContext = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureContextSchema)({
+        decisionPurpose: 'VISIBILITY',
+        subject: {
+          guestEvidence: {
+            evidenceRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: `v1:${'a'.repeat(64)}`,
+              resourceType: 'commerce.customer-context.guest-storefront-discovery-admission',
+              tenantId,
+            },
+            ownerModuleId: 'commerce.customer-context',
+          },
+          kind: 'GUEST_PURCHASE_CONTEXT',
+        },
+        trustedContext: {
+          channelRef,
+          operationTime,
+          sellingLegalEntityRef: {
+            ...sellingLegalEntityRef,
+            moduleId: 'core.identity',
+            resourceType: 'core.identity.legal-entity',
+          },
+          tenantId,
+        },
+      });
+      const target = Schema.decodeUnknownSync(AssortmentVisibilityRequestSchema)({
+        ...Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(guestContext),
+        productRef,
+      }).productRef;
+      const { trustedContext } = guestContext;
+      const coreSeller = trustedContext.sellingLegalEntityRef;
+      for (const invalidSeller of [
+        { ...coreSeller, moduleId: sellingLegalEntityRef.moduleId },
+        { ...coreSeller, resourceType: sellingLegalEntityRef.resourceType },
+        { ...coreSeller, resourceId: otherLegalEntityId },
+        { ...coreSeller, tenantId: foreignTenantId },
+      ]) {
+        const invalidSellerRef = Schema.decodeUnknownSync(AssortmentOwnerResourceRefSchema)(invalidSeller);
+        const rejected = yield* runScoped((transaction) =>
+          Effect.result(
+            resolveDiscoveryVisibility(
+              transaction,
+              scope,
+              { ...guestContext, trustedContext: { ...trustedContext, sellingLegalEntityRef: invalidSellerRef } },
+              target,
+            ),
+          ),
+        );
+        expect(Result.isFailure(rejected)).toBe(true);
+      }
+      const allowed = yield* runScoped((transaction) =>
+        resolveDiscoveryVisibility(transaction, scope, guestContext, target),
+      );
+      if (allowed.outcome !== 'ELIGIBLE') {
+        throw new Error('Expected the shared visibility ALLOW');
+      }
+      const stored = yield* runScoped((transaction) =>
+        assortmentDecisionEvidenceRepositoryForScope(transaction, scope).resolve(allowed.proof.evidenceRef),
+      );
+      expect(stored).toMatchObject({ outcome: 'ELIGIBLE', request: { productRef, subject: guestContext.subject } });
+
+      const denyRuleInput = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+        effect: 'DENY',
+        provenanceRef: 'decision-set-currentness:deny-product',
+        purpose: 'VISIBILITY',
+        reason: 'One exact Product must never enter Guest discovery',
+        selector: { kind: 'PRODUCT', productRef },
+        stableCode: `guest-disclosure-deny.${tenantId}`,
+      });
+      const deniedRule = yield* runScoped((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+          ...denyRuleInput,
+          actionInvocationId: randomUUID(),
+          actorPrincipalId: principalId,
+          tenantId,
+        }),
+      );
+      if (!('initialRuleRevisionId' in deniedRule)) {
+        throw new Error('Expected a new DENY Rule Revision');
+      }
+      const denyBindingInput = Schema.decodeUnknownSync(Schema.toType(CreateApplicabilityBindingPayloadSchema))({
+        ...createBindingInput,
+        provenanceRef: 'decision-set-currentness:bind-deny-product',
+        ruleRevisionRef: ruleRevisionRef(tenantId, deniedRule.initialRuleRevisionId, 1),
+      });
+      expect(
+        yield* runScoped((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
+            ...denyBindingInput,
+            actionInvocationId: randomUUID(),
+            actorPrincipalId: principalId,
+            legalEntityId,
+            tenantId,
+          }),
+        ),
+      ).toMatchObject({ created: true });
+      const sibling = Schema.decodeUnknownSync(AssortmentVisibilityRequestSchema)({
+        ...Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(guestContext),
+        productRef: { ...productRef, resourceId: randomUUID() },
+      }).productRef;
+      expect(
+        yield* runScoped((transaction) =>
+          produceDiscoveryDisclosure(transaction, scope, guestContext, [
+            { facts: {}, productRef: target },
+            { facts: {}, productRef: sibling },
+          ]),
+        ),
+      ).toEqual({
+        context: guestContext,
+        inclusions: [expect.objectContaining({ decision: 'INCLUDE', productRef: sibling })],
+      });
 
       const boundaryQuery = Schema.decodeUnknownSync(AssortmentApplicableBoundaryQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',

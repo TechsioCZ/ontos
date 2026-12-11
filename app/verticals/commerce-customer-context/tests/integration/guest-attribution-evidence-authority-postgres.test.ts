@@ -11,7 +11,11 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeGatewayScopeGrantRegistrar, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import {
+  makeGatewayScopeGrantRegistrar,
+  makeLiveOperationFixture,
+  provisionFixtureStaffSearch,
+} from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
@@ -475,6 +479,13 @@ const makeGuestAuthorityFixture = Effect.fn('GuestEvidenceTest.makeGuestAuthorit
         }),
         (resource) => resource.close().pipe(Effect.orDie),
       );
+      // The other Tenant creates Parties too, so its staff corpus is provisioned as an activation leaves it.
+      yield* provisionFixtureStaffSearch({
+        adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+        principalId: other.manager.principalId,
+        snapshot,
+        tenantId: other.tenantId,
+      });
       const actor = { ...other.manager, legalEntityId: other.legalEntityId };
       actors.set(`${actor.tenantId}:${actor.legalEntityId}`, actor);
       return { actor, fixture: other };

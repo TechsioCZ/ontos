@@ -1,5 +1,5 @@
 import { Context, Effect, Match, Option, Schema } from 'effect';
-import type { Array as Arr } from 'effect';
+import type { Array as Arr, DateTime } from 'effect';
 
 import type {
   AccessScopeId,
@@ -145,6 +145,13 @@ export interface TeamMembershipQuery {
  */
 export interface DecisionAuthorityPort {
   readonly readCells: (query: AuthorityCellQuery) => Effect.Effect<readonly AuthorityCell[], AccessDecisionUnavailable>;
+  /**
+   * `readCells` for every query of one batch in ONE read, answered in the asked order: a batch decision reads all its
+   * cell sets here, so its intent reads do not grow with the decisions it answers.
+   */
+  readonly readCellsMany: (
+    queries: readonly AuthorityCellQuery[],
+  ) => Effect.Effect<readonly (readonly AuthorityCell[])[], AccessDecisionUnavailable>;
   /** Fresh Core configure authority for a structural admin decision (O81). An absent port is unavailable. */
   readonly readConfigureBases?: (query: {
     readonly actor: PrincipalId;
@@ -175,9 +182,13 @@ export class AccessIntent extends Context.Service<
      * The same source over a transaction the caller already owns (O75): the loader's own `joined`
      * factory answers, so a decision taken inside an owner Action's transaction reads that
      * transaction's intent instead of opening a second connection. A loader that cannot join leaves
-     * this absent, and the caller keeps the request source it already has.
+     * this absent, and the caller keeps the request source it already has. `operationAt` pins every
+     * time-dependent intent read of the joined source to the caller transaction's trusted instant.
      */
-    readonly joined?: (transaction: CoreTransaction) => {
+    readonly joined?: (
+      transaction: CoreTransaction,
+      operationAt?: DateTime.Utc,
+    ) => {
       readonly authorityFor: (scope: OperationalScope) => DecisionAuthorityPort;
     };
   }

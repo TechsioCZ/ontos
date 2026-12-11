@@ -690,6 +690,12 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
+  // Both enrollment Actions are tenant-wide, and Core runs a tenant-wide Action in the Tenant whatever company its
+  // caller selected, so the governed refusal of a caller that names a company (the edge relaying a storefront with
+  // its access token's Legal Entity) is stated here, where the Actions would run: no Attempt starts (ADR-0039).
+  if (principal.legalEntityId !== undefined) {
+    return yield* Effect.fail(commercePortalAuthEnrollmentRejectedProblem());
+  }
   const runActionHttp = runActionHttpAs(principal);
 
   const actionTransport = {

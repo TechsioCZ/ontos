@@ -24,6 +24,7 @@ import type { MarketResolutionPersistence } from '../persistence/market-resoluti
 import { marketResolutionPersistenceForScope } from '../persistence/market-resolution-persistence.ts';
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 import { currentSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
+import { narrowStorefrontClientQuestion } from './storefront-client-market-scope.ts';
 
 const commerceMarketCatalogModuleKey = 'commerce.market-catalog';
 
@@ -100,10 +101,11 @@ const validateTrustedScope = (input: EligibleMarketTuplesRequest, scope: Operati
  * (before any transaction), then one owner transaction that discovers the eligible tuples under them.
  */
 export const runEligibleMarketTuples = Effect.fn('EligibleMarketTuplesRead.run')(function* run(
-  input: EligibleMarketTuplesRequest,
+  question: EligibleMarketTuplesRequest,
   context: EligibleMarketTuplesRunContext,
 ) {
-  yield* validateTrustedScope(input, context.scope);
+  yield* validateTrustedScope(question, context.scope);
+  const input = yield* narrowStorefrontClientQuestion(question, context.scope, []);
   let subjectRestrictions = Option.none<MarketSubjectRestrictionSnapshot>();
   if (input.subject !== undefined && input.subject.kind !== 'GUEST') {
     // Customer Context answers a subject's restrictions only under the requester's Legal Entity.

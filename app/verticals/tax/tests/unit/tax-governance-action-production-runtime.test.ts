@@ -20,6 +20,7 @@ import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { ActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import type { ActionRepositoryService } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { CoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { CoreSearchStaffWriters } from '../../../../packages/core-runtime/src/search/foundation/contracts.ts';
 import { ActionPermission } from '../../../../packages/core-runtime/src/permissions/service.ts';
 import { makeSellerScopedAccessGate } from '../support/scoped-access-gate.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
@@ -100,13 +101,19 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       return [{ phase: 'active', revision: snapshot.composition.revision, subscriptionsJson: [], unexpired: true }];
     }
     if (text.includes("current_setting('transaction_isolation')")) {
-      return [{ isolation: 'read committed' }];
+      // The governed opener's fence statement also reports the connected role.
+      return [{ isolation: 'read committed', role: 'ontos_runtime' }];
     }
     if (text.includes('current_setting')) {
-      return [{ legal_entity_id: installed.legalEntityId, role: 'ontos_runtime', tenant_id: installed.tenantId }];
-    }
-    if (text.includes('transaction_timestamp')) {
-      return [{ operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))) }];
+      // The governed opener's scope read-back also carries the trusted operation time.
+      return [
+        {
+          legal_entity_id: installed.legalEntityId,
+          operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))),
+          role: 'ontos_runtime',
+          tenant_id: installed.tenantId,
+        },
+      ];
     }
     // The shared access fence P6 added: the Action's transaction pins the authority to a resolved
     // access scope and its Ready fence, exactly as the production dispatch does.
@@ -200,7 +207,13 @@ const createTaxRule = (
         targetResourceType: 'commerce.tax.tax-rule',
       },
     })
-    .pipe(Effect.flip);
+    .pipe(
+      Effect.flip,
+      // The scripted database refuses owner SQL before any Tax Rule change, so no staff entry is ever written.
+      Effect.provideService(CoreSearchStaffWriters, {
+        forTransaction: () => Effect.die('no Tax Rule change reaches its staff search entry in this test'),
+      }),
+    );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production runtime fixture', (suite) => {
   suite.effect('runs a TAX Action through the production runtime composition only with a seller-bound permission', () =>

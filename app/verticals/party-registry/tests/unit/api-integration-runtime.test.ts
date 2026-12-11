@@ -4,6 +4,7 @@ import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/mo
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { RequestSchemaProblemSchema } from '@app/shared-contracts/problem-details';
 import { NodeCrypto } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { Arbitrary, Clock, ConfigProvider, Context, Effect, Layer, Schema } from 'effect';
@@ -328,6 +329,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         );
         const endpoints = Object.values(partyRegistryApi.groups).flatMap((group) => Object.values(group.endpoints));
         const headers = {
+          accept: 'application/json',
           authorization: `Bearer ${assertion.token}`,
           'content-type': 'application/json',
           'x-correlation-id': 'runtime-assembly-proof',
@@ -393,6 +395,51 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         );
         expect(actionCalls).toBe(0);
         expect(redemptionCalls).toBe(0);
+        for (const path of ['/party.registry/search/parties', '/party.registry/search/counterparties']) {
+          for (const invalidRequest of [
+            {
+              headers: { ...headers, 'x-correlation-id': '' },
+              payload: { query: 'runtime assembly proof' },
+              problemPath: 'x-correlation-id',
+            },
+            {
+              headers,
+              payload: { query: 'runtime assembly proof', unexpected: true },
+              problemPath: 'unexpected',
+            },
+          ]) {
+            const callsBefore = {
+              actionCalls,
+              actionCommitCalls,
+              aresCalls,
+              counterpartySearchCalls,
+              partySearchCalls,
+              readCalls,
+              redemptionCalls,
+            };
+            const invalidSearchRequest = new Request(`http://localhost${path}`, {
+              body: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(invalidRequest.payload),
+              headers: { ...invalidRequest.headers, 'idempotency-key': 'invalid-search-request' },
+              method: 'POST',
+            });
+            const response = yield* Effect.promise(() => runtime.handler(invalidSearchRequest));
+            expect(response.status, `${path} must reject ${invalidRequest.problemPath}`).toBe(400);
+            const problem = yield* Schema.decodeUnknownEffect(RequestSchemaProblemSchema)(
+              yield* Effect.promise(() => response.json()),
+            );
+            expect(problem.paths).toContain(invalidRequest.problemPath);
+            expect(problem.paths).not.toContain('content-type');
+            expect({
+              actionCalls,
+              actionCommitCalls,
+              aresCalls,
+              counterpartySearchCalls,
+              partySearchCalls,
+              readCalls,
+              redemptionCalls,
+            }).toEqual(callsBefore);
+          }
+        }
         const manualPayloads = {
           '/reads/privacy-measure-execution': { idempotencyKey: 'runtime-test:1' },
           '/party-registry/actions/execute-privacy-measure': {

@@ -8,6 +8,8 @@ import {
   OntosModuleDeploymentContractSchema,
   OntosShellRuntimeContractSchema,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   makeApplicationCompositionSnapshotFixture,
@@ -294,6 +296,7 @@ export const partyCompositionSnapshot = Effect.gen(function* observePartyComposi
 });
 
 const adminDatabaseLive = CoreDatabaseLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
   Layer.provide(
     Layer.effect(
       DatabaseConfig,

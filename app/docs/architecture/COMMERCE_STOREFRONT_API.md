@@ -185,9 +185,15 @@ _Implemented_ for every published route.
   a weak tag, a list or `*` is `400` `REQUEST_INVALID`; an owner revision other than the stated one is `412`
   `ACTION_REVISION_CONFLICT`. A changed versioned resource answers its new `ETag`. Lists, `me` and the context
   carry no `ETag`.
-- **Idempotency.** Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (`428`
-  `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it); a `GET` takes none. Only `POST`, `PUT` and `PATCH` carry a JSON
-  body. How a repeat is answered is in [Repeating a change](#repeating-a-change).
+- **Idempotency.** Every `POST` except a question, and every `PUT`, `PATCH` and `DELETE`, needs `Idempotency-Key`
+  (`428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it); a `GET` takes none. Only `POST`, `PUT` and `PATCH` carry a
+  JSON body. How a repeat is answered is in [Repeating a change](#repeating-a-change).
+- **Questions** (_proposed_, [ADR-0037 amendment](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-questions-proposed)).
+  A read whose input is free text a person typed is a `POST` of the whole question as one strict JSON body to a
+  plural noun. It answers `200`, never `201` or `Location`, takes no `Idempotency-Key`, `ETag` or `If-Match`, and has
+  no query string and no part of the question in its path. Only a `publicRead` in a `read` group may be one; the
+  route table marks it `body: 'question'` (a guest endpoint sent as `POST`). The three Search routes are the only
+  questions; see [Search](#search).
 
 **Where the shipped routes differ from these rules.** The interface is frozen as shipped
 ([ADR-0037, As built](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#as-built)); these
@@ -1257,6 +1263,36 @@ Content's machine reads as the storefront workload with a `tenant`-scoped assert
   `CONTENT_NOT_FOUND` and one not published in the asked language `CONTENT_LANGUAGE_MISSING`; a feed position the
   feed no longer holds is `CONTENT_CHANGES_RESTART_REQUIRED`.
 
+## Search
+
+_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`), `B2C` only, anonymous. The routes are
+mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is proposed; the owner of ADR-0037 decides it.
+
+| Route                     | Route key            | Commerce Search read            |
+| ------------------------- | -------------------- | ------------------------------- |
+| `POST product-searches`   | `search.list`        | `storefront-product-search`     |
+| `POST searches`           | `search.full`        | `storefront-search`             |
+| `POST search-suggestions` | `search.suggestions` | `storefront-search-suggestions` |
+
+- **Admission and carrier.** Admission is that of every public read; Storefront Registry's Current application is
+  asked first. Commerce Search is then asked once with the edge's delegated assertion: actor the edge, subject the
+  storefront client Principal, `subjectWorkloads` `commerce.storefront-client`, the token's seller scope (ruling
+  M-2 of #1599). There is no separate Guest enrollment.
+- **The question.** Every member of the question, filters, sort, `locale`, `limit` and `cursor` included, is in the
+  body. The edge maps it member by member to Search's request (`locale` to `languageTag`, `limit` to `pageSize`)
+  and checks it with Search's published codec before any Search credential is taken: a question Search would refuse
+  is `400` `REQUEST_INVALID`. An undeclared body member is refused, never dropped.
+- **The answer.** The edge projects Search's answer field by field to its own schemas (`items`, `nextCursor`,
+  `total` only when exact); nothing of Search's contract is passed through. A question without searchable text is
+  `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Product listing is
+  not `products.list`: that one is the unfiltered catalogue page, this one searches, filters, sorts and counts.
+- **Failure.** A cursor of a result Search no longer serves is `409` `SEARCH_RESTART_REQUIRED`: start again from the
+  first page. Search that does not answer, or answers what the edge cannot state, is `503` `SEARCH_UNAVAILABLE`
+  (retryable, with the delay Search stated for its declared outage). Neither Problem repeats the question.
+- **Privacy of the question.** The question appears nowhere but in the body: not in the path, the query string, a
+  response header, a Problem, a span attribute or a log line. The correlation id of a question is always generated and
+  an inbound `x-correlation-id` or trace context is ignored ([Correlation and redaction](#correlation-and-redaction)).
+
 ## Price
 
 _Implemented_ ([ADR-0036](../../../docs/adr/0036-display-price-before-a-cart.md),
@@ -1533,6 +1569,9 @@ edge, per instance, rather than in deployment ingress.
 - **Limit.** `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` is optional and defaults to 32. A stated
   value that is not a positive whole number answers every route 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`,
   because the value is client-wide. There is no unlimited value.
+  `ONTOS_STOREFRONT_CLIENT_LIMITS` may name single clients (Tenant and Storefront Application) with their
+  own in-flight limit and request rate, such as the dedicated client of the Search capacity job; every
+  other client keeps the defaults.
 - **Client.** The Tenant and Storefront Application of the verified access token. Its Principals,
   Selling Legal Entities, Channels and routes share one allowance; nothing else the caller states
   changes it. A request without a valid token takes no slot and is answered 401 even while a client
@@ -1566,7 +1605,10 @@ optional member to that problem.
 ## Correlation and redaction
 
 Accept a bounded safe `x-correlation-id`, otherwise generate one; forward it with the trace context
-to Shell and owners and return it. Per request record route key, client Principal, Tenant,
+to Shell and owners and return it. A question ([Search](#search)) keeps nothing the caller sent beside its body: its
+correlation id is always generated and its request span starts a new trace, so a storefront cannot copy the question
+into a header that travels on. The route table's `body: 'question'` decides it (`channelRouteBody` in
+`api/ingress/channel-routes.ts`). Per request record route key, client Principal, Tenant,
 Storefront, Channel, actor kind, outcome code, status, latency, owner capability and Composition
 revision.
 

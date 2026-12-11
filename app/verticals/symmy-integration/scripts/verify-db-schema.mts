@@ -128,6 +128,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
   yield* database.select().from(symmyMembershipSourceOrders).limit(0);
   // The catalog is used only by this operator-side verifier.
   const tables = yield* client<{
+    readonly delete_allowed: boolean;
     readonly enabled: boolean;
     readonly forced: boolean;
     readonly insert_allowed: boolean;
@@ -138,9 +139,9 @@ const verification = Effect.gen(function* verifySymmySchema() {
     select c.relname as name, c.relrowsecurity as enabled, c.relforcerowsecurity as forced,
       has_table_privilege('ontos_runtime', c.oid, 'SELECT') as read_allowed,
       has_table_privilege('ontos_runtime', c.oid, 'INSERT') as insert_allowed,
+      has_table_privilege('ontos_runtime', c.oid, 'DELETE') as delete_allowed,
       (
         has_table_privilege('ontos_runtime', c.oid, 'UPDATE')
-        or has_table_privilege('ontos_runtime', c.oid, 'DELETE')
         or has_table_privilege('ontos_runtime', c.oid, 'TRUNCATE')
         or has_table_privilege('ontos_runtime', c.oid, 'REFERENCES')
         or has_table_privilege('ontos_runtime', c.oid, 'TRIGGER')
@@ -152,8 +153,10 @@ const verification = Effect.gen(function* verifySymmySchema() {
   if (
     tables.length !== SYMMY_INTEGRATION_TABLES.length ||
     tables.some(
-      ({ enabled, forced, insert_allowed, name, read_allowed, unsafe_mutation }, position) =>
+      ({ delete_allowed, enabled, forced, insert_allowed, name, read_allowed, unsafe_mutation }, position) =>
         name !== SYMMY_INTEGRATION_TABLES[position] ||
+        // The redemption runtime sweeps expired assertion nonces; no other Symmy table is deletable at runtime.
+        delete_allowed !== (name === 'gateway_assertion_redemptions') ||
         enabled !== (name !== 'gateway_assertion_redemptions') ||
         forced !== (name !== 'gateway_assertion_redemptions') ||
         insert_allowed !==

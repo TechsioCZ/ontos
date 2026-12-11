@@ -9,6 +9,7 @@ const DATABASE_IDENTITY_IDS = [
   'shared_runtime',
   'shell_gateway_issuer',
   'party_registry_request',
+  'assortment_request',
   'party_registry_worker',
 ] as const;
 export type DatabaseIdentityId = (typeof DATABASE_IDENTITY_IDS)[number];
@@ -17,6 +18,7 @@ const DATABASE_URL_KEYS = [
   'DATABASE_URL',
   'SHELL_GATEWAY_ISSUER_DATABASE_URL',
   'PARTY_REGISTRY_DATABASE_URL',
+  'ASSORTMENT_DATABASE_URL',
   'PARTY_REGISTRY_WORKER_DATABASE_URL',
 ] as const;
 export type DatabaseUrlKey = (typeof DATABASE_URL_KEYS)[number];
@@ -122,6 +124,22 @@ export const PARTY_REGISTRY_REQUEST_IDENTITY: DatabaseIdentity = freezeIdentity(
   urlKey: 'PARTY_REGISTRY_DATABASE_URL',
 });
 
+export const ASSORTMENT_REQUEST_IDENTITY: DatabaseIdentity = freezeIdentity({
+  cloudflareHyperdrive: {
+    binding: 'ASSORTMENT_HYPERDRIVE',
+    idVariable: 'ULTRAMODERN_CLOUDFLARE_ASSORTMENT_HYPERDRIVE_ID',
+  },
+  gatewayScopeAudiences: ['assortment'],
+  handlesBearerAssertions: true,
+  id: 'assortment_request',
+  ownerModuleKey: 'commerce.assortment',
+  registersGatewayScopeGrants: false,
+  role: 'assortment_runtime',
+  runsActions: true,
+  scopeAuthority: 'gateway_grant',
+  urlKey: 'ASSORTMENT_DATABASE_URL',
+});
+
 export const PARTY_REGISTRY_WORKER_IDENTITY: DatabaseIdentity = freezeIdentity({
   cloudflareHyperdrive: null,
   gatewayScopeAudiences: [],
@@ -140,6 +158,7 @@ export const DATABASE_IDENTITIES: readonly DatabaseIdentity[] = Object.freeze([
   SHELL_GATEWAY_ISSUER_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
+  ASSORTMENT_REQUEST_IDENTITY,
 ]);
 
 export const DEDICATED_IDENTITY_MODULE_KEYS: readonly string[] = Object.freeze([
@@ -446,4 +465,19 @@ export const TRUST_ROUTINES: readonly TrustRoutine[] = [
   { executableBy: [], securityDefiner: false, signature: 'trust.verified_scope()' },
   { executableBy: [], securityDefiner: false, signature: 'trust.scope_payload(xid8,timestamptz,uuid,uuid)' },
   { executableBy: [], securityDefiner: false, signature: 'trust.scope_mac(text)' },
+];
+
+/**
+ * The Core routines through which the owner identities write their own structured staff search units
+ * (migration search-foundation-storage). Executable by the shared runtime, the Party request identity,
+ * the Party worker (the first build of the Party unit, migration search-staff-first-build) and the
+ * Assortment request identity: an explicit identity keeps only the routines its manifest names, so each
+ * of those grants lists exactly these.
+ */
+export const STRUCTURED_SEARCH_STAFF_ROUTINES: readonly string[] = [
+  'core.search_structured_staff_scope(uuid,text,text,text)',
+  'core.search_structured_staff_keys(uuid,bigint,text,text,text,text,jsonb)',
+  'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
+  'core.search_structured_staff_write(uuid,bigint,text,text,text,text,bigint,text,bigint,uuid,jsonb)',
+  'core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)',
 ];

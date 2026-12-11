@@ -1,4 +1,4 @@
-import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { encodeSymmyGtinCandidate } from '@app/symmy-integration/symmy-internal-contracts';
 import type { SymmyProductHintKind, SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
 import { DateTime, Effect } from 'effect';

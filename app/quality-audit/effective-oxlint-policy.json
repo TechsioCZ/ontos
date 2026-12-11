@@ -1527,6 +1527,7 @@
             "apps/shell-super-app/api/auth/db/client.ts",
             "verticals/party-registry/src/db/client.ts",
             "packages/core-runtime/src/testing/actions.ts",
+            "packages/core-runtime/src/testing/staff-writers.ts",
             "scripts/initialize-local-development.mts",
             "apps/shell-super-app/scripts/bootstrap-stage-accounts.mts"
           ]

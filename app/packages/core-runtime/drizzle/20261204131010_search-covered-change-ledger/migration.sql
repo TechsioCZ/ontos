@@ -1,0 +1,4 @@
+ALTER TABLE "core"."search_projection_invalidations" ADD COLUMN "covered_advanced" boolean;--> statement-breakpoint
+ALTER TABLE "core"."search_projection_invalidations" ADD COLUMN "covered_fingerprint" text;--> statement-breakpoint
+CREATE INDEX "core_search_projection_invalidations_revision_idx" ON "core"."search_projection_invalidations" ("tenant_id","source_module_key","source_resource_type","writer_module_key","projection_key","slice_key","revision");--> statement-breakpoint
+ALTER TABLE "core"."search_projection_invalidations" ADD CONSTRAINT "core_search_projection_invalidations_covered_ck" CHECK (("covered_fingerprint" is null) = ("covered_advanced" is null) and ("covered_fingerprint" is null or "covered_fingerprint" ~ '^[0-9a-f]{64}$'));

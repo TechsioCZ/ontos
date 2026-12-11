@@ -1,7 +1,9 @@
-import { tenantLegalEntityRlsPolicies, tenantRlsPolicies } from '@app/core-runtime';
+import { ASSORTMENT_REQUEST_IDENTITY, tenantLegalEntityRlsPolicies, tenantRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
 import type { Schema } from 'effect';
 import {
+  bigint,
+  boolean,
   check,
   foreignKey,
   index,
@@ -15,7 +17,7 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
-import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import type { AnyPgColumn, PgTableExtraConfigValue } from 'drizzle-orm/pg-core';
 
 /** Private persistence schema. Other owners use generated Assortment contracts. */
 export const ASSORTMENT_SCHEMA_NAME = 'assortment';
@@ -48,6 +50,14 @@ export const DECISION_SET_FENCE_SOURCE_TABLES = [
   'assortment_admission_sets',
   'assortment_admission_set_entries',
   'assortment_collection_revisions',
+] as const;
+
+/** Sealed Guest discovery coverage: staged builds, page receipts, positive Product proofs and seals. */
+export const GUEST_COVERAGE_TABLE_INVENTORY = [
+  'guest_coverage_builds',
+  'guest_coverage_pages',
+  'guest_coverage_members',
+  'guest_coverage_seals',
 ] as const;
 
 export const assortmentSchema = pgSchema(ASSORTMENT_SCHEMA_NAME);
@@ -108,11 +118,63 @@ const attribution = () => ({
   recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
-const scopedPolicies = (prefix: string, table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>) =>
-  tenantLegalEntityRlsPolicies(prefix, table.tenantId, table.legalEntityId);
+const trustedTenant = (table: Readonly<Record<'tenantId', AnyPgColumn>>) =>
+  sql`${table.tenantId} = (select trust.current_tenant_id())`;
+const trustedSeller = (table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>) =>
+  sql`${trustedTenant(table)} and ${table.legalEntityId} = (select trust.current_legal_entity_id())`;
 
-const tenantPolicies = (prefix: string, table: Readonly<Record<'tenantId', AnyPgColumn>>) =>
-  tenantRlsPolicies(prefix, table.tenantId);
+const requestPolicies = (prefix: string, predicate: ReturnType<typeof trustedTenant>, insertPredicate = predicate) => [
+  pgPolicy(`${prefix}_request_select`, { for: 'select', to: ASSORTMENT_REQUEST_IDENTITY.role, using: predicate }),
+  pgPolicy(`${prefix}_request_insert`, {
+    for: 'insert',
+    to: ASSORTMENT_REQUEST_IDENTITY.role,
+    withCheck: insertPredicate,
+  }),
+];
+
+/**
+ * The coverage verification routine runs as the owner under FORCE RLS; it sees only the calling Assortment request
+ * session's own seller rows, and nothing for any other session.
+ */
+const verificationRoutinePolicy = (
+  prefix: string,
+  table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>,
+) =>
+  pgPolicy(`${prefix}_verification_routine`, {
+    for: 'select',
+    to: 'public',
+    using: sql`session_user = 'assortment_runtime' and ${trustedSeller(table)}`,
+  });
+
+const nonFixtureProvenance = (column: AnyPgColumn) => sql`not starts_with(${column}, 'internal-c14-assortment:')`;
+
+const scopedPolicies = (
+  prefix: string,
+  table: Readonly<Record<'tenantId' | 'legalEntityId', AnyPgColumn>>,
+  ordinaryGuard?: ReturnType<typeof trustedTenant>,
+) => {
+  const scope = trustedSeller(table);
+  return [
+    ...tenantLegalEntityRlsPolicies(prefix, table.tenantId, table.legalEntityId),
+    ...requestPolicies(prefix, scope, ordinaryGuard === undefined ? scope : sql`${scope} and ${ordinaryGuard}`),
+  ];
+};
+
+const tenantPolicies = (
+  prefix: string,
+  table: Readonly<Record<'tenantId', AnyPgColumn>>,
+  ordinaryGuard?: ReturnType<typeof trustedTenant>,
+) => {
+  const scope = sql`${trustedTenant(table)} and (select trust.current_legal_entity_id()) is null`;
+  return [
+    ...tenantRlsPolicies(prefix, table.tenantId),
+    ...requestPolicies(
+      prefix,
+      trustedTenant(table),
+      ordinaryGuard === undefined ? scope : sql`${scope} and ${ordinaryGuard}`,
+    ),
+  ];
+};
 
 const fixtureRoutineInsert = (
   prefix: string,
@@ -120,14 +182,12 @@ const fixtureRoutineInsert = (
   legalEntityColumn?: AnyPgColumn,
 ) => {
   const legalEntityMatches =
-    legalEntityColumn === undefined
-      ? sql`true`
-      : sql`${legalEntityColumn} = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid`;
+    legalEntityColumn === undefined ? sql`true` : sql`${legalEntityColumn} = (select trust.current_legal_entity_id())`;
   return pgPolicy(`${prefix}_c14_fixture_insert`, {
     for: 'insert',
     to: 'public',
     withCheck: sql`current_user <> session_user
-      and ${table.tenantId} = nullif(current_setting('ontos.tenant_id', true), '')::uuid
+      and ${table.tenantId} = (select trust.current_tenant_id())
       and ${table.provenanceRef} ~ '^internal-c14-assortment:[0-9a-f]{64}$'
       and ${legalEntityMatches}`,
   });
@@ -154,7 +214,17 @@ export const stableRules = assortmentSchema.table.withRLS(
     unique('assortment_stable_rules_idempotency_uk').on(table.tenantId, table.idempotencyKey),
     check('assortment_stable_rules_code_ck', sql`${table.stableCode} ~ '^[a-z][a-z0-9._-]{0,127}$'`),
     trimmed('assortment_stable_rules_provenance_ck', table.provenanceRef),
-    ...tenantPolicies('assortment_stable_rules_scope', table),
+    ...tenantPolicies(
+      'assortment_stable_rules_scope',
+      table,
+      sql`${table.stableCode} !~ '^symmy-[0-9a-f]{64}$' and ${nonFixtureProvenance(table.provenanceRef)}`,
+    ),
+    pgPolicy('assortment_stable_rules_request_lock', {
+      for: 'update',
+      to: ASSORTMENT_REQUEST_IDENTITY.role,
+      using: trustedTenant(table),
+      withCheck: sql`false`,
+    }),
     fixtureRoutineInsert('assortment_stable_rules', table),
   ],
 );
@@ -199,7 +269,7 @@ export const ruleRevisions = assortmentSchema.table.withRLS(
     ),
     check('assortment_rule_revisions_fingerprint_ck', sql`${table.semanticFingerprint} ~ '^[0-9a-f]{64}$'`),
     trimmed('assortment_rule_revisions_provenance_ck', table.provenanceRef),
-    ...tenantPolicies('assortment_rule_revisions_scope', table),
+    ...tenantPolicies('assortment_rule_revisions_scope', table, nonFixtureProvenance(table.provenanceRef)),
     fixtureRoutineInsert('assortment_rule_revisions', table),
   ],
 );
@@ -278,7 +348,11 @@ export const applicabilityBindings = assortmentSchema.table.withRLS(
         and ${table.storefrontResourceId} is not null
       )`,
     ),
-    ...scopedPolicies('assortment_bindings_scope', table),
+    ...scopedPolicies(
+      'assortment_bindings_scope',
+      table,
+      sql`${table.fixtureScopeVersion} is null and ${nonFixtureProvenance(table.provenanceRef)}`,
+    ),
     fixtureRoutineInsert('assortment_bindings', table, table.legalEntityId),
   ],
 );
@@ -518,9 +592,9 @@ export const decisionSetFences = assortmentSchema.table.withRLS(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => {
-    const predicate = sql`${table.tenantId} = nullif(current_setting('ontos.tenant_id', true), '')::uuid`;
+    const predicate = sql`${table.tenantId} = case when session_user = 'assortment_runtime' then (select trust.current_tenant_id()) else nullif(current_setting('ontos.tenant_id', true), '')::uuid end`;
     return [
-      ...tenantPolicies('assortment_decision_set_fences_scope', table),
+      ...tenantRlsPolicies('assortment_decision_set_fences_scope', table.tenantId),
       // SECURITY DEFINER fence routines remain tenant-scoped under FORCE RLS; runtime has no raw table grants.
       pgPolicy('assortment_decision_set_fences_owner_routine', {
         for: 'all',
@@ -621,6 +695,260 @@ export const commitmentConfirmations = assortmentSchema.table.withRLS(
   ],
 );
 
+const coverageBuildId = () => uuid('build_id').notNull();
+/**
+ * Ordinals, versions and counts are admitted by the coverage contract as JavaScript safe integers, so they are
+ * stored as `bigint` and bounded by the largest safe integer: every admitted value is stored and every stored
+ * value is read back exactly.
+ */
+const coverageNumber = (name: string) => bigint(name, { mode: 'number' }).notNull();
+const coveragePageOrdinal = () => coverageNumber('page_ordinal');
+const coverageCatalogBasis = () => text('catalog_basis').notNull();
+const coverageRecordedAt = () => timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull();
+
+/** The owner stamps every page, proof and seal of one set was decided on; compared for equality only. */
+const coverageBases = () => ({
+  classificationBasis: text('classification_basis').notNull(),
+  policyEpoch: text('policy_epoch').notNull(),
+  sliceBasisKey: text('slice_basis_key').notNull(),
+});
+
+/** Half-open owner interval: `valid_until` is the first instant that is no longer valid. */
+const coverageValidity = () => ({
+  validFrom: timestamp('valid_from', { withTimezone: true }).notNull(),
+  validUntil: timestamp('valid_until', { withTimezone: true }).notNull(),
+});
+
+type CoverageBasesTable = Readonly<Record<'classificationBasis' | 'policyEpoch' | 'sliceBasisKey', AnyPgColumn>>;
+type CoverageValidityTable = Readonly<Record<'validFrom' | 'validUntil', AnyPgColumn>>;
+
+const coverageBasisChecks = (prefix: string, table: CoverageBasesTable & CoverageValidityTable) => [
+  trimmed(`${prefix}_classification_basis_ck`, table.classificationBasis),
+  trimmed(`${prefix}_policy_epoch_ck`, table.policyEpoch),
+  trimmed(`${prefix}_slice_basis_key_ck`, table.sliceBasisKey),
+  check(`${prefix}_validity_ck`, sql`${table.validUntil} > ${table.validFrom}`),
+];
+
+const coverageDigest = (name: string, column: AnyPgColumn) => check(name, sql`${column} ~ '^v1-[0-9a-f]{64}$'`);
+
+const coverageOrdinal = (name: string, column: AnyPgColumn) =>
+  check(name, sql`${column} between 0 and 9007199254740991`);
+const coverageCount = (name: string, column: AnyPgColumn) => check(name, sql`${column} between 1 and 9007199254740991`);
+
+/**
+ * What PostgreSQL reports for the request policies of a Guest coverage table (`pg_get_expr`, pretty, whitespace
+ * collapsed): the tenant and the selling Legal Entity must both match. The live verifier compares the deployed
+ * `USING` and `WITH CHECK` expressions with exactly this text.
+ */
+export const GUEST_COVERAGE_SCOPE_PREDICATE =
+  'tenant_id = (( SELECT trust.current_tenant_id() AS current_tenant_id)) AND legal_entity_id = (( SELECT trust.current_legal_entity_id() AS current_legal_entity_id))';
+
+/** The coverage tables the live verification routine reads as their owner, each through one select policy. */
+export const GUEST_COVERAGE_VERIFICATION_TABLES = [
+  'guest_coverage_builds',
+  'guest_coverage_members',
+  'guest_coverage_seals',
+] as const;
+
+/** The deployed `USING` text of those policies: only the request session, only its own seller's rows. */
+export const GUEST_COVERAGE_VERIFICATION_PREDICATE = `SESSION_USER = 'assortment_runtime'::name AND ${GUEST_COVERAGE_SCOPE_PREDICATE}`;
+
+/**
+ * Builds and seals reference each other, so the two tables are declared together. Each constraint list states
+ * its type so that neither table's type depends on the other's constraints.
+ */
+const guestCoverageSets = {
+  /**
+   * One staged build of a Guest coverage set for an exact slice, or one catch-up (PATCH) over a sealed set.
+   * The row is written once at BEGIN and never changes: a build is sealed exactly when its seal row exists.
+   * A catch-up names the seal it continues by identity and digest; that seal exists in the same tenant and
+   * selling Legal Entity, so a seal of another seller can never be continued
+   * (`guest_coverage_builds_previous_seal_fk`, onto `guest_coverage_seals_scope_digest_uk`).
+   * The build names the Storefront Application it was proven for twice: by its slug and by the Registry UUID
+   * of the owner material. The UUID has no default and no foreign key: Registry owns it.
+   */
+  builds: assortmentSchema.table.withRLS(
+    'guest_coverage_builds',
+    {
+      buildId: uuid('build_id').primaryKey(),
+      ...scopeColumns(),
+      buildKind: text('build_kind').notNull(),
+      buildVersion: coverageNumber('build_version'),
+      catalogBasis: coverageCatalogBasis(),
+      channel: text('channel').notNull(),
+      languageTag: text('language_tag').notNull(),
+      marketId: text('market_id').notNull(),
+      storefrontAppId: text('storefront_app_id').notNull(),
+      storefrontApplicationId: uuid('storefront_application_id').notNull(),
+      sliceBasisKey: text('slice_basis_key').notNull(),
+      previousSetId: uuid('previous_set_id'),
+      previousDigest: text('previous_digest'),
+      recordedAt: coverageRecordedAt(),
+    },
+    (table): PgTableExtraConfigValue[] => [
+      scopeIdentity('guest_coverage_builds_scope_id_uk', table, table.buildId),
+      foreignKey({
+        columns: [table.tenantId, table.legalEntityId, table.previousSetId, table.previousDigest],
+        foreignColumns: [
+          guestCoverageSets.seals.tenantId,
+          guestCoverageSets.seals.legalEntityId,
+          guestCoverageSets.seals.setId,
+          guestCoverageSets.seals.digest,
+        ],
+        name: 'guest_coverage_builds_previous_seal_fk',
+      }).onDelete('restrict'),
+      check(
+        'guest_coverage_builds_kind_ck',
+        sql`(${table.buildKind} = 'COVER' and ${table.previousSetId} is null and ${table.previousDigest} is null) or (${table.buildKind} = 'PATCH' and ${table.previousSetId} is not null and ${table.previousDigest} is not null and ${table.previousDigest} ~ '^v1-[0-9a-f]{64}$')`,
+      ),
+      coverageCount('guest_coverage_builds_version_ck', table.buildVersion),
+      check('guest_coverage_builds_channel_ck', sql`${table.channel} = 'B2C'`),
+      trimmed('guest_coverage_builds_catalog_basis_ck', table.catalogBasis),
+      trimmed('guest_coverage_builds_language_tag_ck', table.languageTag),
+      trimmed('guest_coverage_builds_market_ck', table.marketId),
+      trimmed('guest_coverage_builds_storefront_ck', table.storefrontAppId),
+      trimmed('guest_coverage_builds_slice_basis_key_ck', table.sliceBasisKey),
+      ...requestPolicies('guest_coverage_builds_scope', trustedSeller(table)),
+      verificationRoutinePolicy('guest_coverage_builds_scope', table),
+    ],
+  ),
+  /**
+   * The immutable owner seal of one build: the set identity, its digest, the bases it was proven on and the one
+   * interval on which every page and proof holds. A build has at most one seal and a seal is never rewritten.
+   */
+  seals: assortmentSchema.table.withRLS(
+    'guest_coverage_seals',
+    {
+      setId: uuid('set_id').primaryKey(),
+      ...scopeColumns(),
+      buildId: coverageBuildId(),
+      digest: text('digest').notNull(),
+      catalogBasis: coverageCatalogBasis(),
+      ...coverageBases(),
+      ...coverageValidity(),
+      pageCount: coverageNumber('page_count'),
+      memberCount: coverageNumber('member_count'),
+      sealedAt: timestamp('sealed_at', { withTimezone: true }).defaultNow().notNull(),
+    },
+    (table): PgTableExtraConfigValue[] => [
+      scopeIdentity('guest_coverage_seals_scope_id_uk', table, table.setId),
+      unique('guest_coverage_seals_scope_digest_uk').on(table.tenantId, table.legalEntityId, table.setId, table.digest),
+      unique('guest_coverage_seals_build_uk').on(table.buildId),
+      foreignKey({
+        columns: [table.tenantId, table.legalEntityId, table.buildId],
+        foreignColumns: [
+          guestCoverageSets.builds.tenantId,
+          guestCoverageSets.builds.legalEntityId,
+          guestCoverageSets.builds.buildId,
+        ],
+        name: 'guest_coverage_seals_build_fk',
+      }).onDelete('restrict'),
+      coverageDigest('guest_coverage_seals_digest_ck', table.digest),
+      trimmed('guest_coverage_seals_catalog_basis_ck', table.catalogBasis),
+      ...coverageBasisChecks('guest_coverage_seals', table),
+      coverageCount('guest_coverage_seals_page_count_ck', table.pageCount),
+      coverageOrdinal('guest_coverage_seals_member_count_ck', table.memberCount),
+      ...requestPolicies('guest_coverage_seals_scope', trustedSeller(table)),
+      verificationRoutinePolicy('guest_coverage_seals_scope', table),
+    ],
+  ),
+};
+
+export const guestCoverageBuilds = guestCoverageSets.builds;
+export const guestCoverageSeals = guestCoverageSets.seals;
+
+/**
+ * Append-only receipt of one staged page. A cover page records the Catalog inventory interval it covers, also
+ * when it proved no Product; a catch-up part records the changed Products it examined instead of an interval.
+ * An empty Catalog is the terminal root receipt: ordinal zero, no endpoint, no changed Products, no member.
+ * The changed Products of a part are real identities, never NULL; the owner admits each Product once per part
+ * (the request contract rejects a repeated Product), which a CHECK constraint cannot state.
+ */
+export const guestCoveragePages = assortmentSchema.table.withRLS(
+  'guest_coverage_pages',
+  {
+    buildId: coverageBuildId(),
+    pageOrdinal: coveragePageOrdinal(),
+    ...scopeColumns(),
+    catalogBasis: coverageCatalogBasis(),
+    ...coverageBases(),
+    ...coverageValidity(),
+    afterProductId: uuid('after_product_id'),
+    throughProductId: uuid('through_product_id'),
+    terminal: boolean('terminal').notNull(),
+    changedProductIds: uuid('changed_product_ids').array(),
+    requestDigest: text('request_digest').notNull(),
+    positivesDigest: text('positives_digest').notNull(),
+    recordedAt: coverageRecordedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.buildId, table.pageOrdinal], name: 'guest_coverage_pages_pk' }),
+    unique('guest_coverage_pages_scope_id_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.buildId,
+      table.pageOrdinal,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.buildId],
+      foreignColumns: [guestCoverageBuilds.tenantId, guestCoverageBuilds.legalEntityId, guestCoverageBuilds.buildId],
+      name: 'guest_coverage_pages_build_fk',
+    }).onDelete('restrict'),
+    coverageOrdinal('guest_coverage_pages_ordinal_ck', table.pageOrdinal),
+    check(
+      'guest_coverage_pages_interval_ck',
+      sql`(${table.changedProductIds} is not null and cardinality(${table.changedProductIds}) <= 30 and array_position(${table.changedProductIds}, null) is null and ${table.afterProductId} is null and ${table.throughProductId} is null) or (${table.changedProductIds} is null and (${table.pageOrdinal} = 0) = (${table.afterProductId} is null) and ((${table.throughProductId} is null and ${table.terminal}) or (${table.throughProductId} is not null and (${table.afterProductId} is null or ${table.afterProductId} < ${table.throughProductId}))))`,
+    ),
+    trimmed('guest_coverage_pages_catalog_basis_ck', table.catalogBasis),
+    ...coverageBasisChecks('guest_coverage_pages', table),
+    coverageDigest('guest_coverage_pages_request_digest_ck', table.requestDigest),
+    coverageDigest('guest_coverage_pages_positives_digest_ck', table.positivesDigest),
+    ...requestPolicies('guest_coverage_pages_scope', trustedSeller(table)),
+  ],
+);
+
+/**
+ * One exact positive Product proof of one build. `product_ref` is the Catalog Product identity and
+ * `coverage_ref` the Assortment proof bound to exactly that Product in exactly that build. A Product without
+ * a row is an internal omission, never a stated DENY.
+ *
+ * The proof identity is text, so it has one spelling only: the lowercase uuid text PostgreSQL emits for the
+ * build and the Product. A proof derived from any other spelling of the same build is not stored.
+ */
+export const guestCoverageMembers = assortmentSchema.table.withRLS(
+  'guest_coverage_members',
+  {
+    buildId: coverageBuildId(),
+    productRef: uuid('product_ref').notNull(),
+    ...scopeColumns(),
+    pageOrdinal: coveragePageOrdinal(),
+    coverageRef: text('coverage_ref').notNull(),
+    ...coverageBases(),
+    ...coverageValidity(),
+    recordedAt: coverageRecordedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.buildId, table.productRef], name: 'guest_coverage_members_pk' }),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.buildId, table.pageOrdinal],
+      foreignColumns: [
+        guestCoveragePages.tenantId,
+        guestCoveragePages.legalEntityId,
+        guestCoveragePages.buildId,
+        guestCoveragePages.pageOrdinal,
+      ],
+      name: 'guest_coverage_members_page_fk',
+    }).onDelete('restrict'),
+    check(
+      'guest_coverage_members_coverage_ref_ck',
+      sql`${table.coverageRef} = ${table.buildId}::text || ':' || ${table.productRef}::text`,
+    ),
+    ...coverageBasisChecks('guest_coverage_members', table),
+    ...requestPolicies('guest_coverage_members_scope', trustedSeller(table)),
+    verificationRoutinePolicy('guest_coverage_members_scope', table),
+  ],
+);
+
 /**
  * Immutable Assortment-issued Guest Purchase Context of one anonymous browse: the owner facts it verified, never a
  * visitor. The id is derived from the facts, so repeated browsing under unchanged facts adds no row.
@@ -648,7 +976,8 @@ export const guestBrowseContexts = assortmentSchema.table.withRLS(
     check('assortment_guest_browse_contexts_id_ck', sql`${table.guestBrowseContextId} ~ '^v1-[0-9a-f]{64}$'`),
     check('assortment_guest_browse_contexts_channel_ck', sql`${table.channelResourceId} = 'B2C'`),
     check('assortment_guest_browse_contexts_association_ck', sql`${table.marketAssociationRevision} > 0`),
-    ...scopedPolicies('assortment_guest_browse_contexts_scope', table),
+    // Reached only through its owner routines: the released shared-runtime policies, no request-role policy.
+    ...tenantLegalEntityRlsPolicies('assortment_guest_browse_contexts_scope', table.tenantId, table.legalEntityId),
   ],
 );
 
@@ -665,6 +994,10 @@ const databaseSchema = {
   decisionEvidence,
   gatewayAssertionRedemptions,
   guestBrowseContexts,
+  guestCoverageBuilds,
+  guestCoverageMembers,
+  guestCoveragePages,
+  guestCoverageSeals,
   ruleRetirementFacts,
   ruleRevisions,
   stableRules,
@@ -685,6 +1018,13 @@ export const ASSORTMENT_TABLES = [
   decisionEvidence,
   commitmentConfirmations,
   guestBrowseContexts,
+] as const;
+
+export const GUEST_COVERAGE_TABLES = [
+  guestCoverageBuilds,
+  guestCoveragePages,
+  guestCoverageMembers,
+  guestCoverageSeals,
 ] as const;
 
 export const assortmentRelations = defineRelations(databaseSchema);

@@ -11,7 +11,7 @@ import type {
 } from '../../shared/actions/policy-administration.ts';
 import type { AssortmentCommercialScope } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentPolicyTargetInvariant } from '../../shared/domain/policy-errors.ts';
-import type { AssortmentCurrentnessTarget } from '../services/assortment-currentness.ts';
+import type { AssortmentCurrentnessTarget } from '../services/assortment-currentness-target.ts';
 import { assortmentMeaningFingerprint } from '../services/policy-administration.service.ts';
 
 interface ResourceRefLike {
@@ -85,7 +85,7 @@ export const createRuleCurrentnessTarget = (
   scope: OperationalScope,
 ): AssortmentCurrentnessTarget => {
   assertTrustedRefs(scope, payload.selector.kind === 'ALL' ? [] : [selectorRef(payload.selector)]);
-  return { kind: 'assortment_rule', mode: 'create', selectorKind: payload.selector.kind };
+  return { kind: 'assortment_rule', mode: 'create', proposal: payload, selectorKind: payload.selector.kind };
 };
 
 export const createRuleRevisionCurrentnessTarget = (
@@ -120,6 +120,7 @@ export const createBindingCurrentnessTarget = (
   return {
     kind: 'assortment_binding',
     mode: 'create',
+    proposal: payload,
     ruleRevision: toResourceAccessTarget(payload.ruleRevisionRef.sourceRef),
   };
 };

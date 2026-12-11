@@ -28,6 +28,7 @@ import {
 } from '../services/party-matching-persistence.service.ts';
 import { publishAttachedOfficialIdentifiers } from './attached-official-identifier-events.ts';
 import { createCreatePartyPartyRegistryPartyCreatedV1OutboxMessage } from './create-party.party-registry-party-created-v1.outbox-message.ts';
+import { partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { CreatePartyPayload } from '../../shared/actions/create-party.ts';
 const CreatePartyErrorSchema = Schema.Union([
@@ -139,7 +140,7 @@ export const createPartyAction = defineAction(
   },
   handleCreateParty,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       createOrMatch: (candidate: PartyCandidate, actionInvocationId: string) => {
         const input: Parameters<typeof createOrMatchParty>[1] = {
           actionInvocationId,
@@ -157,6 +158,11 @@ export const createPartyAction = defineAction(
           clientSourceAssertion(candidate.subjectEvidence),
         ).pipe(
           Effect.andThen(createOrMatchParty(transaction, input)),
+          // A created or matched Party (a matched one may gain identifiers) is refreshed; an
+          // ambiguous candidate opens a review case and changes no Party.
+          Effect.tap((result) =>
+            result.outcome === 'AMBIGUOUS' ? Effect.void : indexParty(result.partyRef.resourceId),
+          ),
           Effect.tap(({ decisionRef }) =>
             clientSourceAssertion(candidate.subjectEvidence) === undefined
               ? Effect.void
@@ -166,5 +172,5 @@ export const createPartyAction = defineAction(
           withPartyClientSourcePrivacyRequirement('party.registry.create-party'),
         );
       },
-    }),
+    })),
 );

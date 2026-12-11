@@ -2881,12 +2881,17 @@ it.live(
     );
     expect(yield* microVerticalApiBaselineViolation('promotion', contract)).toBe(undefined);
     expect(hasValidGovernedHttpCompositionRoot(contract, runtime)).toBe(true);
-    const incompatibleAlias = contract
+    const identityTerminator = '.pipe(identity)';
+    const aliasedIdentity = contract
       .replace("import { identity } from 'effect';", "import { identity as governedHttpApiIdentity } from 'effect';")
-      .replace('.pipe(identity)', '.pipe(governedHttpApiIdentity)');
-    expect(yield* microVerticalApiBaselineViolation('promotion', incompatibleAlias)).toMatch(
+      .replace(identityTerminator, '.pipe(governedHttpApiIdentity)');
+    expect(yield* microVerticalApiBaselineViolation('promotion', aliasedIdentity)).toBe(undefined);
+    expect(hasValidGovernedHttpCompositionRoot(aliasedIdentity, runtime)).toBe(true);
+    const discardedComposition = contract.replace(identityTerminator, ".pipe(() => HttpApi.make('PromotionApi'))");
+    expect(yield* microVerticalApiBaselineViolation('promotion', discardedComposition)).toMatch(
       /explicitly compose its readiness foundation API/u,
     );
+    expect(hasValidGovernedHttpCompositionRoot(discardedComposition, runtime)).toBe(false);
     const missingFoundation = contract.replace('.addHttpApi(promotionFoundationApi)', '');
     expect(yield* microVerticalApiBaselineViolation('promotion', missingFoundation)).toMatch(
       /explicitly compose its readiness foundation API/u,

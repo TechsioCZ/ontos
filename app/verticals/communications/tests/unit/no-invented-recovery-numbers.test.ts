@@ -10,7 +10,7 @@ import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../../src/handoff/outbox-worke
  * scheduler or retry framework is introduced. A per-flow limit may exist only as owner-approved catalog DATA (`maxAttempts` of an
  * approved type). The one thing Core itself requires on every Outbox Worker descriptor, a lease and a redelivery policy, has NO
  * omittable default in Core: its values are exactly what the Codesmith worker generator writes, and this owner keeps them in ONE
- * named constant (`OUTBOX_WORKER_GENERATED_DEFAULTS`). This guard exempts that single file and nothing else: every worker
+ * named constant (`OUTBOX_WORKER_GENERATED_DEFAULTS`). This guard exempts that file (and the generated Bearer nonce sweep) and nothing else: every worker
  * descriptor must take its numbers from it and carry none of its own.
  */
 const root = path.join(import.meta.dirname, '..', '..');
@@ -33,6 +33,11 @@ const relativeOf = (file: string) => path.relative(root, file);
 
 /** The only file with a Core-required number: the values the worker generator writes into every descriptor. */
 const GENERATED_DEFAULTS_FILE = 'src/handoff/outbox-worker-defaults.ts';
+/**
+ * The Codesmith Action Boundary's Bearer assertion nonce ledger: its periodic sweep of expired nonces is
+ * authentication housekeeping that every owner shares, not a recovery of a message.
+ */
+const GENERATED_REDEMPTION_RUNTIME = 'src/auth/gateway-assertion-redemption-runtime.ts';
 const CORE_WORKER_DEFINITIONS = [
   'src/workers/prepare-message-handoff.worker.ts',
   'src/workers/receive-privacy-measure.worker.ts',
@@ -119,7 +124,7 @@ describe('no invented recovery numbers (#1403)', () => {
     ],
   ])('hard-codes %s nowhere in the sources', (_name, pattern) => {
     const offenders = scanned
-      .filter((file) => relativeOf(file) !== GENERATED_DEFAULTS_FILE)
+      .filter((file) => ![GENERATED_DEFAULTS_FILE, GENERATED_REDEMPTION_RUNTIME].includes(relativeOf(file)))
       .filter((file) => pattern.test(codeOf(file)))
       .map(relativeOf);
     expect(offenders).toEqual([]);

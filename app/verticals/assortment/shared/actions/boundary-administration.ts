@@ -1,6 +1,6 @@
+import { AssortmentAdmissionSetInputSchema } from '@app/assortment-contracts/policy-event-fields';
 import { DateTime, Schema } from 'effect';
 import {
-  AssortmentCatalogSelectorSchema,
   AssortmentCommercialScopeSchema,
   AssortmentDecisionPurposeSchema,
   AssortmentOwnerResourceRefSchema,
@@ -21,10 +21,6 @@ export const AssortmentCollectionRevisionRefSchema = AssortmentOwnerResourceRefS
       : 'reference must identify an Assortment collection revision',
   ),
 );
-
-export const AssortmentAdmissionSetInputSchema = Schema.Struct({
-  entries: Schema.Array(AssortmentCatalogSelectorSchema),
-});
 
 export const CreateClosedAssortmentBoundaryPayloadSchema = Schema.Struct({
   admissionSet: AssortmentAdmissionSetInputSchema,

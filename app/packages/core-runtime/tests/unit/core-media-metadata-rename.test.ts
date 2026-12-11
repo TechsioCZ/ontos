@@ -197,7 +197,7 @@ const harness = (options: { readonly capability?: string; readonly kind: AccessP
   return makeAccessDecisionService({
     authorityFor: () => authority.port,
     check: check.port,
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: kinds,
     privacyDispatchLiveness: { read: () => Effect.succeed(false) },

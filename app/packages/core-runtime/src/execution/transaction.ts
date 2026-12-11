@@ -15,17 +15,17 @@ import type { SqlError } from 'effect/sql/SqlError';
 
 import { CoreDatabase } from '../db/client.ts';
 import { coreRelations } from '../db/schema.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import {
   ApplicationCompositionAuthorityError,
-  lockApplicationCompositionAuthority,
+  openGovernedTransaction,
 } from '../modules/application-composition-authority.ts';
-import { trustedStatementTime } from '../operations/transaction-time.ts';
+import type { GovernedTransactionFence } from '../modules/application-composition-authority.ts';
+import { OperationContextUnavailable } from '../operations/errors.ts';
 import { TransactionAborted } from '../sdk/index.ts';
 import type { TransactionFacts } from '../sdk/index.ts';
 import { ExecutionRuleViolation } from './contract.ts';
-import type { OwnerBinding, TransactionRequest } from './contract.ts';
+import type { OwnerBinding, OwnerTransactionOpening, TransactionRequest } from './contract.ts';
 import { KernelTransactions } from './kernel-transactions.ts';
 
 /** The Core database the transactions open on; the caller owns the pool and its deadlines. */
@@ -150,21 +150,12 @@ const endFrame = <A, E>(frame: TransactionFrame<A, E>) =>
     close?.();
   });
 
-const fence = (transaction: CoreTransaction, request: TransactionRequest) => {
+/** The admitted revision every transaction of the execution is fenced to; none for an unadmitted one. */
+const governedFence = (request: TransactionRequest): GovernedTransactionFence | undefined => {
   const revision = request.execution.facts.compositionRevision;
-  if (revision === undefined) {
-    return Effect.void;
-  }
-  return lockApplicationCompositionAuthority(
-    transaction,
-    revision,
-    request.execution.transactionMode === 'read_write' ? 'write' : 'read',
-  ).pipe(
-    Effect.asVoid,
-    Effect.catchIf(Schema.is(ApplicationCompositionAuthorityError), (failure) =>
-      Effect.fail(abortedBy('composition_changed')(failure)),
-    ),
-  );
+  return revision === undefined
+    ? undefined
+    : { expectedRevision: revision, kind: request.execution.transactionMode === 'read_write' ? 'write' : 'read' };
 };
 
 /**
@@ -205,32 +196,35 @@ const driverConfig = (request: TransactionRequest) => {
 
 /**
  * The contract's steps 2 to 5 inside the driver transaction (step 1, the mode, is the driver config):
- * fence, scope, seal, clock, owner rule. Returns the sealed executor and the facts.
+ * the governed opener (fence, post-lock authority snapshot, scope install and read-back, trusted post-wait
+ * time), then the seal and the owner rule, decided in this transaction at that time. Returns the sealed
+ * executor and the facts.
  */
 const openOwnerScope = Effect.fn('KernelTransactions.openOwnerScope')(function* openOwnerScope<A, E>(
   database: KernelDatabase,
-  transaction: CoreTransaction,
   request: TransactionRequest,
   owner: Pick<OwnerBinding<unknown, never>, 'decide' | 'seal'>,
   frame: TransactionFrame<A, E>,
 ) {
-  yield* fence(transaction, request);
   const bound = yield* lifetimeBoundExecutor(database, frame.lifetime);
-  const scoped = yield* installOperationalScope(bound, request.execution.scope).pipe(
-    Effect.mapError(abortedBy('database_unavailable')),
+  const opened = yield* openGovernedTransaction(bound, request.execution.scope, governedFence(request)).pipe(
+    Effect.catchIf(Schema.is(ApplicationCompositionAuthorityError), (failure) =>
+      Effect.fail(abortedBy('composition_changed')(failure)),
+    ),
+    Effect.catchIf(Schema.is(OperationContextUnavailable), (failure) =>
+      Effect.fail(abortedBy('database_unavailable')(failure)),
+    ),
   );
-  const sealed = owner.seal(scoped);
+  const sealed = owner.seal(opened.executor);
   frame.closeSeal = sealed.close;
-  // After the fence wait and the scope install: never earlier than either.
-  const operationAt = yield* trustedStatementTime(transaction).pipe(Effect.mapError(abortedBy('database_unavailable')));
-  const decision = yield* owner.decide(sealed.transaction, operationAt);
+  const decision = yield* owner.decide(sealed.transaction, opened.operationAt);
   if (decision === 'denied') {
     return yield* new TransactionAborted({ reason: 'owner_denied' });
   }
   if (decision === 'unavailable') {
     return yield* new TransactionAborted({ reason: 'owner_unavailable' });
   }
-  const facts: TransactionFacts = Object.freeze({ operationAt, sequence: request.sequence });
+  const facts: TransactionFacts = Object.freeze({ operationAt: opened.operationAt, sequence: request.sequence });
   return { facts, transaction: sealed.transaction };
 });
 
@@ -262,15 +256,24 @@ const ownerTransaction = Effect.fn('KernelTransactions.ownerTransaction')(functi
   R,
 >(
   database: KernelDatabase,
-  transaction: CoreTransaction,
+  driverTransaction: CoreTransaction,
   request: TransactionRequest,
   owner: OwnerBinding<Services, FactoryRequirements>,
   body: (services: Services, facts: TransactionFacts) => Effect.Effect<A, E, R>,
   frame: TransactionFrame<A, E>,
 ) {
-  const opened = yield* openOwnerScope(database, transaction, request, owner, frame);
+  const opened = yield* openOwnerScope(database, request, owner, frame);
+  const opening: OwnerTransactionOpening = Object.freeze({
+    operationAt: opened.facts.operationAt,
+    transaction: driverTransaction,
+    whileOpen: <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+      Effect.suspend(() => {
+        frame.lifetime.assertLive();
+        return effect;
+      }),
+  });
   const services = yield* owner
-    .build(opened.transaction, request.execution.scope, request.execution.facts.compositionRevision)
+    .build(opened.transaction, request.execution.scope, request.execution.facts.compositionRevision, opening)
     .pipe(Effect.mapError(abortedBy('database_unavailable')));
   const exit = yield* Effect.exit(
     runJoined(Effect.suspend(() => body(services, opened.facts))).pipe(Effect.ensuring(endFrame(frame))),
@@ -300,8 +303,10 @@ const openTransaction = Effect.fn('KernelTransactions.open')(function* openTrans
   const frame = makeFrame<A, E>(request.sequence);
   const driverExit = yield* Effect.exit(
     executor.transaction(
-      (transaction) =>
-        ownerTransaction(database, transaction, request, owner, body, frame).pipe(Effect.ensuring(endFrame(frame))),
+      (driverTransaction) =>
+        ownerTransaction(database, driverTransaction, request, owner, body, frame).pipe(
+          Effect.ensuring(endFrame(frame)),
+        ),
       driverConfig(request),
     ),
   );
@@ -327,8 +332,8 @@ const checkOwnerTransaction = Effect.fn('KernelTransactions.checkOwner')(functio
   const frame = makeFrame<never, never>(request.sequence);
   const exit = yield* Effect.exit(
     executor.transaction(
-      (transaction) =>
-        openOwnerScope(database, transaction, request, owner, frame).pipe(
+      () =>
+        openOwnerScope(database, request, owner, frame).pipe(
           // Decided: nothing else runs and nothing commits.
           Effect.andThen(Effect.fail(new RollbackRequested())),
           Effect.ensuring(endFrame(frame)),

@@ -238,6 +238,24 @@
       }
     },
     {
+      "id": "commerce-search-contracts",
+      "package": "@app/commerce-search-contracts",
+      "path": "packages/commerce-search-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-search.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-search",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-search"
+          ]
+        }
+      }
+    },
+    {
       "id": "commerce-customer-context-contracts",
       "package": "@app/commerce-customer-context-contracts",
       "path": "packages/commerce-customer-context-contracts",
@@ -616,6 +634,24 @@
       }
     },
     {
+      "id": "assortment-contracts",
+      "package": "@app/assortment-contracts",
+      "path": "packages/assortment-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/assortment.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#assortment",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#assortment"
+          ]
+        }
+      }
+    },
+    {
       "id": "catalog-selection-contracts",
       "package": "@app/catalog-selection-contracts",
       "path": "packages/catalog-selection-contracts",
@@ -899,6 +935,24 @@
           "tier": "tier-2-vertical",
           "references": [
             "docs/super-app-rfc-adr/blast-radius.md#content"
+          ]
+        }
+      }
+    },
+    {
+      "id": "commerce-search",
+      "package": "@app/commerce-search",
+      "path": "verticals/commerce-search",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-search.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-search",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-search"
           ]
         }
       }

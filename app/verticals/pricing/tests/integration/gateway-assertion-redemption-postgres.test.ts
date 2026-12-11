@@ -1,19 +1,13 @@
 import { GatewayAssertionReplayError } from '@app/core-runtime';
-import { defineRelations } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { testDatabaseClients } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
-import { gatewayAssertionRedemptions } from '../../src/database/schema.ts';
 
 const issuer = 'https://pricing-gateway-postgres.ontos.test';
-const audience = 'pricing-gateway-postgres';
+const audience = 'pricing';
 const jti = '79700000-0000-4000-8000-000000000001';
-const relations = defineRelations({ gatewayAssertionRedemptions });
 const DatabaseEpochRowSchema = Schema.Struct({ nowEpochSeconds: Schema.FiniteFromString });
 
 interface GrantRow {
@@ -28,8 +22,7 @@ it.live('durably rejects replay through the exact global least-privilege table',
   Effect.scoped(
     Effect.gen(function* gatewayAssertionPostgresProof() {
       const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-      const executor = yield* makeTestDatabaseFromClient(runtimeClient, relations);
-      const redemption = makeGatewayAssertionRedemption(executor);
+      const redemption = makeGatewayAssertionRedemption(runtimeClient);
       const cleanup = adminClient.unsafe('delete from pricing.gateway_assertion_redemptions where issuer = $1', [
         issuer,
       ]);
@@ -50,7 +43,9 @@ it.live('durably rejects replay through the exact global least-privilege table',
       const replay = yield* redemption.consume(assertion).pipe(Effect.flip);
       expect(Schema.is(GatewayAssertionReplayError)(replay)).toBe(true);
 
-      yield* redemption.consume({ ...assertion, audience: `${audience}-other` });
+      // Another audience's assertion is never redeemed by this owner.
+      const foreign = yield* redemption.consume({ ...assertion, audience: `${audience}-other` }).pipe(Effect.flip);
+      expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
 
       const [grant] = yield* adminClient.unsafe<GrantRow>(
         `select

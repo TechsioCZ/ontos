@@ -1,0 +1,17 @@
+diff --git a/src-js/visit/visitor.js b/src-js/visit/visitor.js
+index efad2fe18adabc951a47e3c4fc11ffd164ea24f4..e4b22f7299e29b9b64058b4011df1975dc2e6610 100644
+--- a/src-js/visit/visitor.js
++++ b/src-js/visit/visitor.js
+@@ -88,6 +88,12 @@ import {
+ let compiledVisitor;
+ 
+ export function createCompiledVisitor() {
++  // Each `Visitor` keeps its own compiled array and the `{ enter, exit }` objects in it, so no later
++  // compilation may reuse them. Release them from the cache instead of retaining every visit function,
++  // and everything its closure holds, for the life of the process.
++  enterExitObjectCache.length = 0;
++  enterExitObjectCacheNextIndex = 0;
++
+   // Create a new compiled visitor array
+   compiledVisitor = [];
+   for (let i = NODE_TYPES_COUNT; i !== 0; i--) {

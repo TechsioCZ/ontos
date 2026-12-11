@@ -1,0 +1,515 @@
+import { Context, Effect, Layer, Option, Result, Schema } from 'effect';
+
+import { CoreDatabase } from '../../db/client.ts';
+import { installOperationalScope } from '../../db/scoped-transaction.ts';
+import type { CoreTransaction } from '../../db/types.ts';
+import { lockApplicationCompositionAuthority } from '../../modules/application-composition-authority.ts';
+import type { OperationalScope } from '../../operations/context.ts';
+import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
+import { MorphologyDictionary, MorphologyReadinessSchema } from '../lexical/contracts.ts';
+import type { MorphologyDictionaryPort } from '../lexical/contracts.ts';
+import { sameMorphologyIdentity } from '../lexical/prepare.ts';
+import {
+  coreSearchActiveLexicalScope,
+  coreSearchPrivateQueryUnavailable,
+  coreSearchReadFenceOpen,
+  coreSearchReadTransaction,
+  coreSearchRetirementState,
+  coreSearchStructuredUnitColumns,
+  decodeCoreSearchPersistedDocument,
+  installCoreSearchTenantScope,
+  lockCoreSearchProjectionUnit,
+  coreSearchTransactionRunner,
+  readCoreSearchProjectionRebuild,
+  recordCoreSearchRetirement,
+} from '../persistence.ts';
+import type { CoreSearchPersistenceDatabase } from '../persistence.ts';
+import {
+  CoreSearchProjectionInvalid,
+  CoreSearchProjectionUnavailable,
+  coreSearchStructuredSliceReadable,
+  decodeProjectionUnit,
+  findCoreSearchProjectionRegistration,
+  resolveCoreSearchStructuredProfile,
+  validateCoreSearchProjectionWriter,
+} from '../projection.ts';
+import type {
+  CoreSearchProjectionRegistration,
+  CoreSearchProjectionUnavailableError,
+  CoreSearchProjectionUnit,
+  CoreSearchStructuredBinding,
+} from '../projection.ts';
+import { coreSearchStaffEffectiveAuthorization } from '../foundation/contracts.ts';
+import type { CoreSearchStaffAuthorization, CoreSearchStaffPage } from '../foundation/contracts.ts';
+import type { CoreSearchStaffCorpusService } from '../foundation/staff-corpus-service.ts';
+import { coreSearchStableJson, CoreSearchStructuredPageRequestSchema, CoreSearchStructuredStore } from './contracts.ts';
+import type {
+  CoreSearchStructuredScopeIdSchema,
+  CoreSearchStructuredPageRequest,
+  CoreSearchStructuredPageRequestInput,
+  CoreSearchStructuredProfile,
+  CoreSearchStructuredRetireInput,
+  CoreSearchStructuredRetireResult,
+  CoreSearchStructuredStoreService,
+} from './contracts.ts';
+import { STRUCTURED_MAX_RETIRE_ROWS, StructuredMorphologyLexicons } from './model.ts';
+import type { MorphologyLexicon } from './model.ts';
+import { readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
+import type { CoreSearchStructuredEnvironment } from './persistence.ts';
+import { readStructuredPage } from './persistence-read.ts';
+import type { StructuredHitDocumentRow } from './persistence-read.ts';
+import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } from './persistence-write.ts';
+
+/*
+ * The Postgres structured store: the read of the active generation and the bounded retirement of
+ * superseded and abandoned ones, and the read of the staff corpus. Writes stay on
+ * `CoreSearchProjectionStore` (`rebuildGeneration`, `applyChange`, `checkpoint`) with
+ * `document.structured`, and on the staff writer.
+ *
+ * A read runs in one REPEATABLE READ, READ ONLY transaction the store owns: the read gate, the
+ * typo and dictionary lookups, the page statement (hits, total and counts) and the details of the
+ * page rows share one snapshot. A closed gate is `CoreSearchProjectionUnavailable`, truthful and
+ * retryable. No query text reaches an error or a log: only the kind of a failure is kept.
+ */
+
+/** A structured store reads each slice binding from the deployment registrations. */
+export interface CoreSearchStructuredDeployment {
+  /**
+   * The dictionary port of the deployment. A read of a morphology profile is served only while
+   * its readiness reports exactly the analyzer identity the profile pins; without the port such a
+   * profile is unavailable.
+   */
+  readonly dictionary?: MorphologyDictionaryPort | undefined;
+  /** The lexicon of an analyzer identity; without the lookup a morphology profile is unavailable. */
+  readonly lexicon?: CoreSearchStructuredEnvironment['lexicon'];
+  readonly registrations: readonly CoreSearchProjectionRegistration[];
+}
+
+const ERROR_ON_EXCESS = { onExcessProperty: 'error' } as const;
+const INVALID_CODE = 'core_search_projection_invalid';
+
+const invalid = (reason: string): CoreSearchProjectionInvalid =>
+  new CoreSearchProjectionInvalid({ code: INVALID_CODE, reason });
+const unavailable = (): CoreSearchProjectionUnavailableError =>
+  new CoreSearchProjectionUnavailable({
+    code: 'core_search_projection_unavailable',
+    reason: 'Core Search projection is temporarily unavailable',
+  });
+
+const decodeRequestSchema = Schema.decodeUnknownEffect(CoreSearchStructuredPageRequestSchema, ERROR_ON_EXCESS);
+
+/** A schema issue retains the submitted value; keep the error identity, not customer query text. */
+const decodeRequest = (input: CoreSearchStructuredPageRequestInput) =>
+  decodeRequestSchema(input).pipe(
+    Effect.mapError(
+      (failure) =>
+        new CoreSearchProjectionInvalid({
+          cause: { kind: failure._tag },
+          code: INVALID_CODE,
+          reason: 'Core Search structured page request is invalid',
+        }),
+    ),
+  );
+
+const decodeReadiness = Schema.decodeUnknownOption(MorphologyReadinessSchema);
+
+/**
+ * The dictionary half of the read gate: a profile with a morphology analyzer is read only while
+ * the dictionary port reports itself ready under exactly the pinned analyzer identity. A missing
+ * port, an unavailable or undecodable readiness and another identity all close the gate, for a
+ * browse or code-only request too: the gate is about the generation, not about the request.
+ */
+const dictionaryReady = (
+  profile: CoreSearchStructuredProfile,
+  dictionary: MorphologyDictionaryPort | undefined,
+): boolean => {
+  if (profile.analyzer.kind === 'none') {
+    return true;
+  }
+  const readiness = Option.getOrUndefined(decodeReadiness(dictionary?.readiness));
+  return (
+    readiness !== undefined &&
+    readiness.kind === 'ready' &&
+    sameMorphologyIdentity(readiness.identity, profile.analyzer.identity)
+  );
+};
+
+/** A read admitted before any SQL: the trusted profile, the slice scope and the lexicon agree with it. */
+interface AdmittedRead {
+  readonly binding: CoreSearchStructuredBinding;
+  readonly lexicon: MorphologyLexicon | undefined;
+  readonly request: CoreSearchStructuredPageRequest;
+  readonly scope: OperationalScope;
+}
+
+const decodeHitDocument = (row: StructuredHitDocumentRow) =>
+  decodeCoreSearchPersistedDocument({ ...row, legalEntityId: Option.getOrNull(row.legalEntityId) });
+
+/**
+ * The read gate and the page, inside one snapshot: the fence of the unit (verified coverage, no
+ * invalidation beyond the covered one), then the lexical scope the active generation began under,
+ * which must be the one the slice resolves to now (a unit rebound to another storefront serves
+ * nothing of the generation built for the first), then the scope row of the active generation,
+ * whose profile must be the one the unit resolves to now. Nothing of the index is read before
+ * all three hold.
+ */
+const pageTransaction = Effect.fn('CoreSearchStructuredStore.pageTransaction')(function* pageTransaction(
+  transaction: CoreTransaction,
+  read: AdmittedRead,
+) {
+  const { binding, request, scope } = read;
+  yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
+  yield* installOperationalScope(transaction, scope).pipe(
+    Effect.catchTag('OperationContextUnavailable', (failure) =>
+      Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+    ),
+  );
+  const rebuild = yield* readCoreSearchProjectionRebuild(transaction, request.unit);
+  if (Option.isNone(rebuild) || !coreSearchReadFenceOpen(rebuild.value)) {
+    return yield* unavailable();
+  }
+  const active = rebuild.value;
+  const began = yield* coreSearchActiveLexicalScope(active);
+  if (Option.isNone(began) || began.value !== binding.slicePin) {
+    return yield* unavailable();
+  }
+  const structuredScope = yield* readStructuredScope(
+    transaction,
+    coreSearchStructuredUnitColumns(request.unit),
+    active.activeGenerationKey,
+  );
+  if (Option.isNone(structuredScope) || structuredScope.value.profileFingerprint !== binding.fingerprint) {
+    return yield* unavailable();
+  }
+  const { page } = yield* readStructuredPage(transaction, {
+    binding,
+    corpus: {
+      activeRevision: active.activeRevision.toString(),
+      decodeDocument: decodeHitDocument,
+      invalidationRevision: active.invalidationRevision.toString(),
+      kind: 'public',
+    },
+    lexicon: read.lexicon,
+    request,
+    scope,
+    structuredScope: structuredScope.value,
+  });
+  return page;
+});
+
+/**
+ * The structured store over one database. A read takes the lexicon of a morphology profile from
+ * the deployment the store was built with; a profile whose lexicon is not there is unavailable,
+ * never read without morphology.
+ */
+export const makePostgresCoreSearchStructuredStore = (
+  database: CoreSearchPersistenceDatabase,
+  deployment: CoreSearchStructuredDeployment,
+): CoreSearchStructuredStoreService => {
+  const { registrations } = deployment;
+  const { runOwnedTransaction } = coreSearchTransactionRunner(database);
+
+  const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
+    'CoreSearchStructuredStore.queryPagePostgres',
+  )(function* queryStructuredPage(input, scope) {
+    const request = yield* decodeRequest(input);
+    const { unit } = request;
+    const binding = Result.getOrUndefined(
+      resolveCoreSearchStructuredProfile(
+        findCoreSearchProjectionRegistration(registrations, unit.projection, unit),
+        unit,
+      ),
+    );
+    if (
+      binding === undefined ||
+      request.profileFingerprint !== binding.fingerprint ||
+      !coreSearchStructuredSliceReadable(binding.lexicalScope, scope) ||
+      !dictionaryReady(binding.profile, deployment.dictionary)
+    ) {
+      return yield* unavailable();
+    }
+    const lexicon = yield* Effect.fromResult(resolveStructuredLexicon(binding.profile, deployment.lexicon));
+    const read: AdmittedRead = { binding, lexicon: Option.getOrUndefined(lexicon), request, scope };
+    return yield* runOwnedTransaction((transaction) => pageTransaction(transaction, read)).pipe(
+      Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
+        Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+      ),
+    );
+  });
+
+  const retireTransaction = Effect.fn('CoreSearchStructuredStore.retireTransaction')(function* retireTransaction(
+    transaction: CoreTransaction,
+    unit: CoreSearchProjectionUnit,
+    maxRows: number,
+  ) {
+    yield* installCoreSearchTenantScope(transaction, unit.tenantId);
+    yield* lockCoreSearchProjectionUnit(transaction, unit.tenantId, unit.moduleId, unit.resourceType, unit.projection);
+    // Read under the unit lock: no generation can begin or activate while its rows are chosen.
+    const rebuild = yield* readCoreSearchProjectionRebuild(transaction, unit);
+    const retirement = yield* coreSearchRetirementState(rebuild);
+    const batch = yield* retireStructuredGenerations(
+      transaction,
+      coreSearchStructuredUnitColumns(unit),
+      retirement,
+      maxRows,
+    );
+    // Under the same lock: a begin of a partly deleted generation key is refused until it is gone.
+    yield* recordCoreSearchRetirement(transaction, unit, rebuild, batch.retiring);
+    const result: CoreSearchStructuredRetireResult = { deletedRows: batch.deletedRows, done: batch.done };
+    return result;
+  });
+
+  const retireGenerations: CoreSearchStructuredStoreService['retireGenerations'] = Effect.fn(
+    'CoreSearchStructuredStore.retireGenerationsPostgres',
+  )(function* retireStructuredStoreGenerations(
+    input: CoreSearchStructuredRetireInput,
+    context: OutboxWorkerHandlerContext,
+  ) {
+    // Read once: the bound that is validated is the bound the transaction deletes within.
+    const { maxRows } = input;
+    if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > STRUCTURED_MAX_RETIRE_ROWS) {
+      return yield* invalid('Core Search generation retirement needs a row bound between 1 and 10000');
+    }
+    const unit = yield* decodeProjectionUnit(input.unit);
+    // Same registered worker authority as every generation write.
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchStructuredStore.fencedRetirement')(function* fencedRetirement(transaction: CoreTransaction) {
+        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
+          Effect.mapError(coreSearchPrivateQueryUnavailable),
+        );
+        return yield* retireTransaction(transaction, unit, maxRows);
+      }),
+    );
+  });
+
+  return Object.freeze({ queryPage, retireGenerations });
+};
+
+/**
+ * Core's search stores read only in a top-level transaction they own and refuse to run as a savepoint. A
+ * caller reading them from inside another transaction on the Core database wraps each read with the function
+ * this returns: the read leaves that transaction for the pool and reads its own snapshot.
+ */
+export const coreSearchReadOutsideTransaction = Effect.gen(function* coreSearchReadOutsideTransaction() {
+  const { transactionService } = (yield* CoreDatabase).executor.$client;
+  return <Value, Failure>(read: Effect.Effect<Value, Failure>): Effect.Effect<Value, Failure> =>
+    Effect.updateContext(read, (context: Context.Context<never>) => Context.omit(transactionService)(context));
+});
+
+/**
+ * Binds the deployment registrations to the Core database. `StructuredMorphologyLexicons` and
+ * `MorphologyDictionary` are taken when provided (morphology profiles need both), when the layer
+ * is built, never from the fiber of a request.
+ */
+export const makeCoreSearchStructuredStoreLive = (
+  registrations: readonly CoreSearchProjectionRegistration[],
+): Layer.Layer<CoreSearchStructuredStore, never, CoreDatabase> =>
+  Layer.effect(
+    CoreSearchStructuredStore,
+    Effect.gen(function* makeRegisteredCoreSearchStructuredStore() {
+      const database = yield* CoreDatabase;
+      const lexicons = Option.getOrUndefined(yield* Effect.serviceOption(StructuredMorphologyLexicons));
+      const dictionary = Option.getOrUndefined(yield* Effect.serviceOption(MorphologyDictionary));
+      return makePostgresCoreSearchStructuredStore(database, {
+        dictionary,
+        lexicon: lexicons === undefined ? undefined : (identity) => lexicons.resolve(identity),
+        registrations,
+      });
+    }),
+  );
+
+/* The staff corpus ------------------------------------------------------------------------------ */
+
+/** The one staff corpus a store over one database serves. */
+export interface CoreSearchStaffCorpusDeployment {
+  /** The neutral OntOS Search profile of the corpus and its lexical scope (`ontos-search`, the corpus tenant). */
+  readonly binding: CoreSearchStructuredBinding;
+  /** Identity of the corpus scope; every page request names exactly this unit. */
+  readonly corpus: CoreSearchProjectionUnit;
+  /** The dictionary port of the deployment, as for a public slice. */
+  readonly dictionary?: MorphologyDictionaryPort | undefined;
+  /** The corpus generation the read serves: its scope row is (corpus unit, generation key). */
+  readonly generationKey: string;
+  /** The lexicon of an analyzer identity; without the lookup a morphology profile is unavailable. */
+  readonly lexicon?: CoreSearchStructuredEnvironment['lexicon'];
+}
+
+const STAFF_CONSUMER = 'ontos-search';
+
+/** The identity of a projection unit as one key. */
+const unitIdentity = (unit: CoreSearchProjectionUnit): string =>
+  coreSearchStableJson([unit.tenantId, coreSearchStructuredUnitColumns(unit)]);
+
+/** A staff read admitted before any SQL, under the effective authorization (`coreSearchStaffEffectiveAuthorization`). */
+interface AdmittedStaffRead extends AdmittedRead {
+  readonly authorization: CoreSearchStaffAuthorization;
+}
+
+/**
+ * The staff read inside one snapshot: the scope row of the served corpus generation, whose profile
+ * must be the one the corpus is bound to, then the page under the caller's authorization.
+ */
+const staffPageTransaction = Effect.fn('CoreSearchStaffCorpus.pageTransaction')(function* staffPageTransaction(
+  transaction: CoreTransaction,
+  deployment: CoreSearchStaffCorpusDeployment,
+  read: AdmittedStaffRead,
+) {
+  const { binding, request, scope } = read;
+  yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
+  yield* installOperationalScope(transaction, scope).pipe(
+    Effect.catchTag('OperationContextUnavailable', (failure) =>
+      Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+    ),
+  );
+  const structuredScope = yield* readStructuredScope(
+    transaction,
+    coreSearchStructuredUnitColumns(deployment.corpus),
+    deployment.generationKey,
+  );
+  if (Option.isNone(structuredScope) || structuredScope.value.profileFingerprint !== binding.fingerprint) {
+    return yield* unavailable();
+  }
+  const { page, unavailableUnits } = yield* readStructuredPage(transaction, {
+    binding,
+    corpus: { authorization: read.authorization, kind: 'staff' },
+    lexicon: read.lexicon,
+    request,
+    scope,
+    structuredScope: structuredScope.value,
+  });
+  const result: CoreSearchStaffPage = { ...page, unavailableUnits };
+  return result;
+});
+
+/**
+ * The staff corpus read over one database (`CoreSearchStaffCorpusService.queryPage`). The binding
+ * must be an `ontos-search` lexical scope of the corpus tenant: public and staff corpora never
+ * share a scope. A request must name exactly the corpus unit. The caller's authorization is
+ * intersected with the scope's legal entity once, at admission
+ * (`coreSearchStaffEffectiveAuthorization`); that effective authorization alone decides the visible
+ * population before matching, typo statistics, ordering, counting and limiting, and the cursor
+ * binds it and the serving epoch of every effectively authorized unit.
+ */
+export const makePostgresCoreSearchStaffCorpus = (
+  database: CoreSearchPersistenceDatabase,
+  deployment: CoreSearchStaffCorpusDeployment,
+): CoreSearchStaffCorpusService => {
+  const { binding, corpus } = deployment;
+  const { runOwnedTransaction } = coreSearchTransactionRunner(database);
+  const lexicalTenant: string = binding.lexicalScope.tenantId;
+
+  const queryPage: CoreSearchStaffCorpusService['queryPage'] = Effect.fn('CoreSearchStaffCorpus.queryPagePostgres')(
+    function* queryStaffPage(input, authorization, scope) {
+      if (binding.lexicalScope.consumer !== STAFF_CONSUMER || lexicalTenant !== corpus.tenantId) {
+        return yield* invalid('Core Search staff corpus needs an ontos-search lexical scope of its own tenant');
+      }
+      const request = yield* decodeRequest(input);
+      if (unitIdentity(request.unit) !== unitIdentity(corpus)) {
+        return yield* invalid('Core Search staff page request names another corpus');
+      }
+      if (
+        request.profileFingerprint !== binding.fingerprint ||
+        !coreSearchStructuredSliceReadable(binding.lexicalScope, scope) ||
+        !dictionaryReady(binding.profile, deployment.dictionary)
+      ) {
+        return yield* unavailable();
+      }
+      const lexicon = yield* Effect.fromResult(resolveStructuredLexicon(binding.profile, deployment.lexicon));
+      const read: AdmittedStaffRead = {
+        authorization: coreSearchStaffEffectiveAuthorization(authorization, scope),
+        binding,
+        lexicon: Option.getOrUndefined(lexicon),
+        request,
+        scope,
+      };
+      return yield* runOwnedTransaction((transaction) => staffPageTransaction(transaction, deployment, read)).pipe(
+        Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
+          Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+        ),
+      );
+    },
+  );
+
+  return Object.freeze({ queryPage });
+};
+
+/* Staff epoch retirement ----------------------------------------------------------------------- */
+
+/** One bounded staff epoch retirement batch of one staff corpus scope of one tenant. */
+export interface CoreSearchStaffEpochRetireInput {
+  /** Ledger records the batch may delete, each with the entry and child rows of its epoch. */
+  readonly maxRows: number;
+  readonly scopeId: typeof CoreSearchStructuredScopeIdSchema.Type;
+  readonly tenantId: string;
+}
+
+/** What one batch did: the ledger records deleted, and whether the scope has no dead epoch left. */
+export interface CoreSearchStaffEpochRetireResult {
+  readonly deletedLedgerRows: number;
+  readonly done: boolean;
+}
+
+/**
+ * Core maintenance of staff corpus epochs under the tenant's shared-runtime authority. `retire`
+ * deletes, in its own bounded transaction, the ledger records (with their entries and child rows)
+ * of epochs that are neither serving nor building; serving and building epochs are never touched,
+ * so repeated batches until `done` drain a scope however a batch was interrupted. `pendingScopes`
+ * rediscovers, from the ledger itself, every staff scope of the tenant that still holds a dead
+ * epoch. The trigger (a durable wake after a flip or an abandoned begin) belongs to the shared
+ * maintenance owner; neither call ever runs inside an owner's business transaction.
+ */
+export interface CoreSearchStaffEpochRetirementService {
+  readonly pendingScopes: (
+    tenantId: string,
+  ) => Effect.Effect<readonly (typeof CoreSearchStructuredScopeIdSchema.Type)[], CoreSearchProjectionUnavailableError>;
+  readonly retire: (
+    input: CoreSearchStaffEpochRetireInput,
+  ) => Effect.Effect<
+    CoreSearchStaffEpochRetireResult,
+    CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError
+  >;
+}
+
+export class CoreSearchStaffEpochRetirement extends Context.Service<
+  CoreSearchStaffEpochRetirement,
+  CoreSearchStaffEpochRetirementService
+>()('@app/core-runtime/search/structured/live/CoreSearchStaffEpochRetirement') {}
+
+/** The staff epoch retirement over one database (`CoreSearchStaffEpochRetirementService`). */
+export const makePostgresCoreSearchStaffEpochRetirement = (
+  database: CoreSearchPersistenceDatabase,
+): CoreSearchStaffEpochRetirementService => {
+  const { runOwnedTransaction } = coreSearchTransactionRunner(database);
+  const retire: CoreSearchStaffEpochRetirementService['retire'] = Effect.fn('CoreSearchStaffEpochRetirement.retire')(
+    function* retireStaffEpochBatch(input) {
+      const { maxRows, scopeId, tenantId } = input;
+      if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > STRUCTURED_MAX_RETIRE_ROWS) {
+        return yield* invalid('Core Search staff epoch retirement needs a row bound between 1 and 10000');
+      }
+      const deletedLedgerRows = yield* runOwnedTransaction((transaction) =>
+        installCoreSearchTenantScope(transaction, tenantId).pipe(
+          Effect.andThen(retireStaffEpochs(transaction, { scopeId, tenantId }, maxRows)),
+        ),
+      );
+      const result: CoreSearchStaffEpochRetireResult = { deletedLedgerRows, done: deletedLedgerRows < maxRows };
+      return result;
+    },
+  );
+  const pendingScopes: CoreSearchStaffEpochRetirementService['pendingScopes'] = (tenantId) =>
+    runOwnedTransaction((transaction) =>
+      installCoreSearchTenantScope(transaction, tenantId).pipe(
+        Effect.andThen(staffRetirableScopes(transaction, tenantId)),
+      ),
+    );
+  return Object.freeze({ pendingScopes, retire });
+};
+
+/** Binds the staff epoch retirement to the Core database. */
+export const CoreSearchStaffEpochRetirementLive: Layer.Layer<CoreSearchStaffEpochRetirement, never, CoreDatabase> =
+  Layer.effect(
+    CoreSearchStaffEpochRetirement,
+    Effect.gen(function* makeCoreSearchStaffEpochRetirement() {
+      return makePostgresCoreSearchStaffEpochRetirement(yield* CoreDatabase);
+    }),
+  );

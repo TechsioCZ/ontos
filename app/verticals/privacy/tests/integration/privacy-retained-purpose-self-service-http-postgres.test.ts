@@ -26,7 +26,11 @@ import {
   ReadPrincipalBindingPayloadSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture, makeLiveOperationFixtureRuntime } from '@app/core-runtime/testing/actions';
+import {
+  makeLiveOperationFixture,
+  makeLiveOperationFixtureRuntime,
+  provisionFixtureStaffSearch,
+} from '@app/core-runtime/testing/actions';
 import { privacyRegistration } from '../../vertical.registration.ts';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -1206,7 +1210,16 @@ const acquireRetainedInfrastructure = Effect.fn('RetainedAccount.acquireInfrastr
           if (Option.isNone(destination)) {
             return yield* failed('owner-not-ready');
           }
-          const forwarded = new Request(new URL(`${url.pathname}${url.search}`, destination.value), request);
+          // The forwarder is a transport hop: a module caller's own framing headers end here, as at any proxy.
+          const headers = new Headers(request.headers);
+          for (const name of ['connection', 'content-length', 'host', 'keep-alive', 'transfer-encoding']) {
+            headers.delete(name);
+          }
+          const forwarded = new Request(new URL(`${url.pathname}${url.search}`, destination.value), {
+            body: request.body === null ? null : yield* Effect.promise(async () => await request.arrayBuffer()),
+            headers,
+            method: request.method,
+          });
           const partyContract = contracts.find((contract) => contract.deployment.appId === 'party-registry');
           const partyReleasePrefix =
             partyContract === undefined
@@ -1443,6 +1456,14 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
     }),
     (value) => value.close().pipe(Effect.orDie),
   );
+  // The native Party owner writes its staff entries, so the tenant's staff corpus is provisioned as an
+  // activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+    principalId: fixture.manager.principalId,
+    snapshot: initialSnapshot,
+    tenantId: fixture.tenantId,
+  });
   // Commerce decides with the production gate, so the manager owns the Tenant's v2 access.
   const accessTarget = {
     adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),

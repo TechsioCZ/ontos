@@ -47,6 +47,12 @@ export const CATALOG_TABLE_INVENTORY = [
   'configuration_units',
   'controlled_attribute_value_revisions',
   'controlled_attribute_values',
+  'discovery_field_grant_revisions',
+  'discovery_field_grants',
+  'discovery_localized_label_revisions',
+  'discovery_localized_labels',
+  'discovery_unit_binding_revisions',
+  'discovery_unit_bindings',
   'gateway_assertion_redemptions',
   'manufacturer_relation_revisions',
   'manufacturer_relations',
@@ -72,6 +78,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'product_configuration_measured_rules',
   'product_configuration_option_allowances',
   'product_configuration_revision_activations',
+  'product_inventory_epochs',
   'product_lifecycle_events',
   'product_localized_fact_revisions',
   'product_localized_facts',
@@ -97,6 +104,8 @@ export const CATALOG_TABLE_INVENTORY = [
   'product_variant_revisions',
   'product_variants',
   'products',
+  'search_source_epochs',
+  'search_source_impacts',
   'set_composition_components',
   'set_composition_revisions',
   'set_compositions',
@@ -149,7 +158,7 @@ export const catalogResultSnapshots = catalogSchema.table.withRLS(
     check('catalog_result_snapshots_schema_version_ck', sql`${table.schemaVersion} > 0`),
     check(
       'catalog_result_snapshots_result_size_ck',
-      sql`octet_length(${table.encodedResult}::text) between 2 and 65536`,
+      sql`octet_length(${table.encodedResult}::text) between 2 and 1048576`,
     ),
     ...tenantRlsPolicies('catalog_result_snapshots_tenant', table.tenantId),
   ],
@@ -513,6 +522,19 @@ export const productUnitRuleRevisions = catalogSchema.table.withRLS(
       sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
     ),
     ...tenantRlsPolicies('catalog_product_unit_rule_revisions_tenant', table.tenantId),
+  ],
+);
+
+/** Commit-coupled Product population/lifecycle fence; revisions are observed per page, not fenced. */
+export const productInventoryEpochs = catalogSchema.table.withRLS(
+  'product_inventory_epochs',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    epoch: bigint('epoch', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    check('catalog_product_inventory_epochs_positive_ck', sql`${table.epoch} > 0`),
+    ...tenantRlsPolicies('catalog_product_inventory_epochs_tenant', table.tenantId),
   ],
 );
 
@@ -4004,7 +4026,353 @@ export const productConfigurationContinuityDecisions = catalogSchema.table.withR
   ],
 );
 
+/**
+ * Deny-by-default Guest discovery authority. One head names exactly one public use of one fact:
+ * the field, the resource it is read from, the Attribute Definition and recorded member where the
+ * fact has them, and the actual language (null only for a nonlinguistic fact). Absence of a head, or
+ * a head whose current revision is not a GRANTED one inside its validity, authorizes nothing.
+ * The named tuple never changes after creation and the head always names its latest decision
+ * (migration guards), so a decision cannot come to approve another resource, use or language.
+ * The closed field vocabulary is owner domain; the database keeps identity, tenancy and history.
+ */
+export const discoveryFieldGrants = catalogSchema.table.withRLS(
+  'discovery_field_grants',
+  {
+    grantId: uuid('grant_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    scope: text('scope').notNull(),
+    field: text('field').notNull(),
+    resourceType: text('resource_type').notNull(),
+    resourceId: uuid('resource_id').notNull(),
+    attributeDefinitionId: uuid('attribute_definition_id'),
+    memberVariantId: uuid('member_variant_id'),
+    use: text('use').notNull(),
+    language: text('language'),
+    currentRevision: integer('current_revision').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('catalog_discovery_field_grants_scope_id_uk').on(table.tenantId, table.grantId),
+    unique('catalog_discovery_field_grants_head_uk')
+      .on(
+        table.tenantId,
+        table.scope,
+        table.field,
+        table.resourceType,
+        table.resourceId,
+        table.attributeDefinitionId,
+        table.memberVariantId,
+        table.use,
+        table.language,
+      )
+      .nullsNotDistinct(),
+    foreignKey({
+      columns: [table.tenantId, table.attributeDefinitionId],
+      foreignColumns: [attributeDefinitions.tenantId, attributeDefinitions.attributeDefinitionId],
+      name: 'catalog_discovery_field_grants_definition_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.memberVariantId],
+      foreignColumns: [productVariants.tenantId, productVariants.variantId],
+      name: 'catalog_discovery_field_grants_member_fk',
+    }).onDelete('restrict'),
+    check('catalog_discovery_field_grants_scope_ck', sql`${table.scope} in ('B2C_GUEST_DISCOVERY')`),
+    check('catalog_discovery_field_grants_field_ck', sql`${table.field} ~ '^[A-Z][A-Z_]{0,63}$'`),
+    check(
+      'catalog_discovery_field_grants_resource_type_ck',
+      sql`${table.resourceType} ~ '^commerce[.]catalog[.][a-z][a-z-]{0,79}$'`,
+    ),
+    check('catalog_discovery_field_grants_use_ck', sql`${table.use} in ('DISPLAY', 'FACET', 'LOOKUP', 'MATCH')`),
+    check(
+      'catalog_discovery_field_grants_language_ck',
+      sql`${table.language} is null or (${table.language} = btrim(${table.language}) and length(${table.language}) between 2 and 64)`,
+    ),
+    check('catalog_discovery_field_grants_revision_ck', sql`${table.currentRevision} > 0`),
+    ...tenantRlsPolicies('catalog_discovery_field_grants_tenant', table.tenantId),
+  ],
+);
+
+/** Append-only owner decisions on one grant head; a time-limited grant ends by its own interval. */
+export const discoveryFieldGrantRevisions = catalogSchema.table.withRLS(
+  'discovery_field_grant_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    grantId: uuid('grant_id').notNull(),
+    revision: integer('revision').notNull(),
+    state: text('state').notNull(),
+    effectiveFrom: timestamp('effective_from', { withTimezone: true }).notNull(),
+    effectiveTo: timestamp('effective_to', { withTimezone: true }),
+    reason: text('reason').notNull(),
+    evidenceRefs: text('evidence_refs').array().notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.grantId, table.revision],
+      name: 'catalog_discovery_field_grant_revisions_pk',
+    }),
+    // One governed invocation may decide many heads, but each head at most once.
+    unique('catalog_discovery_field_grant_revisions_invocation_uk').on(
+      table.tenantId,
+      table.grantId,
+      table.actionInvocationId,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.grantId],
+      foreignColumns: [discoveryFieldGrants.tenantId, discoveryFieldGrants.grantId],
+      name: 'catalog_discovery_field_grant_revisions_grant_fk',
+    }).onDelete('restrict'),
+    check('catalog_discovery_field_grant_revisions_number_ck', sql`${table.revision} > 0`),
+    check('catalog_discovery_field_grant_revisions_state_ck', sql`${table.state} in ('GRANTED', 'REVOKED')`),
+    check(
+      'catalog_discovery_field_grant_revisions_window_ck',
+      sql`${table.effectiveTo} is null or ${table.effectiveTo} > ${table.effectiveFrom}`,
+    ),
+    check(
+      'catalog_discovery_field_grant_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
+    ),
+    ...tenantRlsPolicies('catalog_discovery_field_grant_revisions_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * Identity of the owner-approved public label of one Catalog resource in exactly one stored
+ * language. The head only names the resource, the language and the latest decision; the text and
+ * its state live in immutable revisions, so an earlier approved label stays recoverable. A label is
+ * never a relabelled other language and grants no use by itself: its uses are field grants in the
+ * same language.
+ */
+export const discoveryLocalizedLabels = catalogSchema.table.withRLS(
+  'discovery_localized_labels',
+  {
+    labelId: uuid('label_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    resourceType: text('resource_type').notNull(),
+    resourceId: uuid('resource_id').notNull(),
+    locale: text('locale').notNull(),
+    currentRevision: integer('current_revision').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('catalog_discovery_localized_labels_scope_id_uk').on(table.tenantId, table.labelId),
+    unique('catalog_discovery_localized_labels_head_uk').on(
+      table.tenantId,
+      table.resourceType,
+      table.resourceId,
+      table.locale,
+    ),
+    check(
+      'catalog_discovery_localized_labels_resource_type_ck',
+      sql`${table.resourceType} ~ '^commerce[.]catalog[.][a-z][a-z-]{0,79}$'`,
+    ),
+    check(
+      'catalog_discovery_localized_labels_locale_ck',
+      sql`${table.locale} = btrim(${table.locale}) and length(${table.locale}) between 2 and 64`,
+    ),
+    check('catalog_discovery_localized_labels_revision_ck', sql`${table.currentRevision} > 0`),
+    ...tenantRlsPolicies('catalog_discovery_localized_labels_tenant', table.tenantId),
+  ],
+);
+
+/** Append-only owner decisions on one label head; a RETIRED revision authorizes nothing. */
+export const discoveryLocalizedLabelRevisions = catalogSchema.table.withRLS(
+  'discovery_localized_label_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    labelId: uuid('label_id').notNull(),
+    revision: integer('revision').notNull(),
+    label: text('label').notNull(),
+    state: text('state').notNull(),
+    reason: text('reason').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.labelId, table.revision],
+      name: 'catalog_discovery_localized_label_revisions_pk',
+    }),
+    unique('catalog_discovery_localized_label_revisions_invocation_uk').on(
+      table.tenantId,
+      table.labelId,
+      table.actionInvocationId,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.labelId],
+      foreignColumns: [discoveryLocalizedLabels.tenantId, discoveryLocalizedLabels.labelId],
+      name: 'catalog_discovery_localized_label_revisions_label_fk',
+    }).onDelete('restrict'),
+    check('catalog_discovery_localized_label_revisions_number_ck', sql`${table.revision} > 0`),
+    check(
+      'catalog_discovery_localized_label_revisions_label_ck',
+      sql`${table.label} = btrim(${table.label}) and length(${table.label}) between 1 and 4000`,
+    ),
+    check('catalog_discovery_localized_label_revisions_state_ck', sql`${table.state} in ('APPROVED', 'RETIRED')`),
+    check(
+      'catalog_discovery_localized_label_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
+    ),
+    ...tenantRlsPolicies('catalog_discovery_localized_label_revisions_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * Identity of the binding of one unit symbol stored with a MEASUREMENT Attribute Definition. The
+ * head only names the definition, the symbol and the latest decision; the bound tenant
+ * measurement-unit revision lives in immutable revisions. An unbound symbol yields no public
+ * measurement; nothing is converted and a purchase Product Unit is never a measurement unit.
+ */
+export const discoveryUnitBindings = catalogSchema.table.withRLS(
+  'discovery_unit_bindings',
+  {
+    bindingId: uuid('binding_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    attributeDefinitionId: uuid('attribute_definition_id').notNull(),
+    unitSymbol: text('unit_symbol').notNull(),
+    currentRevision: integer('current_revision').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('catalog_discovery_unit_bindings_scope_id_uk').on(table.tenantId, table.bindingId),
+    unique('catalog_discovery_unit_bindings_head_uk').on(table.tenantId, table.attributeDefinitionId, table.unitSymbol),
+    foreignKey({
+      columns: [table.tenantId, table.attributeDefinitionId],
+      foreignColumns: [attributeDefinitions.tenantId, attributeDefinitions.attributeDefinitionId],
+      name: 'catalog_discovery_unit_bindings_definition_fk',
+    }).onDelete('restrict'),
+    check(
+      'catalog_discovery_unit_bindings_symbol_ck',
+      sql`${table.unitSymbol} = btrim(${table.unitSymbol}) and length(${table.unitSymbol}) between 1 and 80`,
+    ),
+    check('catalog_discovery_unit_bindings_revision_ck', sql`${table.currentRevision} > 0`),
+    ...tenantRlsPolicies('catalog_discovery_unit_bindings_tenant', table.tenantId),
+  ],
+);
+
+/** Append-only owner decisions on one binding head: the exact unit revision it bound, or RETIRED. */
+export const discoveryUnitBindingRevisions = catalogSchema.table.withRLS(
+  'discovery_unit_binding_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    bindingId: uuid('binding_id').notNull(),
+    revision: integer('revision').notNull(),
+    unitId: uuid('unit_id').notNull(),
+    unitRevision: integer('unit_revision').notNull(),
+    state: text('state').notNull(),
+    reason: text('reason').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.bindingId, table.revision],
+      name: 'catalog_discovery_unit_binding_revisions_pk',
+    }),
+    unique('catalog_discovery_unit_binding_revisions_invocation_uk').on(
+      table.tenantId,
+      table.bindingId,
+      table.actionInvocationId,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.bindingId],
+      foreignColumns: [discoveryUnitBindings.tenantId, discoveryUnitBindings.bindingId],
+      name: 'catalog_discovery_unit_binding_revisions_binding_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.unitId, table.unitRevision],
+      foreignColumns: [
+        configurationUnitRevisions.tenantId,
+        configurationUnitRevisions.unitId,
+        configurationUnitRevisions.revision,
+      ],
+      name: 'catalog_discovery_unit_binding_revisions_unit_revision_fk',
+    }).onDelete('restrict'),
+    check('catalog_discovery_unit_binding_revisions_number_ck', sql`${table.revision} > 0`),
+    check('catalog_discovery_unit_binding_revisions_state_ck', sql`${table.state} in ('BOUND', 'RETIRED')`),
+    check(
+      'catalog_discovery_unit_binding_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
+    ),
+    ...tenantRlsPolicies('catalog_discovery_unit_binding_revisions_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * Source stamp of the discovery basis. A tenant row exists only after the tenant's first settled
+ * source statement and starts at epoch one; it advances in the same commit as every later indexed
+ * source fact. A tenant without a row reads the constant epoch-zero incarnation at epoch zero
+ * through `search_source_basis()`. The incarnation changes on the restore rotation, so a repeated
+ * epoch never compares equal. Runtime reads the stamp; only the change fence writes it.
+ */
+export const searchSourceEpochs = catalogSchema.table.withRLS(
+  'search_source_epochs',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    incarnation: uuid('incarnation').notNull(),
+    epoch: bigint('epoch', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    check('catalog_search_source_epochs_epoch_ck', sql`${table.epoch} > 0`),
+    ...tenantRlsPolicies('catalog_search_source_epochs_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * Ordered impact ledger of the source stamp. A row is pending (no epoch) inside the transaction
+ * that changed a source fact and is settled at its commit with the epoch and its ledger position;
+ * the fence stamps the source statement so one statement settles into one epoch.
+ * PRODUCT names the Product whose document may have changed; SHARED_FAMILY names none. A shared change of a
+ * Category, Brand or Attribute Definition carries that entity as its shared key, so a Guest read catching up
+ * can drop exactly the Products that hang under it; CLASSIFICATION marks the tenant-wide classification
+ * counters, which only move together with a keyed Category or a Product assignment change.
+ */
+export const searchSourceImpacts = catalogSchema.table.withRLS(
+  'search_source_impacts',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    impactSeq: bigint('impact_seq', { mode: 'bigint' }).generatedAlwaysAsIdentity(),
+    epoch: bigint('epoch', { mode: 'bigint' }),
+    family: text('family').notNull(),
+    impactKind: text('impact_kind').notNull(),
+    productId: uuid('product_id'),
+    sharedKind: text('shared_kind'),
+    sharedId: uuid('shared_id'),
+    statementId: bigint('statement_id', { mode: 'bigint' }).notNull(),
+    /** Start of the source transaction; the oldest unapplied impact bounds how long Search may catch up. */
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.impactSeq], name: 'catalog_search_source_impacts_pk' }),
+    index('catalog_search_source_impacts_statement_idx').on(table.tenantId, table.statementId),
+    index('catalog_search_source_impacts_pending_idx')
+      .on(table.tenantId)
+      .where(sql`${table.epoch} is null`),
+    // Catch-up reads settled rows of one tenant above an epoch in ledger order.
+    index('catalog_search_source_impacts_epoch_idx').on(table.tenantId, table.epoch, table.impactSeq),
+    check('catalog_search_source_impacts_epoch_ck', sql`${table.epoch} is null or ${table.epoch} > 0`),
+    check('catalog_search_source_impacts_family_ck', sql`${table.family} ~ '^[A-Z][A-Z_]{0,63}$'`),
+    check(
+      'catalog_search_source_impacts_kind_ck',
+      sql`(${table.impactKind} = 'PRODUCT' and ${table.productId} is not null) or (${table.impactKind} = 'SHARED_FAMILY' and ${table.productId} is null)`,
+    ),
+    check(
+      'catalog_search_source_impacts_shared_key_ck',
+      sql`(${table.sharedKind} is null and ${table.sharedId} is null) or (${table.impactKind} = 'SHARED_FAMILY' and ((${table.sharedKind} = 'CLASSIFICATION' and ${table.sharedId} is null) or (${table.sharedKind} in ('CATEGORY', 'BRAND', 'ATTRIBUTE') and ${table.sharedId} is not null)))`,
+    ),
+    ...tenantRlsPolicies('catalog_search_source_impacts_tenant', table.tenantId),
+  ],
+);
+
 const catalogDatabaseSchema = {
+  productInventoryEpochs,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
@@ -4087,9 +4455,18 @@ const catalogDatabaseSchema = {
   variantUnitDivisibilityRevisions,
   packageUnitDivisibility,
   packageUnitDivisibilityRevisions,
+  discoveryFieldGrantRevisions,
+  discoveryFieldGrants,
+  discoveryLocalizedLabelRevisions,
+  discoveryLocalizedLabels,
+  discoveryUnitBindingRevisions,
+  discoveryUnitBindings,
+  searchSourceEpochs,
+  searchSourceImpacts,
 } as const;
 
 export const CATALOG_TABLES = [
+  productInventoryEpochs,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
@@ -4172,6 +4549,14 @@ export const CATALOG_TABLES = [
   variantUnitDivisibilityRevisions,
   packageUnitDivisibility,
   packageUnitDivisibilityRevisions,
+  discoveryFieldGrantRevisions,
+  discoveryFieldGrants,
+  discoveryLocalizedLabelRevisions,
+  discoveryLocalizedLabels,
+  discoveryUnitBindingRevisions,
+  discoveryUnitBindings,
+  searchSourceEpochs,
+  searchSourceImpacts,
 ] as const;
 
 export const catalogRelations = defineRelations(catalogDatabaseSchema);

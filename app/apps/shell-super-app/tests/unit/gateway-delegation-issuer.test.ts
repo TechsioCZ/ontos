@@ -1,6 +1,7 @@
 import type { GatewayContextV2ClaimsSchema, GatewayTrustedPrincipalContextSchema } from '@app/shared-contracts';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
 import {
+  GatewayScopeGrantUnavailableError,
   OperationContextDenied,
   OperationContextUnavailable,
   PrincipalResolver,
@@ -10,7 +11,7 @@ import {
   TenantModuleStateService,
   TenantModuleStateRecordSchema,
 } from '@app/core-runtime';
-import type { ResolvedPrincipalIdentity } from '@app/core-runtime';
+import type { GatewayScopeGrantRegistrar, ResolvedPrincipalIdentity } from '@app/core-runtime';
 import { OperationalScopeResolver } from '@app/core-runtime/operations/context';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -73,6 +74,8 @@ const callerIdentity: ResolvedPrincipalIdentity = {
 interface DelegationCase {
   readonly authRows?: DelegationUnitRows;
   readonly authUnavailable?: boolean;
+  /** The signer's configured private key is well formed but cannot be imported. */
+  readonly badSigningKey?: boolean;
   readonly bindingRevision?: string;
   readonly callerKind?: 'human' | 'service';
   readonly catalogRevision?: string;
@@ -84,6 +87,8 @@ interface DelegationCase {
    * requester relayed (`person`) or nothing. A registered caller on it is not a valid manifest at all.
    */
   readonly hostedRequirement?: 'person' | 'none';
+  /** An exchange ledger that outlives one case: the same exchange tried again after an earlier attempt. */
+  readonly ledger?: typeof GatewayDelegationExchangeLedger.Service;
   readonly ledgerFailure?: 'replay' | 'unavailable';
   readonly legalEntityScope?: 'subject' | 'tenant';
   readonly malformed?: boolean;
@@ -99,8 +104,12 @@ interface DelegationCase {
   readonly originatorLegalEntityId?: string;
   readonly principal?: Partial<typeof GatewayTrustedPrincipalContextSchema.Type>;
   readonly providerKeyId?: string;
+  /** The scope grant registration after signing fails. */
+  readonly registrarFailure?: boolean;
   /** Which identity lookup the Principal resolver cannot answer. */
   readonly resolverOutage?: 'caller' | 'subject';
+  /** Seconds the signer's clock is ahead of the delegation's: a window the signer refuses before signing. */
+  readonly signerClockSkew?: number;
   readonly signerUnavailable?: boolean;
   readonly source?: Omit<Partial<typeof GatewayContextV2ClaimsSchema.Encoded>, 'ver'> & {
     readonly act?: unknown;
@@ -238,6 +247,56 @@ const catalogContractFor = (hosted: DelegationCase['hostedRequirement']) => {
   };
 };
 
+/** What a case's exchange ledger was asked and what it claimed. */
+interface LedgerCounts {
+  attempts: number;
+  claims: number;
+  readonly sourceKeys: string[];
+}
+
+/** The case's exchange ledger: a shared one, a scripted refusal, or one that claims every exchange. */
+const controlledLedger = (
+  input: DelegationCase,
+  counts: LedgerCounts,
+): typeof GatewayDelegationExchangeLedger.Service => ({
+  reserve: (reservation) => {
+    counts.attempts += 1;
+    const claim = Effect.sync(() => {
+      counts.claims += 1;
+      counts.sourceKeys.push(reservation.sourceJti);
+    });
+    if (input.ledger !== undefined) {
+      return input.ledger.reserve(reservation).pipe(Effect.andThen(claim));
+    }
+    if (input.ledgerFailure === 'replay') {
+      return Effect.fail(new GatewayDelegationExchangeReplay({ reason: 'Controlled replay' }));
+    }
+    if (input.ledgerFailure === 'unavailable') {
+      return Effect.fail(
+        new GatewayDelegationExchangeUnavailable({
+          cause: 'Controlled connection failure',
+          reason: 'Controlled unavailable ledger',
+        }),
+      );
+    }
+    return claim;
+  },
+});
+
+/** A scope grant registrar that cannot register: the token signed before it must never leave the issuer. */
+const failingRegistrar: GatewayScopeGrantRegistrar['Service'] = {
+  register: () =>
+    Effect.fail(new GatewayScopeGrantUnavailableError({ reason: 'Controlled grant registration outage' })),
+};
+
+/** The case's scope grant registrar: the capturing one, or one that cannot register. */
+const registrarFor = (input: DelegationCase, capturing: GatewayScopeGrantRegistrar['Service']) =>
+  input.registrarFailure === true ? failingRegistrar : capturing;
+
+/** The private scalar of the signer's key: the generated one, or one too short to import. */
+const signingKeyD = (input: DelegationCase, generated: string | undefined) =>
+  input.badSigningKey === true ? 'AAAA' : generated;
+
 /** Controlled authority collaborators are unit fixtures; native tests establish actual Current admission. */
 const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegationCase(input: DelegationCase = {}) {
   yield* TestClock.setTime(delegationUnitNow * 1000);
@@ -318,10 +377,10 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
       ).pipe(Layer.provide(Reactivity.layer)),
     ),
   );
-  let ledgerAttempts = 0;
-  let ledgerClaims = 0;
+  let catalogLoads = 0;
+  let signerAdmissionLoads = 0;
+  const ledger: LedgerCounts = { attempts: 0, claims: 0, sourceKeys: [] };
   let signingAttempts = 0;
-  const reservedSourceKeys: string[] = [];
   const resolvedScopes: ResolvedScopeRequest[] = [];
   const registrar = capturingScopeGrantRegistrar();
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
@@ -332,23 +391,34 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
   };
   const configuration = yield* parseGatewayIssuerConfig({
     ONTOS_GATEWAY_ISSUER: issuer,
-    ONTOS_GATEWAY_PRIVATE_JWK: JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: 'delegation-unit', use: 'sig' }),
+    ONTOS_GATEWAY_PRIVATE_JWK: JSON.stringify({
+      ...privateJwk,
+      alg: 'EdDSA',
+      // A well-formed key the signer cannot import when the case asks for a bad signing key.
+      d: signingKeyD(input, privateJwk.d),
+      kid: 'delegation-unit',
+      use: 'sig',
+    }),
   });
   const signer = makeGatewayIssuerLayer({
-    currentTimeSeconds: Effect.succeed(delegationUnitNow),
+    currentTimeSeconds: Effect.succeed(delegationUnitNow + (input.signerClockSkew ?? 0)),
     generateJti: Effect.sync(() => {
       signingAttempts += 1;
       return 'a0000000-0000-4000-8000-000000000001';
     }),
-    loadAdmission: Effect.succeed({
-      audiences: new Map([
-        ['party-registry', 'party-registry-build'],
-        ['shell-super-app', 'shell-build'],
-      ]),
-      revision,
+    // The nondelegated issuance's own admission: a delegated mint never loads it.
+    loadAdmission: Effect.sync(() => {
+      signerAdmissionLoads += 1;
+      return {
+        audiences: new Map([
+          ['party-registry', 'party-registry-build'],
+          ['shell-super-app', 'shell-build'],
+        ]),
+        revision,
+      };
     }),
     loadConfig: input.signerUnavailable === true ? parseGatewayIssuerConfig({}) : Effect.succeed(configuration),
-  }).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar.registrar)));
+  }).pipe(Layer.provide(scopeGrantRegistrarLayer(registrarFor(input, registrar.registrar))));
   const moduleStates = moduleStatesFor(installedModulesOf(snapshot.composition.modules, input), input.moduleState);
   const provider = ConfigProvider.fromUnknown({
     ONTOS_GATEWAY_ISSUER: issuer,
@@ -380,12 +450,14 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
       Effect.provide(GatewayDelegationVerificationLive),
       Effect.provideService(ConfigProvider.ConfigProvider, provider),
       Effect.provideService(ShellInstalledModuleCatalog, {
-        load:
-          input.catalogUnavailable === true
+        load: Effect.suspend(() => {
+          catalogLoads += 1;
+          return input.catalogUnavailable === true
             ? Effect.fail(
                 new InstalledModuleCatalogUnavailableError({ reason: 'Controlled current catalog unavailable' }),
               )
-            : Effect.succeed(selectedCatalog),
+            : Effect.succeed(selectedCatalog);
+        }),
       }),
       Effect.provideService(AuthDatabase, { adapter, executor }),
       Effect.provideService(
@@ -421,45 +493,34 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
           },
         }),
       ),
-      Effect.provideService(GatewayDelegationExchangeLedger, {
-        reserve: (reservation) => {
-          ledgerAttempts += 1;
-          if (input.ledgerFailure === 'replay') {
-            return Effect.fail(new GatewayDelegationExchangeReplay({ reason: 'Controlled replay' }));
-          }
-          if (input.ledgerFailure === 'unavailable') {
-            return Effect.fail(
-              new GatewayDelegationExchangeUnavailable({
-                cause: 'Controlled connection failure',
-                reason: 'Controlled unavailable ledger',
-              }),
-            );
-          }
-          ledgerClaims += 1;
-          reservedSourceKeys.push(reservation.sourceJti);
-          return Effect.void;
-        },
-      }),
+      Effect.provideService(GatewayDelegationExchangeLedger, controlledLedger(input, ledger)),
     ),
   );
   return {
+    catalogLoads,
     coreQueries,
-    ledgerAttempts,
-    ledgerClaims,
+    ledgerAttempts: ledger.attempts,
+    ledgerClaims: ledger.claims,
     publicKey,
     registrarInputs: registrar.inputs,
-    reservedSourceKeys,
+    reservedSourceKeys: ledger.sourceKeys,
     resolvedScopes,
     result,
     revision,
+    signerAdmissionLoads,
     signingAttempts,
   };
 });
 
+/**
+ * A refused delegation: no claim, no registered token. `preparedMints` counts the mints the signer
+ * fully prepared (one identity drawn each) before the reservation refused them; nothing was signed.
+ */
 const assertDenied = (
   result: Effect.Success<ReturnType<typeof delegationCase>>,
   code: GatewayDelegationError['code'],
   ledgerAttempts = 0,
+  preparedMints = 0,
 ) => {
   expect(Exit.isFailure(result.result)).toBe(true);
   if (Exit.isFailure(result.result)) {
@@ -472,7 +533,7 @@ const assertDenied = (
   expect(result.coreQueries).toBe(0);
   expect(result.ledgerAttempts).toBe(ledgerAttempts);
   expect(result.ledgerClaims).toBe(0);
-  expect(result.signingAttempts).toBe(0);
+  expect(result.signingAttempts).toBe(preparedMints);
   expect(result.registrarInputs).toHaveLength(0);
 };
 
@@ -507,6 +568,8 @@ it.effect(
       expect(result.ledgerClaims).toBe(1);
       expect(result.signingAttempts).toBe(1);
       expect(result.registrarInputs).toHaveLength(1);
+      // The calling module reaches the approved owner release at its own backend, not through the Shell's relay.
+      expect(exit.value.apiBaseUrl).toBe('https://party-registry.example.test/party-registry-api');
     }),
 );
 
@@ -877,9 +940,11 @@ for (const [label, input, code] of cryptoNegatives) {
 for (const failure of ['replay', 'unavailable'] as const) {
   it.effect(`does not sign when the late ledger rejects with ${failure}`, () =>
     Effect.gen(function* ledgerFailure() {
+      // The reservation comes after every pre-sign step: the mint was prepared, never signed.
       assertDenied(
         yield* delegationCase({ ledgerFailure: failure }),
         failure === 'replay' ? 'forbidden' : 'unavailable',
+        1,
         1,
       );
     }),
@@ -906,22 +971,84 @@ it.effect('keeps the ledger failure as the cause of a refused or unavailable del
   }),
 );
 
-it.effect('fails closed in the real destination issuer configuration after reserving the exchange', () =>
-  Effect.gen(function* unavailableDestinationSigner() {
-    const result = yield* delegationCase({ signerUnavailable: true });
-    expect(Exit.isFailure(result.result)).toBe(true);
-    if (Exit.isFailure(result.result)) {
-      const failure = Cause.squash(result.result.cause);
-      expect(Schema.is(GatewayIssuerError)(failure)).toBe(true);
-      if (Schema.is(GatewayIssuerError)(failure)) {
-        expect(failure.code).toBe('gateway_issuer_unavailable');
-        expect(failure.stage).toBe('configuration');
-      }
-    }
-    // Reservation precedes destination issuance; failed signing must not make the slot reusable.
-    expect(result.ledgerAttempts).toBe(1);
+/** An exchange ledger shared by several cases, keyed by the exchange identity as the durable ledger is. */
+const sharedLedger = () => {
+  const reserved = new Set<string>();
+  const service: typeof GatewayDelegationExchangeLedger.Service = {
+    reserve: ({ exchangeId }) =>
+      Effect.suspend(() => {
+        if (reserved.has(exchangeId)) {
+          return Effect.fail(new GatewayDelegationExchangeReplay({ reason: 'Controlled durable replay' }));
+        }
+        reserved.add(exchangeId);
+        return Effect.void;
+      }),
+  };
+  return { reserved, service };
+};
+
+const issuerFailureStage = (result: Effect.Success<ReturnType<typeof delegationCase>>) =>
+  Exit.isFailure(result.result) ? Cause.squash(result.result.cause) : undefined;
+
+it.effect('a delegated mint loads the approved catalog once and signs under that same admission', () =>
+  Effect.gen(function* oneCatalogLoad() {
+    const result = yield* delegationCase();
+    expect(Exit.isSuccess(result.result)).toBe(true);
+    expect(result.catalogLoads).toBe(1);
+    expect(result.signerAdmissionLoads).toBe(0);
     expect(result.ledgerClaims).toBe(1);
-    expect(result.signingAttempts).toBe(0);
-    expect(result.registrarInputs).toHaveLength(0);
+    expect(result.registrarInputs).toHaveLength(1);
+  }),
+);
+
+it.effect('a signer that cannot prepare the mint reserves no exchange: configuration, key and window', () =>
+  Effect.gen(function* preSignFailuresReserveNothing() {
+    for (const [input, stage] of [
+      [{ signerUnavailable: true }, 'configuration'],
+      [{ badSigningKey: true }, 'signing'],
+      [{ signerClockSkew: 400 }, 'clock'],
+    ] as const) {
+      const result = yield* delegationCase(input);
+      const failure = issuerFailureStage(result);
+      expect(Schema.is(GatewayIssuerError)(failure) && failure.stage === stage).toBe(true);
+      expect(result.ledgerAttempts).toBe(0);
+      expect(result.registrarInputs).toHaveLength(0);
+    }
+    // A release, audience or company the delegation refuses never reaches the signer either.
+    assertDenied(yield* delegationCase({ catalogRevision: 'b'.repeat(64) }), 'reload_required');
+    assertDenied(yield* delegationCase({ target: { audience: 'not-installed' } }), 'forbidden');
+  }),
+);
+
+it.effect('the same exchange succeeds once the pre-sign failure recovered, and is never signed twice', () =>
+  Effect.gen(function* retryAfterPreSignRecovery() {
+    const ledger = sharedLedger();
+    const failed = yield* delegationCase({ ledger: ledger.service, signerUnavailable: true });
+    expect(Exit.isFailure(failed.result)).toBe(true);
+    expect(ledger.reserved.size).toBe(0);
+    const recovered = yield* delegationCase({ ledger: ledger.service });
+    expect(Exit.isSuccess(recovered.result)).toBe(true);
+    expect(recovered.registrarInputs).toHaveLength(1);
+    // The reserved exchange replayed: refused at the reservation, never signed or registered again.
+    const replayed = yield* delegationCase({ ledger: ledger.service });
+    const refusal = issuerFailureStage(replayed);
+    expect(Schema.is(GatewayDelegationError)(refusal) && refusal.code === 'forbidden').toBe(true);
+    expect(replayed.ledgerClaims).toBe(0);
+    expect(replayed.registrarInputs).toHaveLength(0);
+  }),
+);
+
+it.effect('a failed scope grant registration releases no token and keeps the exchange reserved', () =>
+  Effect.gen(function* grantRegistrationFailure() {
+    const ledger = sharedLedger();
+    const result = yield* delegationCase({ ledger: ledger.service, registrarFailure: true });
+    const failure = issuerFailureStage(result);
+    expect(Schema.is(GatewayIssuerError)(failure) && failure.stage === 'scope_grant').toBe(true);
+    expect(result.ledgerClaims).toBe(1);
+    // Signing may have started, so the slot is never released: the same exchange is a replay.
+    const retried = yield* delegationCase({ ledger: ledger.service });
+    const refusal = issuerFailureStage(retried);
+    expect(Schema.is(GatewayDelegationError)(refusal) && refusal.code === 'forbidden').toBe(true);
+    expect(retried.registrarInputs).toHaveLength(0);
   }),
 );

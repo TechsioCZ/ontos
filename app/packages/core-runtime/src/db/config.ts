@@ -6,6 +6,7 @@ import { APP_ENV_PATH } from '../environment/workspace-environment.ts';
 import { DatabaseConfigError } from './config-error.ts';
 import {
   DATABASE_IDENTITIES,
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -64,6 +65,7 @@ export class DatabaseConfig extends Context.Service<DatabaseConfig, DatabaseConf
 ) {}
 
 export interface DatabaseEnvironment {
+  readonly ASSORTMENT_DATABASE_URL?: string;
   readonly DATABASE_ADMIN_URL?: string;
   readonly DATABASE_URL?: string;
   readonly PARTY_REGISTRY_DATABASE_URL?: string;
@@ -222,6 +224,7 @@ const parseDatabaseIdentityConnectionsWith = Effect.fn('Config.readDatabaseIdent
     const admin = yield* readAdminDatabaseUrl(provider, true);
     const read = (identity: DatabaseIdentity) => readIdentityConnection(provider, admin, identity);
     const runtime: Readonly<Record<DatabaseIdentityId, DatabaseConfigValue>> = Object.freeze({
+      assortment_request: yield* read(ASSORTMENT_REQUEST_IDENTITY),
       party_registry_request: yield* read(PARTY_REGISTRY_REQUEST_IDENTITY),
       party_registry_worker: yield* read(PARTY_REGISTRY_WORKER_IDENTITY),
       shared_runtime: yield* read(SHARED_RUNTIME_IDENTITY),

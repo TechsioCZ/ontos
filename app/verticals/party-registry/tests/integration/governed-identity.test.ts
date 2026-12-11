@@ -18,6 +18,7 @@ import {
   registerTestGatewayScopeGrant,
 } from '@app/core-runtime/testing/gateway-scope-grant';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Exit, Layer, Option, Redacted, Predicate, Schema } from 'effect';
@@ -63,6 +64,7 @@ import {
 } from '../../src/db/schema.ts';
 import { partiesRead, PartySearchProjectionGatewayLive } from '../../src/search/parties.provider.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 const testAuthenticationNamespaceId = 'test.party.better-auth.v1';
@@ -185,8 +187,12 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           );
           yield* addTestGatewayScopeGrantCleanup(adminClient, [fixture.tenantId, other.tenantId]);
           const deniedAccess = makePartyDeniedAccess();
-          const fixtureContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(deniedAccess.layer)));
-          const otherContext = yield* Layer.build(other.layer);
+          // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+          const staffWritersLive = UnrecordedPartyStaffWritersLive;
+          const fixtureContext = yield* Layer.build(
+            Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
+          );
+          const otherContext = yield* Layer.build(Layer.merge(other.layer, staffWritersLive));
           // Each principal carries a registered gateway grant for its own tenant and Legal Entity, as a
           // redeemed Shell assertion would.
           const withGatewayScope = Effect.fn('GovernedIdentityTest.withGatewayScope')(function* withGatewayScope(
@@ -224,7 +230,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           });
           const otherManagerPrincipal = yield* withGatewayScope(other.manager);
           const run = <A, E>(
-            effect: Effect.Effect<A, E, Layer.Success<typeof fixture.layer> | SecureRandom.SecureRandom>,
+            effect: Effect.Effect<
+              A,
+              E,
+              Layer.Success<typeof fixture.layer> | CoreSearchStaffWriters | SecureRandom.SecureRandom
+            >,
           ) => effect.pipe(Effect.provideContext(fixtureContext));
           const create = (
             value: EncodedPartyCandidate,

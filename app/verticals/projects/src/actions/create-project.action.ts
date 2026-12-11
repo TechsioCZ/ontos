@@ -17,6 +17,8 @@ import { projectOwnerEligibilityService } from '../services/project-owner-eligib
 import type { ProjectOwnerEligibility } from '../services/project-owner-eligibility.service.ts';
 import { projectDestinationParentFacts } from '../access/project-destination-facts.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
+import { writeProjectStaffEntry } from '../services/project-staff-index.service.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { ProjectPersistenceError } from '../services/project-persistence.service.ts';
 import { CreateProjectPayloadSchema, CreateProjectResultSchema } from '../../shared/actions/create-project.ts';
 import type { CreateProjectPayload } from '../../shared/actions/create-project.ts';
@@ -50,7 +52,7 @@ interface Services {
   readonly create: (
     payload: CreateProjectPayload,
     createdByPrincipalId: string,
-  ) => Effect.Effect<Project, ProjectPersistenceError>;
+  ) => Effect.Effect<Project, ProjectPersistenceError, CoreSearchStaffWriters>;
   readonly ownerEligibility: (ownerPrincipalId: string) => Effect.Effect<ProjectOwnerEligibility>;
 }
 export const makeCreateProjectHandler = (services: Services, createdByPrincipalId: string) =>
@@ -153,15 +155,18 @@ export const createProjectAction = defineAction(
       tenantId: scope.tenantId,
     });
     return {
+      // The new Project's staff search entry is written in this same transaction.
       create: (payload: CreateProjectPayload, createdByPrincipalId: string) =>
-        persistence.create({
-          createdByPrincipalId,
-          name: payload.name,
-          owner: { eligibilityChecked: true, principalId: payload.ownerPrincipalId },
-          parentProjectId: Option.getOrNull(payload.parentProjectId ?? Option.none()),
-          prefix: payload.prefix,
-          shortText: Option.getOrNull(payload.shortText ?? Option.none()),
-        }),
+        persistence
+          .create({
+            createdByPrincipalId,
+            name: payload.name,
+            owner: { eligibilityChecked: true, principalId: payload.ownerPrincipalId },
+            parentProjectId: Option.getOrNull(payload.parentProjectId ?? Option.none()),
+            prefix: payload.prefix,
+            shortText: Option.getOrNull(payload.shortText ?? Option.none()),
+          })
+          .pipe(Effect.tap((project) => writeProjectStaffEntry(transaction, scope, project.projectId))),
       ownerEligibility: ownerEligibility.check,
     };
   }),

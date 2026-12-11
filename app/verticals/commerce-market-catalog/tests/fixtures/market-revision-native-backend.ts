@@ -17,6 +17,8 @@ import {
   makeActionRuntimeLive,
   OperationalScopeResolver,
   makeReadRuntimeLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -98,6 +100,7 @@ import { MarketRetirementImpactAuthorityLive } from '../../src/integrations/mark
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import {
   MarketRevisionNativeEvidenceSchema,
@@ -107,6 +110,7 @@ import { commerceMarketCatalogApiContract } from '../../shared/api.ts';
 import { executeCreateMarketWithAuthorization } from '../../src/api/create-market-action-client.ts';
 import { executeAssociateStorefrontWithAuthorization } from '../../src/api/associate-storefront-action-client.ts';
 import { executeReviseMarketDefinitionWithAuthorization } from '../../src/api/revise-market-definition-action-client.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 export const marketRevisionNativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -673,6 +677,8 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
     const redemptionContext = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, scenario.databaseConfiguration)),
       ),
     );
@@ -685,7 +691,9 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
     const accessEnforcement = AccessDecisionLive.pipe(
       Layer.provideMerge(AccessEnforcementPortsLive),
       Layer.provide(TenantIntentLoaderLive),
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(Layer.succeed(DatabaseConfig, scenario.databaseConfiguration)),
       Layer.provide(NodeCrypto.layer),
     );
@@ -725,6 +733,7 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
       Effect.provideService(ReadRuntime, readRuntime),
       Effect.provideService(ActionRuntime, Context.get(actionContext, ActionRuntime)),
       Effect.provideContext(redemptionContext),
+      withUnrecordedStaffWrites,
     );
     const configured = defineEffectBff({
       api: runtime.api,

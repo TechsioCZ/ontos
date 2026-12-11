@@ -877,14 +877,6 @@ it.live(
         const businessDenied = yield* refused.correct({ key: 'business-denied' }).pipe(Effect.flip);
         expect(Predicate.isTagged(businessDenied, 'ActionPermissionDenied')).toBe(true);
         expect(yield* refused.observe()).toEqual(refusedBefore);
-        const wrongLegalEntity = yield* scenario
-          .correct({
-            actor: { ...scenario.fixture.manager, legalEntityId: scenario.fixture.legalEntityId },
-            key: 'forbidden-legal-entity',
-          })
-          .pipe(Effect.exit);
-        expect(Exit.isFailure(wrongLegalEntity)).toBe(true);
-        expect(yield* scenario.observe()).toEqual(before);
         // The binding transition is later than B1, but the genuine P1 health is later still.
         // Actual owner impacts reject after Item/binding rotation; the same Action rolls it all back.
         const rollback = yield* scenario
@@ -900,7 +892,11 @@ it.live(
         expect(evidenceRollback.code).toBe('action_transaction_failed');
         expect(evidenceRollback.reason).toBe('Controlled precommit rollback');
         expect(yield* scenario.observe()).toEqual(before);
-        yield* scenario.correct({ key: 'lawful-after-rollback' });
+        // A selected company does not change the correction's Tenant scope.
+        yield* scenario.correct({
+          actor: { ...scenario.fixture.manager, legalEntityId: scenario.fixture.legalEntityId },
+          key: 'lawful-after-rollback',
+        });
         const after = yield* scenario.observe();
         expect(after.stockItems).toHaveLength(2);
         expect(after.bindingHistory).toHaveLength(1);

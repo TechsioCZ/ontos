@@ -28,6 +28,7 @@ import {
   makeReadRuntimeLive,
   makeActionRuntimeLive,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemptionInput } from '@app/core-runtime';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
@@ -310,8 +311,8 @@ it.live(
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         });
-        const admin = yield* makeCoreDatabase(isolated.connections.admin);
-        const runtime = yield* makeCoreDatabase(isolated.connections.runtime);
+        const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+        const runtime = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
         const auth = yield* makeAuthDatabase({ connectionString: isolated.connections.runtime.connectionString });
         const tenantId = yield* crypto.uuidV4();
         const legalEntityId = yield* crypto.uuidV4();

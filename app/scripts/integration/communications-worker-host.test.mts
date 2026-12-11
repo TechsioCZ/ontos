@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { SecureRandom } from 'effect/crypto';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -498,7 +498,7 @@ describe('one Auth e-mail through the real Communications worker host and its HT
         // runs in the Shell and this scenario runs here
         const matcher = makeOutboxRuntime(
           makeOutboxRepository(
-            (yield* makeCoreDatabase(connections.runtime)).executor,
+            (yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest)).executor,
             yield* SecureRandom.SecureRandom,
           ),
         );

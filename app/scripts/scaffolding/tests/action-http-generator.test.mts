@@ -32,6 +32,8 @@ import {
 } from '../shared.mts';
 
 const OWNER_SLUG = 'pricing-policy';
+const BOUNDARY_COMMAND = 'microvertical-action-boundary';
+const REDEMPTION_POOL = 'layerFrom(gatewayAssertionRedemptionPgClient)';
 const OWNER_DIRECTORY = `verticals/${OWNER_SLUG}`;
 const OWNER_PACKAGE = '@app/pricing-policy';
 const OWNER_PACKAGE_PATH = `${OWNER_DIRECTORY}/package.json`;
@@ -51,6 +53,7 @@ const SCHEMA_MODULE_FLAG = '--schema-module';
 const RESULT_SCHEMA_FLAG = '--result-schema';
 const CANONICAL_SCHEMA_MODULE = 'shared/action-contracts.ts';
 const NEXT_ACTION = 'revise-rate';
+const PARTY_REGISTRY_SLUG = 'party-registry';
 
 const vertical = {
   appId: OWNER_SLUG,
@@ -75,9 +78,9 @@ it.effect('keeps an existing owner-bound Commerce Order root valid without requi
       readFile(path.join(appRoot, 'verticals/commerce-order/api/index.ts'), 'utf-8'),
     );
     const owner = { ...vertical, slug: 'commerce-order' };
-    const patched = patchRuntimeRoot(source, owner, 'commitOrderActionApiLive');
+    const patched = patchRuntimeRoot(source, owner, 'commitOrderActionApiLive', 'ledger');
     expect(patched).toContain('GovernedMakeReadRuntimeLive(governedActionDeliveryUnit, commerceOrderRegistration)');
-    expect(patchRuntimeRoot(patched, owner, 'commitOrderActionApiLive')).toBe(patched);
+    expect(patchRuntimeRoot(patched, owner, 'commitOrderActionApiLive', 'ledger')).toBe(patched);
   }),
 );
 
@@ -87,11 +90,11 @@ it.effect('preserves the actual Symmy owner runtimes with public unaliased Core 
       readFile(path.join(appRoot, 'verticals/symmy-integration/api/index.ts'), 'utf-8'),
     );
     const owner = { ...vertical, slug: 'symmy-integration' };
-    const patched = patchRuntimeRoot(source, owner, 'admitSymmyJobActionApiLive');
+    const patched = patchRuntimeRoot(source, owner, 'admitSymmyJobActionApiLive', 'ledger');
     expect(patched).toBe(source);
     expect(patched).toContain('makeReadRuntimeLive(ultramodernDeliveryUnit, symmyIntegrationRegistration)');
     expect(patched).toContain('makeActionRuntimeLive(ultramodernDeliveryUnit, symmyIntegrationRegistration)');
-    expect(patchRuntimeRoot(patched, owner, 'admitSymmyJobActionApiLive')).toBe(patched);
+    expect(patchRuntimeRoot(patched, owner, 'admitSymmyJobActionApiLive', 'ledger')).toBe(patched);
     for (const [original, counterfeit] of [
       [
         "  makeReadRuntimeLive,\n} from '@app/core-runtime';",
@@ -127,7 +130,9 @@ it.effect('preserves the actual Symmy owner runtimes with public unaliased Core 
     ] as const) {
       const changed = source.replace(original, counterfeit);
       expect(changed).not.toBe(source);
-      expect(() => patchRuntimeRoot(changed, owner, 'admitSymmyJobActionApiLive'), original).toThrow(/owner-bound/u);
+      expect(() => patchRuntimeRoot(changed, owner, 'admitSymmyJobActionApiLive', 'ledger'), original).toThrow(
+        /owner-bound/u,
+      );
     }
   }),
 );
@@ -138,7 +143,7 @@ it.effect('upgrades only recognized mixed Action support and preserves the actua
       readFile(path.join(appRoot, 'verticals/symmy-integration/api/index.ts'), 'utf-8'),
     );
     const owner = { ...vertical, slug: 'symmy-integration' };
-    const patched = patchRuntimeRoot(source, owner, 'executeSymmyRetentionActionApiLive');
+    const patched = patchRuntimeRoot(source, owner, 'executeSymmyRetentionActionApiLive', 'ledger');
     const supportImports = readGeneratedSlotEntries(
       patched,
       GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START,
@@ -160,7 +165,7 @@ it.effect('upgrades only recognized mixed Action support and preserves the actua
       ').pipe(\n  GovernedReadLayer.provide(governedReadRuntimeLive),\n  // <generated-governed-http-handler-support-layers>',
     );
     expect(patched).toContain('GovernedReadLayer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient))');
-    expect(patchRuntimeRoot(patched, owner, 'executeSymmyRetentionActionApiLive')).toBe(patched);
+    expect(patchRuntimeRoot(patched, owner, 'executeSymmyRetentionActionApiLive', 'ledger')).toBe(patched);
     const legacy =
       'GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive)),';
     const mixed = patched.replace(
@@ -174,7 +179,7 @@ it.effect('upgrades only recognized mixed Action support and preserves the actua
         GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
       ),
     ).toHaveLength(2);
-    const upgraded = patchRuntimeRoot(mixed, owner, 'executeSymmyRetentionActionApiLive');
+    const upgraded = patchRuntimeRoot(mixed, owner, 'executeSymmyRetentionActionApiLive', 'ledger');
     expect(
       readGeneratedSlotEntries(
         upgraded,
@@ -182,7 +187,7 @@ it.effect('upgrades only recognized mixed Action support and preserves the actua
         GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END,
       ),
     ).toHaveLength(1);
-    expect(patchRuntimeRoot(upgraded, owner, 'executeSymmyRetentionActionApiLive')).toBe(upgraded);
+    expect(patchRuntimeRoot(upgraded, owner, 'executeSymmyRetentionActionApiLive', 'ledger')).toBe(upgraded);
     for (const [index, changed] of [
       patched.replace(
         redemptionImport,
@@ -214,7 +219,7 @@ it.effect('upgrades only recognized mixed Action support and preserves the actua
       ),
     ].entries()) {
       expect(changed, `${index}`).not.toBe(patched);
-      expect(() => patchRuntimeRoot(changed, owner, 'executeSymmyRetentionActionApiLive')).toThrow(
+      expect(() => patchRuntimeRoot(changed, owner, 'executeSymmyRetentionActionApiLive', 'ledger')).toThrow(
         /unsupported Action runtime support/u,
       );
     }
@@ -263,7 +268,7 @@ it('composes the production Action runtime with Node platform Crypto beside the 
     ');',
     '',
   ].join('\n');
-  const patched = patchRuntimeRoot(runtimeRoot, vertical, 'changeRateActionApiLive');
+  const patched = patchRuntimeRoot(runtimeRoot, vertical, 'changeRateActionApiLive', 'seam');
   expect(patched).toContain(
     'const productionActionRuntimeLive = pricingPolicyActionRuntimeLive.pipe(\n  Layer.provide(Layer.mergeAll(DatabaseConfigLive, NodeCrypto.layer)),\n);\nconst productionReadRuntimeLive',
   );
@@ -271,9 +276,9 @@ it('composes the production Action runtime with Node platform Crypto beside the 
   expect(patched).toContain(
     "import { pricingPolicyActionRuntimeLive, pricingPolicyReadRuntimeLive } from './pricing-policy-production-layers.ts';",
   );
-  expect(patchRuntimeRoot(patched, vertical, 'changeRateActionApiLive')).toBe(patched);
+  expect(patchRuntimeRoot(patched, vertical, 'changeRateActionApiLive', 'seam')).toBe(patched);
   expect(() =>
-    patchRuntimeRoot(runtimeRoot.replace(`${assemblerImport}\n`, ''), vertical, 'changeRateActionApiLive'),
+    patchRuntimeRoot(runtimeRoot.replace(`${assemblerImport}\n`, ''), vertical, 'changeRateActionApiLive', 'seam'),
   ).toThrow();
 });
 
@@ -370,8 +375,9 @@ it.live(
     expect(source).toContain(invocation);
     const patched = patchRuntimeRoot(
       source,
-      { ...vertical, appId: 'party-registry', moduleId: 'party.registry', slug: 'party-registry' },
+      { ...vertical, appId: PARTY_REGISTRY_SLUG, moduleId: 'party.registry', slug: PARTY_REGISTRY_SLUG },
       'executePrivacyMeasureActionApiLive',
+      'ledger',
     );
     expect(patched).toContain(invocation);
   }),
@@ -673,14 +679,29 @@ export const createPricingPolicyClient = options => makeEffectHttpApiClient(pric
     expect(runtime).toContain(') satisfies EffectRuntimeLayer;');
     expect(runtime).toContain('governedReadApiHandlersLive');
     expect(runtime).toContain('GovernedReadLayer.provide(governedReadApiHandlersLive)');
-    const patchedRuntime = patchRuntimeRoot(runtime, vertical, 'changeRateActionApiLive');
+    const patchedRuntime = patchRuntimeRoot(runtime, vertical, 'changeRateActionApiLive', 'seam');
     expect(patchedRuntime).toMatch(
       /GovernedMakeReadRuntimeLive\(\s*governedActionDeliveryUnit,\s*governedOwnerRegistration,?\s*\)/u,
     );
     expect(patchedRuntime).toContain('GovernedReadLayer.provide(governedActiveApplicationCompositionLive)');
     expect(patchedRuntime.match(/const governedApplicationCompositionSourceLive =/gu)).toHaveLength(1);
     expect(patchedRuntime.match(/const governedActiveApplicationCompositionLive =/gu)).toHaveLength(1);
-    expect(patchRuntimeRoot(patchedRuntime, vertical, 'changeRateActionApiLive')).toBe(patchedRuntime);
+    expect(patchRuntimeRoot(patchedRuntime, vertical, 'changeRateActionApiLive', 'seam')).toBe(patchedRuntime);
+    // First generation of a ledger-backed owner: the empty support slot receives the redemption layer with its pool.
+    const ledgerRuntime = patchRuntimeRoot(runtime, vertical, 'changeRateActionApiLive', 'ledger');
+    expect(ledgerRuntime.split(REDEMPTION_POOL).length - 1).toBe(1);
+    expect(ledgerRuntime).toContain("import { PgClient as GovernedPgClient } from '@effect/sql-pg';");
+    expect(ledgerRuntime).toContain("import { Reactivity as GovernedReactivity } from 'effect/reactivity';");
+    expect(ledgerRuntime).toContain('GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, GovernedReactivity.layer)');
+    expect(patchRuntimeRoot(ledgerRuntime, vertical, 'changeRateActionApiLive', 'ledger')).toBe(ledgerRuntime);
+    // An audience that redeems on its own request identity cannot use the generated shared-config pool.
+    expect(() =>
+      patchRuntimeRoot(runtime, { ...vertical, appId: PARTY_REGISTRY_SLUG }, 'changeRateActionApiLive', 'ledger'),
+    ).toThrow(/own request identity/u);
+    // The same root without a ledger keeps no pool: the generated wiring returns to the fail-closed seam.
+    const seamAgain = patchRuntimeRoot(ledgerRuntime, vertical, 'changeRateActionApiLive', 'seam');
+    expect(seamAgain).not.toContain(REDEMPTION_POOL);
+    expect(seamAgain).not.toContain('GovernedPgClient');
 
     yield* scaffoldFixture(root, 'action', [
       VERTICAL_FLAG,
@@ -714,7 +735,7 @@ export const ChangeRateResultSchema = Schema.Struct({ accepted: Schema.Boolean }
         "import { ChangeRatePayloadSchema, ChangeRateResultSchema } from '../../shared/actions/change-rate.ts';",
       ),
     );
-    yield* scaffoldFixture(root, 'microvertical-action-boundary', [VERTICAL_FLAG, OWNER_SLUG]);
+    yield* scaffoldFixture(root, BOUNDARY_COMMAND, [VERTICAL_FLAG, OWNER_SLUG]);
   });
 const withPublishedClientFixture = (shared: boolean) => (run: (root: string) => Effect.Effect<void, unknown>) =>
   withCreatedFixture(Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-published-action-client-'))))((root) =>
@@ -1060,8 +1081,12 @@ it.live(
           const originalPackage = yield* Effect.promise(() => readFile(path.join(root, OWNER_PACKAGE_PATH), 'utf-8'));
           yield* scaffoldHttp(root);
           const clientRoot = yield* Effect.promise(() => readFile(path.join(root, publishedPath), 'utf-8'));
-          const expectedExport = `export * from '${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts';`;
+          const expectedExport = `export { executeChangeRate, executeChangeRateWithAuthorization } from '${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts';`;
           expect(clientRoot).toContain(expectedExport);
+          expect(clientRoot).toContain(
+            `export type { ChangeRateActionClientOptions } from '${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts';`,
+          );
+          expect(clientRoot).not.toContain('export *');
           const afterFirst = yield* snapshotTree(root, ['node_modules']);
           yield* scaffoldHttp(root);
           expect(yield* snapshotTree(root, ['node_modules'])).toEqual(afterFirst);
@@ -1130,7 +1155,7 @@ it.live(
                 );
               expect(unbound).not.toBe(runtime);
               expect(unbound).toContain(`const governedReadRuntimeLive = ${binding}.pipe(`);
-              expect(() => patchRuntimeRoot(unbound, vertical, 'changeRateActionApiLive')).toThrow(
+              expect(() => patchRuntimeRoot(unbound, vertical, 'changeRateActionApiLive', 'seam')).toThrow(
                 'requires the canonical owner-bound Read runtime',
               );
               yield* write(root, runtimePath, unbound);
@@ -1172,7 +1197,9 @@ it.live(
           ] as const) {
             const changed = runtime.replace(original, counterfeit);
             expect(changed).not.toBe(runtime);
-            expect(() => patchRuntimeRoot(changed, vertical, 'changeRateActionApiLive')).toThrow(/owner-bound/u);
+            expect(() => patchRuntimeRoot(changed, vertical, 'changeRateActionApiLive', 'seam')).toThrow(
+              /owner-bound/u,
+            );
             yield* write(root, file, changed);
             yield* assertHttpRefused(root);
             yield* write(root, file, runtime);
@@ -1194,13 +1221,19 @@ it.live(
           const client = yield* Effect.promise(() => readFile(path.join(root, relative), 'utf-8'));
           const target = `${shared ? SHARED_CLIENT_PREFIX : './'}change-rate-action-client.ts`;
           const star = `export * from '${target}';`;
+          const generated = `export { executeChangeRate, executeChangeRateWithAuthorization } from '${target}';\nexport type { ChangeRateActionClientOptions } from '${target}';`;
           const named = `export {
   executeChangeRateWithAuthorization,
   executeChangeRate,
 } from '${target}';
 export type { ChangeRateActionClientOptions } from '${target}';`;
-          expect(client).toContain(star);
-          const preserved = client.replace(star, named);
+          expect(client).toContain(generated);
+          for (const legacy of [star, `export  *\n from "${target}" ;`]) {
+            yield* write(root, relative, client.replace(generated, legacy));
+            yield* scaffoldHttp(root);
+            expect(yield* Effect.promise(() => readFile(path.join(root, relative), 'utf-8'))).toBe(client);
+          }
+          const preserved = client.replace(generated, named);
           yield* write(root, relative, preserved);
           const before = yield* snapshotTree(root, ['node_modules']);
           yield* scaffoldHttp(root);
@@ -1225,7 +1258,7 @@ export type { ChangeRateActionClientOptions } from '${target}';`;
             `${named}\n${star}`,
             named.replace(target, `${shared ? SHARED_CLIENT_PREFIX : './'}other-action-client.ts`),
           ]) {
-            yield* write(root, relative, client.replace(star, invalid));
+            yield* write(root, relative, client.replace(generated, invalid));
             const invalidBefore = yield* snapshotTree(root, ['node_modules']);
             const result = yield* Effect.exit(scaffoldHttp(root));
             expect(Exit.isFailure(result)).toBe(true);
@@ -1260,7 +1293,7 @@ export type { ChangeRateActionClientOptions } from '${target}';`;
           yield* Effect.promise(() => rm(path.join(root, generatedClientPath)));
           yield* write(root, generatedClientPath, generatedClient);
           const canonicalNamed = `export { executeChangeRateWithAuthorization, executeChangeRate } from '${target}';\nexport type { ChangeRateActionClientOptions } from '${target}';`;
-          yield* write(root, relative, client.replace(star, canonicalNamed));
+          yield* write(root, relative, client.replace(generated, canonicalNamed));
           yield* scaffoldFixture(root, 'action', [
             VERTICAL_FLAG,
             OWNER_SLUG,
@@ -1298,7 +1331,7 @@ export const ReviseRateResultSchema = Schema.Struct({ accepted: Schema.Boolean }
           expect(withNew).toContain(canonicalNamed);
           expect(withNew).not.toContain(star);
           expect(withNew).toContain(
-            `export * from '${shared ? SHARED_CLIENT_PREFIX : './'}revise-rate-action-client.ts';`,
+            `export { executeReviseRate, executeReviseRateWithAuthorization } from '${shared ? SHARED_CLIENT_PREFIX : './'}revise-rate-action-client.ts';`,
           );
           const appended = yield* snapshotTree(root, ['node_modules']);
           yield* scaffoldFixture(root, ACTION_HTTP_COMMAND, [VERTICAL_FLAG, OWNER_SLUG, '--action', NEXT_ACTION]);
@@ -1541,6 +1574,127 @@ it.live(
         );
         expect(Exit.isFailure(coreOverride)).toBe(true);
         expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeCoreOverride);
+      }),
+    );
+  }),
+);
+
+const LEDGER_MIGRATION = `CREATE SCHEMA "pricing_policy";
+--> statement-breakpoint
+GRANT USAGE ON SCHEMA "pricing_policy" TO ontos_runtime;
+--> statement-breakpoint
+CREATE TABLE "pricing_policy"."gateway_assertion_redemptions" (
+\t"audience" text NOT NULL,
+\t"expires_at" timestamp with time zone NOT NULL,
+\t"issuer" text NOT NULL,
+\t"jti" uuid NOT NULL,
+\tCONSTRAINT "pricing_policy_gateway_redemptions_identity_uk" UNIQUE("issuer","audience","jti")
+);
+--> statement-breakpoint
+GRANT SELECT, INSERT, DELETE ON TABLE "pricing_policy"."gateway_assertion_redemptions" TO ontos_runtime;
+`;
+const LEDGER_MIGRATION_PATH = `${OWNER_DIRECTORY}/drizzle/0000_redemption/migration.sql`;
+const FACADE_PATH = `${OWNER_DIRECTORY}/api/auth/gateway-assertion-redemption.ts`;
+const REDEMPTION_RUNTIME_PATH = `${OWNER_DIRECTORY}/src/auth/gateway-assertion-redemption-runtime.ts`;
+
+/** Imports the composed owner host module in a child process: its layers and imports must evaluate. */
+const importComposedHost = (root: string) => {
+  const loaded = spawnSync(
+    process.execPath,
+    [
+      NODE_MODULE_FLAG,
+      '--eval',
+      `await import('./${OWNER_DIRECTORY}/${RUNTIME_ROOT_PATH}'); console.log('composed-host-imported');`,
+    ],
+    { cwd: root, encoding: 'utf-8', timeout: 20_000 },
+  );
+  expect(loaded.status, loaded.stderr).toBe(0);
+  expect(loaded.stdout).toContain('composed-host-imported');
+};
+
+/** The ledger-backed host as one plan left it: facade, runtime, its PgClient dependency and exactly one pool. */
+const expectLedgerHost = (tree: Readonly<Record<string, string>>) => {
+  const rootPath = `${OWNER_DIRECTORY}/${RUNTIME_ROOT_PATH}`;
+  expect(tree[FACADE_PATH]).toContain('GatewayAssertionRedemptionDatabaseLive');
+  expect(tree[FACADE_PATH]).toContain('gatewayAssertionRedemptionPgClient');
+  expect(tree[REDEMPTION_RUNTIME_PATH]).toContain('ON CONFLICT (issuer, audience, jti) DO NOTHING');
+  expect(tree[REDEMPTION_RUNTIME_PATH]).toContain(
+    'DELETE FROM "pricing_policy"."gateway_assertion_redemptions" AS redemption',
+  );
+  expect(tree[OWNER_PACKAGE_PATH]).toContain('"@effect/sql-pg"');
+  expect((tree[rootPath] ?? '').split(REDEMPTION_POOL).length - 1).toBe(1);
+  expect(tree[rootPath]).toContain('GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive)');
+  expect(tree[rootPath]).toContain('GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, GovernedReactivity.layer)');
+};
+
+it.live(
+  'upgrades a no-ledger generated host to the ledger-backed redemption host in one plan, idempotently',
+  Effect.fn(function* redemptionHostUpgradeProgram() {
+    yield* withPublishedClientFixture(true)(
+      Effect.fn(function* redemptionHostUpgradeFixture(root) {
+        yield* scaffoldHttp(root);
+        const rootPath = `${OWNER_DIRECTORY}/${RUNTIME_ROOT_PATH}`;
+        const facadePath = `${OWNER_DIRECTORY}/api/auth/gateway-assertion-redemption.ts`;
+        const seam = yield* snapshotTree(root, ['node_modules']);
+        expect(seam[rootPath]).not.toContain(REDEMPTION_POOL);
+        expect(seam[facadePath]).toContain('GatewayAssertionRedemptionUnavailableError');
+
+        yield* write(root, LEDGER_MIGRATION_PATH, LEDGER_MIGRATION);
+        yield* scaffoldFixture(root, BOUNDARY_COMMAND, [VERTICAL_FLAG, OWNER_SLUG]);
+        const upgraded = yield* snapshotTree(root, ['node_modules']);
+        expectLedgerHost(upgraded);
+        yield* linkFixtureDependencies(root, appRoot, { '@effect/sql-pg': 'node_modules/@effect/sql-pg' });
+        importComposedHost(root);
+
+        // Both generators agree: rerunning either leaves the upgraded host unchanged, with no second provider.
+        yield* scaffoldFixture(root, BOUNDARY_COMMAND, [VERTICAL_FLAG, OWNER_SLUG]);
+        yield* scaffoldHttp(root);
+        expect(yield* snapshotTree(root, ['node_modules'])).toEqual(upgraded);
+      }),
+    );
+  }),
+);
+
+it.live(
+  'upgrades the host through the Action HTTP generator first: facade, runtime, dependency and root in one plan',
+  Effect.fn(function* actionFirstUpgradeProgram() {
+    yield* withPublishedClientFixture(true)(
+      Effect.fn(function* actionFirstUpgradeFixture(root) {
+        yield* scaffoldHttp(root);
+        yield* linkFixtureDependencies(root, appRoot, { '@effect/sql-pg': 'node_modules/@effect/sql-pg' });
+        // The no-ledger seam answers every consume as unavailable through the generated facade layer.
+        const seamConsume = spawnSync(
+          process.execPath,
+          [
+            NODE_MODULE_FLAG,
+            '--eval',
+            `import { Effect, Layer } from 'effect';
+import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
+const { GatewayAssertionRedemptionLive } = await import('./${FACADE_PATH}');
+const outcome = await Effect.runPromise(
+  GatewayAssertionRedemptionService.pipe(
+    Effect.flatMap((redemption) => redemption.consume({ audience: 'pricing-policy', expiresAtEpochSeconds: 0, issuer: 'shell', jti: '00000000-0000-4000-8000-000000000001' })),
+    Effect.flip,
+    Effect.provide(GatewayAssertionRedemptionLive),
+  ),
+);
+console.log(outcome._tag);`,
+          ],
+          { cwd: root, encoding: 'utf-8', timeout: 20_000 },
+        );
+        expect(seamConsume.status, seamConsume.stderr).toBe(0);
+        expect(seamConsume.stdout.trim()).toBe('GatewayAssertionRedemptionUnavailableError');
+
+        // The owner adds the ledger and reruns the Action HTTP generator before the boundary generator.
+        yield* write(root, LEDGER_MIGRATION_PATH, LEDGER_MIGRATION);
+        yield* scaffoldHttp(root);
+        const upgraded = yield* snapshotTree(root, ['node_modules']);
+        expectLedgerHost(upgraded);
+        importComposedHost(root);
+
+        yield* scaffoldFixture(root, BOUNDARY_COMMAND, [VERTICAL_FLAG, OWNER_SLUG]);
+        yield* scaffoldHttp(root);
+        expect(yield* snapshotTree(root, ['node_modules'])).toEqual(upgraded);
       }),
     );
   }),

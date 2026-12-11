@@ -22,6 +22,7 @@ import type {
 import { marketResolutionPersistenceForScope } from '../persistence/market-resolution-persistence.ts';
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 import { currentSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
+import { narrowStorefrontClientQuestion } from './storefront-client-market-scope.ts';
 
 const commerceMarketCatalogModuleKey = 'commerce.market-catalog';
 
@@ -125,10 +126,14 @@ const resolveSnapshot = (
  * (before any transaction), then one owner transaction that resolves the Market under them.
  */
 export const runResolveCommerceMarket = Effect.fn('ResolveCommerceMarketRead.run')(function* run(
-  input: ResolveCommerceMarketRequest,
+  question: ResolveCommerceMarketRequest,
   context: ResolveCommerceMarketRunContext,
 ) {
-  yield* validateTrustedScope(input, context.scope);
+  yield* validateTrustedScope(question, context.scope);
+  const input = yield* narrowStorefrontClientQuestion(question, context.scope, [
+    question.explicitSelection?.sellingLegalEntityRef,
+    question.bootstrapDefault?.sellingLegalEntityRef,
+  ]);
   let subjectRestrictions = Option.none<MarketSubjectRestrictionSnapshot>();
   if (input.subject !== undefined && input.subject.kind !== 'GUEST') {
     // Customer Context answers a subject's restrictions only under the requester's Legal Entity.

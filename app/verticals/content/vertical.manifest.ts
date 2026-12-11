@@ -2,6 +2,7 @@
 // @ontos-deployment-app-id content
 // @ontos-module-id commerce.content
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
+import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { changeExternalDomainAction } from './src/actions/change-external-domain.action.ts';
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
@@ -23,11 +24,14 @@ import { contentRevisionPreviewRead } from './src/api/content-revision-preview.r
 import { contentRevisionResourceDescriptor } from './shared/resources/content-revision.ts';
 import { ContentSelectionListApi } from '@app/content-contracts/content-selection-list';
 import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
+import { contentStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
 import { PublishedContentApi } from '@app/content-contracts/published-content';
 import { publishedContentRead } from './src/api/published-content.read.ts';
+import { PublishedContentSearchApi } from '@app/content-contracts/published-content-search';
+import { publishedContentSearchRead } from './src/api/published-content-search.read.ts';
 import { PublishedContentSetApi } from '@app/content-contracts/published-content-set';
 import { publishedContentSetRead } from './src/api/published-content-set.read.ts';
 import { PublishedWordingApi } from '@app/content-contracts/published-wording';
@@ -55,7 +59,10 @@ const storefrontCurrentRequirement = (entrypointKey: string, name: string) => ({
   },
 });
 
-export const contentManifest = defineOntosModuleManifest({
+/** The Content module: its manifest identity and the writer of its staff search units. */
+const contentModuleId = 'commerce.content';
+
+export const contentManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
     preservesHistoryWhenInactive: true,
@@ -65,7 +72,7 @@ export const contentManifest = defineOntosModuleManifest({
   module: {
     description: 'Content business capability.',
     displayName: 'Content',
-    id: 'commerce.content',
+    id: contentModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -93,6 +100,7 @@ export const contentManifest = defineOntosModuleManifest({
       'content-revision-preview': ContentRevisionPreviewApi,
       'content-selection-list': ContentSelectionListApi,
       'published-content': PublishedContentApi,
+      'published-content-search': PublishedContentSearchApi,
       'published-content-set': PublishedContentSetApi,
       'published-wording': PublishedWordingApi,
       // </generated-module-manifest-apis>
@@ -135,6 +143,11 @@ export const contentManifest = defineOntosModuleManifest({
         apiKey: 'content-selection-list',
         operationKey: 'contentSelectionList.execute',
         registration: contentSelectionListRead,
+      },
+      {
+        apiKey: 'published-content-search',
+        operationKey: 'publishedContentSearch.execute',
+        registration: publishedContentSearchRead,
       },
       {
         apiKey: 'published-content-set',
@@ -185,6 +198,36 @@ export const contentManifest = defineOntosModuleManifest({
       ],
       timelines: [],
     },
+    /*
+     * OntOS Search (F-3, F-8). Every Content record is a Tenant record: its reads and changes refuse a legal entity
+     * (`legalEntityScope: 'forbidden'`), so every unit is tenant-scoped and its entries carry no legal entity.
+     * - A Content is indexed. Its staff LIST read (`commerce.content.content.list`) has no row selector, so its whole
+     *   visibility is the tenant-wide LIST decision and the record key. The entry holds what that list shows: the
+     *   internal name (title), the kind (secondary) and the content id (exact code). Creating and renaming a Content
+     *   write it in the same transaction (`src/services/content-staff-index.service.ts`).
+     * - A revision's document and editorial note are shown only by the revision preview, a detail read decided per
+     *   variant under its own permission (`commerce.content.revision.preview`); no LIST decision evaluates that
+     *   grant, so a revision is exact lookup only, by `contentId`, `variantId` and `revisionId`.
+     * - A variant is a language and scope slot of its Content with no name or text of its own: nothing to search.
+     */
+    staffSearch: [
+      {
+        declaration: {
+          dimensions: [],
+          exactLookup: false,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'forbidden',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'language' },
+        unit: {
+          moduleId: contentModuleId,
+          resourceType: 'commerce.content.content-variant',
+          writerModuleKey: contentModuleId,
+        },
+      },
+      ...contentStaffSearchRegistrations,
+    ],
   },
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],

@@ -2,8 +2,47 @@ import type { DatabaseTableGrant } from '../../packages/core-runtime/src/db/data
 
 const promotionMutableStateReason = 'Promotion scoped mutable management state; no deletion';
 const promotionImmutableEvidenceReason = 'Promotion immutable publication, attribution and issued evidence';
+const assortmentGuestCoverageReason = 'Guest coverage evidence is reserved for the dedicated Assortment request login';
+const catalogDiscoveryDecisionReason =
+  'Catalog appends discovery authority decisions; a recorded decision is never changed or deleted';
+const catalogDiscoveryHeadReason = 'Catalog advances discovery head pointers; heads are never deleted';
+const catalogSearchSourceFenceReason = 'Only the Catalog change fence may write Search source stamps; runtime reads';
+const commerceSearchImmutableConfigurationReason =
+  'Commerce Search configuration evidence is appended once and never changed or deleted';
+
+const commerceSearchProjectionReason = 'Runtime reads projection state; direct runtime writes are not allowed';
+
+// Only the Catalog change fence may reserve impact sequence values.
+export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_impact_seq_seq'] as const;
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
+  {
+    privileges: ['select'],
+    reason: 'Only Catalog Product mutation triggers may advance the inventory epoch',
+    table: 'catalog.product_inventory_epochs',
+  },
+  {
+    privileges: ['select', 'insert', 'update', 'delete'],
+    reason: 'Product writes retain owner guards; TRUNCATE cannot bypass the inventory epoch',
+    table: 'catalog.products',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Append-only Search invalidation receipts fence delayed projection work',
+    table: 'core.search_projection_invalidations',
+  },
+  {
+    columns: { update: ['admission', 'fence', 'snapshot'] },
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Core representation sources: runtime appends rows and advances only admission, fence and snapshot',
+    table: 'core.search_representation_sources',
+  },
+  {
+    columns: { update: ['snapshot', 'status'] },
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Core representations: runtime appends rows and advances only status and snapshot',
+    table: 'core.search_representations',
+  },
   {
     privileges: [],
     reason: 'Only hardened trust routines may access source execution fence state',
@@ -20,9 +59,34 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'core.source_execution_gates',
   },
   {
-    privileges: ['select', 'insert', 'delete'],
-    reason: 'Assortment atomically redeems one-use assertions before Tenant scope without storing business data',
+    privileges: [],
+    reason: 'Only the dedicated Assortment request login may redeem or prune its gateway assertions',
     table: 'assortment.gateway_assertion_redemptions',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_builds',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_members',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_pages',
+  },
+  {
+    privileges: [],
+    reason: assortmentGuestCoverageReason,
+    table: 'assortment.guest_coverage_seals',
+  },
+  {
+    privileges: ['select', 'insert', 'delete'],
+    reason: 'Commerce Search redeems one-use assertions before Tenant scope and deletes expired receipts',
+    table: 'commerce_search.gateway_assertion_redemptions',
   },
   {
     privileges: ['select', 'insert', 'delete'],
@@ -105,8 +169,9 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'commerce_market_catalog.market_retirement_admissions',
   },
   {
-    privileges: ['select', 'insert'],
-    reason: 'The Symmy receiver records one-use gateway assertions before opening business scope',
+    privileges: ['select', 'insert', 'delete'],
+    reason:
+      'The Symmy receiver records one-use gateway assertions before opening business scope and sweeps expired ones',
     table: 'symmy_integration.gateway_assertion_redemptions',
   },
   {
@@ -118,6 +183,101 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     privileges: ['select'],
     reason: 'Symmy admission reads operator-managed route registrations',
     table: 'symmy_integration.job_routes',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: catalogDiscoveryDecisionReason,
+    table: 'catalog.discovery_field_grant_revisions',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: catalogDiscoveryDecisionReason,
+    table: 'catalog.discovery_localized_label_revisions',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: catalogDiscoveryDecisionReason,
+    table: 'catalog.discovery_unit_binding_revisions',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: catalogDiscoveryHeadReason,
+    table: 'catalog.discovery_field_grants',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: catalogDiscoveryHeadReason,
+    table: 'catalog.discovery_localized_labels',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: catalogDiscoveryHeadReason,
+    table: 'catalog.discovery_unit_bindings',
+  },
+  {
+    privileges: ['select'],
+    reason: catalogSearchSourceFenceReason,
+    table: 'catalog.search_source_epochs',
+  },
+  {
+    privileges: ['select'],
+    reason: catalogSearchSourceFenceReason,
+    table: 'catalog.search_source_impacts',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_activations',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Commerce Search advances the current configuration head pointer; heads are never deleted',
+    table: 'commerce_search.configuration_heads',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_revisions',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_sections',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.configuration_validations',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: commerceSearchImmutableConfigurationReason,
+    table: 'commerce_search.lexicon_rule_retirements',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.discovery_slices',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.projection_runners',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.slice_lanes',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.slice_run_pages',
+  },
+  {
+    privileges: ['select'],
+    reason: commerceSearchProjectionReason,
+    table: 'commerce_search.slice_runs',
   },
 ] as const satisfies readonly DatabaseTableGrant[];
 

@@ -7,8 +7,8 @@ import { Effect, Schema } from 'effect';
 import {
   AssortmentProductClassificationV1RequestSchema,
   AssortmentProductClassificationV1ResponseSchema,
-} from '../../shared/apis/assortment-product-classification-v1.ts';
-import type { AssortmentProductClassificationV1Request } from '../../shared/apis/assortment-product-classification-v1.ts';
+} from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import type { AssortmentProductClassificationV1Request } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { CategoryPersistenceUnavailable } from '../persistence/category-persistence.ts';
 import {
   assortmentProductClassificationV1SourceForScope,

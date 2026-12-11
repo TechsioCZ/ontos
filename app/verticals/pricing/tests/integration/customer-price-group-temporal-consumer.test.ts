@@ -1,4 +1,5 @@
 import {
+  catalogInputFrameLimitStage,
   describePriceGroupTemporalOwner as describeOwner,
   openPriceGroupTemporalChannel,
   makePriceGroupTemporalComposition,
@@ -20,7 +21,7 @@ import {
 } from '@app/core-runtime';
 import type { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
@@ -378,7 +379,10 @@ const startReceiver = Effect.fn('TemporalNative.startReceiver')(function* startR
   const receive = Effect.raceFirst(channel.next, receiverExited).pipe(
     Effect.flatMap((response) => {
       if (response.type === 'FAILED') {
-        const stage = response.code === undefined ? response.stage : `${response.stage}:${response.code}`;
+        const stage =
+          response.stage === catalogInputFrameLimitStage || response.code === undefined
+            ? response.stage
+            : `${response.stage}:${response.code}`;
         return Effect.fail(fail(stage));
       }
       return Effect.succeed(response);
@@ -473,6 +477,14 @@ const makeTemporalNative = Effect.fn('TemporalNative.make')(function* makeTempor
     }),
     (resource) => Effect.orDie(resource.close()),
   );
+  // The native Party owner writes OntOS Search staff entries, so the tenant's staff corpus is provisioned as
+  // an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+    principalId: fixture.manager.principalId,
+    snapshot,
+    tenantId: fixture.manager.tenantId,
+  });
   const actor = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   const authority = yield* makeAuthority(
     actor,

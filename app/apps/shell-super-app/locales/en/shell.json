@@ -613,6 +613,7 @@
       "label": "Search this tenant and selected legal entity",
       "legal_entity": "Legal Entity",
       "name_hidden": "Name not visible",
+      "next_page": "Next page",
       "partial": "Some search providers are temporarily unavailable. The available results are shown.",
       "party": "Party",
       "reconciliation_required": "Reconciliation required",
@@ -623,6 +624,7 @@
       "selection_required": "Sign in and select a tenant before searching.",
       "seoDescription": "Search authorized resources in the selected OntOS context.",
       "submit": "Search",
+      "suggestions": "Suggestions",
       "title": "Search results",
       "unavailable": "Search is temporarily unavailable. Try again."
     },

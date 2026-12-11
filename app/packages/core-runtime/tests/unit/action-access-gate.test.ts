@@ -106,7 +106,7 @@ const kindSource = (kind: AccessPrincipalKind): AccessPrincipalKinds => ({
   readKind: () => Effect.succeed(Option.some(kind)),
 });
 
-const decisionLog = (): AccessDecisionLogWriter => ({ record: () => Effect.void });
+const decisionLog = (): AccessDecisionLogWriter => ({ record: () => Effect.void, recordAll: () => Effect.void });
 
 interface SeamOptions {
   readonly authority?: AuthoritySpec;

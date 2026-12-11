@@ -19,7 +19,7 @@ import { makeActionRepository } from '../../src/actions/repository.ts';
 import { makeActionRuntime } from '../../src/actions/runtime.ts';
 import type { ActionRuntimeService } from '../../src/actions/runtime.ts';
 import { WorkloadKeySchema } from '../../src/authorization/access-declaration.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
@@ -203,6 +203,7 @@ interface LinkRow {
 
 const unavailableAuthority: DecisionAuthorityPort = {
   readCells: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
+  readCellsMany: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readConfigureBases: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readConnection: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
   readScope: () => Effect.fail(accessDecisionUnavailable('no intent in this suite')),
@@ -233,14 +234,14 @@ const openHarness = Effect.fn('CoreMediaAcceptance.harness')(function* openHarne
   const connections = yield* loadDatabaseConnectionPair();
   const admin = yield* makeTestPgClient(connections.admin.connectionString);
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-  const database = yield* makeCoreDatabase(configuration);
+  const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
   const storage = yield* makeInMemoryObjectStorage(storageOptions);
   const workloadBindings = makeDrizzleAccessWorkloadBindings({ executor: database.executor });
   const privacyDispatchLiveness = { read: () => Effect.succeed(false) };
   const enforcementPorts: AccessEnforcementPorts = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: { checkBulk: () => Effect.fail(accessDecisionUnavailable('no engine in this suite')) },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => unavailableAuthority },
     principalKinds: makeDrizzleAccessPrincipalKinds({ executor: database.executor }),
     privacyDispatchLiveness,

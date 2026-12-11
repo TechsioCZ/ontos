@@ -1,21 +1,40 @@
 import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
   AssortmentGuestBrowseFactsSchema,
   issueAssortmentGuestBrowseContext,
 } from '../../src/services/guest-browse-context.repository.ts';
 import type { AssortmentGuestBrowseFacts } from '../../src/services/guest-browse-context.repository.ts';
+import {
+  makeTestDatabaseFromClient,
+  makeTestPgClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
-import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+
+/** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
+const guestVisibilityDatabases = Effect.gen(function* guestVisibilityDatabases() {
+  const connections = yield* loadDatabaseIdentityConnections({ envPath: '/dev/null' });
+  const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+  const issuer = yield* makeTestPgClient(connections.runtime[SHELL_GATEWAY_ISSUER_IDENTITY.id].connectionString);
+  const request = yield* makeTestPgClient(connections.runtime[ASSORTMENT_REQUEST_IDENTITY.id].connectionString);
+  const [admin, runtime] = yield* Effect.all(
+    [makeTestDatabaseFromClient(adminClient, coreRelations), makeTestDatabaseFromClient(request, coreRelations)],
+    { concurrency: 1 },
+  );
+  const sealed: GuestVisibilityDatabases = { admin, gateway: { admin: adminClient, issuer }, runtime };
+  return sealed;
+});
 
 const factsOf = Schema.decodeSync(AssortmentGuestBrowseFactsSchema);
 const facts = factsOf({
@@ -35,16 +54,10 @@ const issue = (fixture: GuestVisibilityFixture, context: AssortmentGuestBrowseFa
 it.live('issues one immutable context per verified fact set, isolated by Tenant and Seller', () =>
   Effect.scoped(
     Effect.gen(function* guestBrowseContexts() {
-      const clients = yield* testDatabaseClients;
-      const [admin, runtime] = yield* Effect.all(
-        [
-          makeTestDatabaseFromClient(clients.admin, coreRelations),
-          makeTestDatabaseFromClient(clients.runtime, coreRelations),
-        ],
-        { concurrency: 1 },
-      );
-      const fixture = guestVisibilityFixture({ admin, runtime });
-      const otherSeller = guestVisibilityFixture({ admin, runtime });
+      const databases = yield* guestVisibilityDatabases;
+      const { admin, runtime } = databases;
+      const fixture = guestVisibilityFixture(databases);
+      const otherSeller = guestVisibilityFixture(databases);
       const stored = (tenantId: string) =>
         admin
           .execute<{ readonly contexts: number }>(

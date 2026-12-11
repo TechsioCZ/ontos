@@ -26,6 +26,7 @@ import {
   ConfigProvider,
   Context,
   Effect,
+  Exit,
   FileSystem,
   Layer,
   Option,
@@ -41,6 +42,7 @@ import { ChildProcess } from 'effect/process';
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 import type { RemoveCustomerPaymentTermPayload } from '../../shared/actions/remove-customer-payment-term.ts';
+import { ReservePaymentTermRetirementResultSchema } from '../../shared/actions/reserve-payment-term-retirement.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import {
   delegatedGatewayConfiguration,
@@ -86,6 +88,18 @@ const ensureProfile = defineScopedRoutine({
   ],
   resultSchema: row,
   routineKey: 'test.payment-entitlement.ensure-profile',
+  schema: 'commerce_customer_context',
+});
+const reserveRetirement = defineScopedRoutine({
+  name: 'reserve_payment_term_retirement',
+  ownerModuleKey: 'commerce.customer-context',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: row,
+  routineKey: 'test.payment-term.reserve-retirement',
   schema: 'commerce_customer_context',
 });
 const ProfileSchema = Schema.Struct({
@@ -1342,6 +1356,33 @@ const scenario = Effect.fn('FiniteEntitlement.nativeScenario')(function* nativeS
     const evidenceAfter = yield* fixture.evidence(coreEvidenceExecutor);
     expect(evidenceAfter.events).toHaveLength(evidenceBefore.events.length);
     expect(evidenceAfter.outbox).toHaveLength(evidenceBefore.outbox.length);
+  });
+  // The reservation answer decodes through the Action's own result schema: its instant is canonical UTC.
+  yield* Effect.gen(function* retirementReservationAnswer() {
+    const effectiveAt = '2027-01-01T00:00:00.000Z';
+    const [reserved] = yield* fixture
+      .prepareOwner(
+        (transaction) =>
+          transaction.invoke(reserveRetirement, [
+            {
+              actionInvocationId: randomUUID(),
+              actorPrincipalId: fixture.manager.principalId,
+              effectiveAt,
+              operation: 'RESERVE',
+              paymentTermResourceIds: [randomUUID()],
+              reason: 'Retirement reservation answer',
+              reservationRef: null,
+            },
+          ]),
+        'required',
+      )
+      .pipe(Effect.provideContext(context));
+    expect(reserved?.outcome).toBe('RESERVED');
+    const reservation = Schema.decodeUnknownExit(ReservePaymentTermRetirementResultSchema)(reserved?.payload);
+    assert.isTrue(Exit.isSuccess(reservation));
+    if (Exit.isSuccess(reservation)) {
+      expect(reservation.value.effectiveAt).toBe(effectiveAt);
+    }
   });
   return true;
 });

@@ -10,6 +10,7 @@ import {
   TRUST_ROUTINES,
   manifestEntryForRole,
 } from '../postgres/database-role-manifest.mts';
+import { SHARED_RUNTIME_REVOKED_SEQUENCES } from '../postgres/runtime-role-grants.mts';
 
 const explicitEntries = DATABASE_ROLE_GRANT_MANIFEST.flatMap((entry) => (entry.kind === 'explicit' ? [entry] : []));
 const schemaOf = (qualifiedName: string): string => qualifiedName.slice(0, qualifiedName.indexOf('.'));
@@ -36,6 +37,10 @@ const sharedRuntimeTrustRoutines = [
   lockAccessScopeFenceSignature,
 ];
 
+it('reserves the Catalog source impact sequence for the owner fence', () => {
+  expect(SHARED_RUNTIME_REVOKED_SEQUENCES).toEqual(['catalog.search_source_impacts_impact_seq_seq']);
+});
+
 it('keeps every shared runtime exception within its exact owner privileges', () => {
   const entry = manifestEntryForRole('ontos_runtime');
   expect(entry?.kind).toBe('legacy_shared');
@@ -43,12 +48,25 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     return;
   }
   expect(entry.tableGrantExceptions?.map(({ privileges, table }) => ({ privileges, table }))).toEqual([
+    { privileges: ['select'], table: 'catalog.product_inventory_epochs' },
+    { privileges: ['select', 'insert', 'update', 'delete'], table: 'catalog.products' },
+    { privileges: ['select', 'insert'], table: 'core.search_projection_invalidations' },
+    { privileges: ['select', 'insert', 'update'], table: 'core.search_representation_sources' },
+    { privileges: ['select', 'insert', 'update'], table: 'core.search_representations' },
     { privileges: [], table: 'core.source_execution_fences' },
     { privileges: [], table: 'core.source_execution_gate_actions' },
     { privileges: [], table: 'core.source_execution_gates' },
     {
-      privileges: ['select', 'insert', 'delete'],
+      privileges: [],
       table: 'assortment.gateway_assertion_redemptions',
+    },
+    { privileges: [], table: 'assortment.guest_coverage_builds' },
+    { privileges: [], table: 'assortment.guest_coverage_members' },
+    { privileges: [], table: 'assortment.guest_coverage_pages' },
+    { privileges: [], table: 'assortment.guest_coverage_seals' },
+    {
+      privileges: ['select', 'insert', 'delete'],
+      table: 'commerce_search.gateway_assertion_redemptions',
     },
     {
       privileges: ['select', 'insert', 'delete'],
@@ -82,7 +100,7 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
       table: 'commerce_market_catalog.market_retirement_admissions',
     },
     {
-      privileges: ['select', 'insert'],
+      privileges: ['select', 'insert', 'delete'],
       table: 'symmy_integration.gateway_assertion_redemptions',
     },
     {
@@ -93,7 +111,32 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
       privileges: ['select'],
       table: 'symmy_integration.job_routes',
     },
+    { privileges: ['select', 'insert'], table: 'catalog.discovery_field_grant_revisions' },
+    { privileges: ['select', 'insert'], table: 'catalog.discovery_localized_label_revisions' },
+    { privileges: ['select', 'insert'], table: 'catalog.discovery_unit_binding_revisions' },
+    { privileges: ['select', 'insert', 'update'], table: 'catalog.discovery_field_grants' },
+    { privileges: ['select', 'insert', 'update'], table: 'catalog.discovery_localized_labels' },
+    { privileges: ['select', 'insert', 'update'], table: 'catalog.discovery_unit_bindings' },
+    { privileges: ['select'], table: 'catalog.search_source_epochs' },
+    { privileges: ['select'], table: 'catalog.search_source_impacts' },
+    { privileges: ['select', 'insert'], table: 'commerce_search.configuration_activations' },
+    { privileges: ['select', 'insert', 'update'], table: 'commerce_search.configuration_heads' },
+    { privileges: ['select', 'insert'], table: 'commerce_search.configuration_revisions' },
+    { privileges: ['select', 'insert'], table: 'commerce_search.configuration_sections' },
+    { privileges: ['select', 'insert'], table: 'commerce_search.configuration_validations' },
+    { privileges: ['select', 'insert'], table: 'commerce_search.lexicon_rule_retirements' },
+    { privileges: ['select'], table: 'commerce_search.discovery_slices' },
+    { privileges: ['select'], table: 'commerce_search.projection_runners' },
+    { privileges: ['select'], table: 'commerce_search.slice_lanes' },
+    { privileges: ['select'], table: 'commerce_search.slice_run_pages' },
+    { privileges: ['select'], table: 'commerce_search.slice_runs' },
   ]);
+  expect(
+    entry.tableGrantExceptions?.find(({ table }) => table === 'core.search_representation_sources')?.columns,
+  ).toEqual({ update: ['admission', 'fence', 'snapshot'] });
+  expect(entry.tableGrantExceptions?.find(({ table }) => table === 'core.search_representations')?.columns).toEqual({
+    update: ['snapshot', 'status'],
+  });
   for (const exception of entry.tableGrantExceptions ?? []) {
     expect(exception.reason.trim()).not.toBe('');
   }
@@ -193,7 +236,7 @@ it('derives trust routine executors from the identity flags', () => {
       routine.signature === readSourceExecutionFenceSignature
     ) {
       expect(executors).toEqual(actionRunners);
-      expect(executors).toEqual(['ontos_runtime', 'party_registry_runtime']);
+      expect(executors).toEqual(['assortment_runtime', 'ontos_runtime', 'party_registry_runtime']);
       expect(routine.securityDefiner).toBe(true);
     } else if (
       routine.signature === openSourceExecutionFenceSignature ||
@@ -210,7 +253,7 @@ it('derives trust routine executors from the identity flags', () => {
       expect(routine.securityDefiner).toBe(true);
     } else if (routine.signature === registeredWorkloadDeliverySignature) {
       expect(executors).toEqual(EffectArray.sort(['ontos_runtime', ...gatewayGrantRoles], Order.String));
-      expect(executors).toEqual(['ontos_runtime', 'party_registry_runtime']);
+      expect(executors).toEqual(['assortment_runtime', 'ontos_runtime', 'party_registry_runtime']);
       expect(routine.securityDefiner).toBe(true);
     } else if (routine.securityDefiner) {
       expect(executors, routine.signature).toEqual(gatewayGrantRoles);
@@ -258,4 +301,48 @@ it('pins the bearer-assertion logging settings exactly on the roles that handle 
     );
     expect(entry.databaseTemporary, entry.identity.role).toBe(entry.kind === 'legacy_shared');
   }
+});
+
+it('enrolls Assortment without giving the shared login owner data or giving the request login broad writes', () => {
+  const request = manifestEntryForRole('assortment_runtime');
+  expect(request?.kind).toBe('explicit');
+  if (request?.kind !== 'explicit') {
+    throw new Error('Assortment must have an explicit grant manifest');
+  }
+  expect(request.identity.gatewayScopeAudiences).toEqual(['assortment']);
+  const ownerTables = request.grants.tables.filter(({ table }) => table.startsWith('assortment.assortment_'));
+  expect(
+    EffectArray.sort(
+      ownerTables.filter(({ privileges }) => privileges.includes('insert')).map(({ table }) => table),
+      Order.String,
+    ),
+  ).toEqual([
+    'assortment.assortment_applicability_bindings',
+    'assortment.assortment_decision_evidence',
+    'assortment.assortment_rule_revisions',
+    'assortment.assortment_stable_rules',
+  ]);
+  expect(ownerTables.filter(({ privileges }) => privileges.includes('delete'))).toEqual([]);
+  expect(
+    ownerTables
+      .filter(({ privileges }) => privileges.includes('update'))
+      .map(({ columns, table }) => ({ columns, table })),
+  ).toEqual([{ columns: { update: ['stable_rule_id'] }, table: 'assortment.assortment_stable_rules' }]);
+  expect(
+    EffectArray.sort(
+      request.grants.tables
+        .filter(({ table }) => table.startsWith('assortment.guest_coverage_'))
+        .map(({ privileges, table }) => ({ privileges, table })),
+      Order.mapInput(Order.String, ({ table }: { readonly table: string }) => table),
+    ),
+  ).toEqual([
+    { privileges: ['select', 'insert'], table: 'assortment.guest_coverage_builds' },
+    { privileges: ['select', 'insert'], table: 'assortment.guest_coverage_members' },
+    { privileges: ['select', 'insert'], table: 'assortment.guest_coverage_pages' },
+    { privileges: ['select', 'insert'], table: 'assortment.guest_coverage_seals' },
+  ]);
+  expect(request.grants.tables.find(({ table }) => table === 'core.action_invocations')).toMatchObject({
+    columns: { update: ['status', 'completed_at', 'committed_reply_json'] },
+    privileges: ['select', 'insert', 'update'],
+  });
 });

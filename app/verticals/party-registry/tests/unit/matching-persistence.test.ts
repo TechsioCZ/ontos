@@ -41,6 +41,7 @@ import {
   resolveDuplicateCandidateCreate,
   resolveDuplicateCandidateMatch,
 } from '../../src/services/party-matching-persistence.service.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = Schema.decodeSync(TenantIdSchema)('10000000-0000-4000-8000-000000000001');
 const partyA = '20000000-0000-4000-8000-000000000001';
@@ -665,7 +666,7 @@ it.layer(
         expect(evidence.outboxMessages[0]?.domainEventIndex).toBe(0);
         expect(evidence.outboxMessages[0]?.message.topic).toBe('party.registry.official-identifier-added.v1');
         expect(evidence.outboxMessages[0]?.message.payloadJson).toEqual(evidence.domainEvents[0]?.payloadJson);
-      }),
+      }).pipe(withStubbedPersistenceStaffWriters),
   );
 
   testIt.effect(
@@ -699,7 +700,7 @@ it.layer(
         expect(subject.updates.some(({ table }) => table === partyOfficialIdentifiers)).toBe(false);
         expect(collector.snapshot().domainEvents).toEqual([]);
         expect(collector.snapshot().outboxMessages).toEqual([]);
-      }),
+      }).pipe(withStubbedPersistenceStaffWriters),
   );
 
   testIt.effect('repeated Candidate facts accepted in one reviewed transaction publish one identifier event', () =>
@@ -748,7 +749,7 @@ it.layer(
         'party.registry.official-identifier-added.v1',
       ]);
       expect(collector.snapshot().outboxMessages).toHaveLength(1);
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
   );
 
   testIt.effect(

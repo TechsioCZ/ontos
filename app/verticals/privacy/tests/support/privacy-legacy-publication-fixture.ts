@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-import { configureDatabasePool, parseDatabaseConnectionPair } from '@app/core-runtime';
+import { configureDatabasePool, parseDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeServices, NodeStream } from '@effect/platform-node';
 import { runMain } from '@effect/platform-node/NodeRuntime';
 import { PgClient } from '@effect/sql-pg';
@@ -118,7 +118,7 @@ const run = Effect.fn('PrivacyLegacyFixture.run')(function* run(
     return yield* failure('Owner fixture requires the creator-bound local test database');
   }
   const reactivity = yield* Reactivity.make;
-  const configuration = yield* configureDatabasePool(settings.admin);
+  const configuration = yield* configureDatabasePool(settings.admin, DATABASE_POOLS.operator);
   const client = yield* PgClient.make({ ...configuration, maxConnections: 1 }).pipe(
     Effect.provideService(Reactivity.Reactivity, reactivity),
   );

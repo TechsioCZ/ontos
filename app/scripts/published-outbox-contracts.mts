@@ -1,4 +1,5 @@
 import { ok as assertCondition } from 'node:assert';
+import type { PublishedNativeEffectClientContract } from './native-owner-client-publication.mts';
 
 export interface PublishedOutboxPackage {
   readonly exports?: Readonly<Record<string, string>>;
@@ -105,14 +106,27 @@ export const publishedResourceRefContractExports = (packageJson: PublishedOutbox
     }),
   );
 
-const publishedEffectClientContractExports = (packageJson: PublishedOutboxPackage): readonly string[] => {
+const publishedEffectClientContractExports = (
+  packageJson: PublishedOutboxPackage,
+  nativeClients: readonly PublishedNativeEffectClientContract[],
+): readonly string[] => {
   const appId = packageJson.modernjs?.appId;
-  return appId !== undefined &&
+  const aggregate =
+    appId !== undefined &&
     packageJson.modernjs?.apiRuntime === 'effect' &&
     packageJson.exports?.['./api'] === './shared/api.ts' &&
     packageJson.exports?.['./api/client'] === `./src/api/${appId}-client.ts`
-    ? ['./api/client']
-    : [];
+      ? ['./api/client']
+      : [];
+  const native = nativeClients.flatMap((proof) =>
+    proof.ownerPackageName === packageJson.name &&
+    packageJson.modernjs?.apiRuntime === 'effect' &&
+    packageJson.name === `@app/${appId}` &&
+    packageJson.exports?.[proof.exportKey] === proof.target
+      ? [proof.exportKey]
+      : [],
+  );
+  return [...aggregate, ...native];
 };
 
 const importedModuleSpecifiers = (source: string): readonly string[] =>
@@ -270,6 +284,7 @@ interface PublishedContractUsageInput {
   readonly dependencyPackageJson: PublishedOutboxPackage;
   readonly dependencyPackageName: string;
   readonly moduleSpecifiers: readonly string[];
+  readonly nativeEffectClientContracts?: readonly PublishedNativeEffectClientContract[];
   readonly projectReferenceDeclared: boolean;
   readonly readExportSource: (exportTarget: string) => string;
 }
@@ -310,7 +325,7 @@ const assertEffectClientUsage = (
   dependencySpecifiers: readonly string[],
   effectClientExports: readonly string[],
 ): void => {
-  if (effectClientExports.length === 1) {
+  if (effectClientExports.includes('./api/client')) {
     const specifier = `${input.dependencyPackageName}/api/client`;
     if (dependencySpecifiers.includes(specifier)) {
       const target = input.dependencyPackageJson.exports?.['./api/client'];
@@ -349,7 +364,10 @@ export const assertPublishedCrossMicroVerticalContractUsage = (input: PublishedC
 
   const outboxExports = publishedOutboxContractExports(input.dependencyPackageJson);
   const resourceExports = publishedResourceRefContractExports(input.dependencyPackageJson);
-  const effectClientExports = publishedEffectClientContractExports(input.dependencyPackageJson);
+  const effectClientExports = publishedEffectClientContractExports(
+    input.dependencyPackageJson,
+    input.nativeEffectClientContracts ?? [],
+  );
   const allowedSpecifiers = new Set(
     [...outboxExports, ...resourceExports, ...effectClientExports].map(
       (exportKey) => `${input.dependencyPackageName}${exportKey.slice(1)}`,

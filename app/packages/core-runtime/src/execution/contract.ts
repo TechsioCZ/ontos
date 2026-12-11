@@ -25,6 +25,7 @@ import type { OwnerAuthorizationDecision } from '../access/enforcement/owner-ove
 import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
+import type { CoreTransaction } from '../db/types.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { OperationContextUnavailable } from '../operations/errors.ts';
 import type { AnyReadRegistration } from '../reads/definition.ts';
@@ -122,16 +123,33 @@ const CallerSourceSchema = RequestPrincipalCallerSourceSchema;
 export type CallerSource = typeof CallerSourceSchema.Type;
 
 /**
+ * The owner transaction the services are built in, as the opener established it: its driver
+ * transaction, its trusted post-wait `operationAt`, and a guard bound to its body's lifetime. Only Core
+ * binds a transaction-bound service to it (a registered Shell system read's access gate); module code
+ * never receives it.
+ */
+export interface OwnerTransactionOpening {
+  readonly operationAt: DateTime.Utc;
+  readonly transaction: CoreTransaction;
+  /** Runs `effect` only while the transaction's body has not ended; afterwards it dies `transaction_ended`. */
+  readonly whileOpen: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+}
+
+/**
  * The operation's owner side, supplied by the kind adapter, which closes over everything kind-specific
  * (for a read: the owner authorization question and overlay, the workload admission carrier and main
  * decision, the list predicate and the read's service factory).
  */
 export interface OwnerBinding<Services, Requirements> {
-  /** The operation's services in one transaction. A failure is `TransactionAborted('database_unavailable')`. */
+  /**
+   * The operation's services in one transaction, after its owner rule allowed it. A failure is
+   * `TransactionAborted('database_unavailable')`.
+   */
   readonly build: (
     transaction: ScopedTransactionExecutor,
     scope: OperationalScope,
     compositionRevision: string | undefined,
+    opening: OwnerTransactionOpening,
   ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>;
   /** The owner rule at `operationAt`, read through the sealed scoped transaction; never fails. */
   readonly decide: (

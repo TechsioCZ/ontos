@@ -64,6 +64,7 @@ const active = {
   lifecycle: 'ACTIVE',
   observedAt: '2026-09-22T09:59:59.000Z',
   revision: 3,
+  storefrontApplicationId: 'abababab-abab-4bab-8bab-abababababab',
 } satisfies CurrentStorefrontApplicationSnapshot;
 const revised: CurrentStorefrontApplicationSnapshot = {
   ...active,
@@ -88,7 +89,12 @@ const persistence = (
 const context = (services: CurrentStorefrontApplicationPersistence, scope: OperationalScope = trustedScope) => ({
   readKey: 'commerce.storefront-registry.api.verify-current-storefront-application-v1',
   scope,
-  services,
+  services: {
+    ...services,
+    buildAdmitted: false,
+    clientAdmitted: false,
+    clientBinding: { load: () => Effect.die('Only the live Guest relay loads a storefront client binding') },
+  },
 });
 const currentContext = activeOption.pipe(persistence, context);
 const revisedContext = revisedOption.pipe(persistence, context);
@@ -105,8 +111,15 @@ const currentProof = Schema.decodeSync(CurrentStorefrontApplicationCurrentSchema
   nextApplicabilityBoundary: active.effectiveTo,
   observedAt: active.observedAt,
   outcome: 'CURRENT',
-  ownerRevision: 'storefront-application:shop-cz:r3:g7',
+  ownerRevision: `storefront-application:${active.storefrontApplicationId}:r3`,
+  storefrontApplicationId: active.storefrontApplicationId,
 });
+
+const verifyAgainst = (snapshot: CurrentStorefrontApplicationSnapshot) =>
+  handleVerifyCurrentStorefrontApplicationV1(
+    { observedProof: currentProof, originalRequest },
+    Option.some(snapshot).pipe(persistence, context),
+  ).pipe(Effect.map(({ result }) => result.state));
 
 describe('Verify Current Storefront Application v1', () => {
   it.effect('confirms an exact matching request and owner revision', () =>
@@ -139,6 +152,23 @@ describe('Verify Current Storefront Application v1', () => {
     handleVerifyCurrentStorefrontApplicationV1({ observedProof: currentProof, originalRequest }, revisedContext).pipe(
       Effect.tap((result) => Effect.sync(() => expect(result.result.state).toBe('STALE'))),
     ),
+  );
+
+  it.effect('keeps an application proof current across other applications and stale across its own identity', () =>
+    Effect.gen(function* verifyApplicationLocalIdentity() {
+      // Registering or revising another application only moves the Tenant collection generation.
+      expect(yield* verifyAgainst({ ...active, generation: 9 })).toBe('CURRENT');
+      // Revising this application, or recreating its slug as a new application, changes its material identity.
+      expect(yield* verifyAgainst({ ...active, revision: 4 })).toBe('STALE');
+      expect(
+        yield* verifyAgainst({
+          ...active,
+          revision: 1,
+          storefrontApplicationId: 'cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd',
+        }),
+      ).toBe('STALE');
+      expect(yield* verifyAgainst({ ...active, effectiveTo: '2026-09-22T10:00:00.000Z' })).not.toBe('CURRENT');
+    }),
   );
 
   it.effect('marks missing owner evidence stale and reports persistence failure unavailable', () =>

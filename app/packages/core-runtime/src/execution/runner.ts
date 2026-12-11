@@ -29,6 +29,7 @@ import type {
 import { KernelCalls } from './kernel-calls.ts';
 import type { KernelCallsService } from './kernel-calls.ts';
 import { KernelSessions } from './kernel-sessions.ts';
+import type { KernelSessionOpenOptions } from './kernel-sessions.ts';
 import { KernelTransactions } from './kernel-transactions.ts';
 import type { KernelTransactionsService } from './kernel-transactions.ts';
 
@@ -414,6 +415,7 @@ const openSession = Effect.fn('KernelSessions.open')(function* openSession<
   ports: KernelPorts,
   execution: KernelExecution<Calls, Identity>,
   owner: OwnerBinding<Services, Requirements>,
+  options: KernelSessionOpenOptions = {},
 ): Effect.fn.Return<KernelSession<Services, Calls, Identity>, TransactionAborted, Requirements | Scope.Scope> {
   const captured = yield* Effect.context<Requirements>();
   const sessionScope = yield* Scope.Scope;
@@ -422,12 +424,14 @@ const openSession = Effect.fn('KernelSessions.open')(function* openSession<
   // the rollback of the check left behind.
   let deniedAtOpen = false;
   const checkExit = yield* Effect.exit(
-    ports.checkOwner(
-      { execution: transactionExecution(execution), sequence: 0 },
-      observingDenial(owner, () => {
-        deniedAtOpen = true;
-      }),
-    ),
+    options.ownerDecided === true
+      ? Effect.void
+      : ports.checkOwner(
+          { execution: transactionExecution(execution), sequence: 0 },
+          observingDenial(owner, () => {
+            deniedAtOpen = true;
+          }),
+        ),
   );
   if (Exit.isFailure(checkExit)) {
     return yield* deniedAtOpen ? Effect.fail(ownerDeniedFrom(checkExit.cause)) : Effect.failCause(checkExit.cause);
@@ -500,6 +504,6 @@ export const KernelSessionsLive: Layer.Layer<KernelSessions, never, KernelTransa
       execute: kernelCalls.execute,
       open: kernelTransactions.open,
     };
-    return KernelSessions.of({ open: (execution, owner) => openSession(ports, execution, owner) });
+    return KernelSessions.of({ open: (execution, owner, options) => openSession(ports, execution, owner, options) });
   }),
 );

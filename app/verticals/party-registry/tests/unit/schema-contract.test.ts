@@ -256,8 +256,15 @@ it('models Party identity and assertion history without conflating effective and
     'party_parties_first_name_ck',
     'party_parties_last_name_ck',
     'party_parties_revision_ck',
+    'party_parties_staff_entry_revision_ck',
     'party_parties_type_ck',
   ]);
+  // The OntOS Search staff entry revision is a durable owner counter, never a clock reading.
+  expect(
+    partyConfig.columns.some(
+      (column) => column.name === 'staff_entry_revision' && column.notNull && column.getSQLType() === 'bigint',
+    ),
+  ).toBe(true);
   const assertionConfig = configOf(partyFactAssertions);
   for (const column of [
     'valid_from',

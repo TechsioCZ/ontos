@@ -20,7 +20,7 @@ import {
   PriceGroupReasonSchema,
 } from '../../shared/domain/price-group.ts';
 import type { PriceGroupCatalogPersistence } from '../persistence/price-group-catalog-persistence.ts';
-import { priceGroupCatalogPersistenceForScope } from '../persistence/price-group-catalog-persistence.ts';
+import { priceGroupStaffSearchedPersistenceForScope } from '../services/price-group-staff-index.service.ts';
 import { createRetirePriceGroupPricingPriceGroupRetirementAcceptedOutboxMessage } from './retire-price-group-pricing-price-group-retirement-accepted.outbox-message.ts';
 
 export type { RetirePriceGroupPayload } from '../../shared/actions/retire-price-group.ts';
@@ -129,7 +129,7 @@ export const retirePriceGroupAction = defineAction(
     schemaVersion: '1',
   },
   handleRetirePriceGroup,
-  priceGroupCatalogPersistenceForScope,
+  priceGroupStaffSearchedPersistenceForScope,
 );
 
 // <generated-outbox-message-exports>

@@ -13,6 +13,8 @@ import {
 } from '../../shared/domain/project.ts';
 import type { Project } from '../../shared/domain/project.ts';
 import { makeProjectPersistenceService } from '../services/project-persistence.service.ts';
+import { writeProjectStaffEntry } from '../services/project-staff-index.service.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { requireActiveProject } from '../services/project-lifecycle-guard.service.ts';
 import type {
   ProjectLookup,
@@ -37,7 +39,9 @@ export const UpdateProjectErrorSchema = Schema.Union([
 
 interface Services {
   readonly findForLifecycleGuard: (projectId: string) => Effect.Effect<ProjectLookup, ProjectPersistenceError>;
-  readonly update: (values: UpdateProjectValues) => Effect.Effect<Project, ProjectPersistenceError>;
+  readonly update: (
+    values: UpdateProjectValues,
+  ) => Effect.Effect<Project, ProjectPersistenceError, CoreSearchStaffWriters>;
 }
 
 export const makeUpdateProjectHandler = (services: Services) =>
@@ -113,7 +117,11 @@ export const updateProjectAction = defineAction(
     });
     return Effect.succeed({
       findForLifecycleGuard: persistence.findForLifecycleGuard,
-      update: persistence.update,
+      // The updated Project's staff search entry changes in this same transaction.
+      update: (values: UpdateProjectValues) =>
+        persistence
+          .update(values)
+          .pipe(Effect.tap((project) => writeProjectStaffEntry(transaction, scope, project.projectId))),
     });
   },
 );

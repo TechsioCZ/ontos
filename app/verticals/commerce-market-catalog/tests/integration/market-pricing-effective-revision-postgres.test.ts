@@ -70,6 +70,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { StorefrontApplicationValidationUnavailable } from '../../src/integrations/current-storefront-application.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
@@ -96,8 +97,11 @@ import {
   markets,
 } from '../../src/database/schema.ts';
 import { marketResolutionPersistenceForScope } from '../../src/persistence/market-resolution-persistence.ts';
+import { UnrecordedStaffWritersLive } from '../support/unrecorded-staff-writers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
+  // The Market writes of these scenarios record their staff search entries nowhere: pricing is the subject.
+  Layer.provideMerge(UnrecordedStaffWritersLive),
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
@@ -549,6 +553,8 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     );
     const redemptionLayer = GatewayAssertionRedemptionLive.pipe(
       Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+      Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+      Layer.provide(Reactivity.layer),
       Layer.provide(databaseConfig),
     );
     const compositionSource = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));

@@ -53,6 +53,7 @@ import { reviseProductTypeRecoveryRead } from '../../src/api/revise-product-type
 import { reviseProductUnitRecoveryRead } from '../../src/api/revise-product-unit-recovery.read.ts';
 import { reviseSetCompositionRecoveryRead } from '../../src/api/revise-set-composition-recovery.read.ts';
 import { retireBrandRecoveryRead } from '../../src/api/retire-brand-recovery.read.ts';
+import { governDiscoveryAuthorityRecoveryRead } from '../../src/api/govern-discovery-authority-recovery.read.ts';
 import { governProductAttributeApplicabilityRecoveryRead } from '../../src/api/govern-product-attribute-applicability-recovery.read.ts';
 import { governVariantAllowedValuesRecoveryRead } from '../../src/api/govern-variant-allowed-values-recovery.read.ts';
 import { governVariantAxesRecoveryRead } from '../../src/api/govern-variant-axes-recovery.read.ts';
@@ -86,16 +87,24 @@ import { colorHistoryRead } from '../../src/api/color-history.read.ts';
 import { catalogMediaCurrentRead } from '../../src/api/catalog-media-current.read.ts';
 import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
+import { catalogProductInventoryRead } from '../../src/api/catalog-product-inventory.read.ts';
+import { catalogSearchCurrentnessRead } from '../../src/api/catalog-search-currentness.read.ts';
+import { catalogSearchSourceRead } from '../../src/api/catalog-search-source.read.ts';
+import { discoveryClassificationsRead } from '../../src/api/discovery-classifications.read.ts';
+import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
 import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
+import { assortmentProductCurrentRead } from '../../src/api/assortment-product-current.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
 import { effectiveAttributeValuesCurrentRead } from '../../src/api/effective-attribute-values-current.read.ts';
 import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
 import { gtinHistoryRead } from '../../src/api/gtin-history.read.ts';
+import { listProductCategoriesRead } from '../../src/api/list-product-categories.read.ts';
+import { listProductsRead } from '../../src/api/list-products.read.ts';
 import { listRecordedVariantsRead } from '../../src/api/list-recorded-variants.read.ts';
 import { manufacturerRelationCurrentRead } from '../../src/api/manufacturer-relation-current.read.ts';
 import { manufacturerRelationHistoryRead } from '../../src/api/manufacturer-relation-history.read.ts';
@@ -104,6 +113,7 @@ import { productCategoryHistoryRead } from '../../src/api/product-category-histo
 import { productDetailRead } from '../../src/api/product-detail.read.ts';
 import { productHistoryRead } from '../../src/api/product-history.read.ts';
 import { productVariantSnapshotRead } from '../../src/api/product-variant-snapshot.read.ts';
+import { publicCategorySearchRead } from '../../src/api/public-category-search.read.ts';
 import { variantHistoryRead } from '../../src/api/variant-history.read.ts';
 import { packageDefinitionHistoryRead } from '../../src/api/package-definition-history.read.ts';
 import { packageOptionHistoryRead } from '../../src/api/package-option-history.read.ts';
@@ -187,6 +197,7 @@ const reads = [
   reviseProductUnitRecoveryRead,
   reviseSetCompositionRecoveryRead,
   retireBrandRecoveryRead,
+  governDiscoveryAuthorityRecoveryRead,
   governProductAttributeApplicabilityRecoveryRead,
   governVariantAllowedValuesRecoveryRead,
   governVariantAxesRecoveryRead,
@@ -220,16 +231,24 @@ const reads = [
   catalogMediaCurrentRead,
   catalogDocumentCurrentRead,
   catalogSourceResolutionRead,
+  catalogProductInventoryRead,
+  catalogSearchCurrentnessRead,
+  catalogSearchSourceRead,
+  discoveryClassificationsRead,
+  guestProductClassificationRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
   assortmentProductClassificationBatchV1Read,
   assortmentProductClassificationV1Read,
+  assortmentProductCurrentRead,
   createProductRecoveryRead,
   effectiveAttributeValuesCurrentRead,
   gtinCurrentRead,
   gtinHistoryRead,
+  listProductCategoriesRead,
+  listProductsRead,
   listRecordedVariantsRead,
   manufacturerRelationCurrentRead,
   manufacturerRelationHistoryRead,
@@ -238,6 +257,7 @@ const reads = [
   productDetailRead,
   productHistoryRead,
   productVariantSnapshotRead,
+  publicCategorySearchRead,
   variantHistoryRead,
   packageDefinitionHistoryRead,
   packageOptionHistoryRead,
@@ -374,6 +394,26 @@ it('keeps read, ordinary edit, shared-definition, and high-impact lifecycle auth
       scope: 'tenant',
     });
   }
+  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.govern-discovery-authority');
+  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.govern-discovery-authority');
+  expect(bundles.CATALOG_LIFECYCLE_MANAGER).not.toContain('commerce.catalog.govern-discovery-authority');
+  expect(catalogPublicOperationContracts['commerce.catalog.govern-discovery-authority']).toEqual({
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.govern-discovery-authority',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(bundles.CATALOG_READER).toContain('commerce.catalog.read.govern-discovery-authority-recovery');
+  expect(catalogPublicOperationContracts['commerce.catalog.api.govern-discovery-authority-recovery']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
+    scope: 'tenant',
+    version: '1',
+  });
   expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.activate-package-option');
   expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.retire-package-option');
   for (const productAction of [

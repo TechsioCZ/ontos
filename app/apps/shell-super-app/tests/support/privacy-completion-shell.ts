@@ -14,6 +14,8 @@ import {
   runAction,
   TrustedPrincipalContextSchema,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { PrincipalResolverService, TrustedPrincipalContext } from '@app/core-runtime';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
@@ -291,7 +293,12 @@ const serve = Effect.scoped(
     const resolver = yield* Layer.build(
       PrincipalResolverLive({
         authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      }).pipe(Layer.provide(CorePersistenceLive), Layer.provide(DatabaseConfigLive)),
+      }).pipe(
+        Layer.provide(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
+        Layer.provide(DatabaseConfigLive),
+      ),
     );
     const authentication = yield* makeAuthenticationService({ allowFixtureSignUp: true }).pipe(
       Effect.provideService(AuthConfig, configuration),

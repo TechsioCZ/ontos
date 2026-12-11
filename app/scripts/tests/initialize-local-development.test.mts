@@ -7,6 +7,8 @@ import { Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 
+import { bootstrapScopesOf } from '../../packages/core-runtime/src/access/bootstrap/persistence.ts';
+import { LegalEntityIdSchema, TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import { installedModuleKeysOf } from '../../packages/core-runtime/src/install/installation-runtime.ts';
 import { decodeAccessDeclarationOrThrow } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 import type { AccessCatalogModule } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
@@ -18,10 +20,12 @@ import type { deriveOntosModuleDeploymentContract } from '../generate-ontos-modu
 import {
   LOCAL_DEVELOPMENT_VERTICALS,
   LOCAL_DEVELOPMENT_CONTEXT,
+  LOCAL_DEVELOPMENT_SECOND_LEGAL_ENTITY,
   LocalDevelopmentInitializationError,
   classifyExactLocalRecord,
   classifyLocalModuleState,
   deriveActivatedModuleIds,
+  localStaffGrant,
   moduleStateIdFor,
   parseLocalDevelopmentConfiguration,
   reconcileCoreContext,
@@ -38,7 +42,14 @@ const localEnvironment = {
   ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'development',
 } as const;
 
-const LOCAL_AUTH_USER_ID = 'local-auth-user';
+const LOCAL_ACCOUNTS = [
+  {
+    authBindingId: LOCAL_DEVELOPMENT_CONTEXT.authBindingId,
+    authUserId: 'local-auth-user',
+    principalDisplayName: LOCAL_DEVELOPMENT_CONTEXT.principalDisplayName,
+    principalId: LOCAL_DEVELOPMENT_CONTEXT.principalId,
+  },
+];
 const INVENTORY_MODULE_ID = 'inventory.core';
 const LOCAL_MODULES_DIRECTORY_PREFIX = 'ontos-local-modules-';
 const CUSTOMER_CONTEXT_VERTICAL_ID = 'commerce-customer-context';
@@ -50,12 +61,7 @@ const CATALOG_MODULE_ID = 'commerce.catalog';
 const TOPOLOGY_DIRECTORY = 'topology';
 const TOPOLOGY_PATH = 'topology/reference-topology.json';
 const topology = JSON.stringify({
-  verticals: [
-    { id: PARTY_REGISTRY_VERTICAL_ID },
-    { id: MARKET_CATALOG_VERTICAL_ID },
-    { id: CUSTOMER_CONTEXT_VERTICAL_ID },
-    { id: 'inventory' },
-  ],
+  verticals: [...LOCAL_DEVELOPMENT_VERTICALS, 'inventory'].map((id) => ({ id })),
 });
 
 const moduleContract = (moduleId: string): Effect.Success<ReturnType<typeof deriveOntosModuleDeploymentContract>> =>
@@ -159,12 +165,31 @@ it.effect('derives the fixed local commerce launch modules through generated own
     yield* Effect.tryPromise(() => writeFile(path.join(root, TOPOLOGY_PATH), topology, 'utf-8'));
     expect(
       yield* deriveActivatedModuleIds(root, deriveVerticalCoreContract).pipe(Effect.provide(NodeServices.layer)),
-    ).toEqual(['commerce-customer-context.core', 'commerce-market-catalog.core', 'party-registry.core']);
-    expect(LOCAL_DEVELOPMENT_VERTICALS).toEqual([
-      PARTY_REGISTRY_VERTICAL_ID,
-      MARKET_CATALOG_VERTICAL_ID,
-      CUSTOMER_CONTEXT_VERTICAL_ID,
+    ).toEqual([
+      'assortment.core',
+      'catalog.core',
+      'commerce-customer-context.core',
+      'commerce-market-catalog.core',
+      'commerce-search.core',
+      'commerce-storefront-api.core',
+      'content.core',
+      'party-registry.core',
+      'payment-term-catalog.core',
+      'price-group-catalog.core',
+      'pricing.core',
+      'projects.core',
+      'storefront-registry.core',
+      'tax.core',
     ]);
+    // The commerce launch owners and every OntOS Search staff contributor are active for the Local Tenant.
+    expect(LOCAL_DEVELOPMENT_VERTICALS).toEqual(
+      expect.arrayContaining([
+        PARTY_REGISTRY_VERTICAL_ID,
+        MARKET_CATALOG_VERTICAL_ID,
+        CUSTOMER_CONTEXT_VERTICAL_ID,
+        'content',
+      ]),
+    );
   }),
 );
 
@@ -242,7 +267,7 @@ it.effect('a late module conflict rolls back Core bootstrap and retains its type
       }),
     );
 
-    const conflict = yield* reconcileCoreContext(database, LOCAL_AUTH_USER_ID, [PARTY_REGISTRY_MODULE_ID]).pipe(
+    const conflict = yield* reconcileCoreContext(database, LOCAL_ACCOUNTS, [PARTY_REGISTRY_MODULE_ID]).pipe(
       Effect.flip,
     );
 
@@ -268,7 +293,7 @@ it.effect('native commit failure becomes a typed bootstrap error', () =>
         : Effect.succeed([]),
     );
 
-    const error = yield* reconcileCoreContext(database, LOCAL_AUTH_USER_ID, []).pipe(Effect.flip);
+    const error = yield* reconcileCoreContext(database, LOCAL_ACCOUNTS, []).pipe(Effect.flip);
     expect(error.code).toBe('local_persistence_failed');
   }),
 );
@@ -284,8 +309,32 @@ it.effect('bootstrap preserves unrelated defects after native rollback', () =>
       }),
     );
 
-    const exit = yield* reconcileCoreContext(database, LOCAL_AUTH_USER_ID, []).pipe(Effect.exit);
+    const exit = yield* reconcileCoreContext(database, LOCAL_ACCOUNTS, []).pipe(Effect.exit);
     expect(exit).toEqual(Exit.die(defect));
     expect(statements.at(-1)).toBe('ROLLBACK');
+  }),
+);
+
+it.effect('local staff accounts hold tenant-wide, one-company or Shell-only access', () =>
+  Effect.sync(() => {
+    const scopes = bootstrapScopesOf(TenantIdSchema.make(LOCAL_DEVELOPMENT_CONTEXT.tenantId), [
+      LegalEntityIdSchema.make(LOCAL_DEVELOPMENT_CONTEXT.legalEntityId),
+      LegalEntityIdSchema.make(LOCAL_DEVELOPMENT_SECOND_LEGAL_ENTITY.legalEntityId),
+    ]);
+    const [tenantContext, ownCompany] = scopes;
+    expect(localStaffGrant('tenant', scopes)).toEqual({
+      assignments: [{ role: 'full-access', scopes }],
+      member: scopes,
+    });
+    // The company person cannot select the second company and lists records only in its own; in the tenant
+    // context it holds just the Shell's reads, so tenant records of the search contributors stay hidden.
+    expect(localStaffGrant('company', scopes)).toEqual({
+      assignments: [
+        { role: 'shell-only', scopes: [tenantContext] },
+        { role: 'full-access', scopes: [ownCompany] },
+      ],
+      member: [tenantContext, ownCompany],
+    });
+    expect(localStaffGrant('none', scopes)).toEqual({ assignments: [{ role: 'shell-only', scopes }], member: scopes });
   }),
 );

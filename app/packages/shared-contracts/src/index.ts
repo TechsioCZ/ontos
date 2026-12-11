@@ -112,6 +112,7 @@ export {
   GatewayContextProtectedHeaderSchema,
   GatewayContextRequestSchema,
   GatewayContextResponseSchema,
+  GatewayDelegatedContextResponseSchema,
   GatewayForbiddenProblemSchema,
   GatewayInternalProblemSchema,
   GatewayRateLimitedProblemSchema,

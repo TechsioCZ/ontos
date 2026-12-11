@@ -226,7 +226,15 @@ export type {
   SafeLegalEntity,
 } from './auth/legal-entity-context.ts';
 export { DatabaseConnectionError } from './db/client.ts';
-export { DEFAULT_DATABASE_POOL_DEADLINES, configureDatabasePool } from './db/pool-configuration.ts';
+export {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  DEFAULT_DATABASE_POOL_DEADLINES,
+  configureDatabasePool,
+  observeDatabasePool,
+  openDatabasePool,
+} from './db/pool-configuration.ts';
+export { OwnerDatabasePool } from './db/owner-database-pool.ts';
 export { databaseRuntime } from '#database-runtime';
 export type { DatabaseConnectionPair } from './db/config.ts';
 export type { DatabaseRuntime } from './db/database-runtime.ts';
@@ -236,10 +244,12 @@ export {
   BEARER_ASSERTION_ROLE_SETTINGS,
   DATABASE_IDENTITIES,
   DEDICATED_IDENTITY_MODULE_KEYS,
+  ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
+  STRUCTURED_SEARCH_STAFF_ROUTINES,
   TRUST_ROUTINES,
 } from './db/database-identity-manifest.ts';
 export type {
@@ -255,7 +265,7 @@ export type {
   DatabaseUrlKey,
 } from './db/database-identity-manifest.ts';
 export { gatewayScopeGrantRoleForAudience } from './db/database-identities.ts';
-export type { DatabasePoolDeadlines } from './db/pool-configuration.ts';
+export type { DatabasePoolDeadlines, DatabasePoolSettings } from './db/pool-configuration.ts';
 export { CorePersistenceLive } from './runtime-infrastructure.ts';
 export {
   DatabaseConfig,
@@ -576,6 +586,7 @@ export type {
   ReadServiceFactory,
   ResolvedReadPermissionTarget,
   ResolvedReadConditionalPermissionRequirement,
+  ShellSystemReadAccess,
 } from './reads/definition.ts';
 export type { ReadEvidenceMetadata, ReadHandlerContext, ReadHandlerResult } from './reads/context.ts';
 export type { ReadLoadContext } from './reads/definition.ts';
@@ -598,8 +609,16 @@ export {
 } from './reads/errors.ts';
 export type { ReadCoreError } from './reads/errors.ts';
 export {
+  CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+  coreSearchGenerationDigest,
+  coreSearchGenerationPageFingerprint,
+  CoreSearchApplyChangeSchema,
+  CoreSearchCheckpointSchema,
   CoreSearchFacetSchema,
+  CoreSearchGenerationCommandSchema,
+  CoreSearchGenerationProgressSchema,
   CoreSearchMetadataFieldSchema,
+  CoreSearchPageRequestSchema,
   CoreSearchProjectionDocumentSchema,
   CoreSearchProjectionHitSchema,
   CoreSearchProjectionInvalid,
@@ -607,6 +626,7 @@ export {
   CoreSearchProjectionReplacementSchema,
   CoreSearchProjectionStore,
   CoreSearchProjectionUnavailable,
+  CoreSearchProjectionUnitSchema,
   CoreSearchQueryRuntime,
   CoreSearchQuerySchema,
   CoreSearchResourceRefSchema,
@@ -615,16 +635,30 @@ export {
   decodeCoreSearchProjectionReplacement,
   createCoreSearchQueryRuntime,
   makeInMemoryCoreSearchProjectionStore,
+  coreSearchStructuredSliceReadable,
+  resolveCoreSearchStructuredProfile,
+  validateCoreSearchStructuredDocument,
+  validateCoreSearchStructuredPin,
 } from './search/projection.ts';
 export type {
   CoreSearchAuthorization,
+  CoreSearchCheckpoint,
+  CoreSearchCoverageValidation,
   CoreSearchFacet,
+  CoreSearchGenerationCommand,
+  CoreSearchGenerationProgress,
+  CoreSearchGenerationState,
   CoreSearchMetadataField,
+  CoreSearchPage,
+  CoreSearchPageRequest,
   CoreSearchProjectionDocument,
   CoreSearchProjectionHit,
   CoreSearchProjectionStoreService,
+  CoreSearchProjectionRegistration,
+  CoreSearchProjectionUnit,
   CoreSearchQuery,
   CoreSearchQueryRuntimeService,
+  CoreSearchStructuredBinding,
   CoreSearchResourceRef,
   CoreSearchTemporalFacet,
   CoreSearchTextField,
@@ -632,8 +666,70 @@ export type {
   CoreSearchProjectionReplacement,
 } from './search/projection.ts';
 export {
+  CORE_SEARCH_LEXICAL_TIER_MECHANISMS,
+  CORE_SEARCH_TIER_MECHANISMS,
+  CORE_SEARCH_WEIGHT_CLASSES,
+  CoreSearchDecimalSchema,
+  CoreSearchRankAdjustmentSchema,
+  CoreSearchStructuredCountRequestSchema,
+  CoreSearchStructuredCursorKeySchema,
+  CoreSearchStructuredCursorSchema,
+  CoreSearchStructuredDocumentSchema,
+  CoreSearchStructuredFacetValueSchema,
+  CoreSearchStructuredFilterSchema,
+  CoreSearchStructuredOrderSchema,
+  CoreSearchStructuredPageBasisSchema,
+  CoreSearchStructuredPageRequestSchema,
+  CoreSearchStructuredProfileSchema,
+  CoreSearchStructuredScopeIdSchema,
+  CoreSearchStructuredStore,
+  canonicalCoreSearchDecimal,
+  compareCoreSearchDecimal,
+  compareCoreSearchText,
+  coreSearchStructuredCursorAfter,
+  coreSearchStructuredDocumentViolation,
+  coreSearchStructuredProfileFingerprint,
+} from './search/structured/contracts.ts';
+export type {
+  CoreSearchDecimal,
+  CoreSearchRankAdjustment,
+  CoreSearchStructuredCodeCompatibility,
+  CoreSearchStructuredCodeMatch,
+  CoreSearchStructuredCodeState,
+  CoreSearchStructuredCount,
+  CoreSearchStructuredCountBucket,
+  CoreSearchStructuredCountRequest,
+  CoreSearchStructuredCursor,
+  CoreSearchStructuredCursorInput,
+  CoreSearchStructuredCursorKey,
+  CoreSearchStructuredCursorKeyInput,
+  CoreSearchStructuredDocument,
+  CoreSearchStructuredDocumentInput,
+  CoreSearchStructuredFacetValue,
+  CoreSearchStructuredFilter,
+  CoreSearchStructuredHit,
+  CoreSearchStructuredMetricMembers,
+  CoreSearchStructuredOrder,
+  CoreSearchStructuredOrderDirection,
+  CoreSearchStructuredOrderInput,
+  CoreSearchStructuredPage,
+  CoreSearchStructuredPageBasis,
+  CoreSearchStructuredPageRequest,
+  CoreSearchStructuredPageRequestInput,
+  CoreSearchStructuredProfile,
+  CoreSearchStructuredProfileInput,
+  CoreSearchStructuredRetireInput,
+  CoreSearchStructuredRetireResult,
+  CoreSearchStructuredSlotEvidence,
+  CoreSearchStructuredStoreService,
+  CoreSearchTierMechanism,
+  CoreSearchWeightClass,
+  LexicalTierMechanism,
+} from './search/structured/contracts.ts';
+export {
   CoreSearchProjectionStoreLive,
   CoreSearchQueryRuntimeLive,
+  makeCoreSearchProjectionStoreLive,
   makePostgresCoreSearchProjectionStore,
 } from './search/persistence.ts';
 export {

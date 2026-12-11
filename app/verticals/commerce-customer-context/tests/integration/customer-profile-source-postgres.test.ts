@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { ContextAccessLive, ReadRuntime, runAction, makeActiveApplicationCompositionService } from '@app/core-runtime';
+import {
+  ContextAccessLive,
+  ReadRuntime,
+  runAction,
+  makeActiveApplicationCompositionService,
+  requireModuleOperation,
+} from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -7,7 +13,7 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { PgClient } from '@effect/sql-pg';
 import { eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { EnsureRetailCustomerProfilePayloadSchema } from '../../shared/actions/ensure-retail-customer-profile.ts';
@@ -68,6 +74,117 @@ const partyReferenceKey = (reference: CustomerProfilePartySourceReference) =>
     reference.occurrenceId,
   ]);
 
+interface PageProofControl {
+  hold: ((recordId: string, requirement: string) => Effect.Effect<void, CommerceSourceProcessingRejected>) | null;
+}
+
+const assertPageProofFanout = <E, R>(
+  read: Effect.Effect<readonly string[], E, R>,
+  control: PageProofControl,
+  fiveKeys: readonly string[],
+  deny: boolean,
+) =>
+  Effect.scoped(
+    Effect.gen(function* observePageProofs() {
+      const firstFour = yield* Deferred.make<null>();
+      const fourthDecision = yield* Deferred.make<null>();
+      const fifthStarted = yield* Deferred.make<null>();
+      const finish = yield* Deferred.make<null>();
+      const siblingsInterrupted = yield* Deferred.make<null>();
+      const finishInterrupts = yield* Deferred.make<null>();
+      const started = new Set<string>();
+      const finalized = new Set<string>();
+      let active = 0;
+      let peak = 0;
+      let interrupted = 0;
+      let answered = false;
+      const finishInterruptedProof = Effect.fn('Test.finishInterruptedPageProof')(function* finishInterruptedProof(
+        recordId: string,
+        requirement: string,
+      ) {
+        interrupted += 1;
+        if (interrupted === 3) {
+          yield* Deferred.succeed(siblingsInterrupted, null);
+        }
+        yield* Deferred.await(finishInterrupts);
+        yield* requireModuleOperation(requirement).pipe(Effect.orDie);
+        finalized.add(recordId);
+      });
+      control.hold = (recordId, requirement) =>
+        Effect.gen(function* holdDecision() {
+          active += 1;
+          peak = Math.max(peak, active);
+          started.add(recordId);
+          if (started.size === 4) {
+            yield* Deferred.succeed(firstFour, null);
+          }
+          if (recordId === 'customer-005') {
+            yield* Deferred.succeed(fifthStarted, null);
+          }
+          if (recordId === 'customer-004') {
+            yield* Deferred.await(fourthDecision);
+            if (deny) {
+              return yield* new CommerceSourceProcessingRejected({
+                code: 'DENIED',
+                reason: 'Internal current protected-material decision',
+              });
+            }
+          } else {
+            yield* Deferred.await(finish);
+          }
+          return yield* Effect.void;
+        }).pipe(
+          Effect.onInterrupt(() => finishInterruptedProof(recordId, requirement)),
+          Effect.ensuring(
+            Effect.sync(() => {
+              active -= 1;
+            }),
+          ),
+        );
+      const settle = read.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            answered = true;
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.gen(function* drivePage() {
+        const fiber = yield* settle;
+        yield* Deferred.await(firstFour);
+        expect(started).toEqual(new Set(fiveKeys.slice(0, 4)));
+        expect(active).toBe(4);
+        yield* Deferred.succeed(fourthDecision, null);
+        if (deny) {
+          yield* Deferred.await(siblingsInterrupted);
+          expect(answered).toBe(false);
+          yield* Deferred.succeed(finishInterrupts, null);
+          expect(yield* Effect.flip(Fiber.join(fiber))).toMatchObject({ code: 'read_handler_unavailable' });
+          expect(finalized).toEqual(new Set(fiveKeys.slice(0, 3)));
+        } else {
+          // The fourth item must finish before the fifth can enter while the first three are still held.
+          yield* Deferred.await(fifthStarted);
+          expect(active).toBe(4);
+          yield* Deferred.succeed(finish, null);
+          expect(yield* Fiber.join(fiber)).toEqual(fiveKeys);
+        }
+        expect(peak).toBe(4);
+        expect(active).toBe(0);
+      }).pipe(
+        Effect.timeout('10 seconds'),
+        Effect.ensuring(
+          Effect.forEach([fourthDecision, finish, finishInterrupts], (gate) => Deferred.succeed(gate, null)),
+        ),
+      );
+    }),
+  ).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        control.hold = null;
+      }),
+    ),
+  );
+
 it.live(
   'atomically recovers source Profile effects and pages only current authorized source bindings',
   () =>
@@ -124,6 +241,7 @@ it.live(
         let privacyDenied = false;
         let profileTargetDenied = false;
         let partyUnavailable = false;
+        const pageProof: PageProofControl = { hold: null };
         let privacyChecks = 0;
         let currentAdmissionRevision = 1;
         const currentDecisionId = randomUUID();
@@ -253,7 +371,11 @@ it.live(
                       reason: 'Internal current protected-material decision',
                     }),
                   )
-                : Effect.void;
+                : Effect.suspend(() =>
+                    input.source === null
+                      ? Effect.void
+                      : (pageProof.hold?.(input.source.recordId, operationRequirementKey) ?? Effect.void),
+                  );
             },
           }),
           profileReactivationEligibilityEvaluatorFactoryLive,
@@ -621,6 +743,31 @@ it.live(
           code: 'read_handler_unavailable',
         });
         partyUnavailable = false;
+        for (const recordId of ['customer-004', 'customer-005']) {
+          expect(
+            (yield* ensure({
+              ...payload,
+              source: { ...source, effectId: `${recordId}-effect`, occurrenceId: `${recordId}-r1`, recordId },
+            })).outcome,
+          ).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
+        }
+        const fiveKeys = [...sourceKeys, 'customer-004', 'customer-005'];
+        const pageReads = [
+          () => readPage({ ...authority, limit: 5, offset: 0 }).pipe(Effect.map(({ items }) => recordIds(items))),
+          () =>
+            read({ ...authority, cursor: null, limit: 5, mode: 'LIST' }).pipe(
+              Effect.flatMap((result) =>
+                Schema.is(CustomerProfileSourceResponseSchema.members[2])(result)
+                  ? Effect.succeed(recordIds(result.items))
+                  : Effect.die(new Error('Expected the source LIST to return a page')),
+              ),
+            ),
+        ];
+        for (const pageRead of pageReads) {
+          for (const deny of [false, true]) {
+            yield* assertPageProofFanout(pageRead(), pageProof, fiveKeys, deny);
+          }
+        }
         yield* admin
           .update(customerProfileSourceRoutes)
           .set({ active: false })
@@ -641,8 +788,8 @@ it.live(
             .from(customerProfileSourceReceipts)
             .where(eq(customerProfileSourceReceipts.tenantId, fixture.tenantId)),
         ]);
-        expect(bindings).toHaveLength(3);
-        expect(receipts).toHaveLength(4);
+        expect(bindings).toHaveLength(5);
+        expect(receipts).toHaveLength(6);
         expect(receipts.every((entry) => entry.ownerEvidence !== null)).toBe(true);
         const durableEvidence = yield* fixture.evidence(coreEvidenceExecutor);
         expect(

@@ -37,6 +37,7 @@ import { updatePartyIdentityRecord } from '../services/party-identity-persistenc
 // @ontos-action-slug update-party
 import { recordPartyInvariantAccess, resolvePartyLifecycle } from './party-lifecycle-action-helpers.ts';
 import { createUpdatePartyPartyRegistryPartyUpdatedV1OutboxMessage } from './update-party.party-registry-party-updated-v1.outbox-message.ts';
+import { indexingParty, partyStaffIndexForTransaction } from '../services/party-staff-index.service.ts';
 
 export type { UpdatePartyPayload } from '../../shared/actions/update-party.ts';
 const ErrorSchema = Schema.Union([
@@ -182,7 +183,7 @@ export const updatePartyAction = defineAction(
   },
   handle,
   (transaction, scope) =>
-    Effect.succeed({
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       update: (payload: UpdatePartyPayload, actionInvocationId: string) =>
         requireAdmittedPartySourceReference(transaction, scope, clientSourceAssertion(payload.subjectEvidence)).pipe(
           Effect.andThen(
@@ -211,7 +212,8 @@ export const updatePartyAction = defineAction(
               validFrom: DateTime.formatIso(DateTime.makeUnsafe(payload.validFrom)),
             }),
           ),
+          indexingParty(indexParty, payload.partyRef.resourceId),
           withPartyClientSourcePrivacyRequirement('party.registry.update-party'),
         ),
-    }),
+    })),
 );

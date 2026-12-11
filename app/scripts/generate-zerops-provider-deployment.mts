@@ -1,6 +1,8 @@
 import { NodeServices } from '@effect/platform-node';
 import { Array as EffectArray, Effect, FileSystem, ManagedRuntime, Order, Path, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
+import { parseSync } from 'oxc-parser';
+import type { Expression, Program } from 'oxc-parser';
 import { parse } from 'yaml';
 
 import {
@@ -10,6 +12,7 @@ import {
   unitApiBaseUrl,
 } from './ops/owner-runtime-configuration.mts';
 import {
+  ASSORTMENT_REQUEST_SECRET,
   PARTY_REGISTRY_REQUEST_SECRET,
   migratorSecretReference,
   zeropsIdentityDatabaseUrl,
@@ -45,6 +48,7 @@ interface ProviderVertical {
   readonly package: string;
   readonly path: string;
   readonly port: number;
+  readonly requiresDataPlane: boolean;
 }
 
 /** A topology unit another provider can call inside the Zerops project network. */
@@ -62,14 +66,18 @@ const EnvironmentEntryOrder = Order.mapInput(Order.String, ([key]: readonly [str
 
 const SHARED_RUNTIME_DATABASE_URL = `postgresql://ontos_runtime:\${db18_password}@\${db18_hostname}:\${db18_port}/\${db18_dbName}`;
 
-/**
- * The database URL environment of one provider: Party Registry connects only as its dedicated request
- * identity (design D11); every other provider keeps the shared runtime role.
- */
-const providerDatabaseEnvironment = (id: string): readonly (readonly [string, string])[] =>
-  id === 'party-registry'
-    ? [[PARTY_REGISTRY_REQUEST_SECRET.identity.urlKey, zeropsIdentityDatabaseUrl(PARTY_REGISTRY_REQUEST_SECRET, id)]]
-    : [['DATABASE_URL', SHARED_RUNTIME_DATABASE_URL]];
+/** Dedicated request owners receive only their own request login. */
+const providerDatabaseEnvironment = (id: string): readonly (readonly [string, string])[] => {
+  if (id === 'assortment') {
+    return [[ASSORTMENT_REQUEST_SECRET.identity.urlKey, zeropsIdentityDatabaseUrl(ASSORTMENT_REQUEST_SECRET, id)]];
+  }
+  if (id === 'party-registry') {
+    return [
+      [PARTY_REGISTRY_REQUEST_SECRET.identity.urlKey, zeropsIdentityDatabaseUrl(PARTY_REGISTRY_REQUEST_SECRET, id)],
+    ];
+  }
+  return [['DATABASE_URL', SHARED_RUNTIME_DATABASE_URL]];
+};
 
 const isPort = (port: number): boolean => Number.isInteger(port) && port >= 1 && port <= 65_535;
 
@@ -133,6 +141,108 @@ const providerUnits = (topology: ProviderTopology): ReadonlyMap<string, Provider
     [...(topology.shell === undefined ? [] : [topology.shell]), ...topology.verticals].map((unit) => [unit.id, unit]),
   );
 
+const providerConfigBindings = (program: Program) => {
+  const imports = new Map<string, string>();
+  const constants = new Map<string, Expression>();
+  let defaultConfig: Expression | undefined;
+  for (const statement of program.body) {
+    if (statement.type === 'ImportDeclaration' && statement.importKind === 'value') {
+      for (const specifier of statement.specifiers) {
+        if (
+          specifier.type === 'ImportSpecifier' &&
+          specifier.importKind === 'value' &&
+          specifier.imported.type === 'Identifier'
+        ) {
+          imports.set(`${statement.source.value}:${specifier.imported.name}`, specifier.local.name);
+        }
+      }
+    }
+    const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+    if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
+      for (const variable of declaration.declarations) {
+        if (variable.id.type === 'Identifier' && variable.init !== null) {
+          constants.set(variable.id.name, variable.init);
+        }
+      }
+    }
+    if (
+      statement.type === 'ExportDefaultDeclaration' &&
+      (statement.declaration.type === 'CallExpression' || statement.declaration.type === 'Identifier')
+    ) {
+      defaultConfig = statement.declaration;
+    }
+  }
+  return { constants, defaultConfig, imports };
+};
+
+/** Reads the canonical workspace policy used by the exported config, without executing owner code. */
+export const readProviderDataPlaneRequirement = (source: string) =>
+  Effect.gen(function* readDataPlaneRequirement() {
+    const parsed = yield* Effect.try({
+      catch: () => invalid('Invalid provider Modern configuration'),
+      try: () => parseSync('modern.config.ts', source, { astType: 'ts', lang: 'ts', sourceType: 'module' }),
+    });
+    if (parsed.errors.length > 0) {
+      return yield* invalid('Invalid provider Modern configuration');
+    }
+    const { constants, defaultConfig, imports } = providerConfigBindings(parsed.program);
+    const resolve = (expression: Expression | undefined): Expression | undefined => {
+      const seen = new Set<string>();
+      let current = expression;
+      while (current?.type === 'Identifier' && !seen.has(current.name)) {
+        seen.add(current.name);
+        current = constants.get(current.name);
+      }
+      return current;
+    };
+    const argumentOf = (expression: Expression | undefined, binding: string | undefined) => {
+      const call = resolve(expression);
+      const argument =
+        binding !== undefined &&
+        call?.type === 'CallExpression' &&
+        !call.optional &&
+        call.callee.type === 'Identifier' &&
+        call.callee.name === binding
+          ? call.arguments[0]
+          : undefined;
+      return argument?.type === 'SpreadElement' ? undefined : resolve(argument);
+    };
+    const framework = '@modern-js/ultramodern-app-tools';
+    const config = argumentOf(
+      argumentOf(defaultConfig, imports.get(`${framework}:defineConfig`)),
+      imports.get(`${framework}:presetUltramodernWorkspace`),
+    );
+    const helper = imports.get('../../packages/shared-contracts/tooling/modern-config.ts:createWorkspaceModernConfig');
+    const spreads =
+      config?.type === 'ObjectExpression'
+        ? config.properties.filter((property) => property.type === 'SpreadElement')
+        : [];
+    const options = spreads.length === 1 ? argumentOf(spreads[0]?.argument, helper) : undefined;
+    if (
+      options?.type !== 'ObjectExpression' ||
+      options.properties.some((property) => property.type === 'SpreadElement')
+    ) {
+      return yield* invalid('Provider config must compose one canonical workspace policy with explicit Hyperdrives');
+    }
+    const declarations = options.properties.filter(
+      (property) =>
+        property.type === 'Property' &&
+        !property.computed &&
+        property.key.type === 'Identifier' &&
+        property.key.name === 'cloudflareHyperdrives',
+    );
+    const [declaration] = declarations;
+    if (
+      declarations.length !== 1 ||
+      declaration?.type !== 'Property' ||
+      declaration.value.type !== 'ArrayExpression' ||
+      declaration.value.elements.some((element) => element === null || element.type === 'SpreadElement')
+    ) {
+      return yield* invalid('Provider workspace policy must declare a literal Hyperdrive list');
+    }
+    return declaration.value.elements.length > 0;
+  });
+
 /** Joins reference-topology providers with their development-overlay ports. */
 export const readZeropsProviderTopology = (root: string) =>
   Effect.gen(function* readProviderTopology() {
@@ -152,7 +262,10 @@ export const readZeropsProviderTopology = (root: string) =>
       if (port === undefined) {
         return yield* invalid(`Missing development port for topology provider: ${vertical.id}`);
       }
-      verticals.push({ ...vertical, port });
+      const requiresDataPlane = yield* readProviderDataPlaneRequirement(
+        yield* fs.readFileString(path.join(root, vertical.path, 'modern.config.ts')),
+      );
+      verticals.push({ ...vertical, port, requiresDataPlane });
     }
     return { shell: { id: topology.shell.id, port: shellPort }, verticals } satisfies ProviderTopology;
   });
@@ -184,12 +297,16 @@ const renderProvider = (
     const runtime = `app/.zerops/runtime/${id}`;
     const portKey = `VERTICAL_${id.replaceAll('-', '_').toUpperCase()}_PORT`;
     const environment: (readonly [string, string])[] = [
-      ...providerDatabaseEnvironment(id),
+      ...(vertical.requiresDataPlane ? providerDatabaseEnvironment(id) : []),
       ['NODE_ENV', 'production'],
       ['PORT', `'${port}'`],
-      ['SPICEDB_CA_CERT', `\${spicedb_SPICEDB_GRPC_TLS_CERT}`],
-      ['SPICEDB_ENDPOINT', "'spicedb:50051'"],
-      ['SPICEDB_PRESHARED_KEY', `\${spicedb_SPICEDB_GRPC_PRESHARED_KEY}`],
+      ...(vertical.requiresDataPlane
+        ? ([
+            ['SPICEDB_CA_CERT', `\${spicedb_SPICEDB_GRPC_TLS_CERT}`],
+            ['SPICEDB_ENDPOINT', "'spicedb:50051'"],
+            ['SPICEDB_PRESHARED_KEY', `\${spicedb_SPICEDB_GRPC_PRESHARED_KEY}`],
+          ] satisfies readonly (readonly [string, string])[])
+        : []),
       ['ULTRAMODERN_DEPLOYMENT_ENVIRONMENT', 'stage'],
       ['ULTRAMODERN_ZEROPS_SERVICE', id],
       [portKey, `'${port}'`],

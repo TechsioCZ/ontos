@@ -18,6 +18,7 @@ const integrationSuitesScript = fileURLToPath(new URL('../ci/run-integration-sui
 const decode = Schema.decodeUnknownResult(IntegrationWorkerSettingsSchema);
 
 const environment = {
+  ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment@localhost:5433/ontos_ci',
   DATABASE_ADMIN_URL: 'postgresql://admin:admin@localhost:5433/ontos_ci',
   DATABASE_URL: 'postgresql://runtime:runtime@localhost:5433/ontos_ci',
   ONTOS_CI_ISOLATED_WORKERS: '4',
@@ -41,6 +42,7 @@ it('retargets every identity and child fixture to four distinct clusters and dat
       ),
     );
     for (const key of [
+      'ASSORTMENT_DATABASE_URL',
       'DATABASE_ADMIN_URL',
       'DATABASE_URL',
       'PARTY_REGISTRY_DATABASE_URL',
@@ -123,10 +125,12 @@ it('launches package and root suites with the assigned lane and propagates failu
       '2',
       'exec -- pnpm --filter ./verticals/pricing run test:integration --pool.maxWorkers 1 --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts',
     ]);
-    execFileSync('/bin/bash', [script, '--task', 'root:2/4'], { env: launchEnvironment });
+    execFileSync('/bin/bash', [script, '--task', 'root:scripts/integration/trusted-gateway-scope.test.mts'], {
+      env: launchEnvironment,
+    });
     expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
       '2',
-      'exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --shard 2/4 --exclude scripts/integration/organization-source-customer-owner-conformance.test.mts --exclude scripts/integration/organization-source-customer-identity-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-owner-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --exclude scripts/integration/scoped-owner-migrations.test.mts --exclude scripts/integration/core-media-catalog-handoff.test.mts --exclude scripts/integration/content-acceptance.test.mts',
+      'exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --include scripts/integration/trusted-gateway-scope.test.mts',
     ]);
     execFileSync('/bin/bash', [script, '--task', './verticals/commerce-customer-context#2/4'], {
       env: launchEnvironment,
