@@ -287,6 +287,8 @@ interface PollOutcome {
   readonly attempts: number;
   readonly elapsedMs: number;
   readonly fields: ProofFields;
+  /** Answers of the poll other than HTTP 200, e.g. a 503 while a lane catches up: availability during the wait. */
+  readonly non200: number;
   readonly passes: boolean;
 }
 
@@ -309,6 +311,8 @@ const pollRoute = (
     const http = yield* HttpClient.HttpClient;
     const started = yield* Clock.currentTimeMillis;
     let attempts = 0;
+    let non200 = 0;
+    const statuses = new Set<string>();
     let bearer: Redacted.Redacted | undefined;
     let issuedAt = 0;
     for (;;) {
@@ -322,6 +326,7 @@ const pollRoute = (
             attempts,
             elapsedMs: now - started,
             fields: { problem: `token ${problemOf(issued.answer)}` },
+            non200,
             passes: false,
           } satisfies PollOutcome;
         }
@@ -329,6 +334,11 @@ const pollRoute = (
         issuedAt = now;
       }
       const answer = yield* exchange(http, edgeRequest(config, route, bearer, questionOf(route, query)));
+      const status = answer.status === null ? 'none' : String(answer.status);
+      statuses.add(status);
+      if (answer.status !== 200) {
+        non200 += 1;
+      }
       const products = productsOf(route, answer);
       const passes = Option.exists(products, ({ productIds }) => holds(productIds));
       const elapsedMs = (yield* Clock.currentTimeMillis) - started;
@@ -339,10 +349,14 @@ const pollRoute = (
           answer,
           attempts,
           elapsedMs,
-          fields: Option.match(products, {
-            onNone: () => ({ problem: problemOf(answer) }),
-            onSome: ({ fields }) => fields,
-          }),
+          fields: {
+            ...Option.match(products, {
+              onNone: () => ({ problem: problemOf(answer) }),
+              onSome: ({ fields }) => fields,
+            }),
+            statuses: [...statuses].toSorted().join(','),
+          },
+          non200,
           passes,
         } satisfies PollOutcome;
       }
@@ -354,7 +368,13 @@ const recordPoll = (step: string, expected: string, query: string, outcome: Poll
   record(
     check(PHASE, step, outcome.passes ? 'PASS' : 'FAIL', {
       expected,
-      fields: { ...outcome.fields, attempts: outcome.attempts, elapsedMs: Math.round(outcome.elapsedMs), query },
+      fields: {
+        ...outcome.fields,
+        attempts: outcome.attempts,
+        elapsedMs: Math.round(outcome.elapsedMs),
+        non200: outcome.non200,
+        query,
+      },
       ...statusField(outcome.answer),
     }),
   );
@@ -492,12 +512,13 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     if (Option.isNone(renameDone)) {
       return Option.some<StorefrontProofResult>({ client, query: product.marker });
     }
+    // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
     const byNewName = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
     yield* recordPoll(
       `rename reaches the served lane: "${renamed}" finds the Product`,
-      `${product.productId} among the items`,
+      `${product.productId} among the items, every answer meanwhile HTTP 200`,
       renamed,
-      byNewName,
+      { ...byNewName, passes: byNewName.passes && byNewName.non200 === 0 },
     );
     const oldGone = yield* pollRoute(
       config,
