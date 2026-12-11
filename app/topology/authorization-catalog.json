@@ -12427,32 +12427,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.customer-context.staff-search-visibility.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "address-book",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.customer-context.api.staff-search-visibility",
-            "moduleKey": "commerce.customer-context",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.customer-context.storefront-purchasing-context.read",
             "kind": "read",
             "modes": [

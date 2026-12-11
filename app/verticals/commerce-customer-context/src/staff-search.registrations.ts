@@ -5,7 +5,6 @@ import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/module
 // <generated-staff-search-registration-imports>
 import { customerGroupDetailRead } from './api/customer-group-detail.read.ts';
 import { savedAddressDetailRead } from './api/saved-address-detail.read.ts';
-import { staffSearchVisibilityRead } from './api/staff-search-visibility.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'commerce.customer-context';
@@ -37,7 +36,7 @@ export const commerceCustomerContextStaffSearchRegistrations: readonly OntosStaf
       ],
       read: savedAddressDetailRead,
     },
-    ownerVisibility: { path: '/reads/staff-search-visibility', read: staffSearchVisibilityRead },
+    ownerVisibility: { sqlFunction: 'commerce_customer_context.staff_search_visible_saved_addresses' },
     unit: { moduleId, resourceType: 'commerce.customer-context.saved-address', writerModuleKey: moduleId },
   },
   {

@@ -1,6 +1,5 @@
 import { defineScopedRoutine } from '@app/core-runtime';
-import type { ScopedRoutineInvocationError } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Schema } from 'effect';
 
 import type { CustomerContextAddressRoutineInvoker } from './address-persistence.ts';
 
@@ -65,16 +64,3 @@ export const listSavedAddressStaffPage = (
   afterSavedAddressId: string | undefined,
   limit: number,
 ) => transaction.invoke(staffSearchSavedAddressesRoutine, [afterSavedAddressId ?? null, null, limit]);
-
-/** The Saved Addresses of the selected Legal Entity among `savedAddressIds`, in id order. */
-export const findSavedAddressStaffRows = (
-  transaction: CustomerContextAddressRoutineInvoker,
-  savedAddressIds: readonly string[],
-): Effect.Effect<readonly SavedAddressStaffRow[], ScopedRoutineInvocationError> =>
-  savedAddressIds.length === 0
-    ? Effect.succeed([])
-    : transaction.invoke(staffSearchSavedAddressesRoutine, [
-        null,
-        [...savedAddressIds],
-        Math.min(savedAddressIds.length, SAVED_ADDRESS_STAFF_SEARCH_MAX_ROWS),
-      ]);

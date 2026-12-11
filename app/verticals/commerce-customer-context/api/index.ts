@@ -381,7 +381,6 @@ import { savedAddressSourceReceiptReadApiLive } from './saved-address-source-rec
 import { setDefaultBillingAddressActionApiLive } from './set-default-billing-address-action-server.ts';
 import { setDefaultDeliveryDestinationActionApiLive } from './set-default-delivery-destination-action-server.ts';
 import { sourceProfileSubjectReadApiLive } from './source-profile-subject-read-server.ts';
-import { staffSearchVisibilityReadApiLive } from './staff-search-visibility-read-server.ts';
 import { startPortalEnrollmentActionApiLive } from './start-portal-enrollment-action-server.ts';
 import { storefrontPurchasingContextReadApiLive } from './storefront-purchasing-context-read-server.ts';
 import { submitPurchaseApprovalRequestActionApiLive } from './submit-purchase-approval-request-action-server.ts';
@@ -1578,7 +1577,6 @@ export const makeCommerceCustomerContextApiRuntime = (
     setDefaultBillingAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setDefaultDeliveryDestinationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     sourceProfileSubjectReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    staffSearchVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     startPortalEnrollmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontPurchasingContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     submitPurchaseApprovalRequestActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

@@ -251,8 +251,6 @@ import { setDefaultBillingAddressAction } from './src/actions/set-default-billin
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { SourceProfileSubjectApi } from './shared/apis/source-profile-subject.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
-import { StaffSearchVisibilityApi } from './shared/apis/staff-search-visibility.ts';
-import { staffSearchVisibilityRead } from './src/api/staff-search-visibility.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
 import { StorefrontPurchasingContextApi } from './shared/apis/storefront-purchasing-context.ts';
 import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
@@ -554,7 +552,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'saved-address-list': SavedAddressListApi,
       'saved-address-source-receipt': SavedAddressSourceReceiptApi,
       'source-profile-subject': SourceProfileSubjectApi,
-      'staff-search-visibility': StaffSearchVisibilityApi,
       'storefront-purchasing-context': StorefrontPurchasingContextApi,
       'update-customer-group-action': UpdateCustomerGroupActionApi,
       'update-saved-address-action': UpdateSavedAddressActionApi,
@@ -838,11 +835,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'source-profile-subject',
         operationKey: 'sourceProfileSubject.execute',
         registration: sourceProfileSubjectRead,
-      },
-      {
-        apiKey: 'staff-search-visibility',
-        operationKey: 'staffSearchVisibility.execute',
-        registration: staffSearchVisibilityRead,
       },
       {
         apiKey: 'storefront-purchasing-context',

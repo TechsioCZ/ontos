@@ -118,7 +118,6 @@
     "./search/foundation/staff-corpus-service": "./src/search/foundation/staff-corpus-service.ts",
     "./search/foundation/staff-first-build": "./src/search/foundation/staff-first-build.ts",
     "./search/foundation/staff-not-provisioned": "./src/search/foundation/staff-not-provisioned.ts",
-    "./search/foundation/staff-visibility": "./src/search/foundation/staff-visibility.ts",
     "./search/foundation/staff-writer": "./src/search/foundation/staff-writer.ts",
     "./search/structured/contracts": "./src/search/structured/contracts.ts",
     "./search/structured/model": "./src/search/structured/model.ts",

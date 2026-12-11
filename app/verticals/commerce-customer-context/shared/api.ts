@@ -171,7 +171,6 @@ import { SavedAddressSourceReceiptApi } from './apis/saved-address-source-receip
 import { SetDefaultBillingAddressActionApi } from './apis/set-default-billing-address-action.ts';
 import { SetDefaultDeliveryDestinationActionApi } from './apis/set-default-delivery-destination-action.ts';
 import { SourceProfileSubjectApi } from './apis/source-profile-subject.ts';
-import { StaffSearchVisibilityApi } from './apis/staff-search-visibility.ts';
 import { StartPortalEnrollmentActionApi } from './apis/start-portal-enrollment-action.ts';
 import { StorefrontPurchasingContextApi } from './apis/storefront-purchasing-context.ts';
 import { SubmitPurchaseApprovalRequestActionApi } from './apis/submit-purchase-approval-request-action.ts';
@@ -289,7 +288,6 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CustomerProfileReadApi
   | typeof CustomerProfileSourceApi
   | typeof SourceProfileSubjectApi
-  | typeof StaffSearchVisibilityApi
   | typeof CustomerProfileSourcePageApi
   | typeof CustomerProfileSourcePartiesApi
   | typeof CustomerProfileTradingGateApi
@@ -560,7 +558,6 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(SetDefaultBillingAddressActionApi)
   .addHttpApi(SetDefaultDeliveryDestinationActionApi)
   .addHttpApi(SourceProfileSubjectApi)
-  .addHttpApi(StaffSearchVisibilityApi)
   .addHttpApi(StartPortalEnrollmentActionApi)
   .addHttpApi(StorefrontPurchasingContextApi)
   .addHttpApi(SubmitPurchaseApprovalRequestActionApi)

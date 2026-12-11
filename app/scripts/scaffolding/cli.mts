@@ -601,16 +601,13 @@ const staffIndexListRead = (listRead: string | undefined, fieldGates: string | u
     return bound;
   });
 
-/** The owner's batched visibility read of `--owner-visibility <module>#<export>@<path>`. */
+/** The owner's published visibility function of `--owner-visibility <schema>.<function>`. */
 const staffIndexOwnerVisibility = (ownerVisibility: string | undefined) =>
   Effect.gen(function* staffIndexOwnerVisibilityEffect() {
-    const [binding = '', readPath = '', ...extra] = (ownerVisibility ?? '').split('@');
-    const [module = '', read = '', ...rest] = binding.split('#');
     const bound: StaffIndexOwnerVisibilityConfig | undefined =
-      ownerVisibility === undefined ? undefined : { module, path: readPath, read };
-    const malformed = module === '' || read === '' || readPath === '' || rest.length > 0 || extra.length > 0;
-    return bound !== undefined && malformed
-      ? yield* failScaffolding('--owner-visibility must be <module>#<export>@<path>')
+      ownerVisibility === undefined ? undefined : { sqlFunction: ownerVisibility };
+    return bound !== undefined && ownerVisibility?.split('.').length !== 2
+      ? yield* failScaffolding('--owner-visibility must be <schema>.<function>')
       : bound;
   });
 
@@ -1242,7 +1239,7 @@ Options:
       'vertical',
     ],
     generator: indexContributionGenerator,
-    help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>] [--list-read <module>#<export> --field-gates <field>=<gate>+<gate>,...] [--owner-visibility <module>#<export>@<path>]
+    help: `Usage: pnpm scaffold:staff-index -- --vertical <vertical> --name <name> --resource <resource> --title <field> --legal-entity-scope <required|optional|forbidden> --exact-lookup <true|false> --field-grants-inexpressible <true|false> [--identifiers <fields>] [--secondary <fields>] [--body <fields>] [--repeated <fields>] [--list-access <${STAFF_INDEX_LIST_ACCESS_COLUMNS.join(',')}>] [--other-dimensions <dimensions>] [--list-read <module>#<export> --field-gates <field>=<gate>+<gate>,...] [--owner-visibility <schema>.<function>]
 
 Contribute one resource type of an owner MicroVertical to the unified OntOS Search staff corpus: registers the unit in
 src/staff-search.registrations.ts (UI-free; the module manifest spreads it into publicSurface.staffSearch and the API and
@@ -1269,7 +1266,7 @@ Options:
                                      lists it nowhere): ./relative owner module and its Read export; required for an
                                      indexed unit (without it the unit is never indexed)
   --field-gates <gates>              With --list-read: every mapped field once as field=gate+gate (field= attests no gate)
-  --owner-visibility <binding>       The owner's batched staff visibility read, <module>#<export>@/reads/<name>: the unit is
+  --owner-visibility <function>      The owner's published staff visibility function, <schema>.<function>: the unit is
                                      owner-checked and indexed although Core Access does not evaluate its other dimensions
   --help                             Show this help without writing
 `,

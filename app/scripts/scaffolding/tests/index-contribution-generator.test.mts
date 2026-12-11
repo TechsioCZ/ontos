@@ -1473,30 +1473,15 @@ describe('staff index scaffold command', () => {
 
 const STAFF_WRITER_SUFFIX = '.staff-index.ts';
 const isListAccessColumn = Schema.is(Schema.Literals(STAFF_INDEX_LIST_ACCESS_COLUMNS));
-/** The owner visibility read of an owner-checked unit, as its registration slot entry names it. */
-const ownerVisibilityOf = (
-  slotEntry: string | undefined,
-  registrations: string,
-): IndexContributionScaffoldConfig['ownerVisibility'] => {
-  const owned =
+/** The owner visibility function of an owner-checked unit, as its registration slot entry names it. */
+const ownerVisibilityOf = (slotEntry: string | undefined): IndexContributionScaffoldConfig['ownerVisibility'] => {
+  const sqlFunction =
     slotEntry === undefined
       ? undefined
-      : /\bownerVisibility: \{\s*path: '(?<path>[^']+)',\s*read: (?<read>[\w$]+)\s*\}/u.exec(
+      : /\bownerVisibility: \{\s*sqlFunction: '(?<sqlFunction>[^']+)'\s*\}/u.exec(
           normalizeGeneratedSlotEntry(slotEntry),
-        )?.groups;
-  const read = owned?.['read'];
-  const readPath = owned?.['path'];
-  const specifier =
-    read === undefined
-      ? undefined
-      : new RegExp(`^import \\{ ${read} \\} from '(?<module>[^']+)';$`, 'mu').exec(registrations)?.groups?.['module'];
-  return read === undefined || readPath === undefined || specifier === undefined
-    ? undefined
-    : {
-        module: `./${path.posix.join(path.posix.dirname(STAFF_SEARCH_REGISTRATIONS_FILE), specifier)}`,
-        path: readPath,
-        read,
-      };
+        )?.groups?.['sqlFunction'];
+  return sqlFunction === undefined ? undefined : { sqlFunction };
 };
 
 const DERIVED_DIMENSIONS: ReadonlySet<string> = new Set([
@@ -1594,7 +1579,7 @@ const ownerConfig = (owner: string, name: string) =>
       ...resolved,
       listRead: { fieldGates: listRead.fieldGates, module, read },
     };
-    const ownerVisibility = ownerVisibilityOf(slotEntry, registrations);
+    const ownerVisibility = ownerVisibilityOf(slotEntry);
     return ownerVisibility === undefined ? bound : { ...bound, ownerVisibility };
   });
 
