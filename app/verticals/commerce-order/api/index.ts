@@ -57,6 +57,10 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { orderStaffIndexUnit } from '../src/search/order.staff-index.ts';
+import { OrderStaffFirstBuildLive } from '../src/services/order-staff-index.service.ts';
+import { commerceOrderStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 // <generated-governed-http-handler-support-imports>
 import {
   ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive,
@@ -71,6 +75,7 @@ import { committedOrderApprovalEvidenceReadApiLive } from './committed-order-app
 import { completeOrderApprovalConsumptionActionApiLive } from './complete-order-approval-consumption-action-server.ts';
 import { completeOrderPreparationActionApiLive } from './complete-order-preparation-action-server.ts';
 import { orderCommitmentStateReadApiLive } from './order-commitment-state-read-server.ts';
+import { orderDetailReadApiLive } from './order-detail-read-server.ts';
 import { orderFinalizationWorkReadApiLive } from './order-finalization-work-read-server.ts';
 import { preparedOrderApprovalBindingReadApiLive } from './prepared-order-approval-binding-read-server.ts';
 import { preparedOrderPricingBindingReadApiLive } from './prepared-order-pricing-binding-read-server.ts';
@@ -193,6 +198,21 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
   ),
 );
 
+/**
+ * Commerce Order's OntOS Search staff writers: the commit and the approval consumption write the Order entry in their
+ * own transactions, and the first build fills the unit Core provisioned, each as Commerce Order's own writer only.
+ */
+const commerceOrderStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: commerceOrderStaffSearchDeployment,
+  writerModuleKey: orderStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Order staff unit for every Tenant Core provisioned it in; it serves no route. */
+const commerceOrderStaffFirstBuildLive = OrderStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, commerceOrderStaffWritersLive)),
+  GovernedReadLayer.provide(GovernedDatabaseConfigLive),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(commerceOrderApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -209,6 +229,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   completeOrderApprovalConsumptionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   completeOrderPreparationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   orderCommitmentStateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  orderDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderFinalizationWorkReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   preparedOrderApprovalBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   preparedOrderPricingBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -231,6 +252,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   GovernedReadLayer.provide(configuredGatewayAssertionRedemptionDatabaseLive),
   GovernedReadLayer.provide(configuredApprovalOwnerGatewayLive),
   GovernedReadLayer.provide(configuredOrderFinalSourcesLive),
+  GovernedReadLayer.provide(commerceOrderStaffWritersLive),
+  GovernedReadLayer.provide(commerceOrderStaffFirstBuildLive),
 );
 
 const operationAttributes = (operationContext: OperationContext) => {
