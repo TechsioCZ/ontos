@@ -26,7 +26,7 @@ const collect = (directory: string): void => {
     if (entry.isDirectory() && !excludedDirectories.has(entry.name)) {
       collect(file);
     } else if (entry.isFile() && /\.(?:ts|mts|json)$/u.test(file)) {
-      sources.set(file, readFileSync(path.join(root, file), 'utf-8'));
+      sources.set(file, readFileSync(path.join(root, file), 'utf-8').replaceAll('\r\n', '\n'));
     }
   }
 };

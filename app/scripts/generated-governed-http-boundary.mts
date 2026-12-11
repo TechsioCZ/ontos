@@ -25878,7 +25878,66 @@ const hasGuardedGuestServiceReadLoad = (owner: ReadPhaseOwner, source: string, p
   });
 };
 
-/** A readonly member can only be invoked through the verified scoped factory, with its declared arity. */
+/** Exactly one top-level alias infers the success of the factory Core actually invokes. */
+const hasScopedFactorySuccessAlias = (source: string, serviceType: string, factory: string): boolean => {
+  const aliases = [
+    ...maskComments(source).matchAll(
+      new RegExp(`\\btype\\s+${escapeRegExp(serviceType)}\\s*=\\s*(?<body>[^;]+);`, 'gu'),
+    ),
+  ].filter((match) => isTopLevelCodePosition(source, match.index));
+  return (
+    aliases.length === 1 &&
+    uniqueOwnerApiTypeAlias(source, serviceType) &&
+    hasExactSourceTokens(
+      tokenizeGovernedClient(aliases[0]?.groups?.['body'] ?? ''),
+      `Effect.Success<ReturnType<typeof ${factory}>>`,
+    )
+  );
+};
+
+/** An inferred Effect success names the actual scoped factory, never an unrelated service-shaped alias. */
+const hasInferredScopedEvidenceMember = (
+  owner: ReadPhaseOwner,
+  source: string,
+  serviceType: string,
+  member: string,
+  arity: number,
+): boolean => {
+  const factory = callArgument(source, /\bdefineRead\(/u, 2);
+  if (
+    factory === undefined ||
+    !/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(factory) ||
+    !hasScopedFactorySuccessAlias(source, serviceType, factory)
+  ) {
+    return false;
+  }
+  const target = originalReadCallable(owner, source, factory);
+  const body = target === undefined ? undefined : nativePhaseGeneratorBody(target.initializer);
+  const produced = body === undefined ? undefined : nativeGeneratorReturnedExpression(body);
+  const entries = produced === undefined ? undefined : topLevelObjectEntries(produced);
+  if (target === undefined || body === undefined || produced === undefined || entries === undefined) {
+    return false;
+  }
+  const resolution: NativeScopedServiceResolution = {
+    body,
+    entries,
+    file: readCallableOwner(owner, source, factory).readFile,
+    produced,
+    serviceSource: target.source,
+  };
+  const entry = entries.find((value) => (objectEntryKey(value) ?? value) === member);
+  const method = entry === undefined ? undefined : nativeScopedServiceMethod(resolution, entry)?.method;
+  return (
+    hasClosedUniqueObjectKeys(produced) &&
+    method !== undefined &&
+    isEffectFnCallbackStaged(method.definition) &&
+    readCallableParameters(method.definition)?.length === arity &&
+    hasStableReadFactoryBindingsStaged(body, new Map([[member, 1]]), '') &&
+    hasRuntimeNamedSourceImport(target.source, 'Effect', 'Effect', 'effect')
+  );
+};
+
+/** A member can only be invoked through the verified scoped factory, with its declared arity. */
 const hasScopedEvidenceReadContract = (
   owner: ReadPhaseOwner,
   source: string,
@@ -25889,6 +25948,9 @@ const hasScopedEvidenceReadContract = (
   const serviceType = readLoadContextServicesType(parameters[1] ?? '');
   if (serviceType === undefined) {
     return false;
+  }
+  if (hasInferredScopedEvidenceMember(owner, source, serviceType, member, arity)) {
+    return hasRuntimeNamedSourceImport(source, 'Effect', 'Effect', 'effect');
   }
   const contract =
     namedSourceImport(source, serviceType, true) === undefined
