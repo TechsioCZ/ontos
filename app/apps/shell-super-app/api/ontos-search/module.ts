@@ -1,5 +1,5 @@
 import { defineRead, defineSystemModuleEntrypoint, ReadHandlerUnavailable } from '@app/core-runtime';
-import type { ReadServiceFactory } from '@app/core-runtime';
+import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect, Schema, Struct } from 'effect';
 
@@ -16,6 +16,7 @@ import {
   ontosSearchSuggestionsReadResult,
 } from './contracts.ts';
 import { ontosSearchSuggestions } from './discovery.ts';
+import type { OntosSearchCallerAdmission } from './discovery.ts';
 import type { OntosSearchAdmissionService, OntosSearchPages } from './service.ts';
 
 /*
@@ -40,6 +41,14 @@ export interface OntosSearchReadServices {
   readonly admission: OntosSearchAdmissionService;
   /** The trusted time the governed read decided at; every access decision of the discovery uses it. */
   readonly now: Date;
+}
+
+/**
+ * Where a decided caller admission is reported, with the trusted scope it was decided in: the staff search fast path
+ * keeps it for the caller's next searches while nothing it was decided from changes (`fast-path.ts`).
+ */
+export interface OntosSearchAdmissionSink {
+  readonly admitted: (scope: OperationalScope, caller: OntosSearchCallerAdmission) => Effect.Effect<void>;
 }
 
 /** The Shell entrypoint the discovery read is served under. */
@@ -74,7 +83,7 @@ type OntosSearchRunContext = Pick<
  * one the admission classified the units under and the execution's own must be one revision. Any
  * other admission is unconfirmable and answers unavailable, never a short answer or a page.
  */
-export const runOntosSearch = (pages: OntosSearchPages) =>
+export const runOntosSearch = (pages: OntosSearchPages, sink: OntosSearchAdmissionSink) =>
   Effect.fn('OntosSearch.run')(
     function* run(input: OntosSearchGovernedInput, context: OntosSearchRunContext) {
       const typeahead = isTypeaheadInput(input);
@@ -88,6 +97,9 @@ export const runOntosSearch = (pages: OntosSearchPages) =>
         admission.compositionRevision !== context.execution.compositionRevision
       ) {
         return yield* searchUnavailable();
+      }
+      if (admission.caller !== undefined) {
+        yield* sink.admitted(context.scope, admission.caller);
       }
       if (typeahead) {
         const suggestions =
@@ -105,6 +117,7 @@ export const runOntosSearch = (pages: OntosSearchPages) =>
 type OntosSearchReadArguments = readonly [
   serviceFactory: ReadServiceFactory<OntosSearchReadServices>,
   pages: OntosSearchPages,
+  sink: OntosSearchAdmissionSink,
 ];
 
 /**
@@ -112,7 +125,7 @@ type OntosSearchReadArguments = readonly [
  * the module's pages. A refused request crosses the read boundary as itself; an answer the module
  * cannot give is a retryable unavailable read, never an empty success.
  */
-export const defineOntosSearchRead = (...[serviceFactory, pages]: OntosSearchReadArguments) =>
+export const defineOntosSearchRead = (...[serviceFactory, pages, sink]: OntosSearchReadArguments) =>
   defineRead(
     {
       accessDeclaration: {
@@ -135,6 +148,6 @@ export const defineOntosSearchRead = (...[serviceFactory, pages]: OntosSearchRea
       resultSchema: OntosSearchGovernedResultSchema,
       schemaVersion: '2',
     },
-    { run: runOntosSearch(pages) },
+    { run: runOntosSearch(pages, sink) },
     serviceFactory,
   );
