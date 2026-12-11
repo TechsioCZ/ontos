@@ -1104,7 +1104,21 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
             PRIVACY_ASK_KEY,
             PRIVACY_SOURCE_PROCESSING_KEY,
           ].toSorted(),
-          pending: [],
+          // this world installs no Catalog, so the document disclosure ask has no receiver to bind
+          pending: [
+            {
+              calls: [
+                {
+                  audience: 'catalog',
+                  entrypointKey: 'commerce.catalog.api.catalog-document-disclosure',
+                  reason:
+                    'registered-workload call commerce.catalog.api.catalog-document-disclosure@1 to catalog: the receiver is not installed',
+                  schemaVersion: '1',
+                },
+              ],
+              workloadKey: 'commerce.catalog.communications-document-disclosure',
+            },
+          ],
         });
         expect(w.sourceIdentity).toEqual({ bindable: [REQUEST_SOURCE, BIND_SOURCE].toSorted(), pending: [] });
 
