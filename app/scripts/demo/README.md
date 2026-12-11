@@ -54,6 +54,9 @@ N1 uses its registered Storefront Client through the Commerce Storefront API edg
 The legacy `ONTOS_N1_STOREFRONT_API_KEY` is not a substitute for the client credentials. Follow the
 [Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md) to register its
 binding to the existing N1 application, tenant and selling company before issuing its managed key.
+The backend profile reads only the Shell origin, tenant and seller from the storefront file; it never receives the
+Storefront Client ID or secret and can start before client provisioning is complete. `demo:n1:frontend` requires
+the complete client credentials and refuses the legacy API key.
 Create machine identities and keys through Shell's managed identity operations, and register external workloads
 through `register-stage-workloads.mts`; do not add SQL grants or hand-written authorization relationships.
 

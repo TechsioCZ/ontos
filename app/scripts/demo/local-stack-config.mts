@@ -188,12 +188,15 @@ const n1BackendEnvironment = Schema.Struct({
   N1_LOCAL_OWNER_PRINCIPAL_ID: Schema.String.check(Schema.isUUID()),
   ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: configuredText,
 });
-const n1StorefrontEnvironment = Schema.Struct({
+const n1StorefrontTargetEnvironment = Schema.Struct({
   ONTOS_SHELL_URL: configuredText,
-  ONTOS_STOREFRONT_CLIENT_ID: Schema.String.check(Schema.isUUID()),
-  ONTOS_STOREFRONT_CLIENT_SECRET: configuredText,
   ONTOS_STOREFRONT_LEGAL_ENTITY_ID: Schema.String.check(Schema.isUUID()),
   ONTOS_STOREFRONT_TENANT_ID: Schema.String.check(Schema.isUUID()),
+});
+const n1StorefrontEnvironment = Schema.Struct({
+  ...n1StorefrontTargetEnvironment.fields,
+  ONTOS_STOREFRONT_CLIENT_ID: Schema.String.check(Schema.isUUID()),
+  ONTOS_STOREFRONT_CLIENT_SECRET: configuredText,
   STOREFRONT_IMAGE_HOSTS: Schema.optionalKey(configuredText),
 });
 
@@ -244,7 +247,14 @@ export const readN1LocalEnvironment = Effect.fn('Demo.readN1LocalEnvironment')(f
         new StackStartupError({ message: 'N1 backend environment is missing or invalid; see scripts/demo/README.md' }),
     ),
   );
-  const storefront = yield* readN1StorefrontEnvironment(app, options.n1StorefrontEnvPath);
+  const storefront = yield* readDemoEnv(app, options.n1StorefrontEnvPath).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(n1StorefrontTargetEnvironment)),
+    Effect.mapError(
+      () =>
+        new StackStartupError({ message: 'N1 storefront target is missing or invalid; see scripts/demo/README.md' }),
+    ),
+  );
   yield* requireLocalShell(backend.COMMERCE_CORE_IDENTITY_BASE_URL);
+  yield* requireLocalShell(storefront.ONTOS_SHELL_URL);
   return { backend, storefront };
 });

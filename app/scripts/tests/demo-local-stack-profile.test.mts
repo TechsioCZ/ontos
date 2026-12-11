@@ -110,26 +110,37 @@ const environmentFixture = (shellUrl: string, omittedStorefrontKeys: readonly st
 it.effect('keeps provider credentials out of the storefront process environment', () =>
   Effect.gen(function* separatePrivateEnvironments() {
     const { app, files } = yield* environmentFixture('http://127.0.0.1:3020');
-    const { backend, storefront } = yield* readN1LocalEnvironment(app, files);
+    const { backend, storefront: backendTarget } = yield* readN1LocalEnvironment(app, files);
+    const storefront = yield* readN1StorefrontEnvironment(app, files.n1StorefrontEnvPath);
     expect(backend.COMMERCE_TENANT_CREDENTIALS).toBe(providerCredentialFixture);
     expect(storefront.ONTOS_STOREFRONT_TENANT_ID).toBe(tenantId);
     expect(storefront.ONTOS_STOREFRONT_CLIENT_ID).toBe(storefrontClientId);
     expect(storefront.ONTOS_STOREFRONT_CLIENT_SECRET).toBe(storefrontClientSecret);
     expect(Object.hasOwn(storefront, 'ONTOS_N1_STOREFRONT_API_KEY')).toBe(false);
     expect(Object.hasOwn(storefront, 'COMMERCE_TENANT_CREDENTIALS')).toBe(false);
+    expect(Object.hasOwn(backendTarget, 'ONTOS_STOREFRONT_CLIENT_SECRET')).toBe(false);
+    expect(Object.hasOwn(backendTarget, 'ONTOS_STOREFRONT_CLIENT_ID')).toBe(false);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 for (const missing of ['ONTOS_STOREFRONT_CLIENT_ID', 'ONTOS_STOREFRONT_CLIENT_SECRET']) {
-  it.effect(`refuses a legacy API key when the registered client is missing ${missing}`, () =>
-    Effect.gen(function* missingRegisteredClient() {
-      const { app, files } = yield* environmentFixture(localShell, [missing]);
-      const error = yield* readN1LocalEnvironment(app, files).pipe(Effect.flip);
-      expect(error.message).toContain('storefront environment is missing or invalid');
-      expect(error.message).not.toContain('private-storefront-credential-fixture');
-      expect(error.message).not.toContain(storefrontClientSecret);
-      expect(error.message).not.toContain(providerCredentialFixture);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  it.effect(
+    `starts the backend but refuses a legacy frontend key when its registered client is missing ${missing}`,
+    () =>
+      Effect.gen(function* missingRegisteredClient() {
+        const { app, files } = yield* environmentFixture(localShell, [missing]);
+        const { storefront } = yield* readN1LocalEnvironment(app, files);
+        expect(storefront).toEqual({
+          ONTOS_SHELL_URL: localShell,
+          ONTOS_STOREFRONT_LEGAL_ENTITY_ID: '71000000-0000-4000-8000-000000000010',
+          ONTOS_STOREFRONT_TENANT_ID: tenantId,
+        });
+        const error = yield* readN1StorefrontEnvironment(app, files.n1StorefrontEnvPath).pipe(Effect.flip);
+        expect(error.message).toContain('storefront environment is missing or invalid');
+        expect(error.message).not.toContain('private-storefront-credential-fixture');
+        expect(error.message).not.toContain(storefrontClientSecret);
+        expect(error.message).not.toContain(providerCredentialFixture);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 }
 
