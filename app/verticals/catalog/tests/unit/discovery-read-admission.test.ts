@@ -170,12 +170,20 @@ const categoryNodeOf = (categoryId: string, closure: readonly ClosureFixtureRow[
   return { categoryId, lifecycle: entry?.lifecycle ?? null, parentId: entry?.parentId ?? null };
 };
 
-const rowsFor = (sql: string, params: readonly unknown[], script: Script): readonly object[] => {
-  if (sql.includes('search_source_basis') && sql.includes('product_category_hierarchy_revisions')) {
-    // The Guest fence: one row with the basis, the scalar fence (null when the Tenant has none) and the impacted
-    // Products, null because these reads present no Product ids.
-    const [fence = null] = fenceRows(params, script);
-    return [positional([...(script.verdict ?? ownerBasis), fence, null])];
+const rowsFor = (
+  sql: string,
+  params: readonly unknown[],
+  script: Script,
+  installedTenant: string,
+): readonly object[] => {
+  if (sql.includes('guest_search_fence')) {
+    // The Guest fence: one jsonb row of the session Tenant with the basis, the fence (null when the Tenant has
+    // none) and the impacted Products, null because these reads present no Product ids.
+    const [fence = null] = fenceRows([installedTenant], script);
+    const [ownerIncarnation, inventoryEpoch, nextBoundary, sourceEpoch] = script.verdict ?? ownerBasis;
+    return [
+      positional([{ fence, impacts: null, incarnation: ownerIncarnation, inventoryEpoch, nextBoundary, sourceEpoch }]),
+    ];
   }
   if (sql.includes('search_source_basis')) {
     return [positional(script.verdict ?? ownerBasis)];
@@ -211,7 +219,7 @@ const fixture = (script: Script = {}) => {
     owned.push({ params, sql });
     return script.fail === true
       ? Effect.fail(new SqlError({ reason: new UnknownError({ cause: 'Injected persistence fault' }) }))
-      : Effect.succeed(rowsFor(sql, params, script));
+      : Effect.succeed(rowsFor(sql, params, script, installedTenant));
   };
   return {
     layer: scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
@@ -1020,10 +1028,7 @@ const guestFenceRead = (scope: OperationalScope, script: ReturnType<typeof fixtu
 const expectGuestFenceOnly = (script: ReturnType<typeof fixture>) => {
   expect(script.owned).toHaveLength(1);
   const statement = normalized(script.owned[0]?.sql ?? '');
-  expect(statement).toContain('"catalog"."search_source_basis"() as basis');
-  expect(statement).toContain(
-    'select assignment_revision as assignments, hierarchy_revision as hierarchy from "catalog"."product_category_hierarchy_revisions" where tenant_id = $',
-  );
+  expect(statement).toContain('"catalog"."guest_search_fence"($1::bigint, null::uuid[])');
   expect(statement).not.toMatch(/ for (?:share|update|no key update|key share)/u);
 };
 

@@ -70,6 +70,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'ensure_retail_profile',
   'ensure_source_customer_profile',
   'grant_access',
+  'guest_admission_generation',
   'inspect_commerce_quantity_assignment_profile',
   'inspect_price_group_profile',
   'list_access_grants',
