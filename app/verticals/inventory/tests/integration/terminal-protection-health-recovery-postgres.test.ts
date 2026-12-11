@@ -1,5 +1,6 @@
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import { ActionTransactionError, OwnerAuthorizationOverlay, runAction, findPostgresFailure } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -787,7 +788,7 @@ it.live(
         expect(yield* Ref.get(scenario.recoveryCalls)).toBe(0);
         expect(yield* Ref.get(scenario.calls)).toBe(1);
       }),
-    ).pipe(Effect.provide(nativeServices)),
+    ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
 );
 
 it.live('nonterminal Recovery still queries the original authority and preserves uncertainty', () =>
@@ -808,7 +809,7 @@ it.live('nonterminal Recovery still queries the original authority and preserves
         ),
       ).toHaveLength(1);
     }),
-  ).pipe(Effect.provide(nativeServices)),
+  ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
 );
 
 it.live(
@@ -908,7 +909,7 @@ it.live(
         expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
         expect(yield* scenario.observe()).toEqual(after);
       }),
-    ).pipe(Effect.provide(nativeServices)),
+    ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
 );
 
 it.live('serializes concurrent same-source replacements into one Correction and one immutable history revision', () =>
@@ -958,7 +959,7 @@ it.live('serializes concurrent same-source replacements into one Correction and 
       expect(yield* Ref.get(scenario.calls)).toBe(1);
       expect(yield* Ref.get(scenario.recoveryCalls)).toBe(0);
     }),
-  ).pipe(Effect.provide(nativeServices)),
+  ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
 );
 
 it.live(
@@ -1015,5 +1016,5 @@ it.live(
         expect(after.stockItems.filter((row) => row.lifecycleState === 'CURRENT')).toHaveLength(1);
         expect(after.bindingHistory).toHaveLength(1);
       }),
-    ).pipe(Effect.provide(nativeServices)),
+    ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
 );

@@ -1,5 +1,8 @@
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
@@ -872,6 +875,7 @@ describe('Inventory Reservation create result', () => {
       const completions: { readonly input: unknown; readonly topic: string }[] = [];
       const executions: InventoryReservationCreateRequest[] = [];
       const workerDomainEventId = '11111111-2222-4333-8444-555555555555';
+      const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
       const routineInvoker: ScopedRoutineInvoker = {
         invoke: (routine) =>
           Effect.sync(() => Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([{ record: terminal }])),
@@ -917,9 +921,24 @@ describe('Inventory Reservation create result', () => {
         Effect.provideService(OutboxWorkerLegalEntityScopeFanout, {
           forEachScope: (_context, observe) => observe(workerScope),
         }),
+        Effect.provideService(CoreSearchStaffWriters, {
+          forTransaction: () =>
+            Effect.succeed({
+              changeEpoch: () => Effect.die('the worker changes no staff epoch'),
+              write: (write: CoreSearchStaffEntryWriteInput) =>
+                Effect.sync(() => {
+                  staffWrites.push(write);
+                  return { applied: true };
+                }),
+            }),
+        }),
       );
 
       expect(executions).toEqual([staged.result.effect.request]);
+      // The established reservation is searchable from the worker transaction that establishes it.
+      expect(staffWrites.map((write) => [write.kind, write.resourceId, write.version])).toEqual([
+        ['upsert', reservationId, '1'],
+      ]);
       expect(completions).toHaveLength(1);
       expect(completions[0]).toMatchObject({
         topic: 'commerce.inventory.reservation-confirmation-issuance-requested.v1',
@@ -1078,6 +1097,6 @@ describe('Inventory Reservation create result', () => {
       expect(yield* Ref.get(attempts)).toBe(3);
       expect(staged.result.effect.request.effectId).toBe(effectId);
       expect(staged.result.effect.request.mutationId).toBe(mutationId);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });
