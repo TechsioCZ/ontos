@@ -15,7 +15,7 @@ import { staffSearchVisibilityServicesForTransaction } from '../services/saved-a
  * module's owner-checked units; it answers which of them that caller may see by the owner rule of their detail reads.
  */
 
-type StaffSearchVisibilityServices = ReturnType<typeof staffSearchVisibilityServicesForTransaction>;
+type StaffSearchVisibilityServices = Effect.Success<ReturnType<typeof staffSearchVisibilityServicesForTransaction>>;
 
 const staffSearchVisibilityEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -55,5 +55,5 @@ export const staffSearchVisibilityRead = defineRead(
         .visible(input)
         .pipe(Effect.map((result) => ({ evidence: { resultCount: result.visible.length }, result }))),
   },
-  (transaction, scope) => Effect.succeed(staffSearchVisibilityServicesForTransaction(transaction, scope)),
+  staffSearchVisibilityServicesForTransaction,
 );
