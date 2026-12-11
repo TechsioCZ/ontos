@@ -7,14 +7,14 @@ import type { DiscoveryReleaseContext } from './release.ts';
 import type { DiscoveryGuest } from './slice-directory.ts';
 
 /** Assortment's live decision on one served page: who it admits now, at which policy generation, until when. */
-export interface LiveGuestDecision {
+interface LiveGuestDecision {
   readonly eligibleProductIds: ReadonlySet<string>;
   readonly policyEpoch: string;
   /** The live policy's next scheduled boundary, when one is: a release must end before it. */
   readonly validUntil: DateTime.Utc | undefined;
 }
 
-export interface LiveDecisionQuestion {
+interface LiveDecisionQuestion {
   readonly guest: Pick<DiscoveryGuest, 'channel' | 'languageTag' | 'marketId'>;
   /** The generation Search's own snapshot observed; a decision at any other one is no answer for this page. */
   readonly observedPolicyEpoch: string;
