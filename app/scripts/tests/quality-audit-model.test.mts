@@ -1329,7 +1329,8 @@ it.live(
     const nativeFixture = 'scripts/native.fixture.mts';
     const coreFixture = `${core}/tests/fixtures/worker.fixture.ts`;
     const overrideFixture = `${core}/tests/fixtures/override.fixture.ts`;
-    for (const file of [nativeFixture, coreFixture, overrideFixture]) {
+    const escapedFixture = 'scripts/escaped-specifier.fixture.mts';
+    for (const file of [nativeFixture, coreFixture, overrideFixture, escapedFixture]) {
       write(root, file, 'export const unusedNativeNeighbor = 1;');
     }
     const invalidFiles = [
@@ -1380,6 +1381,16 @@ it.live(
         `const overridden = (file = '../../scripts/overridden-default.fixture.mts') => execute(process.execPath, [file]); overridden('../../scripts/native.fixture.mts');`,
       ].join('\n'),
     );
+    // The specifier decodes to node:child_process although the raw source never spells it.
+    write(
+      root,
+      `${shell}/tests/escaped-consumer.ts`,
+      [
+        String.raw`import { spawn as execute } from 'node:child_\u0070rocess';`,
+        nativePathImport,
+        nativeInvocation('escaped-specifier'),
+      ].join('\n'),
+    );
     write(
       root,
       `${core}/tests/unit/consumer.test.ts`,
@@ -1396,7 +1407,7 @@ it.live(
       {
         workspaces: {
           '.': { entry: [], node: false, project: [sourceScriptsPattern] },
-          'apps/*': { entry: ['tests/consumer.ts'], node: false, project: ['**/*.ts'] },
+          'apps/*': { entry: ['tests/consumer.ts', 'tests/escaped-consumer.ts'], node: false, project: ['**/*.ts'] },
           'packages/*': { entry: ['tests/unit/consumer.test.ts'], node: false, project: ['**/*.ts'] },
         },
       },
@@ -1412,6 +1423,11 @@ it.live(
     expect(
       subprocesses.some((fact) => fact.workspace === core && fact.target === 'tests/fixtures/override.fixture.ts'),
     ).toBe(true);
+    expect(
+      subprocesses.some(
+        (fact) => fact.source === `${shell}/tests/escaped-consumer.ts` && fact.target === `../../${escapedFixture}`,
+      ),
+    ).toBe(true);
     for (const file of invalidFiles) {
       expect(subprocesses.some((fact) => fact.target.endsWith(path.basename(file)))).toBe(false);
     }
@@ -1422,7 +1438,7 @@ it.live(
     for (const file of invalidFiles) {
       expect(unusedFiles).toContain(file);
     }
-    for (const file of [nativeFixture, coreFixture, overrideFixture]) {
+    for (const file of [nativeFixture, coreFixture, overrideFixture, escapedFixture]) {
       expect(unusedFiles).not.toContain(file);
       expect(report.issues.find((issue) => issue.file === file)?.exports.map((finding) => finding.name)).toContain(
         'unusedNativeNeighbor',
