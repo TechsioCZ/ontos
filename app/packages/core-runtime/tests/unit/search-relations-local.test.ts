@@ -3,7 +3,7 @@ import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { RelationshipAccess } from '../../src/search/relations/access.ts';
-import { SearchOwnerModuleIdSchema } from '../../src/search/coverage/contract.ts';
+import { SearchOwnerModuleIdSchema } from '../../src/search/owner-coverage/contract.ts';
 import { CoreSearchResourceRefSchema } from '../../src/search/projection.ts';
 import type { CoreSearchResourceRef } from '../../src/search/projection.ts';
 import {
