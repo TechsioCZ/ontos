@@ -308,7 +308,24 @@ const searchCheck = (
 /** The prefix a person has typed when the suggestions should already name the record: the word less its last letter. */
 export const typedPrefix = (word: string) => word.slice(0, -1);
 
-/** What a person must see of a record of this resource type: from the oracle, or by tenant for the other tenant. */
+const PARTY_RESOURCE_TYPE = 'party.registry.party';
+
+/**
+ * The owner's demo decision for Parties, which belong to no company: sales and finance find every Party of the
+ * tenant (their tenant Party search role), warehouse does not. This is required, not read from the Shell's
+ * explanation: a role drift on DEV fails the search checks instead of silently changing what is expected.
+ */
+const REQUIRED_PARTY_VISIBILITY = {
+  finance: VISIBLE,
+  owner: VISIBLE,
+  sales: VISIBLE,
+  warehouse: NOT_VISIBLE,
+} as const satisfies Readonly<Record<DemoAccountKey, Expectation>>;
+
+/**
+ * What a person must see of a record of this resource type: the required Party visibility, else from the oracle, or
+ * by tenant for the other tenant and the no-role account.
+ */
 const expectationOf = (
   oracle: AccessOracle,
   key: ProofAccountKey,
@@ -317,10 +334,40 @@ const expectationOf = (
   if (key === 'otherTenant' || key === 'norole') {
     return Option.some(NOT_VISIBLE);
   }
+  if (resourceType === PARTY_RESOURCE_TYPE) {
+    return Option.some(REQUIRED_PARTY_VISIBILITY[key]);
+  }
   const access = LIST_ACCESS.get(resourceType);
   const allowed = access === undefined ? undefined : oracle.get(key)?.get(questionOf(access, resourceId).key);
   return allowed === undefined ? Option.none() : Option.some(allowed ? VISIBLE : NOT_VISIBLE);
 };
+
+/** The Shell's explanation of Party search on the run's Party agrees with the required visibility of each person. */
+const partyRoleChecks = (config: DevProofConfig, oracle: AccessOracle, records: readonly ProofRecord[]) =>
+  Effect.gen(function* partyRoles() {
+    const party = records.find(({ resourceType }) => resourceType === PARTY_RESOURCE_TYPE);
+    const access = LIST_ACCESS.get(PARTY_RESOURCE_TYPE);
+    if (party === undefined || access === undefined) {
+      return;
+    }
+    const question = questionOf(access, party.resourceId).key;
+    for (const key of DEMO_ACCOUNTS) {
+      const allowed = oracle.get(key)?.get(question);
+      const required = REQUIRED_PARTY_VISIBILITY[key] === VISIBLE;
+      const expected = required ? 'tenant-wide Party search allowed' : 'Party search denied';
+      const step = `Party search role of ${config.accounts[key].email}`;
+      if (allowed === undefined) {
+        yield* record(check(ACCESS, step, 'BLOCKED', { expected, fields: { explained: 'unknown', question } }));
+        continue;
+      }
+      yield* record(
+        check(ACCESS, step, allowed === required ? 'PASS' : 'FAIL', {
+          expected,
+          fields: { explained: allowed ? 'ALLOWED' : 'DENIED', question },
+        }),
+      );
+    }
+  });
 
 interface VisibilityInput {
   /** Whether a not-visible answer must also have no count: true for the run's own words. */
@@ -439,7 +486,8 @@ export const MODULE_ACTIVATION_NEED =
   'The search contributors and their dependencies active in the OntOS Demo tenant: party.registry, commerce.catalog, ' +
   'projects.core, commerce.search (and for the storefront commerce.storefront-registry, commerce.market-catalog, ' +
   'commerce.assortment, commerce.customer-context, commerce.storefront-api), with demo-owner holding their governed ' +
-  'Actions and the Obchod / Sklad / Finance roles granted the LIST reads each person should search.';
+  'Actions, the Obchod / Sklad / Finance roles granted the LIST reads each person should search, and demo-sales and ' +
+  'demo-finance holding tenant-wide party.registry.party.search and party.registry.party-search-identity.read.';
 
 export const runStaffProof = (input: StaffProofInput) =>
   Effect.gen(function* staffProof() {
@@ -466,6 +514,7 @@ export const runStaffProof = (input: StaffProofInput) =>
     }
     const existing = yield* findExisting(input.existingQueries, owner, revision);
     const oracle = yield* explainListAccess(input.config, owner, [...existing, ...seeded.records]);
+    yield* partyRoleChecks(input.config, oracle, seeded.records);
     for (const existingRecord of existing) {
       yield* visibilityChecks({
         exactCount: false,

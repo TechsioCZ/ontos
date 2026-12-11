@@ -37,10 +37,13 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    harness's `governedAction`): a Party, a Category, a Product (with `cs-CZ` facts) and a Project, each titled with the
    run's own word (`alfa<token><n>`).
 3. **Access oracle**: demo-owner asks the Shell's access explanation (`/shell/access/explain`) whether each Demo account
-   holds each owner's LIST capability. Visibility is never assumed from role names.
+   holds each owner's LIST capability. Visibility is never assumed from role names, except for Parties: a Party belongs
+   to no company, and the owner decided that demo-sales and demo-finance find every Party of the tenant (their tenant
+   role "Vyhledávání Party pro Obchod a Finance") while demo-warehouse and demo-norole do not. The run's Party is judged
+   on that requirement, and the explanation of each account's Party search must agree with it.
 4. **Staff search** (`POST /shell/search`): for every record (the run's and the `--existing-query` ones) and every
    account, the full word (search page) and the word's prefix (as-you-type suggestions; staff search has one discovery
-   read). A person with LIST access finds it; a person without it, demo-norole and the other tenant get no hit, no count
+   read). A person with LIST access (for a Party: the required visibility) finds it; a person without it, demo-norole and the other tenant get no hit, no count
    and no suggestion (or a 401/403 refusal). The Party is renamed (new word found, old word gone) and the Project
    archived (gone) through their owners; the very next search must show it, without polling.
 5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
