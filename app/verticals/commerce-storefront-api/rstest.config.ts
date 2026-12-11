@@ -5,7 +5,7 @@ export default defineConfig({
     {
       include: ['tests/unit/**/*.test.ts'],
       name: 'unit',
-      root: new URL('.', import.meta.url).pathname,
+      root: import.meta.dirname,
       testEnvironment: 'node',
       // Eight times the slowest unit test here, 308 ms measured locally and not yet in CI, instead of the
       // silent 5000 ms Rstest default.
@@ -13,5 +13,5 @@ export default defineConfig({
       tools: { swc: { jsc: { parser: { syntax: 'typescript' } } } },
     },
   ],
-  root: new URL('.', import.meta.url).pathname,
+  root: import.meta.dirname,
 });

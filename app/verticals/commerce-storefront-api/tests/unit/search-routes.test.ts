@@ -23,6 +23,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -212,6 +213,7 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
 
 /** The edge's host. */
 const makeEdge = Effect.fnUntraced(function* makeEdge() {
+  yield* holdTestModuleCredentials({ 'commerce-storefront-api': 'synthetic-storefront-module-credential-0123456789' });
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
   const issuedAt = Math.floor(frozenMillis / 1000);
@@ -313,7 +315,6 @@ const makeEdge = Effect.fnUntraced(function* makeEdge() {
       Context.add(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromUnknown({
-          ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
           ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits,
         }),
