@@ -15,11 +15,12 @@ import { startProcessBootWarmUpImports } from './process-boot-warm-up-imports.mt
  *   node scripts/zerops/serve-units.mts <appId> [...]
  */
 import type { Server } from 'node:http';
+import { createServer as createConnectionServer } from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeRuntime } from '@effect/platform-node';
-import { Config, Console, Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
+import { Config, Console, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
 import { Argument, Command } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 
@@ -27,7 +28,8 @@ import { ActiveApplicationCompositionConfigLive } from '../../packages/core-runt
 import { ActiveApplicationCompositionSourceLive } from '../../packages/core-runtime/src/modules/active-application-composition-source.node.ts';
 import { nodeHostBootWarmUp } from '../../packages/core-runtime/src/runtime/node-host-boot-warm-up.ts';
 
-import { UNIT_ENTRY, readHostedUnits, workspaceRoot } from './hosted-units.mts';
+import { SHELL_ID, UNIT_ENTRY, readHostedUnits, workspaceRoot } from './hosted-units.mts';
+import { ownerProcessPort } from './http-processes.mts';
 import type { HostedUnit } from './hosted-units.mts';
 import { keepConnectionsAlive } from './http-keep-alive.mts';
 import { API_BUNDLE, ENTRY_CLAIM_EXPORT, storeCopiesIn } from './hosted-credential-claim.mts';
@@ -40,6 +42,7 @@ import {
 import type { HostedCredentialHolders, UnitCredentialClaim } from './module-credentials.mts';
 import { NoSubprocessServicesLive } from './no-subprocess-services.mts';
 import { ownerWarmState } from './owner-warm-state.mts';
+import { installOwnerCallRouting, ownCallsStayIn, ownerCallsInTurn } from './owner-process-routing.mts';
 
 export class ServeUnitsError extends Schema.TaggedError<ServeUnitsError>()('ServeUnitsError', {
   reason: Schema.String,
@@ -59,6 +62,28 @@ const isUnitStart = (
  * loopback port, so the kernel spreads the connections between them.
  */
 const HttpProcessesConfig = Config.Int('ONTOS_HTTP_PROCESSES').pipe(Config.withDefault(1));
+/** How many owner processes the host runs, and which one this is when it is one (http-processes.mts). */
+const OwnerProcessesConfig = Config.Int('ONTOS_OWNER_PROCESSES').pipe(Config.withDefault(1));
+const OwnerProcessConfig = Config.option(Config.Int('ONTOS_OWNER_PROCESS'));
+
+/**
+ * An owner process also serves each unit on its own port (http-processes.mts): the unit's server takes that port's
+ * connections too, from the moment it listens until it closes.
+ */
+const alsoServingOn =
+  (port: number) =>
+  (server: Server): Server => {
+    const own = createConnectionServer({ noDelay: true }, (connection) => {
+      server.emit('connection', connection);
+    });
+    server.once('listening', () => {
+      own.listen({ host: '127.0.0.1', port });
+    });
+    server.once('close', () => {
+      own.close();
+    });
+    return keepConnectionsAlive(server);
+  };
 
 const UnitModuleSchema = Schema.Struct({
   start: Schema.declare(isUnitStart),
@@ -85,11 +110,23 @@ const loadUnitModule = (unit: HostedUnit) =>
   );
 
 /** The Modern.js entry's Promise is converted here, at the driver edge; the rest stays Effect. */
-const startUnitServer = (unit: HostedUnit, start: (typeof UnitModuleSchema.Type)['start'], reusePort: boolean) =>
+const startUnitServer = (
+  unit: HostedUnit,
+  start: (typeof UnitModuleSchema.Type)['start'],
+  reusePort: boolean,
+  ownerProcess: Option.Option<number>,
+) =>
   Effect.tryPromise({
     catch: () => new ServeUnitsError({ reason: `${unit.id} server failed to start` }),
     try: async () => {
-      await start(unit.port, keepConnectionsAlive, reusePort);
+      await start(
+        unit.port,
+        Option.match(ownerProcess, {
+          onNone: () => keepConnectionsAlive,
+          onSome: (replica) => alsoServingOn(ownerProcessPort(unit.port, replica)),
+        }),
+        reusePort,
+      );
     },
   });
 
@@ -121,14 +158,15 @@ const holdUnitCredentials = (
     return yield* Effect.void;
   });
 
-const serveUnit = (holders: HostedCredentialHolders, reusePort: boolean) => (unit: HostedUnit) =>
-  Effect.gen(function* startUnit() {
-    ownerWarmState.register(unit.id);
-    const loaded = yield* loadUnitModule(unit);
-    yield* holdUnitCredentials(holders, unit, loaded[ENTRY_CLAIM_EXPORT]);
-    yield* startUnitServer(unit, loaded.start, reusePort);
-    return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(unit.port)}`);
-  });
+const serveUnit =
+  (holders: HostedCredentialHolders, reusePort: boolean, ownerProcess: Option.Option<number>) => (unit: HostedUnit) =>
+    Effect.gen(function* startUnit() {
+      ownerWarmState.register(unit.id);
+      const loaded = yield* loadUnitModule(unit);
+      yield* holdUnitCredentials(holders, unit, loaded[ENTRY_CLAIM_EXPORT]);
+      yield* startUnitServer(unit, loaded.start, reusePort, ownerProcess);
+      return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(unit.port)}`);
+    });
 
 export const ServedProcessSchema = Schema.Literals(['owners', 'shell']);
 export type ServedProcess = typeof ServedProcessSchema.Type;
@@ -171,7 +209,22 @@ const command = Command.make('serve-units', { ids: Argument.String('app-id').pip
     const processes = yield* HttpProcessesConfig.pipe(
       Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_HTTP_PROCESSES must be a whole number' })),
     );
-    yield* Effect.forEach(selected.filter(Predicate.isNotUndefined), serveUnit(holders, processes > 1), {
+    const ownerProcesses = yield* OwnerProcessesConfig.pipe(
+      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_OWNER_PROCESSES must be a whole number' })),
+    );
+    const ownerProcess = yield* OwnerProcessConfig.pipe(
+      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_OWNER_PROCESS must be a whole number' })),
+    );
+    // Before any unit loads, so every owner call of this process takes its route (owner-process-routing.mts).
+    const ownerPorts = new Set(units.flatMap(({ id, port }) => (id === SHELL_ID ? [] : [port])));
+    installOwnerCallRouting(
+      ownerPorts,
+      Option.match(ownerProcess, {
+        onNone: () => ownerCallsInTurn(ownerProcesses),
+        onSome: ownCallsStayIn,
+      }),
+    );
+    yield* Effect.forEach(selected.filter(Predicate.isNotUndefined), serveUnit(holders, processes > 1, ownerProcess), {
       discard: true,
     });
     // The listening servers keep serving; this process ends when the host stops it, or when its module credential

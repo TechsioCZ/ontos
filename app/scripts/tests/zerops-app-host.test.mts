@@ -27,6 +27,7 @@ import {
 import { demoFixturesEnabled, n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 import { hostedUnits } from '../zerops/hosted-units.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
+import { balanceOwnerProcesses } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
 import type { ReleaseIntent, Topology } from '../zerops/hosted-units.mts';
 import { ownerEntrySource } from '../zerops/owner-entry.mts';
@@ -55,6 +56,7 @@ it.effect('rejects credential URLs and native login POSTs at the public host bef
         Effect.succeed(Option.none()),
         makeHostRefusalLog(),
         makeSupersedeDrain(),
+        balanceOwnerProcesses(1),
       ).pipe(
         Effect.provideService(
           HttpServerRequest.HttpServerRequest,

@@ -5,9 +5,16 @@
  * owners process and 0.8 s in the Shell, so each role ran on half the cores. The fast path (docs/architecture/search/
  * OVERVIEW.md, "Release protocol") leaves the Shell nothing to do per warm storefront search: the edge and Commerce
  * Search reuse one five-second storefront search read, so the Shell mints at most one per client and company every five
- * seconds. The owners now take every core but one, up to what memory allows, and the Shell keeps one process. Each set shares its units'
- * loopback ports (`reusePort`), so the kernel spreads connections between them; the first process of each set alone
- * runs the background work (`ONTOS_BACKGROUND_WORK`, packages/core-runtime/src/runtime/background-work.ts).
+ * seconds. The owners now take every core but one, up to what memory allows, and the Shell keeps one process. The first
+ * process of each set alone runs the background work (`ONTOS_BACKGROUND_WORK`,
+ * packages/core-runtime/src/runtime/background-work.ts).
+ *
+ * Load across the owner processes: each one also serves every unit on its own ports (`ownerProcessPort`). The host picks
+ * the owner process of each public request, the one with the fewest requests in flight, and an owner's calls to the
+ * units it serves itself stay on its own ports, so one public request is served by one owner process. Measured on DEV
+ * (2026-12-11, two owner processes): with only the shared `reusePort` ports, the kernel placed each kept-alive connection
+ * once and the callers reused the first idle one, so one owner process ran about 75% busy and the other far less while
+ * 50 storefront searches waited. The shared ports stay for every other caller (the Shell, the Outbox host).
  *
  * Every process opens its pools up to the process cap (`ONTOS_DATABASE_POOL_MAX_CONNECTIONS`), so the host divides the
  * container's cap between the processes of a set: a release opens no more connections than with one process each.
@@ -57,3 +64,37 @@ export const readContainerCores = Effect.gen(function* readContainerCores() {
   const affinity = os.availableParallelism();
   return Option.match(quota, { onNone: () => affinity, onSome: (cores) => Math.min(cores, affinity) });
 });
+
+/** How far above a unit's shared port each owner process serves it alone: process `r` at `port + (r + 1) * stride`. */
+export const OWNER_PROCESS_PORT_STRIDE = 10_000;
+
+/** The port on which owner process `replica` alone serves the unit of `port`. */
+export const ownerProcessPort = (port: number, replica: number): number =>
+  port + (replica + 1) * OWNER_PROCESS_PORT_STRIDE;
+
+/**
+ * Which owner process serves the next public request: the one with the fewest requests in flight, the ties taken in
+ * turn. A request counts from its pick until its unit answered with its status and headers (`release`).
+ */
+export const balanceOwnerProcesses = (processes: number) => {
+  const inFlight = Array.from({ length: processes }, () => 0);
+  let turn = 0;
+  return {
+    pick: (): number => {
+      let picked = turn;
+      for (let step = 1; step < processes; step += 1) {
+        const candidate = (turn + step) % processes;
+        if ((inFlight[candidate] ?? 0) < (inFlight[picked] ?? 0)) {
+          picked = candidate;
+        }
+      }
+      inFlight[picked] = (inFlight[picked] ?? 0) + 1;
+      turn = (picked + 1) % processes;
+      return picked;
+    },
+    release: (replica: number): void => {
+      inFlight[replica] = (inFlight[replica] ?? 0) - 1;
+    },
+  };
+};
+export type OwnerProcessBalancer = ReturnType<typeof balanceOwnerProcesses>;
