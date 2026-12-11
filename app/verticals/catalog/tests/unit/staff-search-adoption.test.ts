@@ -81,7 +81,8 @@ describe('Catalog OntOS Search adoption', () => {
     const product = {
       description: null,
       lifecycleState: 'ACTIVE',
-      localized: [{ description: 'Křížový', locale: 'cs', name: 'Šroubovák PH2', revision: 2 }],
+      localized: [{ description: 'Křížový', locale: 'cs', name: 'Šroubovák PH2' }],
+      localizedRevision: 2,
       name: 'Screwdriver PH2',
       productId: '6f9619ff-8b86-4011-b42d-00c04fc964ff',
       revision: 3,
@@ -102,6 +103,12 @@ describe('Catalog OntOS Search adoption', () => {
         version: '5',
       }),
     );
+    expect(
+      Option.getOrThrow(productStaffIndexEntry({ ...product, localized: [], localizedRevision: 3 })),
+    ).toMatchObject({
+      fields: { description: [], name: [{ grants: shown, locus: 'product', value: product.name }] },
+      version: '6',
+    });
     expect(productStaffIndexEntry({ ...product, localized: [], name: null })).toStrictEqual(Option.none());
   });
 

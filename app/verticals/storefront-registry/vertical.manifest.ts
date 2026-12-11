@@ -23,13 +23,6 @@ import { storefrontApplicationsRead } from './src/api/storefront-applications.re
 // </generated-module-manifest-imports>
 import { storefrontRegistryMcpContribution } from './shared/mcp/contribution.ts';
 
-/**
- * The Storefront Registry module: its manifest identity and the writer of its staff search unit.
- * A Storefront application is exact lookup only for OntOS Search (F-8, decision 2): Read Current
- * Storefront Application is a detail read of one application, and the module has no governed LIST
- * read of applications, so no registration binds the list authority a staff entry would be shown
- * under and nothing writes one.
- */
 const storefrontRegistryModuleId = 'commerce.storefront-registry';
 
 export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({

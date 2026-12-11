@@ -1,7 +1,8 @@
 /* oxlint-disable effect-native/no-string-timestamp-schema -- The owner routine returns encoded PostgreSQL timestamps; this adapter decodes them into the public DateTime contract immediately; expires: 2027-03-31. */
+/* oxlint-disable effect-native/no-nullable-schema-field -- The scoped-routine boundary receives PostgreSQL's raw nullable wire value under Schema.toType and converts it explicitly; expires: 2027-03-31. */
 import type { OperationalScope, ReadServiceFactory, ScopedRoutineInvocationError } from '@app/core-runtime';
 import { defineScopedRoutine } from '@app/core-runtime';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 
 import {
   marketEligibilityPredicateRef,
@@ -45,13 +46,13 @@ const StoredFactSchema = Schema.Struct({
   sellingLegalEntityId: SellingLegalEntityIdSchema,
   supportedLocales: MarketSupportedLocalesSchema,
   validFrom: nonEmpty,
-  validUntil: Schema.OptionFromNullOr(nonEmpty),
+  validUntil: Schema.NullOr(nonEmpty),
 });
 const SnapshotPayloadSchema = Schema.Struct({
   facts: Schema.Array(StoredFactSchema),
   generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   guestPredicateCoveredToObservation: Schema.optionalKey(Schema.Boolean),
-  nextApplicabilityBoundary: Schema.OptionFromNullOr(nonEmpty),
+  nextApplicabilityBoundary: Schema.NullOr(nonEmpty),
   observedAt: nonEmpty,
   predicateRevision: nonEmpty,
 });
@@ -156,9 +157,8 @@ const decodeFact = (
         marketCode: fact.marketCode,
         marketRef: ownerReference(tenantId, fact.marketId, 'commerce.market-catalog.market'),
         supportedLocales: fact.supportedLocales,
-        validity: Option.isNone(fact.validUntil)
-          ? { from: fact.validFrom }
-          : { from: fact.validFrom, until: fact.validUntil.value },
+        validity:
+          fact.validUntil === null ? { from: fact.validFrom } : { from: fact.validFrom, until: fact.validUntil },
       }),
     ),
     Effect.map(([tuple, market]) => ({ lifecycle: fact.lifecycle, market, tuple })),
@@ -220,11 +220,10 @@ const decodeSnapshotRow = Effect.fn('MarketResolutionPersistence.decodeSnapshotR
     concurrency: 1,
   });
   const observedAt = yield* decodeInstant(row.payload.observedAt);
-  const nextApplicabilityBoundary = yield* row.payload.nextApplicabilityBoundary.pipe(
-    Option.map(decodeInstant),
-    Effect.transposeOption,
-    Effect.map(Option.getOrUndefined),
-  );
+  const nextApplicabilityBoundary =
+    row.payload.nextApplicabilityBoundary === null
+      ? undefined
+      : yield* decodeInstant(row.payload.nextApplicabilityBoundary);
   const evidenceBase = {
     observedAt,
     ownerRevision: `${marketEligibilityRevisionPrefix}:${row.payload.predicateRevision}`,

@@ -8,10 +8,6 @@ import {
 } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import {
-  productTitleCatalogWorkloadCalls,
-  productTitleCatalogWorkloadRequirements,
-} from './src/workers/product-title-catalog-workload-calls.ts';
-import {
   discoveryBuildOperationRequirements,
   discoveryBuildWorkloadCalls,
 } from './src/projection/owner-sources/requirements.ts';
@@ -20,10 +16,6 @@ import { discoveryGroupRequirements, discoveryQueryRequirements } from './src/re
 // <generated-module-manifest-imports>
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
-import {
-  rebuildProductTitleProjectionAction,
-  rebuildProductTitleProjectionActionKey,
-} from './src/actions/rebuild-product-title-projection.action.ts';
 import {
   requestSearchProjectionWorkAction,
   requestSearchProjectionWorkActionKey,
@@ -90,13 +82,12 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
-  originatorActions: [rebuildProductTitleProjectionActionKey, requestSearchProjectionWorkActionKey],
+  originatorActions: [requestSearchProjectionWorkActionKey],
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
       activateStorefrontSearchConfigurationAction,
       activateTenantSearchConfigurationAction,
-      rebuildProductTitleProjectionAction,
       requestSearchProjectionWorkAction,
       saveSearchConfigurationDraftAction,
       saveSearchLexiconDraftAction,
@@ -125,7 +116,6 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       actions: {
         'activate-storefront-search-configuration': OntosMcpHidden,
         'activate-tenant-search-configuration': OntosMcpHidden,
-        'rebuild-product-title-projection': OntosMcpHidden,
         'request-search-projection-work': OntosMcpHidden,
         'save-search-configuration-draft': OntosMcpHidden,
         'save-search-lexicon-draft': OntosMcpHidden,
@@ -228,12 +218,11 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     // projection status are not staff records, and its own search serves storefront discovery only.
     staffSearch: [],
   },
-  registeredWorkloadCalls: [...productTitleCatalogWorkloadCalls, ...discoveryBuildWorkloadCalls],
+  registeredWorkloadCalls: discoveryBuildWorkloadCalls,
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
-      ...productTitleCatalogWorkloadRequirements,
       ...discoveryBuildOperationRequirements,
       ...discoveryQueryRequirements('commerce.search.api.storefront-product-search'),
       ...discoveryGroupRequirements('commerce.search.api.storefront-search'),

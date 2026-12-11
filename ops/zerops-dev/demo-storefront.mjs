@@ -33,8 +33,6 @@ export const DEMO_CLIENT_NAME = 'ontos-demo-search-client';
 export const DEMO_PROJECTION_NAME = 'ontos-demo-search-projection';
 export const DISCOVERY_PROJECTION_WORKLOAD = 'commerce.search.discovery-projection';
 const DISCOVERY_PROJECTION_WORKER = 'commerce.search.run-search-projection-work';
-/** The integration workload that requests the Tenant's product title projection rebuild (full search, suggestions). */
-const PRODUCT_TITLE_PROJECTION_WORKLOAD = 'commerce.search.product-title-projection';
 const DISCOVERY_BUILD_WORKLOADS = [
   DISCOVERY_PROJECTION_WORKLOAD,
   'commerce.assortment.discovery-build-facts',
@@ -445,16 +443,13 @@ export const enableDemoSearch = async ({ config, demo, log, redrive = false, rem
           {
             ownerPrincipalId: demo.owner.principalId,
             tenantId: demo.tenantId,
-            workloads: [
-              ...[principalId, system.principalId].flatMap((holder) =>
-                DISCOVERY_BUILD_WORKLOADS.map((workloadKey) => ({
-                  legalEntityId: demo.legalEntityId,
-                  principalId: holder,
-                  workloadKey,
-                })),
-              ),
-              { legalEntityId: demo.legalEntityId, principalId, workloadKey: PRODUCT_TITLE_PROJECTION_WORKLOAD },
-            ],
+            workloads: [principalId, system.principalId].flatMap((holder) =>
+              DISCOVERY_BUILD_WORKLOADS.map((workloadKey) => ({
+                legalEntityId: demo.legalEntityId,
+                principalId: holder,
+                workloadKey,
+              })),
+            ),
           },
         ],
       },

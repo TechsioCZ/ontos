@@ -216,6 +216,10 @@ export const contentRevisions = contentSchema.table.withRLS(
       'content_revision_sequence_ck',
       sql`${table.sequence} >= 1 and (${table.sequence} = 1) = (${table.baseRevisionId} is null) and (${table.baseRevisionId} is null or ${table.baseRevisionId} <> ${table.id})`,
     ),
+    index('content_revision_search_title_idx').using(
+      'gin',
+      sql`array_to_tsvector(content.search_title_tokens(${table.document} ->> 'title'))`,
+    ),
     check('content_revision_document_ck', sql`jsonb_typeof(${table.document}) = 'object'`),
     check('content_revision_format_version_ck', sql`${table.documentFormatVersion} >= 1`),
     ...tenantRlsPolicies('content_revision_tenant', table.tenantId),

@@ -1,3 +1,5 @@
+import { filterReleasedPage } from '../../src/query/discovery-pipeline.ts';
+import { queryUnavailable } from '../../src/query/slice-directory.ts';
 import {
   GuestCoverageBuildIdSchema,
   GuestCoverageBuildResponseSchema,
@@ -638,6 +640,30 @@ const makeRow = (ref: typeof firstRef) => {
 };
 const first = makeRow(firstRef);
 const second = makeRow(secondRef);
+
+it.effect('withholds an unpublished Product and aggregate evidence during catch-up', () =>
+  Effect.gen(function* releaseUnaffectedHits() {
+    const proof = {
+      allowsReleaseAt: () => true,
+      rejectedProductRefs: [Schema.decodeUnknownSync(ProductRefSchema)(firstRef)],
+      releasedAt: at(0),
+      validUntil: at(100),
+    };
+    const released = yield* filterReleasedPage(
+      { ...listing.page, counts: [], hits: [first.hit, second.hit], total: 2 },
+      proof,
+      Option.none(),
+      { matchedMembers: 0, total: true },
+      false,
+      [],
+      () => queryUnavailable(scope, 'QueryProjectionUnavailable'),
+    );
+    expect(released.page.hits).toEqual([second.hit]);
+    expect(released.facets.state).not.toBe('ready');
+    expect(released.total).toBeNull();
+  }),
+);
+
 const rows = [first, second];
 const nonempty: ListingFixture = {
   authority: {

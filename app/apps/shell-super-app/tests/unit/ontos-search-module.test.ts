@@ -661,26 +661,21 @@ it.effect('a tenant-scoped unit is searched under its tenant-wide decision, with
 
 const NO_COST = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 };
 
-it.effect('mandatory predicates in the query text are refused unread, ordinary mentions stay text', () =>
-  Effect.gen(function* mandatoryPredicatesAreRefused() {
+it.effect('explicit filters are refused unread, while filter-like query text is searched', () =>
+  Effect.gen(function* explicitFiltersOnly() {
     const store = yield* staffCorpus;
     const world = recordingWorld(store, allowedLists);
     const refusal = (request: OntosSearchRequest) =>
       world.search.search({ now, scope }, request).pipe(Effect.flip, Effect.map(refusalCode));
-    // The unified corpus evaluates no role or archive predicate: a request that carries one is refused.
-    expect(yield* refusal({ query: 'kancelar customers only' })).toBe('filter');
-    expect(yield* refusal({ query: 'kancelar Role:customer' })).toBe('filter');
-    expect(yield* refusal({ query: 'kancelar include archived' })).toBe('filter');
-    // A predicate without one supported value, or two that contradict each other, is a conflict.
-    expect(yield* refusal({ query: 'kancelar role:' })).toBe('conflict');
-    expect(yield* refusal({ query: 'kancelar archived only' })).toBe('conflict');
-    expect(yield* refusal({ includeArchived: true, query: 'kancelar exclude archived' })).toBe('conflict');
-    // A continuation that is not Core's cursor of this request restarts from the first page.
+    expect(yield* refusal({ includeArchived: true, query: QUERY })).toBe('filter');
+    expect(yield* refusal({ query: QUERY, role: 'CUSTOMER' })).toBe('filter');
     expect(yield* refusal({ cursor: 'not-a-continuation', query: QUERY })).toBe('cursor');
     expect(world.counts).toEqual(NO_COST);
-    // An ordinary mention of a role is searched as text.
-    expect((yield* discover(world, scope, 'kancelar customers')).results).toEqual([]);
-    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    const queries = ['active only', 'include archived', 'customers only', 'role:customer', 'role:'];
+    for (const query of queries) {
+      expect((yield* discover(world, scope, `kancelar ${query}`)).results).toEqual([]);
+    }
+    expect(world.counts).toEqual({ accessDecisions: 5, moduleStateStatements: 5, pageStatements: 5 });
   }),
 );
 

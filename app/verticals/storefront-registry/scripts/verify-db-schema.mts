@@ -36,6 +36,17 @@ const expectedColumns = EffectArray.sort(
   Order.String,
 );
 
+const runtimeRoutines = [
+  'list_storefront_applications',
+  'read_current_storefront_application',
+  'read_storefront_applications',
+  'read_storefront_client_binding',
+  'register_storefront_application',
+  'register_storefront_client_binding',
+  'revise_storefront_application',
+  'revoke_storefront_client_binding',
+] as const;
+
 const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
   const configuration = yield* loadDatabaseConnectionPair();
   const client = yield* PgClient.makeClient({ url: Redacted.make(configuration.admin.connectionString) }).pipe(
@@ -169,35 +180,17 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
               from pg_catalog.pg_proc as routine
               join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
              where namespace.nspname = $1
-               and routine.proname in (
-                 'list_storefront_applications',
-                 'read_current_storefront_application',
-                 'read_storefront_applications',
-                 'read_storefront_client_binding',
-                 'register_storefront_application',
-                 'register_storefront_client_binding',
-                 'revise_storefront_application',
-                 'revoke_storefront_client_binding'
-               )
+               and routine.proname = any($2::text[])
                and has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')) as runtime_routine_count,
            (select count(*)::integer
               from pg_catalog.pg_proc as routine
               join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
              where namespace.nspname = $1
-               and routine.proname in (
-                 'list_storefront_applications',
-                 'read_current_storefront_application',
-                 'read_storefront_applications',
-                 'read_storefront_client_binding',
-                 'register_storefront_application',
-                 'register_storefront_client_binding',
-                 'revise_storefront_application',
-                 'revoke_storefront_client_binding'
-               )
+               and routine.proname = any($2::text[])
                and (not routine.prosecdef
                  or not coalesce(routine.proconfig @> array['search_path=pg_catalog, pg_temp']::text[], false)))
              as unsafe_runtime_routine_count`,
-      [STOREFRONT_REGISTRY_SCHEMA_NAME],
+      [STOREFRONT_REGISTRY_SCHEMA_NAME, runtimeRoutines],
     )
     .pipe(
       Effect.mapError(
@@ -219,8 +212,7 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
     row.journal_count !== 1 ||
     row.policy_count !== expectedPolicyCount ||
     row.raw_runtime_privilege_count !== 0 ||
-    // Every listed routine: the demo's own read beside main's list read.
-    row.runtime_routine_count !== 8 ||
+    row.runtime_routine_count !== runtimeRoutines.length ||
     !row.runtime_schema_usage ||
     row.runtime_schema_create ||
     row.unsafe_runtime_routine_count !== 0

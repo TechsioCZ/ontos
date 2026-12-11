@@ -194,71 +194,6 @@ const ContinuationSchema = Schema.StringFromBase64Url.pipe(
 const decodeContinuation = Schema.decodeUnknownEffect(ContinuationSchema);
 const encodeContinuation = Schema.encodeEffect(ContinuationSchema);
 
-/*
- * Mandatory predicates. Only these standalone phrases and `key:value` directives convey mandatory
- * intent; ordinary mentions stay text. The unified corpus evaluates no archive or role predicate,
- * so a request that carries one is refused, never answered as if the restriction held.
- */
-const MANDATORY_PHRASE =
-  /(?<!\S)(?:customers? only|suppliers? only|(?:include )?archived only|only include archived|do not include archived|include archived|exclude archived|active only|only archived|roles? only)(?!\S)/giu;
-const DIRECTIVE = /(?<!\S)(?<key>includearchived|role):(?<value>\S*)/giu;
-
-/** The mandatory predicates a staff request can carry. */
-const PREDICATE_KEYS = ['archive', 'role'] as const;
-const PredicateKeySchema = Schema.Literals(PREDICATE_KEYS);
-/** One mandatory predicate: its key and value, or no value when the phrase names none. */
-interface MandatoryPredicate {
-  readonly key: typeof PredicateKeySchema.Type;
-  readonly value?: string;
-}
-
-const phrasePredicate = (phrase: string): MandatoryPredicate => {
-  const clause = phrase.toLowerCase();
-  if (clause.startsWith('customer')) {
-    return { key: 'role', value: 'CUSTOMER' };
-  }
-  if (clause.startsWith('supplier')) {
-    return { key: 'role', value: 'SUPPLIER' };
-  }
-  if (clause.startsWith('role')) {
-    return { key: 'role' };
-  }
-  if (clause === 'include archived') {
-    return { key: 'archive', value: 'true' };
-  }
-  return clause === 'exclude archived' || clause === 'active only'
-    ? { key: 'archive', value: 'false' }
-    : { key: 'archive' };
-};
-
-const directivePredicate = (key: string, value: string): MandatoryPredicate => {
-  if (key.toLowerCase() === 'role') {
-    const role = value.toUpperCase();
-    return role === 'CUSTOMER' || role === 'SUPPLIER' ? { key: 'role', value: role } : { key: 'role' };
-  }
-  const archived = value.toLowerCase();
-  return archived === 'true' || archived === 'false' ? { key: 'archive', value: archived } : { key: 'archive' };
-};
-
-/** Every mandatory predicate of a request: its explicit filters, phrases and directives. */
-const mandatoryPredicates = (request: OntosSearchRequest, query: string): readonly MandatoryPredicate[] => [
-  ...(request.includeArchived === undefined
-    ? []
-    : [{ key: 'archive', value: String(request.includeArchived) } as const]),
-  ...(request.role === undefined ? [] : [{ key: 'role', value: request.role } as const]),
-  ...[...query.replaceAll(/\s+/gu, ' ').matchAll(MANDATORY_PHRASE)].map(([phrase]) => phrasePredicate(phrase)),
-  ...[...query.matchAll(DIRECTIVE)].map(({ groups }) =>
-    directivePredicate(groups?.['key'] ?? '', groups?.['value'] ?? ''),
-  ),
-];
-
-/** Whether the predicates contradict each other or one names no single supported value. */
-const contradictory = (predicates: readonly MandatoryPredicate[]): boolean =>
-  predicates.some(({ value }) => value === undefined) ||
-  PREDICATE_KEYS.some(
-    (key) => new Set(predicates.flatMap((predicate) => (predicate.key === key ? [predicate.value] : []))).size > 1,
-  );
-
 /** What one admitted request searches: its lexical terms and the whole query as one exact identifier. */
 interface AdmittedRequest {
   readonly after: Option.Option<CoreSearchStructuredCursorInput>;
@@ -276,9 +211,9 @@ const admitRequest = Effect.fn('OntosSearch.admitRequest')(function* admitReques
   if (!isCoreSearchPostgresText(query)) {
     return yield* reject('text');
   }
-  const predicates = mandatoryPredicates(request, query);
-  if (predicates.length > 0) {
-    return yield* reject(contradictory(predicates) ? 'conflict' : 'filter');
+  // Only the request's explicit fields are filters. The query itself is always text.
+  if (request.includeArchived !== undefined || request.role !== undefined) {
+    return yield* reject('filter');
   }
   const terms = tokenizeLexicalText(query).map(({ surface }) => surface);
   if (terms.length > ONTOS_SEARCH_MAX_TERMS) {

@@ -447,7 +447,7 @@ it.effect('refuses every caller but the verified Search worker before any owner 
     );
     const recovery = {
       originalActionInvocationId: '018f8b4e-35a2-7b51-8d56-91a4f37d6e04',
-      originalActionKey: 'commerce.search.rebuild-product-title-projection',
+      originalActionKey: 'commerce.search.unrelated-action',
       originalAuthContextRef: 'session-1',
       originalIdempotencyKey: 'build-1',
       originalPrincipalId: principalId,

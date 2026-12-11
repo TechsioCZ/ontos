@@ -1,3 +1,4 @@
+import { PRODUCT_CONFIGURATION_DEFINITION_RESOURCE_TYPE } from '@app/catalog-selection-contracts/notice-event-fields';
 import { Schema } from 'effect';
 
 import {
@@ -18,7 +19,6 @@ import type { ProductRef } from '@app/catalog-selection-contracts/resources/prod
  */
 
 /** The exact Catalog resource type of a Product-level Configuration Definition revision. */
-export const PRODUCT_CONFIGURATION_DEFINITION_RESOURCE_TYPE = 'commerce.catalog.configuration-definition' as const;
 
 /** Canonical tenant-qualified reference to one Product-level Configuration Definition Resource. */
 export const ProductConfigurationDefinitionReferenceSchema = Schema.Struct({
@@ -138,3 +138,5 @@ export const inspectProductConfigurationDefinitionOwnership = (
   }
   return { status: 'VALID' };
 };
+
+export { PRODUCT_CONFIGURATION_DEFINITION_RESOURCE_TYPE } from '@app/catalog-selection-contracts/notice-event-fields';

@@ -107,6 +107,7 @@ type Snapshot = Effect.Success<ReturnType<typeof readGuestCoverageVerificationSn
 /** Catalog's fence and its verdict on the presented basis. */
 export interface CatalogFenceObservation {
   readonly classificationBasis: string;
+  readonly impactedProductIds?: readonly GuestCoverageVerifyRequest['productRefs'][number]['resourceId'][];
   readonly searchBasis: 'CURRENT' | 'STALE';
 }
 
@@ -125,7 +126,10 @@ interface VerificationOwnerReads<E> {
    * Fresh whole-tenant Catalog classification fence, using the same stamp as the coverage builder, and Catalog's
    * verdict on the exact presented search basis, observed by Catalog at one owner instant.
    */
-  readonly classificationFence: (expectedBasis: CatalogSearchBasis) => Effect.Effect<CatalogFenceObservation, E>;
+  readonly classificationFence: (
+    expectedBasis: CatalogSearchBasis,
+    productIds: readonly GuestCoverageVerifyRequest['productRefs'][number]['resourceId'][],
+  ) => Effect.Effect<CatalogFenceObservation, E>;
   readonly snapshot: (
     seal: GuestCoverageVerifyRequest['seal'],
     productIds: readonly string[],
@@ -198,7 +202,10 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   // policy fence at the later snapshot establishes overlap at the Catalog observation.
   const [fence, snapshot] = yield* Effect.all(
     [
-      owners.classificationFence(expectedBasis.value),
+      owners.classificationFence(
+        expectedBasis.value,
+        input.productRefs.map(({ resourceId }) => resourceId),
+      ),
       owners.snapshot(
         input.seal,
         input.productRefs.map(({ resourceId }) => resourceId),
@@ -276,5 +283,30 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
           requestedCommerceMarketRef: marketRef(scope.tenantId, input.requestedMarketId),
         },
   );
-  return checkCoverageEquivalence({ live, members, presented, productRefs, set: Option.some(set) });
+  const equivalence = checkCoverageEquivalence({ live, members, presented, productRefs, set: Option.some(set) });
+  if (equivalence.status !== 'STALE' || fence.searchBasis !== 'STALE' || fence.impactedProductIds === undefined) {
+    return equivalence;
+  }
+  // Only Catalog's basis may lag. All existing admission, classification, policy and sealed-member checks still apply.
+  const checked = checkCoverageEquivalence({
+    live: { ...live, catalogSearchBasis: { ...live.catalogSearchBasis, verdict: 'CURRENT' } },
+    members,
+    presented,
+    productRefs,
+    set: Option.some(set),
+  });
+  if (checked.status !== 'CURRENT') {
+    return checked;
+  }
+  const catchUpEnd = DateTime.add(set.validFrom, { minutes: 5 });
+  if (!DateTime.isLessThan(operationTime, catchUpEnd)) {
+    return equivalence;
+  }
+  const rejected = new Set(fence.impactedProductIds);
+  return {
+    ...checked,
+    rejectedProductRefs: input.productRefs.filter(({ resourceId }) => rejected.has(resourceId)),
+    status: 'CATCHING_UP',
+    validUntil: DateTime.min(checked.validUntil, catchUpEnd),
+  } as const;
 });

@@ -1,11 +1,14 @@
+import {
+  ConfigurationDefinitionId as DefinitionId,
+  ConfigurationProductId as ProductId,
+} from '@app/catalog-selection-contracts/notice-event-fields';
 import { Schema } from 'effect';
 
 const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const ChoiceKey = Key.pipe(Schema.brand('CatalogConfigurationChoiceKey'));
 const OptionKey = Key.pipe(Schema.brand('CatalogConfigurationOptionKey'));
 const RuleId = Key.pipe(Schema.brand('CatalogConfigurationRuleId'));
-const DefinitionId = Key.pipe(Schema.brand('CatalogConfigurationDefinitionId'));
-const ProductId = Key.pipe(Schema.brand('CatalogConfigurationProductId'));
+
 const VariantId = Key.pipe(Schema.brand('CatalogConfigurationVariantId'));
 const PackageDefinitionId = Key.pipe(Schema.brand('CatalogConfigurationPackageDefinitionId'));
 const UnitId = Key.pipe(Schema.brand('CatalogConfigurationUnitId'));

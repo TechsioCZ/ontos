@@ -2430,6 +2430,21 @@ describe('module reconciliation of staff units', () => {
     }),
   );
 
+  it.effect('reuses an interrupted first-build epoch until it starts serving', () =>
+    Effect.gen(function* resumesFirstBuild() {
+      const store = yield* makeCorpus;
+      const writer = writerOf(store, party);
+      const beginFirst = writer.changeEpoch({ kind: 'begin-first', unit: party }, scope);
+      const opened = yield* beginFirst;
+      const epoch = buildingOf(opened);
+      expect(yield* writer.write(backfillNovak(epoch), scope)).toEqual({ applied: true });
+      expect(yield* beginFirst).toEqual(opened);
+      expect(yield* writer.write(backfillNovak(epoch), scope)).toEqual({ applied: false });
+      yield* flip(store, party, opened.servingEpoch, epoch);
+      expect(yield* beginFirst).toEqual({ servingEpoch: epoch });
+    }),
+  );
+
   it.effect('an epoch token of an old incarnation never names the new one', () =>
     Effect.gen(function* staleTokens() {
       const store = yield* makeCorpus;

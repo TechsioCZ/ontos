@@ -47,7 +47,52 @@ const MATCHING = 'matching';
 const ALL = 'all';
 const MAX_FRACTION_DIGITS = 12;
 
-export const CoreSearchBoundedTextSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+const MAX_BOUNDED_TEXT_LENGTH = 300;
+export const CoreSearchBoundedTextSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_BOUNDED_TEXT_LENGTH),
+);
+
+/** Derive a display title without shortening the separately indexed source text. */
+export const coreSearchDisplayTitle = (text: string): string => {
+  if (text.length <= MAX_BOUNDED_TEXT_LENGTH) {
+    return text;
+  }
+  const end = MAX_BOUNDED_TEXT_LENGTH - 1;
+  const prefix = text.slice(0, end);
+  const wholeCharacters = prefix.isWellFormed() ? prefix : prefix.slice(0, -1);
+  if (/\s/u.test(text.charAt(end))) {
+    return `${wholeCharacters.trimEnd()}…`;
+  }
+  let boundary = wholeCharacters.length;
+  while (boundary > 0 && !/\s/u.test(wholeCharacters.charAt(boundary - 1))) {
+    boundary -= 1;
+  }
+  return `${(boundary === 0 ? wholeCharacters : wholeCharacters.slice(0, boundary)).trimEnd()}…`;
+};
+
+/**
+ * Split an unbounded owner value into consecutive field texts within the field length bound, preserving every
+ * character: a split falls after the last whitespace of the second half of a chunk, else at the bound, never
+ * between the halves of a surrogate pair.
+ */
+export const coreSearchFieldTexts = (value: string): readonly string[] => {
+  const texts: string[] = [];
+  let start = 0;
+  while (value.length - start > STRUCTURED_MAX_FIELD_TEXT_LENGTH) {
+    const limit = start + STRUCTURED_MAX_FIELD_TEXT_LENGTH;
+    const chunk = value.slice(start, limit);
+    const boundary = /\s\S*$/u.exec(chunk)?.index;
+    let end = chunk.isWellFormed() ? limit : limit - 1;
+    if (boundary !== undefined && boundary > STRUCTURED_MAX_FIELD_TEXT_LENGTH / 2) {
+      end = start + boundary + 1;
+    }
+    texts.push(value.slice(start, end));
+    start = end;
+  }
+  texts.push(value.slice(start));
+  return texts;
+};
 const stableKey = Schema.String.check(
   Schema.isMinLength(3),
   Schema.isMaxLength(200),
