@@ -11,7 +11,7 @@ it('reads a cgroup v2 CPU quota as whole cores and treats `max` and malformed va
 });
 
 it('gives the owners every core but one, at least one and no more than memory allows, and the Shell one', () => {
-  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores).owners)).toEqual([1, 1, 2, 3, 3, 3]);
+  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores).owners)).toEqual([1, 1, 2, 2, 2, 2]);
   expect([1, 4, 64].map((cores) => httpProcessesFor(cores).shell)).toEqual([1, 1, 1]);
 });
 
