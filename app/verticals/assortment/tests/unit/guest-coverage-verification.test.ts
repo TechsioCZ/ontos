@@ -1,4 +1,5 @@
 import { GuestCoverageVerifyRequestSchema } from '@app/assortment-contracts/guest-discovery-coverage';
+import type { GuestCoverageVerifyRequest } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
   CatalogSearchBasisSchema,
   catalogSearchBasisStamp,
@@ -390,6 +391,58 @@ it.effect('answers STALE when Catalog says the sealed search basis moved', () =>
     yield* atObservation;
     const stale = owners(stamps.policyEpoch, context, stamps.classificationBasis, build, 'STALE');
     expect(yield* verifyGuestCoverage(request, scope, stale)).toEqual({ status: 'STALE' });
+  }),
+);
+
+const memberOf = (id: string) => ({ ...member, coverageRef: guestCoverageProofId(buildId, id), productRef: id });
+/** The owner snapshot of a seal whose members are exactly the requested Products. */
+const everyMemberSnapshot = (presented: GuestCoverageVerifyRequest['seal'], ids: readonly string[]) =>
+  transaction(() => ({
+    generation: stamps.policyEpoch,
+    sealed: { build, members: ids.map(memberOf), seal },
+  })).pipe(
+    Effect.flatMap(({ tx }) => readGuestCoverageVerificationSnapshot(tx, presented, ids)),
+    Effect.orDie,
+  );
+
+it.effect('serves an old seal while a fresh Product-local change catches up, dropping only the changed Product', () =>
+  Effect.gen(function* checkCatchUp() {
+    // The seal is twenty minutes old; the unapplied Catalog change is one minute old.
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-22T10:20:00.000Z')));
+    const unaffected = { ...productRef, resourceId: '018f8b4e-35a2-7b51-8d56-91a4f37d6c02' };
+    const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
+      ...slice,
+      productRefs: [productRef, unaffected],
+      seal: sealWire,
+    });
+    const pendingSince = (oldestImpactAt: string) => ({
+      ...owners(),
+      classificationFence: () =>
+        Effect.succeed({
+          catchUp: { oldestImpactAt: DateTime.makeUnsafe(oldestImpactAt), productIds: [productRef.resourceId] },
+          classificationBasis: stamps.classificationBasis,
+          searchBasis: 'STALE',
+        } as const),
+      snapshot: everyMemberSnapshot,
+    });
+    expect(yield* verifyGuestCoverage(page, scope, pendingSince('2026-09-22T10:19:00.000Z'))).toEqual({
+      rejectedProductRefs: [productRef],
+      status: 'CATCHING_UP',
+      validFrom: DateTime.makeUnsafe(start),
+      validUntil: DateTime.makeUnsafe('2026-09-22T10:24:00.000Z'),
+    });
+    // A change Search has not applied for five minutes no longer serves the sealed lane.
+    expect(yield* verifyGuestCoverage(page, scope, pendingSince('2026-09-22T10:15:00.000Z'))).toEqual({
+      status: 'STALE',
+    });
+    // Without a complete Product-local suffix (shared or oversized), Catalog names no catch-up.
+    const shared = owners(stamps.policyEpoch, context, stamps.classificationBasis, build, 'STALE');
+    expect(
+      yield* verifyGuestCoverage(page, scope, {
+        ...pendingSince(start),
+        classificationFence: shared.classificationFence,
+      }),
+    ).toEqual({ status: 'STALE' });
   }),
 );
 

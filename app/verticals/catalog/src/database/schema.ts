@@ -4341,6 +4341,8 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
     impactKind: text('impact_kind').notNull(),
     productId: uuid('product_id'),
     statementId: bigint('statement_id', { mode: 'bigint' }).notNull(),
+    /** Start of the source transaction; the oldest unapplied impact bounds how long Search may catch up. */
+    recordedAt: recordedAt(),
   },
   (table) => [
     primaryKey({ columns: [table.tenantId, table.impactSeq], name: 'catalog_search_source_impacts_pk' }),

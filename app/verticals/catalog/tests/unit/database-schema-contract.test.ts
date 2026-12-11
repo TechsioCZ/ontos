@@ -1169,6 +1169,7 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
     'impact_kind',
     'product_id',
     'statement_id',
+    'recorded_at',
   ]);
   // The fence supplies the shared command reservation; the ledger must not allocate its own.
   const statementId = impacts.columns.find((column) => column.name === 'statement_id');

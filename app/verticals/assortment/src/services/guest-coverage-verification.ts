@@ -104,10 +104,17 @@ const earlierBoundary = (left: DateTime.Utc | undefined, right: DateTime.Utc | u
 
 type Snapshot = Effect.Success<ReturnType<typeof readGuestCoverageVerificationSnapshot>>;
 
+/** How long after the oldest unapplied Catalog change a lane may still serve while the runner catches up. */
+const CATCH_UP_BOUND = { minutes: 5 } as const;
+
 /** Catalog's fence and its verdict on the presented basis. */
 export interface CatalogFenceObservation {
+  /** Present only for a STALE basis whose unapplied impact suffix is complete and Product-local. */
+  readonly catchUp?: {
+    readonly oldestImpactAt: DateTime.Utc;
+    readonly productIds: readonly GuestCoverageVerifyRequest['productRefs'][number]['resourceId'][];
+  };
   readonly classificationBasis: string;
-  readonly impactedProductIds?: readonly GuestCoverageVerifyRequest['productRefs'][number]['resourceId'][];
   readonly searchBasis: 'CURRENT' | 'STALE';
 }
 
@@ -284,7 +291,7 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
         },
   );
   const equivalence = checkCoverageEquivalence({ live, members, presented, productRefs, set: Option.some(set) });
-  if (equivalence.status !== 'STALE' || fence.searchBasis !== 'STALE' || fence.impactedProductIds === undefined) {
+  if (equivalence.status !== 'STALE' || fence.searchBasis !== 'STALE' || fence.catchUp === undefined) {
     return equivalence;
   }
   // Only Catalog's basis may lag. All existing admission, classification, policy and sealed-member checks still apply.
@@ -298,11 +305,12 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
   if (checked.status !== 'CURRENT') {
     return checked;
   }
-  const catchUpEnd = DateTime.add(set.validFrom, { minutes: 5 });
+  // The window runs from the change Search has not applied yet, never from the (long-lived) seal.
+  const catchUpEnd = DateTime.add(fence.catchUp.oldestImpactAt, CATCH_UP_BOUND);
   if (!DateTime.isLessThan(operationTime, catchUpEnd)) {
     return equivalence;
   }
-  const rejected = new Set(fence.impactedProductIds);
+  const rejected = new Set(fence.catchUp.productIds);
   return {
     ...checked,
     rejectedProductRefs: input.productRefs.filter(({ resourceId }) => rejected.has(resourceId)),

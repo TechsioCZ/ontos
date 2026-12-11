@@ -16,7 +16,7 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { Deferred, Effect, Fiber, Layer, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -314,8 +314,15 @@ it.live(
          retired_effective_at = clock_timestamp() - interval '1 second' where tenant_id = $1 and product_id = $2`,
         [tenantId, retiredProduct],
       );
-      const catchUp = yield* guestRead(yield* uuid);
-      expect(catchUp).toMatchObject({ impactedProductIds: [retiredProduct], searchBasis: 'STALE' });
+      const retiredAt = yield* DateTime.now;
+      const stale = yield* guestRead(yield* uuid);
+      expect(stale).toMatchObject({ catchUp: { productIds: [retiredProduct] }, searchBasis: 'STALE' });
+      // The unapplied change is dated by its own source transaction, which ran just before this read.
+      const oldestImpactAt = 'catchUp' in stale ? stale.catchUp?.oldestImpactAt : undefined;
+      expect(
+        oldestImpactAt !== undefined &&
+          Math.abs(DateTime.toEpochMillis(oldestImpactAt) - DateTime.toEpochMillis(retiredAt)) < 60_000,
+      ).toBe(true);
 
       // A Catalog writer holds the fence row of an uncommitted classification change. The live Guest fence takes
       // no row lock, so it completes beside it and sees the last committed fence; the next read after the commit

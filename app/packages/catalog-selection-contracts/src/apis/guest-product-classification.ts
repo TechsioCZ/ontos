@@ -25,6 +25,15 @@ export const GuestFenceProductIdsSchema = Schema.Array(ProductRefSchema.fields.r
   Schema.isMaxLength(30),
 );
 
+/**
+ * The unapplied Catalog impacts after a STALE basis whose suffix is complete and Product-local: the requested
+ * Products among them and the start of the oldest source transaction Search has not applied yet.
+ */
+export const GuestFencePendingImpactsSchema = Schema.Struct({
+  oldestImpactAt: Schema.DateTimeUtcFromString,
+  productIds: GuestFenceProductIdsSchema,
+});
+
 export const GUEST_CLASSIFICATION_OBSERVE_FENCE = 'OBSERVE_FENCE';
 const observeFence = Schema.Literal(GUEST_CLASSIFICATION_OBSERVE_FENCE);
 const guestChannel = Schema.Literal('B2C');
@@ -58,8 +67,8 @@ export const GuestProductClassificationResponseSchema = Schema.Union([
   strictClassificationCodec(AssortmentProductClassificationV1ResponseSchema),
   strictClassificationCodec(
     Schema.Struct({
+      catchUp: Schema.optionalKey(GuestFencePendingImpactsSchema),
       classificationBasis: DiscoveryClassificationBasisSchema,
-      impactedProductIds: Schema.optionalKey(GuestFenceProductIdsSchema),
       operation: observeFence,
       searchBasis: Schema.Literals(['CURRENT', 'STALE']),
       status: Schema.Literal('OBSERVED'),
