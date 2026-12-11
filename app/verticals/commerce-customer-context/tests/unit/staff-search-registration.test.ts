@@ -6,14 +6,16 @@ import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 
 /*
  * How Commerce Customer Context takes part in OntOS Search, from the registrations exactly as the
- * deployment contract publishes them. No unit is indexed: a unit whose visibility depends on the
- * owner's own access facts (Counterparty and Retail Portal grants of the record) is served only by the
- * owner's governed exact lookup, and a Customer Group binds no governed LIST read (its history read
- * lists the memberships of one Group, never the Groups of a seller), each with the reason.
+ * deployment contract publishes them. A Saved Address is indexed although its visibility depends on the
+ * owner's own access facts (the Counterparty's or Retail Portal profile's grants): it is owner-checked,
+ * so every Core candidate passes the module's batched staff visibility read, decided by the Saved
+ * Address detail read's owner rule, before it is released. The profiles and the Customer Group are not
+ * yet indexed, each with the reason.
  */
 
 const OWNER_FACTS_REASON = 'Core Access does not evaluate the visibility dimension owner-access-facts';
 const CUSTOMER_GROUP = 'commerce.customer-context.customer-group';
+const SAVED_ADDRESS = 'commerce.customer-context.saved-address';
 const registrations = projectOntosStaffSearchRegistrations(commerceCustomerContextManifest) ?? [];
 const adoptionOf = (resourceType: string) =>
   registrations
@@ -50,11 +52,25 @@ describe('Commerce Customer Context staff search registration', () => {
     expect(customerGroupHistoryRead.descriptor.readKey).toBe('commerce.customer-context.api.customer-group-history');
   });
 
-  it('declares the profile and address units exact-lookup only with the reason Core cannot index them', () => {
+  it('indexes the Saved Address as owner-checked under its detail read and its batched visibility read', () => {
+    expect(adoptionOf(SAVED_ADDRESS)).toStrictEqual([{ kind: 'indexed' }]);
+    const savedAddress = registrations.find(({ unit }) => unit.resourceType === SAVED_ADDRESS);
+    expect(savedAddress?.listRead?.readKey).toBe('commerce.customer-context.api.saved-address-detail');
+    expect(savedAddress?.ownerVisibility).toStrictEqual({
+      path: '/reads/staff-search-visibility',
+      readKey: 'commerce.customer-context.api.staff-search-visibility',
+    });
+    // Both indexed texts are personal data: a caller denied the detail read's personal field group sees neither.
+    expect(savedAddress?.listRead?.fieldGates.map(({ gates }) => gates)).toStrictEqual([
+      ['commerce.customer-context.saved-address-detail.personal.read'],
+      ['commerce.customer-context.saved-address-detail.personal.read'],
+    ]);
+  });
+
+  it('keeps the profile units exact-lookup only until they bind a governed read', () => {
     for (const resourceType of [
       'commerce.customer-context.counterparty-purchasing-profile',
       'commerce.customer-context.retail-customer-profile',
-      'commerce.customer-context.saved-address',
     ]) {
       expect(adoptionOf(resourceType)).toStrictEqual([{ kind: 'exact-lookup-only', reason: OWNER_FACTS_REASON }]);
     }

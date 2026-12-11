@@ -1336,9 +1336,8 @@ it('refuses a staff list read of another owner, of another company scope, that l
   expect(define({ fieldGates: coveringGates(), read: unitListRead({ owner: 'billing.invoice' }) })).toThrow(
     /list read must be owned by manifest module property\.registry/u,
   );
-  expect(define({ fieldGates: coveringGates(), read: unitListRead({ accessKind: 'detail' }) })).toThrow(
-    /does not list records/u,
-  );
+  // A unit its owner lists nowhere is decided under the governed detail read that opens one record.
+  expect(define({ fieldGates: coveringGates(), read: unitListRead({ accessKind: 'detail' }) })).not.toThrow();
   expect(define({ fieldGates: coveringGates().slice(1), read: unitListRead() })).toThrow(
     /field gates do not cover exactly its mapped fields/u,
   );

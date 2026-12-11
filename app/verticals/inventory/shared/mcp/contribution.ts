@@ -189,6 +189,12 @@ export const inventoryMcpContribution = defineOntosMcpContribution({
     // Owner-to-owner or enrolled source-workload integration reads; never general agent tools.
     'source-stock-item-provisioning-receipt': OntosMcpHidden,
     'source-stock-position-resolution': OntosMcpHidden,
+    'stock-location-detail': {
+      title: {
+        cs: 'Detail skladového místa',
+        en: 'Stock location details',
+      },
+    },
     'stock-sharing-eligibility-resolution': 'hidden',
   },
 });

@@ -3,6 +3,8 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
+import { savedAddressDetailRead } from './api/saved-address-detail.read.ts';
+import { staffSearchVisibilityRead } from './api/staff-search-visibility.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'commerce.customer-context';
@@ -27,6 +29,14 @@ export const commerceCustomerContextStaffSearchRegistrations: readonly OntosStaf
       searchable: true,
     },
     fields: { body: [], identifiers: [], secondary: ['postal-address'], title: 'label' },
+    listRead: {
+      fieldGates: [
+        { field: 'label', gates: ['commerce.customer-context.saved-address-detail.personal.read'] },
+        { field: 'postal-address', gates: ['commerce.customer-context.saved-address-detail.personal.read'] },
+      ],
+      read: savedAddressDetailRead,
+    },
+    ownerVisibility: { path: '/reads/staff-search-visibility', read: staffSearchVisibilityRead },
     unit: { moduleId, resourceType: 'commerce.customer-context.saved-address', writerModuleKey: moduleId },
   },
   {

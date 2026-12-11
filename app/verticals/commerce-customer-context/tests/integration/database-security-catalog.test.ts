@@ -211,6 +211,7 @@ const grantedRoutines = [
   'revalidate_purchase_approval',
   'revoke_access',
   'stage_invitation_claim_proof_delivery',
+  'staff_search_saved_addresses',
   'submit_purchase_approval_request',
   'terminate_portal_enrollment',
   'transition_profile',

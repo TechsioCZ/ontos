@@ -3,12 +3,13 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
+import { inventoryReservationDetailRead } from './api/inventory-reservation-detail.read.ts';
+import { inventorySourceConflictDetailRead } from './api/inventory-source-conflict-detail.read.ts';
+import { stockLocationDetailRead } from './api/stock-location-detail.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'commerce.inventory';
 // <generated-staff-search-dimensions>
-const legalEntityDimension = 'legal-entity';
-const noStaffReadDimension = 'no-staff-read';
 const recordKeyDimension = 'record-key';
 const unrecordedLegalEntityDimension = 'unrecorded-legal-entity';
 // </generated-staff-search-dimensions>
@@ -21,10 +22,10 @@ export const inventoryStaffSearchRegistrations: readonly OntosStaffSearchRegistr
   // <generated-staff-search-registrations>
   {
     declaration: {
-      dimensions: [legalEntityDimension, recordKeyDimension, unrecordedLegalEntityDimension],
+      dimensions: [recordKeyDimension, unrecordedLegalEntityDimension],
       exactLookup: true,
       fieldGrantsInexpressible: false,
-      legalEntityScope: 'required',
+      legalEntityScope: 'forbidden',
       searchable: true,
     },
     fields: {
@@ -33,17 +34,32 @@ export const inventoryStaffSearchRegistrations: readonly OntosStaffSearchRegistr
       secondary: [],
       title: 'accepted-order-id',
     },
+    listRead: {
+      fieldGates: [
+        { field: 'accepted-order-id', gates: [] },
+        { field: 'source-obligation-id', gates: [] },
+        { field: 'source-order-id', gates: [] },
+      ],
+      read: inventoryReservationDetailRead,
+    },
     unit: { moduleId, resourceType: 'commerce.inventory.inventory-reservation', writerModuleKey: moduleId },
   },
   {
     declaration: {
-      dimensions: [noStaffReadDimension, recordKeyDimension],
-      exactLookup: false,
+      dimensions: [recordKeyDimension],
+      exactLookup: true,
       fieldGrantsInexpressible: false,
       legalEntityScope: 'forbidden',
       searchable: true,
     },
     fields: { body: [], identifiers: ['physical-site-key'], secondary: [], title: 'display-name' },
+    listRead: {
+      fieldGates: [
+        { field: 'display-name', gates: [] },
+        { field: 'physical-site-key', gates: [] },
+      ],
+      read: stockLocationDetailRead,
+    },
     unit: { moduleId, resourceType: 'commerce.inventory.stock-location', writerModuleKey: moduleId },
   },
   {
@@ -59,6 +75,16 @@ export const inventoryStaffSearchRegistrations: readonly OntosStaffSearchRegistr
       identifiers: ['backend-id', 'customer-configuration-id', 'external-value'],
       secondary: ['status'],
       title: 'conflict-type',
+    },
+    listRead: {
+      fieldGates: [
+        { field: 'conflict-type', gates: [] },
+        { field: 'status', gates: [] },
+        { field: 'backend-id', gates: [] },
+        { field: 'customer-configuration-id', gates: [] },
+        { field: 'external-value', gates: [] },
+      ],
+      read: inventorySourceConflictDetailRead,
     },
     unit: { moduleId, resourceType: 'commerce.inventory.inventory-source-conflict', writerModuleKey: moduleId },
   },

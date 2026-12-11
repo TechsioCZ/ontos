@@ -81,6 +81,8 @@ import { SourceStockPositionResolutionApi } from './shared/apis/source-stock-pos
 import { sourceStockPositionResolutionRead } from './src/api/source-stock-position-resolution.read.ts';
 import { stockIssueAction } from './src/actions/stock-issue.action.ts';
 import { stockItemResourceDescriptor } from './shared/resources/stock-item.ts';
+import { StockLocationDetailApi } from './shared/apis/stock-location-detail.ts';
+import { stockLocationDetailRead } from './src/api/stock-location-detail.read.ts';
 import { stockLocationResourceDescriptor } from './shared/resources/stock-location.ts';
 import { stockPositionResourceDescriptor } from './shared/resources/stock-position.ts';
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
@@ -198,6 +200,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       'reservation-confirmation-verification': ReservationConfirmationVerificationApi,
       'source-stock-item-provisioning-receipt': SourceStockItemProvisioningReceiptApi,
       'source-stock-position-resolution': SourceStockPositionResolutionApi,
+      'stock-location-detail': StockLocationDetailApi,
       'stock-sharing-eligibility-resolution': StockSharingEligibilityResolutionApi,
       // </generated-module-manifest-apis>
     },
@@ -227,31 +230,6 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
-        apiKey: 'provision-source-stock-item-action',
-        operationKey: 'provisionSourceStockItemAction.execute',
-        registration: provisionSourceStockItemAction,
-      },
-      {
-        apiKey: 'import-source-assertion-action',
-        operationKey: 'importSourceAssertionAction.execute',
-        registration: importSourceAssertionAction,
-      },
-      {
-        apiKey: 'inventory-source-import-receipt',
-        operationKey: 'inventorySourceImportReceipt.execute',
-        registration: inventorySourceImportReceiptRead,
-      },
-      {
-        apiKey: 'source-stock-item-provisioning-receipt',
-        operationKey: 'sourceStockItemProvisioningReceipt.execute',
-        registration: sourceStockItemProvisioningReceiptRead,
-      },
-      {
-        apiKey: 'source-stock-position-resolution',
-        operationKey: 'sourceStockPositionResolution.execute',
-        registration: sourceStockPositionResolutionRead,
-      },
-      {
         apiKey: 'catalog-to-stock-binding-resolution',
         operationKey: 'catalogToStockBindingResolution.execute',
         registration: catalogToStockBindingResolutionRead,
@@ -267,9 +245,39 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
         registration: currentStockEvidenceForAvailabilityRead,
       },
       {
+        apiKey: 'import-source-assertion-action',
+        operationKey: 'importSourceAssertionAction.execute',
+        registration: importSourceAssertionAction,
+      },
+      {
         apiKey: 'inventory-backend-configuration-current',
         operationKey: 'inventoryBackendConfigurationCurrent.execute',
         registration: inventoryBackendConfigurationCurrentRead,
+      },
+      {
+        apiKey: 'inventory-source-import-receipt',
+        operationKey: 'inventorySourceImportReceipt.execute',
+        registration: inventorySourceImportReceiptRead,
+      },
+      {
+        apiKey: 'provision-source-stock-item-action',
+        operationKey: 'provisionSourceStockItemAction.execute',
+        registration: provisionSourceStockItemAction,
+      },
+      {
+        apiKey: 'source-stock-item-provisioning-receipt',
+        operationKey: 'sourceStockItemProvisioningReceipt.execute',
+        registration: sourceStockItemProvisioningReceiptRead,
+      },
+      {
+        apiKey: 'source-stock-position-resolution',
+        operationKey: 'sourceStockPositionResolution.execute',
+        registration: sourceStockPositionResolutionRead,
+      },
+      {
+        apiKey: 'stock-location-detail',
+        operationKey: 'stockLocationDetail.execute',
+        registration: stockLocationDetailRead,
       },
       {
         apiKey: 'stock-sharing-eligibility-resolution',

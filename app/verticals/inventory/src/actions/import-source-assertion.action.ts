@@ -15,7 +15,9 @@ import {
 import type { ImportSourceAssertionPayload } from '../../shared/actions/import-source-assertion.ts';
 import { InventorySourceImportActionInvocationIdSchema } from '../../shared/domain/inventory-source-import-outcome.ts';
 import type { InventorySourceImportOperations } from '../services/inventory-source-import.service.ts';
+import { inventorySourceConflictPersistenceForScope } from '../persistence/inventory-source-conflict-repository.ts';
 import { inventorySourceImportService } from '../services/inventory-source-import.service.ts';
+import { inventorySourceConflictStaffSearchedPersistence } from '../services/inventory-staff-index.service.ts';
 
 export {
   ImportSourceAssertionErrorSchema,
@@ -132,7 +134,12 @@ export const importSourceAssertionAction = defineAction(
     schemaVersion: '1',
   },
   handleImportSourceAssertion,
-  (transaction, scope) => Effect.succeed(inventorySourceImportService(transaction, scope)),
+  (transaction, scope) =>
+    inventorySourceConflictStaffSearchedPersistence(
+      transaction,
+      scope,
+      inventorySourceConflictPersistenceForScope(transaction, scope),
+    ).pipe(Effect.map((conflicts) => inventorySourceImportService(transaction, scope, { conflicts }))),
 );
 
 // <generated-outbox-message-exports>
