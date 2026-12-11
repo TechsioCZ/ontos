@@ -174,20 +174,37 @@ export const compareCoreSearchText = (left: string, right: string): -1 | 0 | 1 =
 };
 
 const encodeJsonValue = Schema.encodeUnknownResult(Schema.fromJsonString(Schema.Any));
+/**
+ * The JSON text of one key or leaf. `JSON.stringify` is the encoder `Schema.fromJsonString` runs; only a value it cannot
+ * state (`undefined`, a function, a symbol) goes through the schema, which refuses it.
+ */
+const jsonLeaf = (value: UnparsedStableJsonInput): string =>
+  // oxlint-disable-next-line effect-native/no-native-json-stringify -- The leaf encoder of this stable-key codec, the one Schema.fromJsonString runs.
+  JSON.stringify(value) ?? Result.getOrThrow(encodeJsonValue(value));
 
-/** Canonical JSON for digests only: object keys in code-unit order, `undefined` members dropped, arrays in order. */
+/**
+ * Canonical JSON for digests only: object keys in code-unit order, `undefined` members dropped, arrays in order.
+ * Every search request digests its question, plan and page, so this builds one string and nothing in between.
+ */
 export const coreSearchStableJson = (value: UnparsedStableJsonInput): string => {
   if (Array.isArray(value)) {
-    return `[${value.map(coreSearchStableJson).join(',')}]`;
+    let text = '[';
+    for (let index = 0; index < value.length; index += 1) {
+      text += index === 0 ? coreSearchStableJson(value[index]) : `,${coreSearchStableJson(value[index])}`;
+    }
+    return `${text}]`;
   }
   if (Predicate.isObject(value)) {
-    return `{${Object.entries(value)
-      .filter(([, entry]) => entry !== undefined)
-      .toSorted(([left], [right]) => Order.String(left, right))
-      .map(([key, entry]) => `${Result.getOrThrow(encodeJsonValue(key))}:${coreSearchStableJson(entry)}`)
-      .join(',')}}`;
+    const entries = Object.entries(value).toSorted(([left], [right]) => Order.String(left, right));
+    let text = '{';
+    for (const [key, entry] of entries) {
+      if (entry !== undefined) {
+        text += `${text === '{' ? '' : ','}${jsonLeaf(key)}:${coreSearchStableJson(entry)}`;
+      }
+    }
+    return `${text}}`;
   }
-  return Result.getOrThrow(encodeJsonValue(value));
+  return jsonLeaf(value);
 };
 
 /** Lower-case hex SHA-256 of the canonical JSON of `value`. */
@@ -312,9 +329,22 @@ export type CoreSearchStructuredProfileInput = typeof CoreSearchStructuredProfil
 
 /** True for a value that satisfies every bound of the profile schema, filters included. */
 
-/** SHA-256 of the canonical JSON of the profile; stored on the scope row and bound into cursors. */
-export const coreSearchStructuredProfileFingerprint = (profile: CoreSearchStructuredProfileInput): string =>
-  coreSearchStableDigest(profile);
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- A digest of an immutable profile; it goes with its profile.
+const profileFingerprints = new WeakMap<CoreSearchStructuredProfileInput, string>();
+
+/**
+ * SHA-256 of the canonical JSON of the profile; stored on the scope row and bound into cursors. A profile is a
+ * registration's immutable value that every request of its unit reads, so each one is digested once.
+ */
+export const coreSearchStructuredProfileFingerprint = (profile: CoreSearchStructuredProfileInput): string => {
+  const known = profileFingerprints.get(profile);
+  if (known !== undefined) {
+    return known;
+  }
+  const fingerprint = coreSearchStableDigest(profile);
+  profileFingerprints.set(profile, fingerprint);
+  return fingerprint;
+};
 
 export const CoreSearchStructuredFacetValueSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal(TERM), value: termValue }),
