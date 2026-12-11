@@ -42,7 +42,7 @@ it("holds an answer read after the stream opened until one of its owners changes
   expect(isCurrent(4001, ERP_OWNERS)).toBe(true);
 });
 
-it("follows the Shell's stream with the storefront token, company and owners, and is not current once it ends", async () => {
+it("follows the stream through the edge with the storefront token and owners, and is not current once it ends", async () => {
   const encoder = new TextEncoder();
   const stream = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
   const body = new ReadableStream<Uint8Array>({
@@ -56,7 +56,6 @@ it("follows the Shell's stream with the storefront token, company and owners, an
   );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
   const now = vi.spyOn(Date, "now").mockReturnValue(1000);
   const connected = nextLiveChange(1000);
   const following = followLiveChanges([...MERCHANDISE_OWNERS, ...ERP_OWNERS]);
@@ -66,12 +65,13 @@ it("follows the Shell's stream with the storefront token, company and owners, an
     expect(liveConnected()).toBe(true);
     const controller = await stream.promise;
     const opened = network.requests.find((request) => !request.url.endsWith(TOKEN_PATH));
-    expect(opened?.url).toBe(`${network.origin}/shell-super-app-api/live-changes`);
+    expect(opened?.url).toBe(
+      `${network.origin}/commerce-storefront-api-api/storefront-demo/v1/live-changes?owners=merchandise%2Ccatalog%2Cpricing%2Cinventory`,
+    );
     expect(opened?.method).toBe("GET");
     expect(Object.fromEntries(opened?.headers ?? [])).toMatchObject({
       authorization: `Bearer ${TEST_ACCESS_TOKEN}`,
-      "x-ontos-legal-entity-id": "71000000-0000-4000-8000-000000000024",
-      "x-ontos-live-audiences": "merchandise,catalog,pricing,inventory",
+      "ontos-channel": "B2C",
     });
     const readAt = 1001;
     expect(isCurrent(readAt, ERP_OWNERS)).toBe(true);
