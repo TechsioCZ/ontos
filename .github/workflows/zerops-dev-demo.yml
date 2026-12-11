@@ -71,10 +71,22 @@ jobs:
           project="$(jq -er .projectId "$config")"
           node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
           printf 'STABLE_CONFIG=%s\nZEROPS_PROJECT_ID=%s\nARTIFACTS=%s\n' "$config" "$project" "$RUNNER_TEMP/sales-stable/release" >>"$GITHUB_ENV"
+      # A push's own delivery may be installing DEV right now: wait for that operation instead of failing.
       - name: Wake deployed DEV services
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+        run: |
+          set -uo pipefail
+          for _ in $(seq 1 90); do
+            if out="$(node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG" 2>&1)"; then
+              printf '%s\n' "$out"
+              exit 0
+            fi
+            grep -q 'is transitioning' <<<"$out" || { printf '%s\n' "$out" >&2; exit 1; }
+            sleep 30
+          done
+          echo '::error::DEV stayed in a transition for 45 minutes.'
+          exit 1
       - name: Join the DEV project VPN
         id: vpn
         env:
