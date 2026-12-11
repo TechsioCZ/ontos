@@ -12,6 +12,7 @@ import {
   PricingExactDecimalSchema,
   PricingExactNonNegativeDecimalSchema,
   comparePricingExactDecimals,
+  decimalSumEquals,
 } from './exact-decimal.ts';
 import { PricingPurchaseDemandOccurrenceIdSchema } from './pricing-decision.ts';
 
@@ -113,15 +114,6 @@ const setLine = Schema.Struct({
   occurrenceId: PricingPurchaseDemandOccurrenceIdSchema,
 });
 
-const scale = 18;
-const units = (value: string): bigint => {
-  const negative = value.startsWith('-');
-  const [integer = '0', fraction = ''] = (negative ? value.slice(1) : value).split('.');
-  const magnitude = BigInt(`${integer}${fraction.padEnd(scale, '0')}`);
-  return negative ? -magnitude : magnitude;
-};
-const sum = (values: readonly string[]): bigint => values.reduce((total, value) => total + units(value), 0n);
-
 interface ApplicationSetMembers {
   readonly applications: readonly PromotionSetApplication[];
   readonly lines: readonly (typeof setLine.Type)[];
@@ -158,7 +150,10 @@ const allocationsConserve = ({ applications, lines }: ApplicationSetMembers): bo
             comparePricingExactDecimals(allocation.amount, allocation.eligibleBasis) <= 0 &&
             (application.layer === 'CART' || allocation.occurrenceId === application.occurrenceId),
         ) &&
-        sum(application.allocations.map((allocation) => allocation.amount)) === units(application.appliedBenefit),
+        decimalSumEquals(
+          application.appliedBenefit,
+          application.allocations.map((allocation) => allocation.amount),
+        ),
     ) &&
     lines.every((line) => {
       const reductions = applications.flatMap((application) =>
@@ -166,9 +161,11 @@ const allocationsConserve = ({ applications, lines }: ApplicationSetMembers): bo
           allocation.occurrenceId === line.occurrenceId ? [allocation.amount] : [],
         ),
       );
-      const remaining = units(line.exactRemainingAmount);
       // A line is reduced exactly once by each allocation and never pushed below zero by Promotion.
-      return remaining === units(line.inputAmount) - sum(reductions) && (reductions.length === 0 || remaining >= 0n);
+      return (
+        decimalSumEquals(line.inputAmount, [line.exactRemainingAmount, ...reductions]) &&
+        (reductions.length === 0 || !line.exactRemainingAmount.startsWith('-'))
+      );
     })
   );
 };

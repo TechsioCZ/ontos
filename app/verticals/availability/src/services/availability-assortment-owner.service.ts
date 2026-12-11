@@ -1,14 +1,11 @@
 import { storefrontPurchaseEligibilityOperation } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 
 import type { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
 import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
-import {
-  AvailabilityOwnerEvidenceUnavailable,
-  AvailabilityOwnerEvidenceUnverifiable,
-} from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
+import { ownerFailures } from './availability-owner-failures.ts';
 
 type PurchaseEligibilityRequest = typeof storefrontPurchaseEligibilityOperation.request.Type;
 type PurchaseEligibilityResponse = typeof storefrontPurchaseEligibilityOperation.response.Type;
@@ -19,12 +16,7 @@ export type AvailabilityAssortmentRead = (
 ) => Effect.Effect<CallOutcome<PurchaseEligibilityResponse>>;
 
 const owner = 'ASSORTMENT' as const;
-const withCause = <Failure extends object>(failure: Failure, cause: unknown) => {
-  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
-  return failure;
-};
-const unavailable = (cause: unknown) => withCause(new AvailabilityOwnerEvidenceUnavailable({ owner }), cause);
-const unverifiable = (cause: unknown) => withCause(new AvailabilityOwnerEvidenceUnverifiable({ owner }), cause);
+const { answerOf, unverifiable } = ownerFailures(owner);
 
 /**
  * Assortment's published answer speaks about an anonymous B2C visitor and is used for display only, because a Guest
@@ -59,13 +51,7 @@ export const availabilityAssortmentOwnerService = (
       selection: subject.selection,
       unitRef: subject.quantity.unitRef,
     }).pipe(Effect.mapError(unverifiable));
-    const answer = yield* Match.valueTags(yield* readEligibility(request), {
-      Forbidden: (refusal) => Effect.fail(unavailable(refusal)),
-      NotFound: (absence) => Effect.fail(unverifiable(absence)),
-      Ok: ({ value }) => Effect.succeed(value),
-      Rejected: (rejection) => Effect.fail(unverifiable(rejection)),
-      Unavailable: (outage) => Effect.fail(unavailable(outage)),
-    });
+    const answer = yield* answerOf(yield* readEligibility(request));
     if (answer.outcome === 'INDETERMINATE') {
       return yield* unverifiable(answer.outcome);
     }

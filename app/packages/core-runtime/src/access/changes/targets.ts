@@ -1,7 +1,8 @@
-import { Match, Option, Schema } from 'effect';
+import { Schema } from 'effect';
 
 import { RoleIdSchema } from '../ids.ts';
-import type { CatalogSnapshotEntry, Cell, CellSelector, RecordSelector } from '../model.ts';
+import { recordSelectorOf } from '../decision/selector.ts';
+import type { CatalogSnapshotEntry, Cell } from '../model.ts';
 import { AccessModeSchema, AmountCeilingSchema, CellSchema, RecordSelectorSchema } from '../model.ts';
 import { cellOf } from './cells.ts';
 
@@ -33,38 +34,22 @@ export const targetsCells = (entry: CatalogSnapshotEntry, target: AdoptionTarget
 export const capabilityEffectLabel = (entry: CatalogSnapshotEntry): string =>
   `${entry.key} [${entry.kind}/${entry.risk}]`;
 
-/**
- * The record selector a cell names, in the release's own vocabulary; `None` means explicit record
- * targets, which a release declares as scope-wide (`all`) and a role narrows to exact records (O9).
- */
-export const recordSelectorOf = (selector: CellSelector): Option.Option<RecordSelector> =>
-  Match.value(selector).pipe(
-    Match.tag('all', () => Option.some<RecordSelector>('all')),
-    Match.tag('assigned', () => Option.some<RecordSelector>('assigned')),
-    Match.tag('entrusted', () => Option.some<RecordSelector>('entrusted')),
-    Match.tag('team', () => Option.some<RecordSelector>('team')),
-    Match.tag('targets', () => Option.none<RecordSelector>()),
-    Match.exhaustive,
-  );
-
 /** Why one cell's mode or record scope does not fit a declaration, if it does not. */
 export const undeclaredCellIssue = (entry: CatalogSnapshotEntry, cell: Cell): string | null => {
   if (!entry.modes.includes(cell.mode)) {
     return `capability ${entry.key} declares no ${cell.mode} mode`;
   }
   const selector = recordSelectorOf(cell.selector);
-  if (Option.isNone(selector)) {
+  if (selector === undefined) {
     return entry.selectors.includes('all')
       ? null
       : `capability ${entry.key} is not scope-wide, so it takes no explicit record targets`;
   }
   // A declaration with no selectors is scope-wide: the compiler and full-access roles hold it as `all`.
-  if (selector.value === 'all' && entry.selectors.length === 0) {
+  if (selector === 'all' && entry.selectors.length === 0) {
     return null;
   }
-  return entry.selectors.includes(selector.value)
-    ? null
-    : `capability ${entry.key} declares no ${selector.value} record selector`;
+  return entry.selectors.includes(selector) ? null : `capability ${entry.key} declares no ${selector} record selector`;
 };
 
 /** Whether a declaration still supports every part of a cell, so Core may write that cell again. */

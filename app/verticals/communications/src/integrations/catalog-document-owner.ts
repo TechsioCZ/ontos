@@ -5,7 +5,6 @@ import {
   CatalogDocumentDisclosureResponseSchema,
 } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import type { CatalogDocumentDisclosureRequest } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
-import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import type { Duration } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -15,9 +14,10 @@ import { DocumentOwnerUnavailable } from '../domain/documents/document-owner-err
 import { DocumentLinkOwner, DocumentResolution } from '../domain/documents/document-owner.ts';
 import type { DocumentResolveQuery } from '../domain/documents/document-owner.ts';
 import { containDefect } from '../domain/handoff/defect-containment.ts';
-import { safeCauseOf } from '../domain/intake/safe-cause.ts';
+import { failedBecause } from '../domain/intake/safe-cause.ts';
 import { CurrentOwnerCall } from './owner-call.ts';
 import type { OwnerCall } from './owner-call.ts';
+import { delegatedTo } from './owner-delegation.ts';
 
 /**
  * The live document owner of Catalog documents (#1791). Catalog alone decides about its document and prepares the link;
@@ -37,24 +37,13 @@ export type CatalogDocumentOwnerTransport = (
 export const catalogDocumentOwnerTransportLive =
   (crypto: SecureRandom.SecureRandom['Service']): CatalogDocumentOwnerTransport =>
   (request, call) =>
-    acquireDelegatedGatewayContext(
-      {
-        audience: CATALOG_AUDIENCE,
-        legalEntityScope: 'subject',
-        requestCorrelation: call.correlation(),
-        subject: call.subjectFor({
-          ask: 'DOCUMENT_DISCLOSURE',
-          declarationKey: CATALOG_DECLARATION_KEY,
-          decodedRequest: request,
-        }),
-      },
-      crypto,
-    ).pipe(
-      Effect.flatMap(({ apiBaseUrl, authorization, compositionRevision }) =>
-        executeCatalogDocumentDisclosureWithAuthorization(request, authorization, call.correlation(), {
-          baseUrl: new URL(apiBaseUrl),
-          compositionRevision,
-        }),
+    delegatedTo(CATALOG_AUDIENCE, crypto, call, {
+      ask: 'DOCUMENT_DISCLOSURE',
+      declarationKey: CATALOG_DECLARATION_KEY,
+      decodedRequest: request,
+    }).pipe(
+      Effect.flatMap(({ authorization, options }) =>
+        executeCatalogDocumentDisclosureWithAuthorization(request, authorization, call.correlation(), options),
       ),
     );
 
@@ -67,9 +56,7 @@ const decodeRef = Schema.decodeUnknownOption(CommunicationResourceRefSchema);
 
 const unavailable = (cause?: unknown) => {
   const failure = new DocumentOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' });
-  return cause === undefined
-    ? failure
-    : Object.defineProperty(failure, 'cause', { enumerable: false, value: safeCauseOf(cause) });
+  return cause === undefined ? failure : failedBecause(failure, cause);
 };
 
 const questionOf = (query: DocumentResolveQuery) =>

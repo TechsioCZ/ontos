@@ -2,6 +2,7 @@ import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contra
 import { Schema } from 'effect';
 
 import { PricingCurrencyCodeSchema, PricingInstantSchema } from '../apis/current-supported-currencies.ts';
+import { decimalSumEquals } from './exact-decimal.ts';
 import {
   PricingCatalogSelectionSchema,
   PricingDecisionSchema,
@@ -32,32 +33,6 @@ const PricingPromotionNonPositiveMoneySchema = Schema.Struct({
   amount: PricingNonPositiveDecimalSchema,
   currencyCode: PricingCurrencyCodeSchema,
 });
-
-interface DecimalParts {
-  readonly coefficient: bigint;
-  readonly scale: number;
-}
-
-const decimalParts = (value: string): DecimalParts => {
-  const negative = value.startsWith('-');
-  const unsigned = negative ? value.slice(1) : value;
-  const [integer = '0', fraction = ''] = unsigned.split('.');
-  const coefficient = BigInt(`${integer}${fraction}`);
-  return { coefficient: negative ? -coefficient : coefficient, scale: fraction.length };
-};
-
-const alignedCoefficient = (parts: DecimalParts, scale: number): bigint =>
-  parts.coefficient * 10n ** BigInt(scale - parts.scale);
-
-const decimalSumEquals = (expected: string, values: readonly string[]): boolean => {
-  const expectedParts = decimalParts(expected);
-  const valueParts = values.map(decimalParts);
-  const scale = Math.max(expectedParts.scale, ...valueParts.map((parts) => parts.scale));
-  return (
-    alignedCoefficient(expectedParts, scale) ===
-    valueParts.reduce((sum, parts) => sum + alignedCoefficient(parts, scale), 0n)
-  );
-};
 
 const sameCatalogSelection = Schema.toEquivalence(PricingCatalogSelectionSchema);
 

@@ -4,7 +4,6 @@ import type {
   StorefrontPurchaseEligibilityResponse,
 } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
@@ -13,7 +12,6 @@ import { DateTime, Effect, Option, Result, Schema } from 'effect';
 
 import {
   AssortmentCatalogSelectionSchema,
-  AssortmentGovernedDecisionSchema,
   AssortmentGuestPurchaseContextSchema,
   AssortmentPurchaseRequestSchema,
 } from '../../shared/domain/decision-contracts.ts';
@@ -24,12 +22,7 @@ import type {
   AssortmentPurchaseRequest,
   AssortmentTrustedCommerceContext,
 } from '../../shared/domain/decision-contracts.ts';
-import { constructAssortmentSuccessfulAttemptEvidence } from '../../shared/domain/decision-evidence.ts';
 import type { AssortmentCompleteOrdinaryCandidateSetV1 } from '../../shared/domain/decision-set-query.ts';
-import {
-  AssortmentOrdinaryResolutionInputSchema,
-  resolveAssortmentOrdinary,
-} from '../../shared/domain/ordinary-resolution.ts';
 import type { AssortmentDecisionEvidenceStore } from '../../shared/domain/ports/decision-evaluation.ts';
 import type { AssortmentCategoryClassification } from '../../shared/domain/ports/owner-evidence.ts';
 import { assortmentGuestPurchaseEvidenceStoreForScope } from './decision-evidence.repository.ts';
@@ -37,21 +30,21 @@ import { issueAssortmentGuestBrowseContext } from './guest-browse-context.reposi
 import type { AssortmentGuestBrowseFacts } from './guest-browse-context.repository.ts';
 import { readAssortmentGuestPurchaseCandidatesV1 } from './guest-candidates.ts';
 import type { AssortmentGuestPurchaseCandidateRequest } from './guest-candidates.ts';
-import { guestCategoryClassification, guestProductProofs } from './guest-visibility-proofs.ts';
+import { guestCategoryClassification } from './guest-visibility-proofs.ts';
 import {
   anonymousStorefront,
   attemptReferences,
   classificationStillCurrent,
   classify,
   establishOwners,
+  MAXIMUM_ATTEMPTS,
   ownersStillCurrent,
   publishable,
+  resolveGuestDecision,
   sameSets,
+  unavailable,
 } from './storefront-decision-source.ts';
 import type { StorefrontVisibilityCalls } from './storefront-decision-source.ts';
-
-/** One attempt, then one bounded retry when a material proof changed (#694). */
-const MAXIMUM_ATTEMPTS = 2;
 
 /** Owner services over one scoped transaction. */
 export interface StorefrontPurchaseServices {
@@ -82,13 +75,6 @@ export type StorefrontPurchaseContext = Pick<
   'call' | 'scope' | 'transaction'
 >;
 
-const unavailable = (reason: string, cause?: unknown) => {
-  const failure = new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason });
-  if (cause !== undefined) {
-    Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
-  }
-  return failure;
-};
 const unverifiable = (cause?: unknown) => unavailable('Anonymous purchase eligibility cannot be verified', cause);
 
 const decode = <A, I, Input>(schema: Schema.Codec<A, I>, input: Input) =>
@@ -166,69 +152,22 @@ const decide = Effect.fn('StorefrontPurchase.decide')(function* decide(
   set: AssortmentCompleteOrdinaryCandidateSetV1,
   classification: Option.Option<AssortmentCategoryClassification>,
 ) {
-  const { operationTime, selection, subject, trustedContext } = attempt;
-  const target = { kind: 'CATALOG_SELECTION' as const, selection };
-  const resolutionInput = {
-    candidates: set.candidates,
-    completeness: set.completeness,
-    decisionPurpose: 'PURCHASE',
-    factCurrentness: set.factCurrentness,
-    subject,
-    target,
-    tenantId: trustedContext.tenantId,
-    trustedContext,
-  };
-  const resolution = resolveAssortmentOrdinary(
-    yield* decode(
-      Schema.toType(AssortmentOrdinaryResolutionInputSchema),
-      Option.match(classification, {
-        onNone: () => resolutionInput,
-        onSome: (categoryClassification) => ({ ...resolutionInput, categoryClassification }),
-      }),
-    ),
-  );
-  if (resolution.kind === 'INDETERMINATE') {
-    return yield* unavailable(`The ordinary resolution input is incomplete: ${resolution.reason}`);
-  }
-  if (resolution.kind !== 'RESOLVED') {
-    yield* Effect.logWarning('Anonymous purchase eligibility is undecided', { reason: resolution.kind });
-    return Option.none<Decided>();
-  }
-  const proofs = yield* guestProductProofs({
-    candidates: resolution.evidence.candidates,
+  const { selection, subject, trustedContext } = attempt;
+  return yield* resolveGuestDecision({
+    attempt,
     classification,
-    owners: attempt.owners,
+    decisionPurpose: 'PURCHASE',
+    request: decode(Schema.toType(AssortmentPurchaseRequestSchema), {
+      constituent: { catalogSelection: selection, role: 'TOP_LEVEL' },
+      decisionPurpose: 'PURCHASE',
+      subject,
+      trustedContext,
+    }),
     set,
-    trustedContext,
-  }).pipe(Effect.mapError(unverifiable));
-  const [request, decision] = yield* Effect.all(
-    [
-      decode(Schema.toType(AssortmentPurchaseRequestSchema), {
-        constituent: { catalogSelection: selection, role: 'TOP_LEVEL' },
-        decisionPurpose: 'PURCHASE',
-        subject,
-        trustedContext,
-      }),
-      decode(Schema.toType(AssortmentGovernedDecisionSchema), {
-        evidence: {
-          candidates: resolution.evidence.candidates,
-          factCurrentness: proofs.factCurrentness,
-          operationTime,
-          setCompleteness: proofs.setCompleteness,
-          subject,
-          target,
-          trustedContext,
-        },
-        outcome: resolution.outcome,
-      }),
-    ],
-    { concurrency: 1 },
-  );
-  if (decision.outcome === 'INDETERMINATE') {
-    return yield* unverifiable();
-  }
-  yield* constructAssortmentSuccessfulAttemptEvidence({ decision, request }).pipe(Effect.mapError(unverifiable));
-  return Option.some<Decided>({ classification, decision, request });
+    target: { kind: 'CATALOG_SELECTION', selection },
+    undecided: 'Anonymous purchase eligibility is undecided',
+    unverifiable,
+  });
 });
 
 /** What the decision rests on: Catalog's revisions, the participating rules and the proof of the complete set. */

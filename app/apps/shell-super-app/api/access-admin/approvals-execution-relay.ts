@@ -2,6 +2,7 @@ import { executeApprovedCreateBrandWithAuthorization } from '@app/catalog/api/cl
 import { Effect, Layer, Option, Redacted, Schema, flow } from 'effect';
 
 import { dispatchModuleApiRequest } from '../../src/module-api/transport.ts';
+import { releaseBaseUrl, releaseOwnerOf } from '../release-path.ts';
 import { ApprovalPortUnavailableSchema } from './approvals-contract.ts';
 import { AccessApprovalsExecution, ApprovalExecutionRefusedSchema } from './approvals-execution.ts';
 import type { AccessApprovalsExecutionService, ApprovalExecutionFailure } from './approvals-execution.ts';
@@ -14,8 +15,6 @@ import { ApprovedOwnerCalls } from './approvals-owner-calls.ts';
  */
 
 const relayOrigin = 'https://approval-execution-relay.invalid';
-const shellApiMount = '/shell-super-app-api';
-const releasePath = /^\/module-api\/(?<owner>[a-z][a-z0-9-]*)\/[^/?#\\]+\/(?<prefix>[a-z][a-z0-9-]*-api)$/u;
 
 interface ApprovedOperation {
   readonly audience: string;
@@ -44,13 +43,6 @@ const approvedOperations: ReadonlyMap<string, ApprovedOperation> = new Map([
   ],
 ]);
 
-/** The owner a release path names, only when its API prefix is that owner's own. */
-const releaseOwner = (pathname: string): string | undefined => {
-  const groups = releasePath.exec(pathname)?.groups;
-  const owner = groups?.['owner'];
-  return groups?.['prefix'] === `${owner}-api` ? owner : undefined;
-};
-
 const notForwarded = () => ApprovalPortUnavailableSchema.make({ reason: 'the approved operation was not forwarded' });
 
 /** Only an approved operation of its own owner reaches the release transport. */
@@ -61,7 +53,7 @@ export const forwardApprovalExecutionRelease = Effect.fn('ApprovalExecutionRelay
   const request = new Request(input, init);
   const url = new URL(request.url);
   const segments = url.pathname.split('/');
-  const owner = releaseOwner(segments.slice(0, 5).join('/'));
+  const owner = releaseOwnerOf(segments.slice(0, 5).join('/'));
   const operation = segments.slice(5).join('/');
   if (
     url.origin !== relayOrigin ||
@@ -74,16 +66,6 @@ export const forwardApprovalExecutionRelease = Effect.fn('ApprovalExecutionRelay
   }
   return yield* dispatchModuleApiRequest(request);
 });
-
-/** The issuer's release URL on the relay origin, only for the owner the operation names. */
-const relayBaseUrl = (apiBaseUrl: string, owner: string): Option.Option<URL> => {
-  const relative = apiBaseUrl.slice(shellApiMount.length);
-  if (!apiBaseUrl.startsWith(shellApiMount) || releaseOwner(relative) !== owner) {
-    return Option.none();
-  }
-  const url = new URL(relative, relayOrigin);
-  return url.pathname === relative ? Option.some(url) : Option.none();
-};
 
 const OwnerRefusalSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
@@ -119,7 +101,7 @@ export const ApprovalExecutionRelayLive: Layer.Layer<AccessApprovalsExecution, n
             return yield* Effect.fail(notForwarded());
           }
           const issued = yield* ownerCalls.issue({ audience: operation.audience, headers });
-          const baseUrl = relayBaseUrl(issued.apiBaseUrl, operation.audience);
+          const baseUrl = releaseBaseUrl(issued.apiBaseUrl, operation.audience, relayOrigin);
           if (Option.isNone(baseUrl)) {
             return yield* Effect.fail(notForwarded());
           }

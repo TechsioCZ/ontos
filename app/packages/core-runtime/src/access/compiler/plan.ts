@@ -3,17 +3,10 @@ import { DateTime, Match, Option, Result } from 'effect';
 import { ACCESS_RISKS } from '../../authorization/access-declaration.ts';
 import { catalogReleaseLines } from '../catalog/release.ts';
 import { compareText } from '../changes/compare.ts';
+import { recordSelectorOf } from '../decision/selector.ts';
 import { delegationCellIssue } from '../lifecycle/delegation.ts';
 import type { DelegatedCellRequest } from '../lifecycle/delegation.ts';
-import type {
-  AmountCeiling,
-  Cell,
-  CellSelector,
-  DelegatedLimits,
-  Holder,
-  RecordSelector,
-  RoleRevision,
-} from '../model.ts';
+import type { AmountCeiling, Cell, CellSelector, DelegatedLimits, Holder, RoleRevision } from '../model.ts';
 import type { RoleId } from '../ids.ts';
 import type {
   AccessProjectionIntent,
@@ -112,17 +105,6 @@ const recordKeysOf = (selector: CellSelector): readonly string[] | undefined =>
       Match.tag('targets', (targets) => Option.some<readonly string[]>(targets.recordKeys)),
       Match.orElse((): Option.Option<readonly string[]> => Option.none()),
     ),
-  );
-
-/** The named record selector of a cell; `undefined` for an explicit target set, which has no name. */
-const recordSelectorOf = (selector: CellSelector): Option.Option<RecordSelector> =>
-  Match.value(selector).pipe(
-    Match.tag('all', () => Option.some<RecordSelector>('all')),
-    Match.tag('assigned', () => Option.some<RecordSelector>('assigned')),
-    Match.tag('entrusted', () => Option.some<RecordSelector>('entrusted')),
-    Match.tag('team', () => Option.some<RecordSelector>('team')),
-    Match.tag('targets', () => Option.none<RecordSelector>()),
-    Match.exhaustive,
   );
 
 const legalEntityIdOf = (intent: ScopeProjectionIntent): string | undefined =>
@@ -394,7 +376,7 @@ const declarationViolations = (
       `${cell.capabilityKey} does not declare the ${cell.mode} mode`,
     ]);
   }
-  const recordSelector = Option.getOrUndefined(recordSelectorOf(cell.selector));
+  const recordSelector = recordSelectorOf(cell.selector);
   if (recordSelector === undefined && entry.selectors.length === 0) {
     violations.push([
       'access_projection_cell_outside_declaration',

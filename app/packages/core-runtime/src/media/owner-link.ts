@@ -61,13 +61,7 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
     readonly linkedByPrincipalId: string;
     readonly mediaAssetId: MediaAssetId;
   }) {
-    const existing = yield* transaction
-      .select({ mediaLinkId: mediaLinks.mediaLinkId })
-      .from(mediaLinks)
-      .where(activeLinksTo(input.mediaAssetId, input.document))
-      .limit(1)
-      .pipe(Effect.mapError(persistenceUnavailable));
-    if (existing.length > 0) {
+    if (yield* isLinked(input.mediaAssetId, input.document)) {
       return;
     }
     yield* transaction

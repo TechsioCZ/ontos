@@ -1,14 +1,13 @@
 import { ActiveApplicationCompositionUnavailableError } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 
 import { ModuleApiDispatchError } from '../../src/module-api/admission.ts';
 import { dispatchModuleApiRequest } from '../../src/module-api/transport.ts';
+import { releaseBaseUrl, releaseOwnerOf } from '../release-path.ts';
 import { SymmyUnavailableProblemSchema, symmyUnavailableProblem } from './contract.ts';
 import { failSymmyUnavailable, logSymmyUnavailable } from './unavailable.ts';
 
 const relayOrigin = 'https://symmy-owner-relay.invalid';
-const shellApiMount = '/shell-super-app-api';
-const releasePath = /^\/module-api\/(?<owner>[a-z][a-z0-9-]*)\/[^/?#\\]+\/(?<prefix>[a-z][a-z0-9-]*-api)$/u;
 const operations: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [
     'symmy-integration',
@@ -49,18 +48,8 @@ export const resolveSymmyOwnerReleaseBase = Effect.fn('SymmyOwnerRelay.resolve')
   path: string,
   owner: string,
 ) {
-  const relative = path.slice(shellApiMount.length);
-  const match = releasePath.exec(relative);
-  if (
-    !path.startsWith(shellApiMount) ||
-    !operations.has(owner) ||
-    match?.groups?.['owner'] !== owner ||
-    match.groups['prefix'] !== `${owner}-api`
-  ) {
-    return yield* failSymmyUnavailable('release_unavailable');
-  }
-  const url = new URL(relative, relayOrigin);
-  return url.pathname === relative ? url : yield* failSymmyUnavailable('release_unavailable');
+  const url = operations.has(owner) ? releaseBaseUrl(path, owner, relayOrigin) : Option.none<URL>();
+  return Option.isSome(url) ? url.value : yield* failSymmyUnavailable('release_unavailable');
 });
 
 /**
@@ -78,12 +67,10 @@ export const forwardSymmyOwnerRelease = Effect.fn('SymmyOwnerRelay.forward')(fun
   const request = new Request(input, init);
   const url = new URL(request.url);
   const segments = url.pathname.split('/');
-  const match = releasePath.exec(segments.slice(0, 5).join('/'));
-  const owner = match?.groups?.['owner'];
+  const owner = releaseOwnerOf(segments.slice(0, 5).join('/'));
   if (
     url.origin !== relayOrigin ||
     owner === undefined ||
-    match?.groups?.['prefix'] !== `${owner}-api` ||
     operations.get(owner)?.has(segments.slice(5).join('/')) !== true ||
     url.search !== '' ||
     request.method !== 'POST'

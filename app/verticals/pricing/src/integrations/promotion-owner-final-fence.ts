@@ -73,7 +73,7 @@ const loadComposition = (load: ActiveApplicationCompositionLoad, instant: string
     Effect.flatMap((snapshot) => assertCompositionCurrentAt(snapshot, instant, compositionRevision)),
   );
 
-const installsPromotion = (snapshot: ActiveApplicationCompositionSnapshot): boolean =>
+export const installsPromotion = (snapshot: ActiveApplicationCompositionSnapshot): boolean =>
   snapshot.composition.modules.some(({ moduleId }) => moduleId === PROMOTION_MODULE_ID);
 
 export type PricingPromotionOwnerForRequest = (
@@ -81,7 +81,6 @@ export type PricingPromotionOwnerForRequest = (
 ) => PricingPromotionOwnerPort['ask'];
 
 interface ReplayedSource {
-  readonly expected: PricingMaterialEvidenceFenceExpectation;
   readonly observation: PricingMaterialEvidenceFenceSourceObservation;
   readonly verified: VerifiedPromotionApplicationSet;
 }
@@ -119,7 +118,7 @@ const confirmNoApplicableOffer = Effect.fn('PricingPromotionOwnerFinalFence.conf
 type SelectedSources = Pick<
   PricingOwnerMaterialEvidenceFenceGatewayRequest,
   'candidateRef' | 'compositionRevision' | 'scope' | 'typedSources' | 'verificationContext'
-> & { readonly expectations: readonly PricingMaterialEvidenceFenceExpectation[] };
+> & { readonly expectations: readonly Pick<PricingMaterialEvidenceFenceExpectation, 'evidenceVerificationRef'>[] };
 
 const replaySelected = (replayFor: PricingPromotionOwnerForRequest, input: SelectedSources) => {
   const typed = new Map<string, PricingMaterialEvidenceFenceSource>(
@@ -178,7 +177,7 @@ const replaySelected = (replayFor: PricingPromotionOwnerForRequest, input: Selec
         predicateRef: current.predicateRef,
         tenantId: verified.applicationSet.tenantId,
       };
-      return { expected, observation, verified } satisfies ReplayedSource;
+      return { observation, verified } satisfies ReplayedSource;
     }),
     { concurrency: 1 },
   );
@@ -206,20 +205,7 @@ export const makePricingPromotionOwnerFinalFenceGateway = (
         }
         return { confirmations: [], verifiedThrough: absentThrough };
       }
-      const replayed = yield* replaySelected(replayFor, {
-        ...request,
-        expectations: observations.map((observation) => ({
-          currentFacts: observation.currentFacts,
-          evidenceObservedAt: observation.observedAt,
-          evidenceVerificationRef: observation.evidenceVerificationRef,
-          family: observation.family,
-          ownerModuleId: observation.ownerModuleId,
-          ownerRootRef: observation.ownerRootRef,
-          ownerSetRevisionRef: observation.currentOwnerSetRevisionRef,
-          predicateRef: observation.predicateRef,
-          tenantId: observation.tenantId,
-        })),
-      });
+      const replayed = yield* replaySelected(replayFor, { ...request, expectations: observations });
       const instants = replayed.map(({ verified }) => DateTime.formatIso(verified.verifiedAt)).toSorted();
       const [verifiedThrough] = instants;
       if (

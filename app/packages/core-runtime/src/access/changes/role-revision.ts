@@ -4,6 +4,7 @@ import { Effect, Match, Option, Predicate, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import type { OperationalScope } from '../../operations/context.ts';
+import { recordSelectorOf } from '../decision/selector.ts';
 import { AccessProjectionWriter } from '../intent/projection-writer.ts';
 import type { TenantProjectionWrite } from '../intent/projection-writer.ts';
 import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
@@ -47,7 +48,7 @@ import type { AffectedHolder } from './preview.ts';
 import { AffectedHolderSchema, isActiveAssignment, isAgentHolder } from './preview.ts';
 import type { RoleCellEdit, RoleWithRevision } from './role-edits.ts';
 import { findRole } from './role-edits.ts';
-import { undeclaredCellIssue, recordSelectorOf } from './targets.ts';
+import { undeclaredCellIssue } from './targets.ts';
 
 /*
  * The role editor's one write path (P2). A Role is exact cells pinned to one catalog release, and an
@@ -263,9 +264,9 @@ const cellSetIssues = (catalog: CatalogSnapshot, role: Role, cells: readonly Cel
     const selectorSlot = `${cell.capabilityKey} ${cell.mode}`;
     const mixed = selectors.get(selectorSlot) ?? new Set<string>();
     const named = recordSelectorOf(cell.selector);
-    if (Option.isNone(named)) {
+    if (named === undefined) {
       mixed.add('targets');
-    } else if (named.value === 'all') {
+    } else if (named === 'all') {
       mixed.add('all');
     }
     selectors.set(selectorSlot, mixed);

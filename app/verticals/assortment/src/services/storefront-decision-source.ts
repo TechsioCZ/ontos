@@ -22,6 +22,8 @@ import type {
   AssortmentGovernedDecision,
   AssortmentGuestPurchaseContext,
   AssortmentTrustedCommerceContext,
+  AssortmentCatalogSelection,
+  AssortmentPurchaseRequest,
   AssortmentVisibilityRequest,
   CatalogProductRef,
 } from '../../shared/domain/decision-contracts.ts';
@@ -50,7 +52,7 @@ import {
 } from './guest-visibility-proofs.ts';
 
 /** One attempt, then one bounded retry when a material proof changed (#694). */
-const MAXIMUM_ATTEMPTS = 2;
+export const MAXIMUM_ATTEMPTS = 2;
 
 /** A target that names no Product, for observing the applicable rules of a request that asks about none. */
 const NO_PRODUCT_ID = StorefrontVisibilityProductIdSchema.make('00000000-0000-0000-0000-000000000000');
@@ -106,7 +108,7 @@ export type StorefrontVisibilityAnswer =
       marketId: string;
     }>;
 
-const unavailable = (reason: string, cause?: unknown) => {
+export const unavailable = (reason: string, cause?: unknown) => {
   const failure = new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason });
   if (cause !== undefined) {
     Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
@@ -298,6 +300,97 @@ interface ProductInput {
   readonly set: AssortmentCompleteOrdinaryCandidateSetV1;
 }
 
+interface GuestDecisionQuestion<Request extends AssortmentVisibilityRequest | AssortmentPurchaseRequest> {
+  readonly attempt: Pick<AttemptContext, 'operationTime' | 'owners' | 'subject' | 'trustedContext'>;
+  readonly classification: Option.Option<AssortmentCategoryClassification>;
+  readonly decisionPurpose: Request['decisionPurpose'];
+  readonly request: Effect.Effect<Request, ReadHandlerUnavailable>;
+  readonly set: AssortmentCompleteOrdinaryCandidateSetV1;
+  readonly target:
+    | { readonly kind: 'CATALOG_SELECTION'; readonly selection: AssortmentCatalogSelection }
+    | { readonly kind: 'PRODUCT'; readonly productRef: CatalogProductRef };
+  /** What is logged when no rule applies or the applicable rules conflict. */
+  readonly undecided: string;
+  readonly unverifiable: (cause?: unknown) => ReadHandlerUnavailable;
+}
+
+/**
+ * One target through the ordinary resolver, with its proofs and its decision. `None` when no rule applies to it or the
+ * applicable rules conflict.
+ */
+export const resolveGuestDecision = Effect.fnUntraced(function* resolveGuestDecision<
+  Request extends AssortmentVisibilityRequest | AssortmentPurchaseRequest,
+>({
+  attempt,
+  classification,
+  decisionPurpose,
+  request: decodeRequest,
+  set,
+  target,
+  undecided,
+  unverifiable: failed,
+}: GuestDecisionQuestion<Request>) {
+  const decodeAs = <A, I, Input>(schema: Schema.Codec<A, I>, input: Input) =>
+    Schema.decodeUnknownEffect(schema)(input).pipe(Effect.mapError(failed));
+  const { operationTime, subject, trustedContext } = attempt;
+  const resolutionInput = {
+    candidates: set.candidates,
+    completeness: set.completeness,
+    decisionPurpose,
+    factCurrentness: set.factCurrentness,
+    subject,
+    target,
+    tenantId: trustedContext.tenantId,
+    trustedContext,
+  };
+  const resolution = resolveAssortmentOrdinary(
+    yield* decodeAs(
+      Schema.toType(AssortmentOrdinaryResolutionInputSchema),
+      Option.match(classification, {
+        onNone: () => resolutionInput,
+        onSome: (categoryClassification) => ({ ...resolutionInput, categoryClassification }),
+      }),
+    ),
+  );
+  if (resolution.kind === 'INDETERMINATE') {
+    return yield* unavailable(`The ordinary resolution input is incomplete: ${resolution.reason}`);
+  }
+  if (resolution.kind !== 'RESOLVED') {
+    yield* Effect.logWarning(undecided, { reason: resolution.kind });
+    return Option.none();
+  }
+  const proofs = yield* guestProductProofs({
+    candidates: resolution.evidence.candidates,
+    classification,
+    owners: attempt.owners,
+    set,
+    trustedContext,
+  }).pipe(Effect.mapError(failed));
+  const [request, decision] = yield* Effect.all(
+    [
+      decodeRequest,
+      decodeAs(Schema.toType(AssortmentGovernedDecisionSchema), {
+        evidence: {
+          candidates: resolution.evidence.candidates,
+          factCurrentness: proofs.factCurrentness,
+          operationTime,
+          setCompleteness: proofs.setCompleteness,
+          subject,
+          target,
+          trustedContext,
+        },
+        outcome: resolution.outcome,
+      }),
+    ],
+    { concurrency: 1 },
+  );
+  if (decision.outcome === 'INDETERMINATE') {
+    return yield* failed();
+  }
+  yield* constructAssortmentSuccessfulAttemptEvidence({ decision, request }).pipe(Effect.mapError(failed));
+  return Option.some({ classification, decision, request });
+});
+
 /**
  * One Product through the ordinary resolver. `None` means this Product cannot be disclosed for a reason of its own
  * (absent, unclassifiable, no applicable rule or conflicting rules); it is no authoritative outcome.
@@ -326,69 +419,23 @@ const decideProduct = Effect.fn('StorefrontVisibility.decideProduct')(function* 
           }).pipe(Effect.mapError(unverifiable)),
         )
       : Option.none<AssortmentCategoryClassification>();
-  const { operationTime, subject, trustedContext } = attempt;
-  const target = { kind: 'PRODUCT' as const, productRef };
-  const resolutionInput = {
-    candidates: set.candidates,
-    completeness: set.completeness,
-    decisionPurpose: 'VISIBILITY',
-    factCurrentness: set.factCurrentness,
-    subject,
-    target,
-    tenantId: trustedContext.tenantId,
-    trustedContext,
-  };
-  const resolution = resolveAssortmentOrdinary(
-    yield* decode(
-      Schema.toType(AssortmentOrdinaryResolutionInputSchema),
-      Option.match(classification, {
-        onNone: () => resolutionInput,
-        onSome: (categoryClassification) => ({ ...resolutionInput, categoryClassification }),
-      }),
-    ),
-  );
-  if (resolution.kind === 'INDETERMINATE') {
-    return yield* unavailable(`The ordinary resolution input is incomplete: ${resolution.reason}`);
-  }
-  if (resolution.kind !== 'RESOLVED') {
-    yield* Effect.logWarning('Anonymous visibility left a Product undecided', { reason: resolution.kind });
-    return Option.none<DecidedProduct>();
-  }
-  const proofs = yield* guestProductProofs({
-    candidates: resolution.evidence.candidates,
+  const { subject, trustedContext } = attempt;
+  const resolved = yield* resolveGuestDecision({
+    attempt,
     classification,
-    owners: attempt.owners,
+    decisionPurpose: 'VISIBILITY',
+    request: decode(Schema.toType(AssortmentVisibilityRequestSchema), {
+      decisionPurpose: 'VISIBILITY',
+      productRef,
+      subject,
+      trustedContext,
+    }),
     set,
-    trustedContext,
-  }).pipe(Effect.mapError(unverifiable));
-  const [request, decision] = yield* Effect.all(
-    [
-      decode(Schema.toType(AssortmentVisibilityRequestSchema), {
-        decisionPurpose: 'VISIBILITY',
-        productRef,
-        subject,
-        trustedContext,
-      }),
-      decode(Schema.toType(AssortmentGovernedDecisionSchema), {
-        evidence: {
-          candidates: resolution.evidence.candidates,
-          factCurrentness: proofs.factCurrentness,
-          operationTime,
-          setCompleteness: proofs.setCompleteness,
-          subject,
-          target,
-          trustedContext,
-        },
-        outcome: resolution.outcome,
-      }),
-    ],
-    { concurrency: 1 },
-  );
-  if (decision.outcome === 'INDETERMINATE') {
-    return yield* unverifiable();
-  }
-  yield* constructAssortmentSuccessfulAttemptEvidence({ decision, request }).pipe(Effect.mapError(unverifiable));
-  return Option.some<DecidedProduct>({ classification, decision, index, productId, request });
+    target: { kind: 'PRODUCT', productRef },
+    undecided: 'Anonymous visibility left a Product undecided',
+    unverifiable,
+  });
+  return resolved.pipe(Option.map((decided): DecidedProduct => ({ ...decided, index, productId })));
 });
 
 /** The final publication gate for one outcome of either purpose, over proofs re-established in this transaction. */

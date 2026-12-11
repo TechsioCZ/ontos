@@ -1,3 +1,4 @@
+import type { CatalogDocumentDisclosureRequest } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import type { PortalAuthIssuanceSourceRequest } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import type { PortalAuthProtectedReleaseRequest } from '@app/portal-auth-contracts/portal-auth-protected-release';
 import type { CounterpartyInvitationAssessmentRequest } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
@@ -12,23 +13,27 @@ import type { OwnerCall } from './owner-call.ts';
 /** The topology app that serves the Portal Auth and the Counterparty invitation owner Reads. */
 const CUSTOMER_CONTEXT_AUDIENCE = 'commerce-customer-context';
 
-/** A fresh delegated assertion for ONE question to Customer Context, under the authority of the operation in progress. */
-export const delegatedToCustomerContext = (
+interface OwnerQuestion {
+  readonly ask: OwnerAsk;
+  readonly declarationKey: string;
+  readonly decodedRequest:
+    | CatalogDocumentDisclosureRequest
+    | CounterpartyInvitationAssessmentRequest
+    | CounterpartyInvitationReleaseRequest
+    | PortalAuthIssuanceSourceRequest
+    | PortalAuthProtectedReleaseRequest;
+}
+
+/** A fresh delegated assertion for ONE question to one owner, under the authority of the operation in progress. */
+export const delegatedTo = (
+  audience: string,
   crypto: SecureRandom.SecureRandom['Service'],
   call: OwnerCall,
-  question: {
-    readonly ask: OwnerAsk;
-    readonly declarationKey: string;
-    readonly decodedRequest:
-      | CounterpartyInvitationAssessmentRequest
-      | CounterpartyInvitationReleaseRequest
-      | PortalAuthIssuanceSourceRequest
-      | PortalAuthProtectedReleaseRequest;
-  },
+  question: OwnerQuestion,
 ) =>
   acquireDelegatedGatewayContext(
     {
-      audience: CUSTOMER_CONTEXT_AUDIENCE,
+      audience,
       legalEntityScope: 'subject',
       requestCorrelation: call.correlation(),
       subject: call.subjectFor(question),
@@ -40,3 +45,10 @@ export const delegatedToCustomerContext = (
       options: { baseUrl: new URL(apiBaseUrl), compositionRevision },
     })),
   );
+
+/** One question to Customer Context. */
+export const delegatedToCustomerContext = (
+  crypto: SecureRandom.SecureRandom['Service'],
+  call: OwnerCall,
+  question: OwnerQuestion,
+) => delegatedTo(CUSTOMER_CONTEXT_AUDIENCE, crypto, call, question);

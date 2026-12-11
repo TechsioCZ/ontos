@@ -27,13 +27,10 @@ import type {
 import { Effect, Match, Schema } from 'effect';
 
 import type { AvailabilityExactSelectionMeaning } from '../../shared/domain/availability-catalog-owner.ts';
-import {
-  AvailabilityOwnerEvidenceUnavailable,
-  AvailabilityOwnerEvidenceUnverifiable,
-} from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilitySubject } from '../../shared/domain/availability-subject.ts';
 import type { AvailabilityUsablePosition } from '../domain/availability-reusable-quantity.ts';
+import { ownerFailures } from './availability-owner-failures.ts';
 
 type PositionSetResponse = (typeof currentRelevantStockPositionSetOperation)['response']['Type'];
 export type AvailabilityStockPositionSet = Extract<PositionSetResponse, { readonly outcome: 'COMPLETE' }>;
@@ -72,26 +69,9 @@ export interface AvailabilityInventorySnapshot {
 const MAXIMUM_POSITIONS = 12;
 const POSITION_CONCURRENCY = 4;
 
-const unavailable = (cause: unknown) => {
-  const failure = new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' });
-  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
-  return failure;
-};
-const unverifiable = (cause: unknown) => {
-  const failure = new AvailabilityOwnerEvidenceUnverifiable({ owner: 'INVENTORY' });
-  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
-  return failure;
-};
-
 /** A missing or refused record is never a stock fact: it leaves the evidence unverifiable, not zero. */
-const stockFact = <Value>(outcome: CallOutcome<Value>): Effect.Effect<Value, AvailabilityOwnerFailure> =>
-  Match.valueTags(outcome, {
-    Forbidden: (refusal) => Effect.fail(unavailable(refusal)),
-    NotFound: (absence) => Effect.fail(unverifiable(absence)),
-    Ok: ({ value }) => Effect.succeed(value),
-    Rejected: (rejection) => Effect.fail(unverifiable(rejection)),
-    Unavailable: (outage) => Effect.fail(unavailable(outage)),
-  });
+const { answerOf: stockFact, unverifiable } = ownerFailures('INVENTORY');
+
 /** An INDETERMINATE decision keeps its cause here only: the outcome's kind, never a fact or identifier. */
 const answered = <Value>(read: string) =>
   Effect.fnUntraced(function* answerOf(outcome: CallOutcome<Value>) {

@@ -108,7 +108,7 @@ import { ExactPriceResolver, exactPriceResolutionServiceForScope } from '../serv
 import type { PricingDiscountApplicability } from '../services/discount-applicability.service.ts';
 import { resolveCurrentPricingDiscountRevisions } from '../services/discount-applicability.service.ts';
 import { evaluatePricingPromotion } from '../services/promotion-application.service.ts';
-import { PROMOTION_MODULE_ID } from './promotion-owner-final-fence.ts';
+import { installsPromotion, PROMOTION_MODULE_ID } from './promotion-owner-final-fence.ts';
 import { pricingPromotionOwnerFor } from './promotion-owner.ts';
 import type { PricingPromotionOwnerPort } from '../services/promotion-application.service.ts';
 import type { PriceGroupInterpretationService as PriceGroupInterpretationPort } from '../services/price-group-interpretation.service.ts';
@@ -2587,8 +2587,8 @@ export const makeCurrentPricingDecisionWholeComposition = (
               cause,
             ),
           ),
-          Effect.map(({ composition }) =>
-            composition.modules.some(({ moduleId }) => moduleId === PROMOTION_MODULE_ID)
+          Effect.map((snapshot) =>
+            installsPromotion(snapshot)
               ? {
                   evaluate: evaluatePricingPromotion({
                     allocation,

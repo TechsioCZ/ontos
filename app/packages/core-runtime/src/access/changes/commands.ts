@@ -42,7 +42,7 @@ import type { AccessConfigureBasis } from './authority.ts';
 import { configureBasesOf } from './authority.ts';
 import { adoptedCellsOf } from './adopted-cells.ts';
 import type { AdoptionSelection } from './adoption.ts';
-import { adoptionEffectLabel, planAdoption, planDecline } from './adoption.ts';
+import { adoptionEffectLabel, needsIndividualDecision, planAdoption, planDecline } from './adoption.ts';
 import { lineageParents } from './catalog-diff.ts';
 import type { AccessChangesCommandFailure } from './command-errors.ts';
 import { accessChangesCommandError } from './command-errors.ts';
@@ -679,8 +679,7 @@ export const itemDecisionFactsOf = (input: ItemDecisionFactsRequest): ItemDecisi
     addedCells: added,
     batchEligible:
       input.item.status === 'pending' &&
-      risk === 'routine' &&
-      input.item.kind !== 'declaration_changed' &&
+      !needsIndividualDecision(risk, input.item.kind) &&
       !widens &&
       input.item.catalogSnapshotId === input.releaseId,
     removedCells: removed,
@@ -721,7 +720,7 @@ const itemView = (input: ItemViewRequest): AccessChangesItemView => {
         kind: item.kind,
         lineageFrom: Object.freeze([...item.lineageFrom]),
         removedCells: Object.freeze(removed),
-        requiresIndividualDecision: risk !== 'routine' || item.kind === 'declaration_changed',
+        requiresIndividualDecision: needsIndividualDecision(risk, item.kind),
         risk,
         status: item.status,
         suggestedRoleIds: Object.freeze([...item.suggestedRoleIds]),

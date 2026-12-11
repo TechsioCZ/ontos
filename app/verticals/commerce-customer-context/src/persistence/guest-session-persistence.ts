@@ -60,6 +60,16 @@ export interface GuestSessionRecord {
 
 const epochMillis = (value: Date | string): number => DateTime.toEpochMillis(DateTime.makeUnsafe(value));
 
+const recordOf = (
+  row: { readonly expires_at: Date | string; readonly issued_at: Date | string; readonly revision: number },
+  revoked: boolean,
+): GuestSessionRecord => ({
+  expiresAt: epochMillis(row.expires_at),
+  issuedAt: epochMillis(row.issued_at),
+  revision: row.revision,
+  revoked,
+});
+
 export interface GuestSessionPersistence {
   readonly issue: (input: {
     readonly actionInvocationId: string;
@@ -95,25 +105,17 @@ export const guestSessionPersistenceForTransaction = (
     transaction.invoke(issueRoutine, [storefrontAppId, issuedAt, expiresAt, actionInvocationId, actorPrincipalId]).pipe(
       Effect.map(([row]) =>
         Option.map(Option.fromUndefinedOr(row), (record) => ({
-          expiresAt: epochMillis(record.expires_at),
+          ...recordOf(record, false),
           guestSessionId: record.guest_session_id,
-          issuedAt: epochMillis(record.issued_at),
-          revision: record.revision,
-          revoked: false,
         })),
       ),
     ),
   read: ({ guestSessionId, storefrontAppId }) =>
-    transaction.invoke(readRoutine, [storefrontAppId, guestSessionId]).pipe(
-      Effect.map(([row]) =>
-        Option.map(Option.fromUndefinedOr(row), (record) => ({
-          expiresAt: epochMillis(record.expires_at),
-          issuedAt: epochMillis(record.issued_at),
-          revision: record.revision,
-          revoked: record.revoked,
-        })),
+    transaction
+      .invoke(readRoutine, [storefrontAppId, guestSessionId])
+      .pipe(
+        Effect.map(([row]) => Option.map(Option.fromUndefinedOr(row), (record) => recordOf(record, record.revoked))),
       ),
-    ),
   revoke: ({ actionInvocationId, actorPrincipalId, guestSessionId, revokedAt }) =>
     transaction
       .invoke(revokeRoutine, [guestSessionId, revokedAt, actionInvocationId, actorPrincipalId])
