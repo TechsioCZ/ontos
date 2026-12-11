@@ -30,19 +30,47 @@ export class ModuleApiDispatchError extends Schema.TaggedError<ModuleApiDispatch
   status: Schema.Literals([400, 404, 409, 503]),
 }) {}
 
-const moduleApiCookies = Effect.fn('ModuleApi.cookies')(function* moduleApiCookiesEffect(
-  request: Request,
+type ModuleContract = typeof OntosModuleDeploymentContractSchema.Type;
+
+const decodeModuleContract = Schema.decodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema), {
+  onExcessProperty: 'error',
+});
+
+/**
+ * Each approved composition's decoded module contracts, by contract document. A composition is one immutable value
+ * for as long as it is admitted, so each module's contract is decoded (its whole manifest checked) once per
+ * composition instead of on every relayed request.
+ */
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by the immutable approved composition: an entry lives exactly as long as that composition. expires: 2027-06-30.
+const decodedContracts = new WeakMap<ApplicationComposition, Map<string, ModuleContract>>();
+
+const moduleContractOf = Effect.fn('ModuleApi.moduleContract')(function* moduleContractOf(
+  composition: ApplicationComposition,
   contractDocument: string,
-  relativePath: string,
 ) {
-  const contract = yield* Schema.decodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema), {
-    onExcessProperty: 'error',
-  })(contractDocument).pipe(
+  const decoded = decodedContracts.get(composition) ?? new Map<string, ModuleContract>();
+  decodedContracts.set(composition, decoded);
+  const kept = decoded.get(contractDocument);
+  if (kept !== undefined) {
+    return kept;
+  }
+  const contract = yield* decodeModuleContract(contractDocument).pipe(
     Effect.mapError(
       (cause) =>
         new ModuleApiDispatchError({ cause, reason: 'Approved module credential contract is invalid', status: 503 }),
     ),
   );
+  decoded.set(contractDocument, contract);
+  return contract;
+});
+
+const moduleApiCookies = Effect.fn('ModuleApi.cookies')(function* moduleApiCookiesEffect(
+  request: Request,
+  composition: ApplicationComposition,
+  contractDocument: string,
+  relativePath: string,
+) {
+  const contract = yield* moduleContractOf(composition, contractDocument);
   const allowedCookies = new Set(
     (contract.manifest.publicSurface.apiCookieTransport ?? []).flatMap(({ cookieNames, routes }) =>
       routes.some(({ method, path }) => method === request.method && path === relativePath) ? cookieNames : [],
@@ -113,6 +141,7 @@ export const admitModuleApiRequest = Effect.fn('ModuleApi.admitRequest')(functio
   }
   const { cookieHeader, responseCookieNames } = yield* moduleApiCookies(
     request,
+    composition,
     module.contractDocument,
     ownerPath.slice(ownerPrefix.length),
   );
