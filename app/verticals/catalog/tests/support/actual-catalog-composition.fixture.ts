@@ -94,11 +94,13 @@ const sourceContract = Effect.fn('ActualCatalogComposition.sourceContract')(func
       businessPermissions: catalogManifest.publicSurface.businessPermissions ?? [],
       components,
       events,
+      mcp: catalogManifest.publicSurface.mcp,
       operationContracts: owner.operationContracts,
       reports: catalogManifest.publicSurface.reports,
       resourceTypes: catalogManifest.publicSurface.resourceTypes,
       search: catalogManifest.publicSurface.search,
       shellContributions: owner.shellContributions,
+      staffSearch: catalogManifest.publicSurface.staffSearch,
     },
   };
   if (owner.requirements !== undefined) {
