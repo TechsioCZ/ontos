@@ -33,6 +33,7 @@
     "./language": "./src/domain/language.ts",
     "./published-content": "./src/apis/published-content.ts",
     "./published-content-search": "./src/apis/published-content-search.ts",
+    "./published-content-search-routine": "./src/published-content-search-routine.ts",
     "./published-content-search/client": "./src/api/published-content-search-client.ts",
     "./published-content-set": "./src/apis/published-content-set.ts",
     "./published-content-set/client": "./src/api/published-content-set-client.ts",

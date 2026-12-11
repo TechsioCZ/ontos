@@ -21,6 +21,7 @@ import type {
   DiscoveryClassificationsRequest,
   DiscoveryClassificationsResponse,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -630,37 +631,53 @@ const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, rev
     }),
   );
 
+const CategoryOmissionSchema = Schema.Literals([
+  'identity',
+  'display',
+  'match',
+  'future-match',
+  'wrong-language',
+  'none',
+]);
+type CategoryOmission = typeof CategoryOmissionSchema.Type;
+
+/** A Category with a label head and every public grant but the one `omit` names. */
+const seedPublicCategory = Effect.fn('CatalogSearchSourcePostgres.seedPublicCategory')(function* seedPublicCategory(
+  admin: Client,
+  tenant: string,
+  title: string,
+  omit: CategoryOmission,
+  revisions: readonly LabelRevision[] = [[title, 'APPROVED']],
+) {
+  const id = yield* uuid;
+  yield* addCategory(admin, tenant, id, null);
+  yield* addCategoryLabel(admin, tenant, id, revisions);
+  if (omit !== 'identity') {
+    yield* addGrant(admin, tenant, categoryGrant(id));
+  }
+  const label = { ...categoryGrant(id), field: 'CATEGORY_LABEL', language: locale };
+  if (omit !== 'display') {
+    yield* addGrant(admin, tenant, label);
+  }
+  if (omit !== 'match') {
+    yield* addGrant(
+      admin,
+      tenant,
+      { ...label, language: omit === 'wrong-language' ? 'en' : locale, use: 'MATCH' },
+      omit === 'future-match' ? '2099-01-01T00:00:00Z' : pastInstant,
+    );
+  }
+  return id;
+});
+
 it.live(
   'limits ranked public categories in one statement after checking all three grants and the current label',
   () =>
     Effect.gen(function* publicCategorySearch() {
       const { admin, principalId, runtime } = yield* setup();
       const tenant = yield* uuid;
-      const seed = Effect.fnUntraced(function* seed(
-        title: string,
-        omit: 'identity' | 'display' | 'match' | 'future-match' | 'wrong-language' | 'none',
-        revisions: readonly LabelRevision[] = [[title, 'APPROVED']],
-      ) {
-        const id = yield* uuid;
-        yield* addCategory(admin, tenant, id, null);
-        yield* addCategoryLabel(admin, tenant, id, revisions);
-        if (omit !== 'identity') {
-          yield* addGrant(admin, tenant, categoryGrant(id));
-        }
-        const label = { ...categoryGrant(id), field: 'CATEGORY_LABEL', language: locale };
-        if (omit !== 'display') {
-          yield* addGrant(admin, tenant, label);
-        }
-        if (omit !== 'match') {
-          yield* addGrant(
-            admin,
-            tenant,
-            { ...label, language: omit === 'wrong-language' ? 'en' : locale, use: 'MATCH' },
-            omit === 'future-match' ? '2099-01-01T00:00:00Z' : pastInstant,
-          );
-        }
-        return id;
-      });
+      const seed = (title: string, omit: CategoryOmission, revisions?: readonly LabelRevision[]) =>
+        seedPublicCategory(admin, tenant, title, omit, revisions);
       for (const omission of ['identity', 'display', 'match', 'future-match', 'wrong-language'] as const) {
         yield* seed('Židle', omission);
         yield* seed('Židle', omission);
@@ -680,6 +697,59 @@ it.live(
       expect(statements).toHaveLength(1);
       expect(statements[0]?.sql).toMatch(/\blimit\s+\$\d+/iu);
       expect(statements[0]?.sql).not.toMatch(/\boffset\b/iu);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'the published public_category_search routine answers exactly what the public Category owner read answers',
+  () =>
+    Effect.gen(function* publicCategorySearchRoutineDifferential() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const other = yield* uuid;
+      for (const omission of ['identity', 'display', 'match', 'future-match', 'wrong-language'] as const) {
+        yield* seedPublicCategory(admin, tenant, 'Židle', omission);
+      }
+      yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [
+        ['Židle', 'APPROVED'],
+        ['Stoly', 'APPROVED'],
+      ]);
+      yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [['Židle', 'RETIRED']]);
+      for (const title of ['Židle', 'Židle dřevěné', 'Dřevěné židle', 'Kancelářská židle černá', 'Stůl', 'ŽIDLE']) {
+        yield* seedPublicCategory(admin, tenant, title, 'none');
+      }
+      // Another Tenant's Category is never answered.
+      yield* seedPublicCategory(admin, other, 'Židle', 'none');
+      const requests = [
+        ['zidl', true, 24],
+        ['zidl', false, 24],
+        ['židle', false, 24],
+        ['Židle', true, 2],
+        ['dřevěné židle', true, 24],
+        ['zidle dre', true, 24],
+        ['stul', false, 24],
+        ['kancelarska cerna', true, 24],
+        ['nic', true, 24],
+      ] as const;
+      const answers = yield* inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>
+        Effect.forEach(
+          requests,
+          ([query, wordPrefix, limit]) =>
+            Effect.all(
+              [
+                readPublicCategoryMatches(transaction, { limit, locale, query, wordPrefix }),
+                transaction.invoke(publicCategorySearchRoutine, [locale, query, wordPrefix, limit]),
+              ],
+              oneByOne,
+            ),
+          oneByOne,
+        ),
+      );
+      for (const [owner, routine] of answers) {
+        expect(routine).toEqual(owner);
+      }
+      expect(answers.some(([owner]) => owner.length > 1)).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );
