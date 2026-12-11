@@ -7,7 +7,10 @@ import {
   ReadRuntime,
   runAction,
   makeActiveApplicationCompositionService,
+  TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/owner-evidence';
@@ -31,6 +34,7 @@ import { promotionPersistenceFactory, PromotionStateConflict } from '../../src/s
 import { promotionRegistration } from '../../vertical.registration.ts';
 import { createNativeManagementFixture, loadPromotionTestComposition } from '../support/management.fixture.ts';
 import { nativeServices, nextId } from '../support/persistence.fixture.ts';
+import { makePromotionStaffCorpus, promotionStaffReader } from '../support/promotion-staff-corpus.ts';
 
 const reason = 'Native management acceptance';
 const meaningFor = (sellingLegalEntityId: string | undefined, from: string, percentage = '10') => ({
@@ -222,7 +226,7 @@ describe('Promotion native Core Action management', () => {
             ),
           ).toBe(stateBeforeReplay);
         }).pipe(Effect.provide(fixtureContext));
-      }).pipe(Effect.provide(nativeServices)),
+      }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
 
   it.live('fails denied or unavailable Current permission and absent owner composition before owner writes', () =>
@@ -277,7 +281,7 @@ describe('Promotion native Core Action management', () => {
         expect(stored).toEqual([]);
         expect(yield* fixture.evidenceCount()).toBe(0);
       }).pipe(Effect.provide(fixtureContext));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
 
   it.live('serializes competing stale edits and commits only one new meaning', () =>
@@ -348,7 +352,7 @@ describe('Promotion native Core Action management', () => {
           ),
         ).toBe(3);
       }).pipe(Effect.provide(fixtureContext));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
 
   it.live('rolls owner writes and success evidence back together and blocks read-only mutations', () =>
@@ -534,7 +538,7 @@ describe('Promotion native Core Action management', () => {
           ),
         ).toBe(beforeProbes);
       }).pipe(Effect.provide(fixtureContext));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
   it.live(
     'manages persisted Vouchers and basis policy through Core Actions without exposing codes or rebinding history',
@@ -555,6 +559,22 @@ describe('Promotion native Core Action management', () => {
             .pipe(Effect.provide(fixture.context)),
         );
         const meaning = { ...meaningFor(principal.legalEntityId, from), activation: 'VOUCHER', family: 'CART_VOUCHER' };
+        // Every write below writes its staff search entry into Core's staff corpus in the Action's own transaction.
+        const tenantSession = {
+          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+            authContextRef: 'job:promotion-staff-search:run:1',
+            authMethod: 'system',
+            principalId: principal.principalId,
+            tenantId: principal.tenantId,
+          }),
+          correlationId: 'promotion-staff-search',
+        };
+        const staff = yield* makePromotionStaffCorpus(tenantSession);
+        const companyId = principal.legalEntityId ?? (yield* Effect.die('The fixture principal selects a company'));
+        const company = { ...tenantSession, legalEntityId: companyId };
+        const granted = promotionStaffReader([companyId]);
+        const otherCompany = promotionStaffReader([yield* nextId]);
+        const ungranted = promotionStaffReader([]);
         yield* Effect.gen(function* voucherPolicyRuntime() {
           const basis = yield* runAction({
             audience: 'promotion',
@@ -606,6 +626,19 @@ describe('Promotion native Core Action management', () => {
             transport: { correlationId: yield* nextId, idempotencyKey: yield* nextId },
           });
           expect(provisioned.voucherRef.resourceId).toBe(voucherId);
+          // Found right after the commit by the Promotion's name (word and typed prefix) and the Voucher's code (text,
+          // typed prefix and exact code); a caller of another company or without the grant finds nothing, no count.
+          expect(yield* staff.search('Native management', granted, company)).toStrictEqual({
+            ids: [originalId],
+            total: 1,
+          });
+          expect((yield* staff.search('manag', granted, company)).ids).toStrictEqual([originalId]);
+          expect((yield* staff.search('vip-native', granted, company)).ids).toStrictEqual([voucherId]);
+          expect((yield* staff.search('vip-na', granted, company)).ids).toStrictEqual([voucherId]);
+          for (const reader of [otherCompany, ungranted]) {
+            expect(yield* staff.search('vip-native', reader, company)).toStrictEqual({ ids: [], total: 0 });
+            expect(yield* staff.search('Native management', reader, company)).toStrictEqual({ ids: [], total: 0 });
+          }
           const reads = yield* ReadRuntime;
           const safeRead = yield* reads.runRead({
             audience: 'promotion',
@@ -667,6 +700,8 @@ describe('Promotion native Core Action management', () => {
             transport: { correlationId: yield* nextId, idempotencyKey: yield* nextId },
           });
           expect(disabled.disabled).toBe(true);
+          // The disabled Voucher stays findable, as disabled, from the disabling commit on.
+          expect((yield* staff.search('disabled', granted, company)).ids).toStrictEqual([voucherId]);
           const generation = yield* fixture.prepareOwner((transaction, scope) =>
             promotionPersistenceFactory(transaction, scope).pipe(Effect.andThen((service) => service.generation())),
           );
@@ -724,7 +759,9 @@ describe('Promotion native Core Action management', () => {
             successorId,
             originalId,
           ]);
-        }).pipe(Effect.provide(fixture.context));
-      }).pipe(Effect.provide(nativeServices)),
+        })
+          .pipe(Effect.provide(fixture.context))
+          .pipe(Effect.provideService(CoreSearchStaffWriters, staff.writers));
+      }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
 });
