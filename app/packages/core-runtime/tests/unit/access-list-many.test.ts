@@ -20,7 +20,7 @@ import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { evaluateListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import type { ListRowProjection } from '../../src/access/decision/list-access.ts';
 import type { AccessPrincipalKinds, AccessPrincipalKind } from '../../src/access/enforcement/actor.ts';
-import type { GateCarrier, ListGateInput } from '../../src/access/enforcement/contract.ts';
+import type { AccessDecisionPorts, GateCarrier, ListGateInput } from '../../src/access/enforcement/contract.ts';
 import type { AccessDecisionLogEntry } from '../../src/access/enforcement/decision-log.ts';
 import {
   LIST_ACCESS_DIMENSIONS,
@@ -31,6 +31,7 @@ import type { ListAccessDimension, ListManyInput, UnitListAccess } from '../../s
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import { LegalEntityIdSchema } from '../../src/access/ids.ts';
 import type { LegalEntityId } from '../../src/access/ids.ts';
+import { bindAccessGate } from '../../src/operations/access-gate.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS } from '../../src/search/foundation/contracts.ts';
 import { organizationGovernanceReadPrincipal } from '../support/organization-governance-read-principal.ts';
@@ -145,7 +146,7 @@ const harness = (options: HarnessOptions = {}) => {
   const entries: AccessDecisionLogEntry[] = [];
   /** Evidence writes: one per `record`, one per `recordAll` however many rows it carries. */
   const writes = { record: 0, recordAll: 0 };
-  const gate = makeAccessDecisionService({
+  const ports: AccessDecisionPorts = {
     authorityFor: () => authority.port,
     check: check.port,
     decisionLog: {
@@ -168,8 +169,9 @@ const harness = (options: HarnessOptions = {}) => {
     },
     legalEntities: { listCandidateIds: () => Effect.succeed([companyId]) },
     principalKinds: options.kinds ?? kindSource(Option.some('human')),
-  });
-  return { authority, check, entries, gate, writes };
+  };
+  const gate = makeAccessDecisionService(ports);
+  return { authority, check, entries, gate, ports, writes };
 };
 
 type Gate = ReturnType<typeof harness>['gate'];
@@ -698,5 +700,30 @@ it.effect('answers a finite governance unit by list itself, while the ordinary u
       yield* alone.gate.list(governance.unit);
       expect(batched.check.calls.checkBulk).toBe(1 + alone.check.calls.checkBulk);
     }
+  }),
+);
+
+it.effect('a cold admission selects the company and answers every list in ONE engine call, as each answers alone', () =>
+  Effect.gen(function* selectAndListManyShareOneSnapshot() {
+    const asked = units.map((unit) => ({ ...unit, scope: scopeOf(companyId) }));
+    const selection = { now, scope: scopeOf(companyId) };
+    const apart = harness();
+    const selectableAlone = yield* apart.gate.selectableLegalEntities(selection);
+    const listsAlone = yield* apart.gate.listMany(asked);
+    expect(apart.check.calls.checkBulk).toBe(2);
+    const together = harness();
+    const { ports } = together;
+    const bound = bindAccessGate(together.gate, {
+      candidates: ports.legalEntities,
+      check: ports.check,
+      decisionLog: ports.decisionLog,
+      intent: { authorityFor: ports.authorityFor },
+      principalKinds: ports.principalKinds,
+    });
+    const admitted = yield* bound.selectAndListMany({ lists: asked, selection });
+    expect(together.check.calls.checkBulk).toBe(1);
+    expect(admitted.selectable).toEqual(selectableAlone);
+    expect(admitted.lists).toEqual(listsAlone);
+    expect(evidenceOf(together.entries)).toEqual(evidenceOf(apart.entries));
   }),
 );

@@ -6,6 +6,7 @@ import type { OperationalScope } from '../../operations/context.ts';
 import { AccessIntent } from '../decision/authority.ts';
 import type { AccessIntentSource, DecisionAuthorityPort } from '../decision/authority.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
+import { withOptional } from '../decision/optional.ts';
 import type { AccessIntentError } from '../intent/errors.ts';
 import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import type { TenantIntentLoaderService } from '../intent/tenant-intent-loader.ts';
@@ -17,6 +18,7 @@ export type AccessIntentReads = Pick<
   | 'loadAuthorityCellsMany'
   | 'loadConfigureBases'
   | 'loadConnection'
+  | 'loadProjectionToken'
   | 'loadScope'
   | 'loadTeamIds'
 >;
@@ -36,14 +38,19 @@ const intentUnavailable = (cause: AccessIntentError) =>
   accessDecisionUnavailable('The access intent of this request could not be read', cause);
 
 /** The engine's ports for one request scope, answered by the intent loader. */
-export const decisionAuthorityOf = (reads: AccessIntentReads, scope: OperationalScope): DecisionAuthorityPort => ({
-  readCells: (query) => reads.loadAuthorityCells(scope, query).pipe(Effect.mapError(intentUnavailable)),
-  readCellsMany: (queries) => reads.loadAuthorityCellsMany(scope, queries).pipe(Effect.mapError(intentUnavailable)),
-  readConfigureBases: (query) => reads.loadConfigureBases(scope, query).pipe(Effect.mapError(intentUnavailable)),
-  readConnection: (query) => reads.loadConnection(scope, query).pipe(Effect.mapError(intentUnavailable)),
-  readScope: (query) => reads.loadScope(scope, query).pipe(Effect.mapError(intentUnavailable)),
-  readTeamIds: (query) => reads.loadTeamIds(scope, query).pipe(Effect.mapError(intentUnavailable)),
-});
+export const decisionAuthorityOf = (reads: AccessIntentReads, scope: OperationalScope): DecisionAuthorityPort =>
+  withOptional(
+    {
+      readCells: (query) => reads.loadAuthorityCells(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readCellsMany: (queries) => reads.loadAuthorityCellsMany(scope, queries).pipe(Effect.mapError(intentUnavailable)),
+      readConfigureBases: (query) => reads.loadConfigureBases(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readConnection: (query) => reads.loadConnection(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readScope: (query) => reads.loadScope(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readTeamIds: (query) => reads.loadTeamIds(scope, query).pipe(Effect.mapError(intentUnavailable)),
+    } satisfies DecisionAuthorityPort,
+    'readProjectionToken',
+    reads.loadProjectionToken?.(scope).pipe(Effect.mapError(intentUnavailable)),
+  );
 
 /** The seam's intent source, built once from the one loader over Core's own rows. */
 export const AccessIntentLive: Layer.Layer<AccessIntent, never, TenantIntentLoader> = Layer.effect(
