@@ -83,7 +83,6 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import { AccessDecisionGate, withAdmissionReads } from '@app/core-runtime/access/enforcement';
 import type { GatewayContextProblem } from '@app/shared-contracts';
-import { STOREFRONT_REQUEST_HEADER } from '@app/shared-contracts/server/gateway-context-api-key';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Cookies, HttpApiBuilder, HttpEffect, HttpServerResponse, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
@@ -405,6 +404,11 @@ const headerValue = (headers: RequestHeaders, name: string): string | undefined 
 const correlationFromRequest = (request: RequestWithHeaders): string =>
   headerValue(request.headers, 'x-correlation-id') ?? 'missing';
 
+/**
+ * The storefront request a delegated exchange names, as the edge sends it (`STOREFRONT_REQUEST_HEADER` of
+ * `@app/shared-contracts/storefront-request`; this composition root takes no value import beyond its reviewed ones).
+ */
+const STOREFRONT_REQUEST_HEADER = 'x-ontos-storefront-request';
 const generatedRequestIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /** The storefront request an edge exchange names (`STOREFRONT_REQUEST_HEADER`), when it names a generated one. */
