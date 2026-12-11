@@ -2,6 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug retire-gtin
 import type { ActionHandlerContext, ActionRegistration } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { RetireGtinPayloadSchema, RetireGtinResultSchema } from '../../shared/actions/retire-gtin.ts';
@@ -52,7 +53,8 @@ export const retireGtinAction: ActionRegistration<
   typeof GtinActionErrorSchema,
   Readonly<Record<string, never>>,
   'commerce.catalog',
-  RetireGtinServices
+  RetireGtinServices,
+  CoreSearchStaffWriters
 > = defineAction(
   {
     accessDeclaration: {

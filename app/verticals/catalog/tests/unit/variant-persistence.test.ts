@@ -1,4 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { withSellableStaffStatements } from '../support/sellable-staff-statements.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -105,7 +107,7 @@ const reactivationTransaction = (
       };
     },
   };
-  return { revisions, transaction };
+  return { revisions, transaction: withSellableStaffStatements(transaction) };
 };
 
 describe('Variant persistence', () => {
@@ -158,7 +160,7 @@ describe('Variant persistence', () => {
         [variantId, null],
         [secondVariantId, null],
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('creates a draft with an immutable initial revision, never an invented Current combination', () =>
@@ -199,7 +201,7 @@ describe('Variant persistence', () => {
           }),
         ],
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects a new exact form under a current Product-wide manufacturer assertion without writing', () =>
@@ -222,7 +224,7 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('records an evidenced correction after the original data error is named', () =>
@@ -279,7 +281,7 @@ describe('Variant persistence', () => {
           variantId,
         }),
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects a correction whose original-error reference is absent from its evidence', () =>
@@ -306,7 +308,7 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects a Variant correction under a retired Product before writing', () =>
@@ -343,7 +345,7 @@ describe('Variant persistence', () => {
         ),
       ).toBe(true);
       expect(reads).toEqual(['product', 'variant']);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('keeps Product membership correction typed fail-closed without its owner migration proof', () =>
@@ -368,7 +370,7 @@ describe('Variant persistence', () => {
         })
         .pipe(Effect.flip);
       expect(Schema.is(VariantCurrentBasisUnavailable)(failure)).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('refuses reactivation without authoritative effective axes and Current proof', () =>
@@ -388,7 +390,7 @@ describe('Variant persistence', () => {
       const service = variantPersistenceForScope(transaction, scope);
       const result = yield* service.reactivate({ ...evidence, expectedRevision: 1, variantRef }).pipe(Effect.flip);
       expect(Schema.is(VariantCurrentBasisUnavailable)(result)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   const combinationKey = 'a'.repeat(64);
@@ -422,7 +424,7 @@ describe('Variant persistence', () => {
           variantId,
         }),
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('writes the proven Current combination identity when reactivating', () =>
@@ -437,7 +439,7 @@ describe('Variant persistence', () => {
       const service = variantPersistenceForScope(transaction, scope, provenAssessment);
       yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
       expect(written).toMatchObject({ combinationAxisRevision: 1, combinationKey, lifecycleState: 'ACTIVE' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('maps a partial-unique-index violation during reactivation to identity_conflict', () =>
@@ -452,7 +454,7 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('maps a reactivation allowed-value violation to invalid_change without writing', () =>
@@ -491,7 +493,7 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('maps an open-selection revalidation conflict to its own typed outcome', () =>
@@ -527,7 +529,7 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
   );
 
   it.effect('retires the targeted Variant and appends its lifecycle revision', () =>
@@ -562,7 +564,7 @@ describe('Variant persistence', () => {
         },
       };
       // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = variantPersistenceForScope(transaction, scope);
+      const service = variantPersistenceForScope(withSellableStaffStatements(transaction), scope);
       const outcome = yield* service.retire({ ...evidence, expectedRevision: 1, variantRef });
       expect(
         Match.value(outcome).pipe(
@@ -581,7 +583,7 @@ describe('Variant persistence', () => {
           variantId,
         }),
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects cross-tenant draft creation before querying or writing', () =>
@@ -608,7 +610,7 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 });
 
@@ -654,5 +656,5 @@ it.effect('F2 rejects retired combination confirmation before dependent reads or
     ).toBe(true);
     expect(reads).toEqual(['product', 'variant']);
     expect(writes).toEqual([]);
-  }),
+  }).pipe(withUnrecordedStaffWrites),
 );

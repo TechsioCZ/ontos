@@ -222,6 +222,7 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'products',
     'search_source_epochs',
     'search_source_impacts',
+    'sellable_staff_entry_revisions',
     'set_composition_components',
     'set_composition_revisions',
     'set_compositions',

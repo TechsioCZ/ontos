@@ -157,6 +157,8 @@ import { markGtinUnresolvedAction } from './src/actions/mark-gtin-unresolved.act
 import { MarkGtinUnresolvedRecoveryApi } from './shared/apis/mark-gtin-unresolved-recovery.ts';
 import { moveProductCategoryAction } from './src/actions/move-product-category.action.ts';
 import { MoveProductCategoryRecoveryApi } from './shared/apis/move-product-category-recovery.ts';
+import { PackageDefinitionDetailApi } from './shared/apis/package-definition-detail.ts';
+import { packageDefinitionDetailRead } from './src/api/package-definition-detail.read.ts';
 import { PackageDefinitionHistoryApi } from './shared/apis/package-definition-history.ts';
 import { PackageOptionHistoryApi } from './shared/apis/package-option-history.ts';
 import { PricingPurposeEquivalenceApi } from './shared/apis/pricing-purpose-equivalence.ts';
@@ -290,6 +292,8 @@ import { updateProductAction } from './src/actions/update-product.action.ts';
 import { UpdateProductActionApi } from './shared/apis/update-product-action.ts';
 import { UpdateProductRecoveryApi } from './shared/apis/update-product-recovery.ts';
 import { updateProductRecoveryRead } from './src/api/update-product-recovery.read.ts';
+import { VariantDetailApi } from './shared/apis/variant-detail.ts';
+import { variantDetailRead } from './src/api/variant-detail.read.ts';
 import { VariantHistoryApi } from './shared/apis/variant-history.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
@@ -493,6 +497,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'manufacturer-relation-history': ManufacturerRelationHistoryApi,
       'mark-gtin-unresolved-recovery': MarkGtinUnresolvedRecoveryApi,
       'move-product-category-recovery': MoveProductCategoryRecoveryApi,
+      'package-definition-detail': PackageDefinitionDetailApi,
       'package-definition-history': PackageDefinitionHistoryApi,
       'package-option-history': PackageOptionHistoryApi,
       'pricing-purpose-equivalence': PricingPurposeEquivalenceApi,
@@ -566,6 +571,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'sku-lookup': SkuLookupApi,
       'update-product-action': UpdateProductActionApi,
       'update-product-recovery': UpdateProductRecoveryApi,
+      'variant-detail': VariantDetailApi,
       'variant-history': VariantHistoryApi,
       // </generated-module-manifest-apis>
     },
@@ -740,6 +746,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       },
       { apiKey: 'list-products', operationKey: 'listProducts.execute', registration: listProductsRead },
       {
+        apiKey: 'package-definition-detail',
+        operationKey: 'packageDefinitionDetail.execute',
+        registration: packageDefinitionDetailRead,
+      },
+      {
         apiKey: 'pricing-purpose-equivalence',
         operationKey: 'pricingPurposeEquivalence.execute',
         registration: pricingPurposeEquivalenceRead,
@@ -808,6 +819,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         operationKey: 'updateProductRecovery.execute',
         registration: updateProductRecoveryRead,
       },
+      { apiKey: 'variant-detail', operationKey: 'variantDetail.execute', registration: variantDetailRead },
       // </generated-module-manifest-operation-contracts>
     ],
     shellContributions: {
@@ -942,6 +954,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     listProductCategoriesRead,
     listProductsRead,
     manufacturerRelationCurrentRead,
+    packageDefinitionDetailRead,
     pricingPurposeEquivalenceRead,
     productDetailRead,
     productTypeDetailRead,
@@ -955,6 +968,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     setProductUnitTargetDivisibilityRecoveryRead,
     setVariantLocalizedFactsRecoveryRead,
     updateProductRecoveryRead,
+    variantDetailRead,
     // </generated-module-registration-reads>
   ],
 };
