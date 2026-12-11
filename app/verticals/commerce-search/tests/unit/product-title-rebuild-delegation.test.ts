@@ -1,22 +1,25 @@
 import { ProductDetailRequestSchema } from '@app/catalog-selection-contracts/product-detail';
 import { extractVerticalRuntimeSafeDescriptors } from '@app/core-runtime';
 import { GatewayDelegationSourceError } from '@app/shared-contracts/gateway-context-server';
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { ConfigProvider, Effect, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { productTitleCatalogSourceForWorker } from '../../src/services/product-title-catalog-source.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 
 // This object deliberately has no Core attestation or active worker execution lease.
-it.effect('both Catalog source calls require the native worker lease before attempting HTTP', () =>
+it.effect('both Catalog calls reject unattested delivery and missing operation lease before HTTP', () =>
   Effect.gen(function* conditionalCatalogSource() {
+    yield* holdTestModuleCredentials({ 'commerce-search': 'synthetic-search-worker-module-credential-0123456789' });
     const [subscription] = extractVerticalRuntimeSafeDescriptors(commerceSearchRegistration).outboxSubscriptions;
     if (subscription === undefined) {
       throw new Error('Search worker subscription is missing');
     }
     const tenantId = '82000000-0000-4000-8000-000000000001';
-    const catalog = productTitleCatalogSourceForWorker({
+    const delivery = {
       attemptNumber: 1,
       claimId: 'unverified-claim',
       compositionRevision: 'a'.repeat(64),
@@ -30,7 +33,9 @@ it.effect('both Catalog source calls require the native worker lease before atte
       tenantSequenceNo: 1n,
       topic: subscription.topic,
       workerKey: subscription.workerKey,
-    });
+    } as const;
+    const catalog = productTitleCatalogSourceForWorker(delivery);
+    const attested = productTitleCatalogSourceForWorker(attestOutboxWorkerHandlerContext(delivery));
     const detail = yield* Schema.decodeUnknownEffect(ProductDetailRequestSchema)({
       locale: 'cs',
       productRef: {
@@ -41,11 +46,15 @@ it.effect('both Catalog source calls require the native worker lease before atte
       },
     });
     let requests = 0;
-    const outcomes = yield* Effect.all([catalog.inventory({ kind: 'root', limit: 1 }), catalog.product(detail)]).pipe(
+    const outcomes = yield* Effect.all([
+      catalog.inventory({ kind: 'root', limit: 1 }),
+      catalog.product(detail),
+      attested.inventory({ kind: 'root', limit: 1 }),
+      attested.product(detail),
+    ]).pipe(
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromEnvRecord({
-          ONTOS_GATEWAY_MODULE_API_KEY: 'fixture-only',
           ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
         }),
       ),
@@ -55,10 +64,12 @@ it.effect('both Catalog source calls require the native worker lease before atte
       }),
     );
     expect(requests).toBe(0);
-    for (const outcome of outcomes) {
+    for (const [index, outcome] of outcomes.entries()) {
       const cause = 'cause' in outcome ? outcome.cause : undefined;
       expect(Schema.is(GatewayDelegationSourceError)(cause) && cause.reason).toBe(
-        'Conditional worker delegation requires its exact active operation lease',
+        index < 2
+          ? 'A current verified worker delivery in its declared company scope is required'
+          : 'Conditional worker delegation requires its exact active operation lease',
       );
     }
   }),
