@@ -20,6 +20,7 @@ const n1Owners = [
   'merchandise',
   'commerce-customer-context',
   'commerce-market-catalog',
+  'commerce-storefront-api',
   'storefront-registry',
   'work-tasks',
   'privacy',
@@ -188,8 +189,9 @@ const n1BackendEnvironment = Schema.Struct({
   ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: configuredText,
 });
 const n1StorefrontEnvironment = Schema.Struct({
-  ONTOS_N1_STOREFRONT_API_KEY: configuredText,
   ONTOS_SHELL_URL: configuredText,
+  ONTOS_STOREFRONT_CLIENT_ID: Schema.String.check(Schema.isUUID()),
+  ONTOS_STOREFRONT_CLIENT_SECRET: configuredText,
   ONTOS_STOREFRONT_LEGAL_ENTITY_ID: Schema.String.check(Schema.isUUID()),
   ONTOS_STOREFRONT_TENANT_ID: Schema.String.check(Schema.isUUID()),
   STOREFRONT_IMAGE_HOSTS: Schema.optionalKey(configuredText),

@@ -42,7 +42,7 @@ or import a catalog. Missing configuration fails before stopping the existing st
   `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`, `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS`,
   `COMMERCE_PORTAL_AUTH_URL`, `COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS`, and `N1_LOCAL_OWNER_PRINCIPAL_ID`.
   The last value names the existing tenant owner used by the local installation reconciliation.
-- `.scratch/n1-local/storefront.env`: `ONTOS_N1_STOREFRONT_API_KEY`, `ONTOS_STOREFRONT_TENANT_ID`,
+- `.scratch/n1-local/storefront.env`: `ONTOS_STOREFRONT_CLIENT_ID`, `ONTOS_STOREFRONT_CLIENT_SECRET`, `ONTOS_STOREFRONT_TENANT_ID`,
   `ONTOS_STOREFRONT_LEGAL_ENTITY_ID`, `ONTOS_SHELL_URL`, and optionally `STOREFRONT_IMAGE_HOSTS`.
 
 Both Shell addresses must point to loopback port `3020`. The Core identity base URL includes
@@ -50,6 +50,10 @@ Both Shell addresses must point to loopback port `3020`. The Core identity base 
 for port `3071`. `COMMERCE_TENANT_CREDENTIALS` and both identity grant settings retain their native JSON format.
 The provider principal must be separate from a principal that holds, or has ever held,
 `commerce.storefront-client`: a Storefront Client credential is admitted only by its native token flow.
+N1 uses its registered Storefront Client through the Commerce Storefront API edge, which this profile also starts.
+The legacy `ONTOS_N1_STOREFRONT_API_KEY` is not a substitute for the client credentials. Follow the
+[Storefront Client runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md) to register its
+binding to the existing N1 application, tenant and selling company before issuing its managed key.
 Create machine identities and keys through Shell's managed identity operations, and register external workloads
 through `register-stage-workloads.mts`; do not add SQL grants or hand-written authorization relationships.
 
