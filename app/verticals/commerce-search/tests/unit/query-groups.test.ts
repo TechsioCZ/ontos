@@ -1695,32 +1695,37 @@ describe('commerce discovery groups', () => {
       expectUnavailable(
         yield* Effect.flip(ready.provide(runSuggestions(query, ready.options, ready.context, foreignReaders))),
       );
-      expect(ready.requests).toEqual([]);
+      // An owner's answer is checked after it arrives: the Product page was read while the groups were asked.
+      expect(ready.requests).toHaveLength(3);
     }),
   );
 
-  it.effect('answers an independent group owner failure after one admission without running the search again', () =>
-    Effect.gen(function* checkOwnerFailure() {
-      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
-      const { context, events, options, provide } = yield* fixture({
-        states: {
-          ...commerceSearchCapabilityStates,
-          'catalog.category-public': installed,
-          'content.publication': installed,
-        },
-      });
-      const seen: string[] = [];
-      const readers = {
-        categories: () => Effect.sync(() => seen.push('category')).pipe(Effect.as([])),
-        content: () =>
-          Effect.sync(() => seen.push('content')).pipe(
-            Effect.andThen(Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true }))),
-          ),
-      };
-      expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
-      expect(seen).toEqual(['category', 'content']);
-      expect(events).toEqual(['lane', 'call:guest']);
-    }),
+  it.effect(
+    'answers an independent group owner failure beside the coverage call without running the search again',
+    () =>
+      Effect.gen(function* checkOwnerFailure() {
+        const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+        const { context, events, options, provide } = yield* fixture({
+          states: {
+            ...commerceSearchCapabilityStates,
+            'catalog.category-public': installed,
+            'content.publication': installed,
+          },
+        });
+        const readers = {
+          categories: () => Effect.sync(() => events.push('category')).pipe(Effect.as([])),
+          content: () =>
+            Effect.sync(() => events.push('content')).pipe(
+              Effect.andThen(
+                Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
+              ),
+            ),
+        };
+        expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
+        // Both groups are asked beside the coverage call, after the Product page and before the release recheck; the
+        // coverage call's CURRENT answer admits the Guest, so no separate admission runs.
+        expect(events).toEqual(['lane', 'page', 'call:coverage', 'category', 'content', 'lane']);
+      }),
   );
 
   it.effect('keeps 5/2/2 autocomplete quotas separate from Full Search settings', () =>
@@ -1995,7 +2000,8 @@ describe('commerce discovery groups', () => {
           ),
         ),
       );
-      expect(readyFullSearch.requests).toEqual([]);
+      // The wrong language is seen in the owner's answer, which arrives beside the Product page's coverage call.
+      expect(readyFullSearch.requests).toHaveLength(2);
     }).pipe(Effect.provide(keyring)),
   );
 

@@ -76,30 +76,37 @@ export const copyAdapterBinding = ({
 });
 
 const capability = { categories: 'catalog.category-public', content: 'content.publication' } as const;
-export const readOptionalGroup = <Group extends OptionalGroup, E, R>(
+
+/**
+ * One optional group in two steps: what is decided without its owner (a missing reader or capability refuses at
+ * once), and the owner call with the check of its answer. The call runs only when the returned effect runs.
+ */
+export const prepareOptionalGroup = <Group extends OptionalGroup, E, R>(
   group: Group,
   intent: FullSearchIntent | SuggestionIntent,
   binding: DiscoveryQueryBinding,
   limit: number,
   states: CommerceSearchCapabilityStates,
   readers: OptionalGroupReaders<E, R>,
-): Effect.Effect<readonly OptionalHit[Group][], Unavailable, R> => {
+): Effect.Effect<Effect.Effect<readonly OptionalHit[Group][], Unavailable, R>, Unavailable> => {
   const { languageTag, tenantId } = binding.discovery.guest;
   const reader: GroupRead<OptionalHit[Group], E, R> | undefined = readers[group];
   return reader === undefined || states[capability[group]].kind !== 'installed'
     ? Effect.fail(unavailableCoreQuery())
-    : Effect.suspend(() => reader(copyAdapterValue(intent), copyAdapterBinding(binding), limit)).pipe(
-        Effect.mapError(unavailableCoreQuery),
-        Effect.flatMap((returned) => {
-          const hits = copyAdapterValue(returned);
-          return hits.every(({ identity }) =>
-            identity.kind === 'category'
-              ? group === categories && identity.categoryRef.tenantId === tenantId
-              : group === content && identity.contentRef.tenantId === tenantId && identity.language === languageTag,
-          )
-            ? Effect.succeed(hits)
-            : Effect.fail(unavailableCoreQuery());
-        }),
+    : Effect.succeed(
+        Effect.suspend(() => reader(copyAdapterValue(intent), copyAdapterBinding(binding), limit)).pipe(
+          Effect.mapError(unavailableCoreQuery),
+          Effect.flatMap((returned) => {
+            const hits = copyAdapterValue(returned);
+            return hits.every(({ identity }) =>
+              identity.kind === 'category'
+                ? group === categories && identity.categoryRef.tenantId === tenantId
+                : group === content && identity.contentRef.tenantId === tenantId && identity.language === languageTag,
+            )
+              ? Effect.succeed(hits)
+              : Effect.fail(unavailableCoreQuery());
+          }),
+        ),
       );
 };
 
@@ -108,20 +115,24 @@ export const explicitSetting = (binding: DiscoveryQueryBinding, path: string) =>
   return origin === 'TENANT' || origin === 'STOREFRONT' ? origin : undefined;
 };
 
-const readFullGroup = Effect.fnUntraced(function* readFullGroup<Group extends OptionalGroup, E, R>(
+/** A Full Search group: disabled by an explicit setting, refused, or its owner read (see `prepareOptionalGroup`). */
+const prepareFullGroup = <Group extends OptionalGroup, E, R>(
   group: Group,
   intent: FullSearchIntent,
   binding: DiscoveryQueryBinding,
   states: CommerceSearchCapabilityStates,
   readers: OptionalGroupReaders<E, R>,
-): Effect.fn.Return<DisabledGroup | ReadyGroup<OptionalHit[Group]>, Unavailable, R> {
+): Effect.Effect<Effect.Effect<DisabledGroup | ReadyGroup<OptionalHit[Group]>, Unavailable, R>, Unavailable> => {
   if (!binding.configuration.options.fullSearch[group]) {
     const setting = explicitSetting(binding, `fullSearch.${group}`);
-    return setting === undefined ? yield* unavailableCoreQuery() : ({ setting, state: 'disabled' } as const);
+    return setting === undefined
+      ? Effect.fail(unavailableCoreQuery())
+      : Effect.succeed(Effect.succeed({ setting, state: 'disabled' } as const));
   }
-  const hits = yield* readOptionalGroup(group, intent, binding, intent.pageSize ?? 24, states, readers);
-  return { hits, state: 'ready' } as const;
-});
+  return prepareOptionalGroup(group, intent, binding, intent.pageSize ?? 24, states, readers).pipe(
+    Effect.map(Effect.map((hits) => ({ hits, state: 'ready' }) as const)),
+  );
+};
 
 export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
   request: typeof StorefrontFullSearchRequestSchema.Encoded,
@@ -151,17 +162,36 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       }
       const registry = yield* CommerceSearchCapabilities;
       const states = yield* registry.read;
-      const groups = yield* readFullGroup(categories, intent, binding, states, readers).pipe(
-        Effect.flatMap((categoryResult) =>
-          readFullGroup(content, intent, binding, states, readers).pipe(
-            Effect.map((contentResult) => ({ categoryResult, contentResult })),
-          ),
-        ),
+      // A group refused without its owner answers before the Product query, Categories first. The owner reads are
+      // sent beside Assortment's coverage call: neither answer decides the other or the coverage. They are read once,
+      // and a refusal of either still answers the request ahead of the Product query's own outcome, Categories first.
+      const [categoryRead, contentRead] = yield* Effect.all(
+        [
+          prepareFullGroup(categories, intent, binding, states, readers),
+          prepareFullGroup(content, intent, binding, states, readers),
+        ],
+        { concurrency: 1 },
       );
-      const { categoryResult, contentResult, result } = yield* runBoundDiscoveryQuery(input, binding, runContext).pipe(
+      const groups = yield* Effect.cached(
+        Effect.gen(function* readGroups() {
+          const [categoryResult, contentResult] = yield* Effect.all(
+            [Effect.result(categoryRead), Effect.result(contentRead)],
+            { concurrency: 2 },
+          );
+          return {
+            categoryResult: yield* Effect.fromResult(categoryResult),
+            contentResult: yield* Effect.fromResult(contentResult),
+          };
+        }),
+      );
+      const besideCoverage = Effect.exit(groups).pipe(
+        Effect.provideContext(yield* Effect.context<Effect.Services<typeof groups>>()),
+      );
+      const result = yield* runBoundDiscoveryQuery({ ...input, besideCoverage }, binding, runContext).pipe(
         Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
-        Effect.map((pageResult) => ({ ...groups, result: pageResult })),
+        Effect.tapError(() => groups),
       );
+      const { categoryResult, contentResult } = yield* groups;
       if (!('kind' in result)) {
         return yield* mapDiscoveryOutcome(intent, result);
       }

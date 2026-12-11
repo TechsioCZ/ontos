@@ -18,7 +18,15 @@ import type { DiscoveryGuest } from './slice-directory.ts';
 export type DiscoveryReleaseContext = Pick<
   ReadRunContext<unknown, DiscoveryQueryCallSet, NoAccessQuestions>,
   'call' | 'scope'
-> & { readonly deferredAdmission?: DeferredAdmission | undefined };
+> & {
+  /**
+   * Owner calls of the same request that decide nothing about coverage (Full Search's and suggestions' Category and
+   * Content reads): sent beside the coverage call instead of before the Product query. Its outcome is the caller's to
+   * read; the release waits for it, so no call of this execution is still open when the recheck opens a transaction.
+   */
+  readonly besideCoverage?: Effect.Effect<unknown> | undefined;
+  readonly deferredAdmission?: DeferredAdmission | undefined;
+};
 
 export interface DiscoveryReleaseIdentity {
   readonly analyzerIdentity: string;
@@ -144,10 +152,14 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
 
     // One combined owner proof: Assortment re-admits the Guest and has Catalog observe the presented search basis and
     // classification fence at one owner instant, so CURRENT already covers the Catalog basis (decision 7).
-    const coverage = yield* call(
+    const coverageCall = call(
       'coverage',
       requestedMarketId === undefined ? request : { ...request, requestedMarketId },
     );
+    const coverage =
+      context.besideCoverage === undefined
+        ? yield* coverageCall
+        : (yield* Effect.all([coverageCall, context.besideCoverage], { concurrency: 2 }))[0];
     const coverageAnswer = Option.getOrUndefined(callAnswer(coverage));
     const catchUp = coverageAnswer?.status === 'CATCHING_UP';
     yield* recordCoverageVerdict(context.deferredAdmission, coverageAnswer?.status === 'CURRENT' || catchUp);
