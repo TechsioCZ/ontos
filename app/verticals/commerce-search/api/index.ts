@@ -41,6 +41,7 @@ import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, Option, Ref
 
 import { CommerceSearchCapabilities, CommerceSearchCapabilitiesLive } from '../src/capabilities/registry.ts';
 import { EffectiveConfigurationCache, EffectiveConfigurationCacheLive } from '../src/query/configuration.ts';
+import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../src/query/fast-path.ts';
 import { commerceSearchApi } from '../shared/api.ts';
 import { CursorKeyring, moduleCursorKeyring } from '../src/query/cursor-keyring.ts';
 import {
@@ -144,15 +145,17 @@ const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: Commerc
     [
       CommerceSearchCapabilities,
       EffectiveConfigurationCache,
+      StorefrontFastPathMemo,
       DiscoveryReadStores,
       CoreSearchProjectionStore,
       moduleCursorKeyring,
     ],
-    { concurrency: 5 },
+    { concurrency: 6 },
   ).pipe(
-    Effect.map(([service, configurationCache, readStores, generations, keyring]) => (request) => {
+    Effect.map(([service, configurationCache, fastPathMemo, readStores, generations, keyring]) => (request) => {
       const withCapabilities = Effect.provideService(request, CommerceSearchCapabilities, service).pipe(
         Effect.provideService(EffectiveConfigurationCache, configurationCache),
+        Effect.provideService(StorefrontFastPathMemo, fastPathMemo),
         Effect.provideService(DiscoveryReadStores, readStores),
         Effect.provideService(CoreSearchProjectionStore, generations),
       );
@@ -246,6 +249,8 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
           Layer.mergeAll(
             capabilities,
             EffectiveConfigurationCacheLive,
+            // The storefront fast path's per-process memo of Guest admissions and serving lanes.
+            StorefrontFastPathMemoLive,
             // Storefront reads page Czech lanes with the installed morphology lexicons the worker indexed them with.
             DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
             // Each storefront read checks the published generation of the lane it pages.

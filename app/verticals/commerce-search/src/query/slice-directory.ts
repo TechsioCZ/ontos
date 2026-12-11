@@ -4,14 +4,19 @@ import { CoreSearchProjectionStore } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { ASSORTMENT_DECISION_SET_GENERATION_FUNCTION } from '@app/assortment-contracts/storefront-search-read-functions';
+import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-contracts/guest-search-fence';
+import { CUSTOMER_CONTEXT_GUEST_ADMISSION_GENERATION_FUNCTION } from '@app/commerce-customer-context-contracts/storefront-search-read-functions';
+import { MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION } from '@app/commerce-market-catalog/api/storefront-search-read-functions';
+import { STOREFRONT_REGISTRY_GENERATION_FUNCTION } from '@app/storefront-registry-contracts/storefront-search-read-functions';
 import { configurationHeads, discoverySlices, sliceLanes } from '../database/schema.ts';
 import { discoveryProjectionUnit } from '../projection/run/registration.ts';
 import { logProductSearchFailure } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 
 type LaneRow = typeof sliceLanes.$inferSelect;
-interface DirectoryEntry {
+export interface DirectoryEntry {
   readonly configurationGeneration: number;
   readonly lane: LaneRow | null;
   readonly marketId: string;
@@ -118,6 +123,127 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
   },
 });
 
+const OwnerGenerationsSchema = Schema.Struct({
+  guest: Schema.String,
+  markets: Schema.String,
+  registry: Schema.String,
+});
+/** The three owner generations a Guest admission depends on, as each owner's published function states them. */
+export type OwnerGenerations = typeof OwnerGenerationsSchema.Type;
+const decodeGenerations = Schema.decodeUnknownOption(OwnerGenerationsSchema);
+
+const generationColumns = {
+  guest: sql<string>`${sql.raw(CUSTOMER_CONTEXT_GUEST_ADMISSION_GENERATION_FUNCTION)}()::text`,
+  markets: sql<string>`${sql.raw(MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION)}()::text`,
+  registry: sql<string>`${sql.raw(STOREFRONT_REGISTRY_GENERATION_FUNCTION)}()::text`,
+};
+
+/** What the one storefront fence statement observed at one instant. */
+export interface StorefrontFenceObservation {
+  /** The value of Catalog's `guest_search_fence` for the page; decoded and decided by the caller. */
+  readonly catalog: unknown;
+  readonly entry: Option.Option<DirectoryEntry>;
+  readonly generations: Option.Option<OwnerGenerations>;
+  /** Assortment's committed decision-set generation; none for a Tenant without a fence. */
+  readonly policyEpoch: Option.Option<string>;
+}
+
+/**
+ * The storefront fast path's reads in a Search transaction, all through owner-published SQL functions (DATABASE_TRUST_
+ * BOUNDARIES "Owner-published read functions"); each owner function takes the Tenant and seller from the installed
+ * scope.
+ */
+export interface StorefrontFenceReads {
+  /** The owner generations a Guest admission depends on, in one statement. */
+  readonly generations: () => Effect.Effect<Option.Option<OwnerGenerations>, EffectDrizzleQueryError>;
+  /**
+   * ONE statement: the serving lane `laneId` of the key's slice with its staged successor and the configuration head,
+   * Catalog's Guest fence for the page's Products after `sourceEpoch`, Assortment's decision-set generation and the
+   * three admission generations.
+   */
+  readonly observe: (
+    key: DiscoveryGuest,
+    laneId: string,
+    catalog: { readonly productIds: readonly string[]; readonly sourceEpoch: string },
+  ) => Effect.Effect<StorefrontFenceObservation, EffectDrizzleQueryError>;
+}
+
+export const makeStorefrontFenceReads = (
+  tx: Pick<ScopedTransactionExecutor, 'scope' | 'select'>,
+): StorefrontFenceReads => ({
+  generations: () =>
+    tx
+      .select(generationColumns)
+      .from(sql`(select 1) as owner_instant`)
+      .pipe(Effect.map((rows) => (rows.length === 1 ? decodeGenerations(rows[0]) : Option.none()))),
+  observe: (key, laneId, { productIds, sourceEpoch }) =>
+    tx
+      .select({
+        ...generationColumns,
+        catalog: sql<unknown>`${sql.raw(CATALOG_GUEST_SEARCH_FENCE_FUNCTION)}(${sourceEpoch}::bigint, ${sql.param(
+          productIds,
+        )}::uuid[])`,
+        configurationGeneration: sql<number>`coalesce(${configurationHeads.activeGeneration}, 0)`,
+        lane: sliceLanes,
+        marketId: discoverySlices.marketId,
+        policyEpoch: sql<string | null>`${sql.raw(ASSORTMENT_DECISION_SET_GENERATION_FUNCTION)}()`,
+        sliceState: discoverySlices.state,
+      })
+      .from(sql`(select 1) as fence_instant`)
+      .leftJoin(
+        discoverySlices,
+        and(
+          eq(discoverySlices.tenantId, key.tenantId),
+          eq(discoverySlices.sellingLegalEntityId, key.sellingLegalEntityId),
+          eq(discoverySlices.storefrontAppId, key.storefrontAppId),
+          eq(discoverySlices.marketId, key.marketId),
+          eq(discoverySlices.channel, key.channel),
+          eq(discoverySlices.languageTag, key.languageTag),
+          eq(discoverySlices.subjectClass, guestSubjectClass),
+        ),
+      )
+      .leftJoin(
+        sliceLanes,
+        and(
+          eq(sliceLanes.tenantId, discoverySlices.tenantId),
+          eq(sliceLanes.sliceId, discoverySlices.sliceId),
+          eq(sliceLanes.laneId, laneId),
+          eq(sliceLanes.laneId, discoverySlices.servingLaneId),
+          ne(discoverySlices.state, retired),
+        ),
+      )
+      .leftJoin(configurationHeads, eq(configurationHeads.tenantId, discoverySlices.tenantId))
+      .limit(2)
+      .pipe(
+        Effect.map((rows) => {
+          const [row] = rows;
+          if (row === undefined || rows.length !== 1) {
+            return { catalog: null, entry: Option.none(), generations: Option.none(), policyEpoch: Option.none() };
+          }
+          const {
+            catalog,
+            configurationGeneration,
+            guest,
+            lane,
+            marketId,
+            markets,
+            policyEpoch,
+            registry,
+            sliceState,
+          } = row;
+          return {
+            catalog,
+            entry:
+              marketId === null || sliceState === null || tx.scope.tenantId !== key.tenantId
+                ? Option.none()
+                : Option.some({ configurationGeneration, lane, marketId, sliceState }),
+            generations: decodeGenerations({ guest, markets, registry }),
+            policyEpoch: Option.fromNullishOr(policyEpoch),
+          };
+        }),
+      ),
+});
+
 const decodeInterval = Schema.decodeUnknownOption(
   Schema.Struct({
     releaseDeadline: Schema.OptionFromNullOr(Schema.DateTimeUtcFromDate),
@@ -152,9 +278,64 @@ const decodeSuccessor = Schema.decodeUnknownOption(
  * revisions, so the lane serves the staged successor. Before the commit, after the seal, or when the successor names
  * other revisions, the sealed publication stands.
  */
-const publishedLane = Effect.fnUntraced(function* publishedLane(lane: LaneRow, scope: OperationalScope) {
+/** The lane row as its staged successor would publish it; none without a successor one seal revision ahead. */
+const stagedSuccessor = (lane: LaneRow) => {
   const successor = Option.getOrUndefined(decodeSuccessor(lane.successor));
   if (successor === undefined || successor.sealRevision !== (lane.sealRevision + 1n).toString()) {
+    return Option.none();
+  }
+  return Option.some({
+    generationKey: successor.generationKey,
+    lane: {
+      ...lane,
+      analyzerIdentity: successor.analyzerIdentity,
+      catalogBasis: successor.catalogBasis,
+      classificationBasis: successor.classificationBasis,
+      coreActiveRevision: BigInt(successor.coreActiveRevision),
+      coreInvalidationRevision: BigInt(successor.coreInvalidationRevision),
+      coverageDigest: successor.coverageDigest,
+      coverageSetId: successor.coverageSetId,
+      policyEpoch: successor.policyEpoch,
+      releaseDeadline: Option.match(successor.releaseDeadline, {
+        onNone: () => null,
+        onSome: (deadline) => DateTime.toDateUtc(deadline),
+      }),
+      sealRevision: BigInt(successor.sealRevision),
+      sliceBasisKey: successor.sliceBasisKey,
+      validFrom: DateTime.toDateUtc(successor.validFrom),
+      validUntil: DateTime.toDateUtc(successor.validUntil),
+    } satisfies LaneRow,
+  });
+};
+
+/**
+ * The lane a Core page of `revisions` was read from: the sealed lane, or its staged successor when Core already
+ * holds the successor's revisions (the runner commits Core before it seals). Pure: the page's own basis stands in
+ * for Core's generation read.
+ */
+export const laneAtRevisions = (
+  lane: LaneRow,
+  revisions: { readonly activeRevision: string; readonly invalidationRevision: string },
+): LaneRow =>
+  Option.match(stagedSuccessor(lane), {
+    onNone: () => lane,
+    onSome: (successor) =>
+      String(lane.coreActiveRevision) !== revisions.activeRevision &&
+      String(successor.lane.coreActiveRevision) === revisions.activeRevision &&
+      String(successor.lane.coreInvalidationRevision) === revisions.invalidationRevision
+        ? successor.lane
+        : lane,
+  });
+
+/**
+ * The publication of the lane at Core's current generation. The runner stages the seal it publishes next before
+ * the Core commit and seals right after it; between the two, Core already holds the successor's generation and
+ * revisions, so the lane serves the staged successor. Before the commit, after the seal, or when the successor names
+ * other revisions, the sealed publication stands.
+ */
+const publishedLane = Effect.fnUntraced(function* publishedLane(lane: LaneRow, scope: OperationalScope) {
+  const successor = Option.getOrUndefined(stagedSuccessor(lane));
+  if (successor === undefined) {
     return lane;
   }
   const store = yield* Effect.serviceOption(CoreSearchProjectionStore);
@@ -169,30 +350,12 @@ const publishedLane = Effect.fnUntraced(function* publishedLane(lane: LaneRow, s
     Option.isNone(generation) ||
     !generation.value.coverageVerified ||
     generation.value.activeGenerationKey !== successor.generationKey ||
-    generation.value.activeRevision !== successor.coreActiveRevision ||
-    generation.value.invalidationRevision !== successor.coreInvalidationRevision
+    generation.value.activeRevision !== String(successor.lane.coreActiveRevision) ||
+    generation.value.invalidationRevision !== String(successor.lane.coreInvalidationRevision)
   ) {
     return lane;
   }
-  return {
-    ...lane,
-    analyzerIdentity: successor.analyzerIdentity,
-    catalogBasis: successor.catalogBasis,
-    classificationBasis: successor.classificationBasis,
-    coreActiveRevision: BigInt(successor.coreActiveRevision),
-    coreInvalidationRevision: BigInt(successor.coreInvalidationRevision),
-    coverageDigest: successor.coverageDigest,
-    coverageSetId: successor.coverageSetId,
-    policyEpoch: successor.policyEpoch,
-    releaseDeadline: Option.match(successor.releaseDeadline, {
-      onNone: () => null,
-      onSome: (deadline) => DateTime.toDateUtc(deadline),
-    }),
-    sealRevision: BigInt(successor.sealRevision),
-    sliceBasisKey: successor.sliceBasisKey,
-    validFrom: DateTime.toDateUtc(successor.validFrom),
-    validUntil: DateTime.toDateUtc(successor.validUntil),
-  } satisfies LaneRow;
+  return successor.lane;
 });
 
 /** The lane the selection names (by default the serving lane) of the key's own Tenant. */
@@ -201,31 +364,38 @@ const isSelectedLane = (lane: LaneRow, key: DiscoveryLaneKey, selection: LaneSel
   lane.state === (selection?.expectedState ?? serving) &&
   (selection === undefined || lane.laneId === selection.laneId);
 
-const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
+const NotServingStageSchema = Schema.Literals(['SliceMissing', 'LaneNotServing', 'LaneExpired']);
+type NotServingStage = typeof NotServingStageSchema.Type;
+
+/** The slice entry's lane as published at `published` (the lane row or its staged successor), checked at `now`. */
+export const decodeServingEntry = (
+  entry: Option.Option<DirectoryEntry>,
   key: DiscoveryLaneKey,
-  directory: SliceDirectory,
-  scope: OperationalScope,
   now: DateTime.Utc,
+  published: (lane: LaneRow) => LaneRow,
   selection?: LaneSelection,
-) {
-  const entry = yield* directory
-    .lookup(key, selection)
-    .pipe(Effect.catch((error) => queryUnavailable(scope, 'QueryProjectionUnavailable', error)));
+): Result.Result<
+  {
+    readonly configurationGeneration: number;
+    readonly guest: DiscoveryGuest;
+    readonly lane: ServingLane;
+  },
+  NotServingStage
+> => {
   if (Option.isNone(entry)) {
-    return yield* queryUnavailable(scope, 'SliceMissing');
+    return Result.fail('SliceMissing');
   }
   const { configurationGeneration, sliceState } = entry.value;
   const marketId = key.marketId ?? Option.getOrUndefined(decodeMarketId(entry.value.marketId));
-  const notServing = 'LaneNotServing';
   if (
     marketId === undefined ||
     sliceState === retired ||
     entry.value.lane === null ||
     !isSelectedLane(entry.value.lane, key, selection)
   ) {
-    return yield* queryUnavailable(scope, notServing);
+    return Result.fail('LaneNotServing');
   }
-  const lane = yield* publishedLane(entry.value.lane, scope);
+  const lane = published(entry.value.lane);
   const { coreActiveRevision, coreInvalidationRevision } = lane;
   if (
     !Schema.is(Schema.BigInt)(coreActiveRevision) ||
@@ -233,11 +403,11 @@ const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
     !Schema.is(Schema.BigInt)(coreInvalidationRevision) ||
     coreInvalidationRevision < 0n
   ) {
-    return yield* queryUnavailable(scope, notServing);
+    return Result.fail('LaneNotServing');
   }
   const interval = decodeInterval(lane);
   if (Option.isNone(interval)) {
-    return yield* queryUnavailable(scope, notServing);
+    return Result.fail('LaneNotServing');
   }
   const { validFrom, validUntil } = interval.value;
   const releaseDeadline = Option.getOrNull(interval.value.releaseDeadline);
@@ -246,9 +416,9 @@ const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
     DateTime.Order(now, validUntil) >= 0 ||
     (releaseDeadline !== null && DateTime.Order(now, releaseDeadline) >= 0)
   ) {
-    return yield* queryUnavailable(scope, 'LaneExpired');
+    return Result.fail('LaneExpired');
   }
-  return {
+  return Result.succeed({
     configurationGeneration,
     guest: {
       channel: key.channel,
@@ -266,7 +436,23 @@ const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
       validFrom,
       validUntil,
     } satisfies ServingLane,
-  };
+  });
+};
+
+const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
+  key: DiscoveryLaneKey,
+  directory: SliceDirectory,
+  scope: OperationalScope,
+  now: DateTime.Utc,
+  selection?: LaneSelection,
+) {
+  const entry = yield* directory
+    .lookup(key, selection)
+    .pipe(Effect.catch((error) => queryUnavailable(scope, 'QueryProjectionUnavailable', error)));
+  const published =
+    Option.isSome(entry) && entry.value.lane !== null ? yield* publishedLane(entry.value.lane, scope) : undefined;
+  const decoded = decodeServingEntry(entry, key, now, (lane) => published ?? lane, selection);
+  return Result.isSuccess(decoded) ? decoded.success : yield* queryUnavailable(scope, decoded.failure);
 });
 
 export const readServingLane = (

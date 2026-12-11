@@ -42,7 +42,12 @@ import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { previewDiscovery } from '../../src/query/preview.ts';
 import type { GuestPreviewServices } from '../../src/query/preview.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
-import { makeSliceDirectory, readBoundLane, readServingLane } from '../../src/query/slice-directory.ts';
+import {
+  makeSliceDirectory,
+  makeStorefrontFenceReads,
+  readBoundLane,
+  readServingLane,
+} from '../../src/query/slice-directory.ts';
 import type { SliceDirectory } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
@@ -189,6 +194,35 @@ const expectRetryableUnavailable = (
 };
 const empty = { layers: [], schemaVersion: 1 } as const;
 const configurationLayers = Layer.merge(CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive);
+
+/** A Drizzle database whose session records every statement and answers no rows. */
+const recordingDatabase = Effect.fnUntraced(function* recordingDatabase(
+  statements: ReturnType<PgDialect['sqlToQuery']>[],
+) {
+  const dialect = new PgDialect();
+  const cache = yield* EffectCache.make;
+  const logger = yield* EffectLogger.make;
+  class RecordingSession extends PgEffectSession<EffectPgQueryEffectHKT> {
+    readonly statements = statements;
+    prepareQuery = <T extends PreparedQueryConfig>(query: ReturnType<PgDialect['sqlToQuery']>) =>
+      new PgEffectPreparedQuery<T, EffectPgQueryEffectHKT>(
+        () =>
+          Effect.sync(() => {
+            this.statements.push(query);
+            return [];
+          }),
+        query,
+        undefined,
+        'arrays',
+        logger,
+        cache,
+        undefined,
+        undefined,
+      );
+    transaction = () => Effect.die(`${this.constructor.name} must not open another transaction`);
+  }
+  return new EffectPgDatabase(dialect, new RecordingSession(dialect), {});
+});
 
 describe('guest discovery context', () => {
   it.effect('admits before blank handling and never opens a directory transaction for an admitted blank', () =>
@@ -385,33 +419,39 @@ describe('guest discovery context', () => {
     }),
   );
 
+  it.effect('reads the storefront fence in one statement: the serving lane and the five owner functions', () =>
+    Effect.gen(function* checkFenceStatement() {
+      const guest = guestAt(yield* testNow);
+      const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
+      const db = yield* recordingDatabase(statements);
+      const fence = makeStorefrontFenceReads({ scope, select: db.select.bind(db) });
+      const { laneId } = laneAt(guest.evaluatedAt);
+      const observed = yield* fence.observe(guest, laneId, { productIds: [principalId], sourceEpoch: '7' });
+      expect(Option.isNone(observed.entry)).toBe(true);
+      expect(statements).toHaveLength(1);
+      const sql = statements[0]?.sql ?? '';
+      for (const owner of [
+        '"catalog"."guest_search_fence"($1::bigint, $2::uuid[])',
+        '"assortment"."decision_set_generation"()',
+        '"storefront_registry"."registry_generation"()::text',
+        '"commerce_market_catalog"."completeness_generation"()::text',
+        '"commerce_customer_context"."guest_admission_generation"()::text',
+      ]) {
+        expect(sql).toContain(owner);
+      }
+      expect(sql).toContain('from (select 1) as fence_instant left join "commerce_search"."discovery_slices"');
+      expect(statements[0]?.params.slice(0, 2)).toEqual(['7', [principalId]]);
+      yield* fence.generations();
+      expect(statements).toHaveLength(2);
+      expect(statements[1]?.sql).not.toContain('commerce_search');
+    }),
+  );
+
   it.effect('reads the admitted tuple, serving lane, and tenant generation in one statement', () =>
     Effect.gen(function* checkDirectoryStatement() {
       const guest = guestAt(yield* testNow);
       const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
-      const dialect = new PgDialect();
-      const cache = yield* EffectCache.make;
-      const logger = yield* EffectLogger.make;
-      class RecordingSession extends PgEffectSession<EffectPgQueryEffectHKT> {
-        readonly statements = statements;
-        prepareQuery = <T extends PreparedQueryConfig>(query: ReturnType<PgDialect['sqlToQuery']>) =>
-          new PgEffectPreparedQuery<T, EffectPgQueryEffectHKT>(
-            () =>
-              Effect.sync(() => {
-                this.statements.push(query);
-                return [];
-              }),
-            query,
-            undefined,
-            'arrays',
-            logger,
-            cache,
-            undefined,
-            undefined,
-          );
-        transaction = () => Effect.die(`${this.constructor.name} must not open another transaction`);
-      }
-      const db = new EffectPgDatabase(dialect, new RecordingSession(dialect), {});
+      const db = yield* recordingDatabase(statements);
       const directory = makeSliceDirectory({ scope, select: db.select.bind(db) });
       expect(yield* directory.lookup(guest)).toEqual(Option.none());
       expect(statements).toHaveLength(1);
