@@ -2,6 +2,7 @@ import { paymentTermCatalogRegistration } from '../../vertical.registration.ts';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Predicate, Schema } from 'effect';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { CurrentPaymentTermsRequestSchema } from '@app/payment-term-catalog-contracts/current-payment-terms';
 import {
   CreatePaymentTermPayloadSchema,
@@ -256,7 +257,13 @@ describe('Payment Term mutation contracts', () => {
 
       for (const access of ['denied', 'unavailable'] as const) {
         const harness = yield* makeActionTestHarness({ access, ownerRegistration: paymentTermCatalogRegistration });
-        const failure = yield* harness.runtime.runAction(request).pipe(Effect.flip);
+        // Authority is refused before the handler runs, so the owner's staff search writers are never reached.
+        const failure = yield* harness.runtime.runAction(request).pipe(
+          Effect.provideService(CoreSearchStaffWriters, {
+            forTransaction: () => Effect.die('a refused Action opens no staff search write'),
+          }),
+          Effect.flip,
+        );
         expect(
           access === 'denied'
             ? Predicate.isTagged(failure, 'ActionPermissionDenied')

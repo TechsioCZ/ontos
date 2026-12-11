@@ -4,6 +4,8 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -23,11 +25,11 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
-import { AvailabilityDatabaseLive, AvailabilityPgClientLive } from '../src/database/client.ts';
 import { availabilityApi, availabilityOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { availabilityEvidenceOwnersUnavailableLive } from '../shared/domain/availability-evidence-owners.ts';
@@ -38,11 +40,20 @@ import { availabilityRegistration } from '../vertical.registration.ts';
 
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
-import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { currentAvailabilityReadApiLive } from './current-availability-read-server.ts';
 // </generated-governed-http-handler-imports>
+
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
 
 const operationAttributes = (operationContext: OperationContext) => {
   const attributes = {
@@ -94,17 +105,17 @@ const availabilityReadinessLayer = HttpApiBuilder.group(availabilityApi, 'founda
   ),
 );
 
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
-  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+  Layer.provide(Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive)),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const nativeCompositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
@@ -124,7 +135,7 @@ const moduleCallHttpClientLive = FetchHttpClient.layer.pipe(
 const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, availabilityRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       ContextAccessLive,
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
@@ -136,8 +147,8 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, a
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, moduleCallHttpClientLive)))),
 );
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
-  Layer.provide(AvailabilityDatabaseLive),
-  Layer.provide(AvailabilityPgClientLive),
+  Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 

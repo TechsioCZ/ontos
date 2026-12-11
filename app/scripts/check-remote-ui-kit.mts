@@ -7,8 +7,8 @@
  *   node scripts/check-remote-ui-kit.mts <remote dist directory>...
  *
  * A remote ships a copy when its Module Federation manifest shares a kit subpath with a fallback of its own
- * or not as a versioned singleton, or when any JavaScript file it emits carries the kit's component class
- * strings. The fingerprints come from the kit the Shell installs, so the check keeps
+ * or not as a versioned singleton, or when any browser JavaScript file it emits (`.js`, `.mjs`) carries the kit's
+ * component class strings. The fingerprints come from the kit the Shell installs, so the check keeps
  * no list of its own and judges a remote built anywhere the same way.
  */
 import { createRequire } from 'node:module';
@@ -114,7 +114,9 @@ const remoteFindings = Effect.fn('RemoteUiKit.remoteFindings')(function* remoteF
   const manifest = yield* fileSystem
     .readFileString(pathService.join(dist, 'mf-manifest.json'))
     .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(RemoteManifestSchema))));
-  const assets = (yield* filesUnder(dist)).filter((file) => /\.[cm]?js$/u.test(file));
+  // A browser loads ES modules only; a `.cjs` file is the remote's server-side backend federation bundle, which
+  // runs in the owner's API process and is never shared with the Shell's browser kit.
+  const assets = (yield* filesUnder(dist)).filter((file) => /\.m?js$/u.test(file));
   const assetResults = yield* Effect.forEach(
     assets,
     (file) =>

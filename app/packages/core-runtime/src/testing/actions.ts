@@ -35,6 +35,7 @@ import { DatabaseCommitAcknowledgementAmbiguous } from '../database/driver-failu
 import { CoreDatabase } from '../db/client.ts';
 import { PARTY_REGISTRY_REQUEST_IDENTITY, SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
 import { coreRelations } from '../db/schema.ts';
+import { openGovernedTransaction } from '../modules/application-composition-authority.ts';
 import { makeModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { ModuleStateGateService } from '../modules/module-state-gate.ts';
 import { checkModuleEntrypoint, makeModuleStateSnapshot } from '../modules/module-state-gate.ts';
@@ -166,7 +167,10 @@ export interface ActionTestHarnessOptions extends Pick<
   readonly scope?: 'active' | 'denied' | 'unavailable';
   readonly services?: readonly ActionTestServiceBinding[];
   readonly tenantPermission?: ContextAccessDecision;
-  /** PostgreSQL's `transaction_timestamp()`, a clock apart from the Effect clock. Defaults to the epoch. */
+  /**
+   * PostgreSQL's trusted operation time: the `statement_timestamp()` the governed opener's scope read-back
+   * returns, a clock apart from the Effect clock. Defaults to the epoch.
+   */
   readonly transactionTime?: () => Date;
 }
 
@@ -387,19 +391,18 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         return {
           rows: [{ legal_entity_id: scope.legalEntityId, tenant_id: scope.tenantId }],
         };
-      } else if (sql.includes('current_setting') || sql === READ_GATEWAY_SCOPE_SQL) {
+      } else if (sql.includes('current_setting') || sql.startsWith(READ_GATEWAY_SCOPE_SQL)) {
+        // The governed opener's read-back also carries the trusted statement time; a plain scope
+        // verification ignores the extra column.
         return {
           rows: [
             {
               legal_entity_id: scope.legalEntityId,
+              operation_at: transactionTime(),
               role: scope.role,
               tenant_id: scope.tenantId,
             },
           ],
-        };
-      } else if (sql.includes('transaction_timestamp')) {
-        return {
-          rows: [{ operation_at: transactionTime() }],
         };
       } else {
         return yield* Effect.die('Owner SQL is unavailable in the Action test harness; bind typed services');
@@ -594,13 +597,15 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       contextAccess,
       // This scripted harness rejects owner SQL and tests the Action lifecycle only.
       lockAccessExecutionFence: options.lockAccessExecutionFence ?? (() => Effect.void),
-      lockCompositionAuthority: () => Effect.succeed([]),
       ...mandateOptions,
       moduleEntrypointGateway: makeModuleEntrypointGateway(moduleStateGate),
       moduleStateGate,
       onStage: (stage) => {
         stages.push(stage);
       },
+      // Unfenced: this scripted harness has no composition authority row.
+      openGovernedTransaction: (transaction, operationalScope) =>
+        openGovernedTransaction(transaction, operationalScope),
       ownerAuthorizationOverlay: scriptedOwnerOverlay,
       resolveServiceFactory,
     };
@@ -676,6 +681,7 @@ export {
   LiveOperationFixtureBootstrapResponseSchema,
 } from './live-operations.ts';
 export type { LiveOperationFixtureRuntimeHandoff, LiveOperationFixtureBootstrapRequest } from './live-operations.ts';
+export { provisionFixtureStaffSearch, reconcileFixtureStaffSearch } from './staff-search-provisioning.ts';
 
 /** Test-owned access to the original registration, without publishing private storage in production. */
 export { createActionCollector } from '../actions/collector.ts';

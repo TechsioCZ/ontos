@@ -19,10 +19,12 @@ import { partyRelationshipResourceDescriptor } from './shared/resources/party-re
 import { partyResourceDescriptor } from './shared/resources/party.ts';
 import { personEngagementProfileResourceDescriptor } from './shared/resources/person-engagement-profile.ts';
 // <generated-module-manifest-imports>
+import { partyRegistryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 
 import { partyRegistryRuntimeManifest } from './vertical.runtime-declaration.ts';
 import { partyRegistryRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
+import { partyRegistryNothingToSearch } from './shared/staff-search.ts';
 
 export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...partyRegistryRuntimeManifest,
@@ -87,6 +89,43 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
         tenantPermission: 'read_party_identity',
       },
       // </generated-module-manifest-search>
+    ],
+    /*
+     * OntOS Search staff adoption (F-3, F-4, F-8), one registration per resource type.
+     *
+     * - A Party is indexed (`src/search/party.staff-index.ts`, registered in the generated slot below, written
+     *   by `src/services/party-staff-index.service.ts`). It is a tenant-wide record, so its entries carry no
+     *   Legal Entity under the `optional` scope of its LIST read (Party Search, bound as `listRead`); that read
+     *   has no row selector. The one indexed field is that read's `title`, the Party's display name, under the
+     *   read's one field gate (`party.registry.party-search-identity.read`, O17, O25).
+     * - The names of Parties merged into it are not staff search text: Party Search matches them but never
+     *   returns them, so no field of that read proves the gate that governs them; Party Search finds them.
+     * - Official identifiers and contacts are not staff search text: their validity is an interval (a
+     *   future start, a scheduled end) that a stored entry cannot follow without a later write, so they
+     *   are found only through the governed Party reads that decide them at the instant asked. Staff
+     *   search finds a Party by its names alone.
+     * - Every other resource type has no text of its own to search: a Counterparty, a role period
+     *   and the identifiers, contacts, aliases, merges, relationships, corrections, match decisions,
+     *   duplicate cases and engagement profiles are facts of a Party, found through the Party entry
+     *   and opened by their governed exact read where the module serves one. A Counterparty in
+     *   particular is not indexed per company: its searchable identity is its tenant-wide Party's,
+     *   and a Party change made under company A may not rewrite company B's entries (F-8), so
+     *   company entries would go stale; the Party entry finds it instead.
+     */
+    staffSearch: [
+      partyRegistryNothingToSearch(counterpartyResourceDescriptor, 'required', true),
+      partyRegistryNothingToSearch(counterpartyRolePeriodResourceDescriptor, 'optional', false),
+      partyRegistryNothingToSearch(duplicateCandidateCaseResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(organizationEngagementProfileResourceDescriptor, 'required', true),
+      partyRegistryNothingToSearch(partyAliasResourceDescriptor, 'optional', false),
+      partyRegistryNothingToSearch(partyContactPointResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyCorrectionResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyMatchDecisionResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyMergeResourceDescriptor, 'optional', false),
+      partyRegistryNothingToSearch(partyOfficialIdentifierResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(partyRelationshipResourceDescriptor, 'optional', true),
+      partyRegistryNothingToSearch(personEngagementProfileResourceDescriptor, 'required', true),
+      ...partyRegistryStaffSearchRegistrations,
     ],
   },
   registeredWorkloadCalls: partyRegistryRegisteredWorkloadCalls,

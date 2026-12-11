@@ -732,6 +732,3 @@ export const taxRuleGovernancePersistenceForScope = (
 
   return Object.freeze({ correctTaxRuleRevision, createTaxRule, createTaxRuleRevision, endTaxRuleRevision });
 };
-
-export const taxRuleGovernanceServiceFactory = (transaction: ScopedTransaction, scope: OperationalScope) =>
-  Effect.succeed(taxRuleGovernancePersistenceForScope(transaction, scope));

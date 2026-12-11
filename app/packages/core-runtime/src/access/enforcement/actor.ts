@@ -15,6 +15,7 @@ import { accessDecisionUnavailable } from '../decision/errors.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import type { PrincipalId, TenantId } from '../ids.ts';
 import { PrincipalIdSchema, TenantIdSchema } from '../ids.ts';
+import { admissionQuestion, rememberedAdmissionRead } from './admission-reads.ts';
 
 /**
  * The principal kinds `core.principals` holds. v2 has exactly one acting subject kind — a verified
@@ -85,6 +86,9 @@ const selectKind = (
 const kindsIn = (transaction: CoreTransaction, query: PrincipalKindQuery) =>
   installOperationalScope(transaction, query.scope).pipe(Effect.andThen((scoped) => selectKind(scoped, query)));
 
+/** The kind of the queried principal, read in its scope. */
+const PrincipalKindQuestion = admissionQuestion<Effect.Success<ReturnType<typeof kindsIn>>>('principal-kind');
+
 const principalKindUnavailable = (cause?: unknown) =>
   accessDecisionUnavailable('The acting principal could not be read from Core identity', cause);
 
@@ -115,9 +119,15 @@ const readKindEffect = Effect.fn('AccessPrincipalKinds.readKind')(function* read
   query: PrincipalKindQuery,
   transaction?: CoreTransaction,
 ) {
-  const rows = yield* transaction === undefined
-    ? database.executor.transaction((opened) => kindsIn(opened, query))
-    : kindsIn(transaction, query);
+  // One admission asks this once (`rememberedAdmissionRead`): the kind of the queried principal, read in its scope.
+  const rows = yield* rememberedAdmissionRead(
+    PrincipalKindQuestion,
+    [query.tenantId, query.principalId, query.scope.tenantId, query.scope.legalEntityId ?? ''],
+    transaction !== undefined,
+    transaction === undefined
+      ? database.executor.transaction((opened) => kindsIn(opened, query))
+      : kindsIn(transaction, query),
+  );
   const [row] = rows;
   return row === undefined ? Option.none<AccessPrincipalKind>() : decodePrincipalKind(row.kind);
 });
@@ -162,8 +172,8 @@ export interface GateActorQuery {
   /**
    * Whether a workload kind is resolved as an actor instead of being refused here. The enforcement
    * seam sets it when a carrier is under enforcement, so it can decide the path and the refusal code
-   * itself (an `admin` declaration refuses a workload as an agent, O81). A caller without a carrier
-   * (company selection) leaves it false, because v2 never grants a workload (O29, O46).
+   * itself (an `admin` declaration refuses a workload as an agent, O81). Company selection sets it too and
+   * admits a workload only through its registered binding, because v2 never grants a workload (O29, O46).
    */
   readonly admitWorkloads?: boolean;
 }

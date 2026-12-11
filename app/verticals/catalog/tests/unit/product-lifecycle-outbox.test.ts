@@ -12,6 +12,7 @@ import { OutboxPayloadSchema } from '../../shared/outbox/commerce-catalog-produc
 import { handleRetireProduct, retireProductAction } from '../../src/actions/retire-product.action.ts';
 import { handleUpdateProduct, updateProductAction } from '../../src/actions/update-product.action.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productRef = {
@@ -147,22 +148,26 @@ describe('Product lifecycle committed event and outbox', () => {
   );
 
   it.effect('links retirement only after the successful owner transition', () =>
-    Effect.gen(function* retirement() {
-      const state = yield* context(retireProductAction.descriptor.domainEvents, {
-        retire: () => Effect.succeed({ _tag: 'retired', product: product('RETIRED', 3) }),
-      });
-      yield* handleRetireProduct({ expectedRevision: 2, productRef, reason: 'Retired' }, state.value);
-      const event = state.events.find(({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1');
-      expect(state.outbox).toHaveLength(1);
-      expect(state.outbox[0]?.event).toBe(event?.reference);
-      expect(state.outbox[0]?.message.payloadJson).toMatchObject({
-        changeKind: 'RETIRED',
-        lifecycle: 'RETIRED',
-        productRef,
-        revision: 3,
-        tenantId,
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* retirement() {
+        const state = yield* context(retireProductAction.descriptor.domainEvents, {
+          retire: () => Effect.succeed({ _tag: 'retired', product: product('RETIRED', 3) }),
+        });
+        yield* handleRetireProduct({ expectedRevision: 2, productRef, reason: 'Retired' }, state.value);
+        const event = state.events.find(
+          ({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1',
+        );
+        expect(state.outbox).toHaveLength(1);
+        expect(state.outbox[0]?.event).toBe(event?.reference);
+        expect(state.outbox[0]?.message.payloadJson).toMatchObject({
+          changeKind: 'RETIRED',
+          lifecycle: 'RETIRED',
+          productRef,
+          revision: 3,
+          tenantId,
+        });
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it('rejects a lifecycle payload whose tenant or state contradicts its Product', () => {

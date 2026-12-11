@@ -1,0 +1,251 @@
+#!/usr/bin/env node
+import { NodeServices } from '@effect/platform-node';
+import {
+  Config,
+  Console,
+  DateTime,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Schema,
+} from 'effect';
+import { Command, Flag } from 'effect/cli';
+import { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
+
+import { runToken } from '../search-local/seed-data.mts';
+import { loadConfig } from './config.mts';
+import type { DevProofConfig } from './config.mts';
+import type { ProofRunId } from './report.mts';
+import { shellPost } from './http.mts';
+import {
+  ProofRecorder,
+  ProofRecorderLive,
+  ProofRunIdSchema,
+  check,
+  countVerdicts,
+  encodeReport,
+  exitCodeOf,
+  record,
+} from './report.mts';
+import { runStaffProof, signInAll } from './staff.mts';
+import type { StaffBrowser } from './staff.mts';
+import { runStorefrontProof } from './storefront.mts';
+import { runTimings } from './timing.mts';
+
+/*
+ * The DEV search proof (#1599): one rerunnable command that shows OntOS staff search and Commerce storefront search
+ * working on the deployed DEV demo, as PASS/FAIL checks with the real HTTP status and the response fields that prove
+ * them, a console table and a JSON report (--out). `--dry-run` reads and validates the inputs only and sends nothing.
+ * Credentials are read inside the run from the operator's files and never printed. See README.md here.
+ */
+
+interface ProofOptions {
+  readonly accounts: string;
+  readonly devConfig: string;
+  readonly dryRun: boolean;
+  readonly existingQueries: readonly string[];
+  readonly freshnessTimeoutSeconds: number;
+  readonly out: string;
+  readonly samples: number;
+  readonly sealAgeSeconds: number;
+  readonly storefrontApi: Option.Option<string>;
+  readonly storefrontClient: string;
+}
+
+class SearchDevProofFailed extends Schema.TaggedError<SearchDevProofFailed>()('SearchDevProofFailed', {
+  message: Schema.String,
+}) {}
+
+/** A path under the operator's home directory. */
+const home = (relative: string) => Config.String('HOME').pipe(Effect.map((directory) => `${directory}/${relative}`));
+
+/** The flag's path, or the default path under the home directory. */
+const orHome = (flag: Option.Option<string>, relative: string) =>
+  Option.match(flag, { onNone: () => home(relative), onSome: Effect.succeed });
+
+/** Ends every session the run opened; a sign-out that fails changes no verdict. */
+const signOutAll = (signedIn: Readonly<Partial<Record<string, StaffBrowser>>>) =>
+  Effect.gen(function* signOut() {
+    for (const staff of Object.values(signedIn)) {
+      if (staff !== undefined) {
+        yield* shellPost(staff.browser, '/auth/sign-out', {});
+      }
+    }
+  });
+
+const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRunId, token: string) =>
+  Effect.gen(function* proof() {
+    const signedIn = yield* signInAll(config);
+    const staff = yield* runStaffProof({ config, existingQueries: options.existingQueries, runId, signedIn, token });
+    const storefront = yield* runStorefrontProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      freshnessTimeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      product: staff.pipe(Option.flatMap(({ product }) => product)),
+      renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
+      runId,
+      sealAge: Duration.seconds(options.sealAgeSeconds),
+      token,
+    });
+    const owner = staff.pipe(
+      Option.flatMap((result) =>
+        result.timedRecord.pipe(
+          Option.map(({ marker }) => ({ browser: result.owner, query: marker, revision: result.ownerRevision })),
+        ),
+      ),
+    );
+    if (Option.isNone(owner)) {
+      yield* record(
+        check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'a run record to search for' }),
+      );
+    }
+    if (Option.isNone(storefront)) {
+      yield* record(
+        check('storefront', 'storefront search timings', 'BLOCKED', {
+          expected: 'the storefront serving the run Product',
+        }),
+      );
+    }
+    yield* runTimings({ config, owner, samples: options.samples, storefront });
+    yield* signOutAll(signedIn);
+  });
+
+const prove = (options: ProofOptions) =>
+  Effect.gen(function* proveOnDev() {
+    const startedAt = yield* DateTime.now;
+    const runId = ProofRunIdSchema.make(yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()));
+    const token = runToken(runId);
+    yield* Console.log(
+      `search DEV proof ${options.dryRun ? '(dry run: validates the inputs, sends nothing)' : ''} run ${runId} token ${token}`,
+    );
+    const config = yield* loadConfig({
+      accounts: options.accounts,
+      devConfig: options.devConfig,
+      outPath: options.out,
+      storefrontApi: options.storefrontApi,
+      storefrontClient: options.storefrontClient,
+    });
+    if (Option.isSome(config) && !options.dryRun) {
+      yield* runProof(options, config.value, runId, token);
+    }
+    const recorder = yield* ProofRecorder;
+    const checks = yield* recorder.checks;
+    const timings = yield* recorder.timings;
+    const mode = options.dryRun ? 'dry-run' : 'run';
+    const verdicts = [...checks.map(({ verdict }) => verdict), ...timings.map(({ verdict }) => verdict)];
+    const exitCode = Option.isNone(config) ? 1 : exitCodeOf(mode, verdicts);
+    const counts = countVerdicts(verdicts);
+    const report = yield* encodeReport({
+      checks,
+      counts,
+      exitCode,
+      finishedAt: yield* DateTime.now,
+      kind: 'ontos.search-dev-proof.report',
+      mode,
+      needsOnDev: yield* recorder.needsOnDev,
+      origins: {
+        shell: Option.match(config, { onNone: () => '', onSome: ({ shellOrigin }) => shellOrigin }),
+        storefrontApi: Option.match(config, { onNone: () => '', onSome: ({ storefrontApi }) => storefrontApi }),
+      },
+      runId,
+      runToken: token,
+      schemaVersion: 1,
+      startedAt,
+      timings,
+    });
+    const fileSystem = yield* FileSystem.FileSystem;
+    const written = yield* fileSystem.writeFileString(options.out, `${report}\n`).pipe(
+      Effect.as(options.out),
+      Effect.orElseSucceed(() => `not written (${options.out})`),
+    );
+    const summary = Object.entries(counts)
+      .flatMap(([verdict, count]) => (count > 0 ? [`${verdict} ${String(count)}`] : []))
+      .join(', ');
+    yield* Console.log(`${exitCode === 0 ? 'PASS' : 'FAIL'}    summary      ${summary} | report ${written}`);
+    if (exitCode !== 0) {
+      return yield* new SearchDevProofFailed({ message: 'Some DEV search checks did not pass; see the table above.' });
+    }
+    return yield* Effect.void;
+  });
+
+const cli = Command.make(
+  'search-dev-proof',
+  {
+    accounts: Flag.String('accounts').pipe(
+      Flag.withDescription('DEV service accounts (default ~/.config/ontos-dev/accounts.json); read, never printed'),
+      Flag.optional,
+    ),
+    devConfig: Flag.String('dev-config').pipe(
+      Flag.withDescription('DEV ids and origins (default ~/.config/ontos-zerops/dev-config.json)'),
+      Flag.optional,
+    ),
+    dryRun: Flag.Boolean('dry-run').pipe(
+      Flag.withDescription('Read and validate the inputs only; send nothing to DEV'),
+      Flag.withDefault(false),
+    ),
+    existingQueries: Flag.String('existing-query').pipe(
+      Flag.withDescription('A word that finds a record already in the OntOS Demo tenant; repeat for each'),
+      Flag.atLeast(0),
+    ),
+    freshnessTimeoutSeconds: Flag.Int('freshness-timeout-seconds').pipe(
+      Flag.withDescription('How long the storefront may take to serve the run Product and its rename'),
+      Flag.withDefault(120),
+    ),
+    out: Flag.String('out').pipe(Flag.withDescription('Where the JSON report is written')),
+    samples: Flag.Int('samples').pipe(Flag.withDescription('Sequential requests per timed kind'), Flag.withDefault(20)),
+    sealAgeSeconds: Flag.Int('seal-age-seconds').pipe(
+      Flag.withDescription('Seconds the served lane is left alone before the rename (330: older than catch-up)'),
+      Flag.withDefault(0),
+    ),
+    storefrontApi: Flag.String('storefront-api').pipe(
+      Flag.withDescription(
+        'Base URL of the Commerce Storefront API edge (default <shell>/commerce-storefront-api-api)',
+      ),
+      Flag.optional,
+    ),
+    storefrontClient: Flag.String('storefront-client').pipe(
+      Flag.withDescription(
+        'The DEV Storefront Client file (default ~/.config/ontos-dev/storefront-search-client.json); never printed',
+      ),
+      Flag.optional,
+    ),
+  },
+  (flags) =>
+    Effect.gen(function* command() {
+      return yield* prove({
+        accounts: yield* orHome(flags.accounts, '.config/ontos-dev/accounts.json'),
+        devConfig: yield* orHome(flags.devConfig, '.config/ontos-zerops/dev-config.json'),
+        dryRun: flags.dryRun,
+        existingQueries: flags.existingQueries,
+        freshnessTimeoutSeconds: Math.max(1, flags.freshnessTimeoutSeconds),
+        out: flags.out,
+        samples: Math.max(1, flags.samples),
+        sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
+        storefrontApi: flags.storefrontApi,
+        storefrontClient: yield* orHome(flags.storefrontClient, '.config/ontos-dev/storefront-search-client.json'),
+      });
+    }),
+);
+
+if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
+  const services = Layer.mergeAll(
+    NodeServices.layer,
+    ProofRecorderLive,
+    SecureRandom.layerWebCrypto,
+    FetchHttpClient.layer,
+    // A redirect is reported with its status, never followed: it could carry a session or a secret off the origin.
+    Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'manual' }),
+  );
+  // Set the exit code instead of exiting, so Node exits only after the table on stdout has drained.
+  const exit = await ManagedRuntime.make(services).runPromiseExit(
+    Effect.scoped(Command.run(cli, { version: '1.0.0' })).pipe(
+      Effect.tapError((issue) => Console.error(String(issue))),
+    ),
+  );
+  process.exitCode = Exit.isSuccess(exit) ? 0 : 1;
+}

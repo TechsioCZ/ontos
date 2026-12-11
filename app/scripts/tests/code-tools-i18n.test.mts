@@ -15,7 +15,6 @@ const cleanTiming = /^Finished in \d+(?:\.\d+)?(?:ms|s) on [1-9]\d* files? with 
 const require = createRequire(import.meta.url);
 const packageEntry = pathToFileURL(require.resolve(codeToolsPackage));
 const packageRoot = fileURLToPath(new URL('../..', packageEntry));
-const packageRequire = createRequire(packageEntry);
 
 const cases = [
   {
@@ -45,7 +44,6 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
     const testEffect = Effect.gen(function* verifyI18nAdapter() {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const oxlintRoot = path.dirname(packageRequire.resolve('oxlint/package.json'));
       const root = yield* fs.makeTempDirectoryScoped({
         prefix: 'ontos-code-tools-i18n-',
       });
@@ -57,15 +55,8 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
         path.join(root, 'package.json'),
         encodeJson({ name: codeToolsPackage, type: 'module' }),
       );
-      yield* fs.makeDirectory(path.join(root, 'node_modules'));
-      yield* fs.symlink(oxlintRoot, path.join(root, 'node_modules', 'oxlint'));
-      yield* fs.makeDirectory(path.join(root, 'node_modules', '@babel'));
-      for (const dependency of ['parser', 'traverse', 'types']) {
-        yield* fs.symlink(
-          path.dirname(packageRequire.resolve(`@babel/${dependency}/package.json`)),
-          path.join(root, 'node_modules', '@babel', dependency),
-        );
-      }
+      // Reuse the published package's pnpm dependency directory for every copied format.
+      yield* fs.symlink(path.join(packageRoot, '../..'), path.join(root, 'node_modules'));
       yield* fs.makeDirectory(path.join(root, 'src'));
       yield* fs.writeFileString(path.join(root, 'src', 'fixture.tsx'), fixture.source);
       if (fixture.name === malformedPluginCase) {

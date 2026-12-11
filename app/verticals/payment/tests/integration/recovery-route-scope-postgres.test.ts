@@ -82,6 +82,7 @@ const nativeDatabase = Effect.gen(function* nativeDatabase() {
 /** An intent source that resolves every request to its Tenant scope and holds no grant cells. */
 const authorityFor: AccessEnforcementPorts['intent']['authorityFor'] = () => ({
   readCells: () => Effect.succeed([]),
+  readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
   readConnection: () => Effect.succeed(Option.none()),
   readScope: (query) =>
     Effect.succeed(

@@ -3,7 +3,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
-import { ProductCategoryRefSchema } from '../resources/product-category.ts';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 
 export const ProductCategoryClassificationRequestSchema = Schema.Struct({ productRef: ProductRefSchema });
 export type ProductCategoryClassificationRequest = typeof ProductCategoryClassificationRequestSchema.Type;

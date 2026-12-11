@@ -10,6 +10,7 @@ export const projectsRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'list-projects': () => import('./src/api/list-projects-client.ts'),
       'project-owner-candidates': () => import('./src/api/project-owner-candidates-client.ts'),
       'read-project': () => import('./src/api/read-project-client.ts'),
       // </generated-module-registration-apis>

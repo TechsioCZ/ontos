@@ -21,7 +21,7 @@ import {
 import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 
-import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
 import { parseDatabaseConnectionPair } from '../../packages/core-runtime/src/db/config.ts';
 import {
   applicationCompositionAuthority,
@@ -158,6 +158,14 @@ const initialCutoverProvider = (nodeStatus: string | undefined, workerPresent: b
   };
 };
 
+/**
+ * A concurrent publisher is another process with its own administrative pool, as every deployed publisher
+ * is: one publisher holds its whole operator pool (the publication session and its transaction) while it
+ * waits, so publishers sharing a pool would wait on each other's checkout instead of PostgreSQL's lock.
+ */
+const asSeparatePublisher = <A, E, R>(publication: Effect.Effect<A, E, R>) =>
+  publication.pipe(Effect.provide(ApplicationCompositionAuthorityAdminDatabaseLive, { local: true }));
+
 const rejectUnexpectedProof = Effect.die('Renewals and rejected requests must not repeat provider quiescence');
 
 const snapshot = Effect.fn(function* snapshot(label: string, freshenByMs: number) {
@@ -205,7 +213,7 @@ it.live(
         DATABASE_ADMIN_URL: adminUrl,
         DATABASE_URL: runtimeUrl,
       });
-      const observer = yield* makeCoreDatabase(connections.admin);
+      const observer = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
       const existing = yield* observer.executor.select().from(applicationCompositionAuthority);
       expect(existing).toEqual([]);
       yield* Effect.addFinalizer(() =>
@@ -244,7 +252,10 @@ it.live(
         expect(yield* Ref.get(initialPointerCalls)).toBe(0);
       }
 
-      const runtime = yield* makeCoreDatabase({ ...connections.runtime, maxConnections: 1 });
+      const runtime = yield* makeCoreDatabase(connections.runtime, {
+        ...DATABASE_POOLS.ownerRequest,
+        maxConnections: 1,
+      });
       const runtimeEntered = yield* Deferred.make<boolean>();
       const releaseRuntime = yield* Deferred.make<boolean>();
       yield* Effect.addFinalizer(() => Deferred.succeed(releaseRuntime, true));
@@ -533,7 +544,7 @@ it.live(
         second,
         Ref.update(pointerCalls, (calls) => calls + 1),
         rejectUnexpectedProof,
-      ).pipe(Effect.forkChild);
+      ).pipe(asSeparatePublisher, Effect.forkChild);
       // Observing PostgreSQL's own wait state proves the second publisher is fenced while pointer I/O runs.
       yield* observer.executor
         .execute<{ readonly waiting: boolean }>(
@@ -579,7 +590,7 @@ it.live(
         third,
         Ref.update(thirdCalls, (calls) => calls + 1),
         transitionProvider.proof,
-      ).pipe(Effect.forkChild);
+      ).pipe(asSeparatePublisher, Effect.forkChild);
       yield* observer.executor
         .execute<{ readonly waiting: boolean }>(
           sql`select true as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory' limit 1`,
@@ -888,7 +899,7 @@ it.live(
         fifth,
         Ref.update(afterMigrationPointerCalls, (calls) => calls + 1),
         rejectUnexpectedProof,
-      ).pipe(Effect.flip, Effect.forkChild);
+      ).pipe(asSeparatePublisher, Effect.flip, Effect.forkChild);
       yield* observer.executor
         .execute<{ readonly waiting: boolean }>(
           sql`select true as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory' limit 1`,

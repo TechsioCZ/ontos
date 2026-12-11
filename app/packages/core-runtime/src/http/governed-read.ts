@@ -3,6 +3,7 @@ import { Cause, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
 import { HttpEffect, HttpServerResponse } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
 
+import { withStatedRequestDeadline } from '../execution/request-deadline.ts';
 import type { OperationalScopeRequest } from '../operations/context.ts';
 import type { TrustedPrincipalContext } from '../actions/context.ts';
 import { describeFailures } from '../actions/request-record.ts';
@@ -599,6 +600,9 @@ export function makeGovernedReadHttpHandler<
     });
 
     return yield* execute.pipe(
+      // The caller's stated deadline bounds the whole Read, its calls to other owners included: once the caller
+      // stopped waiting, the work is interrupted and the late answer is unavailable.
+      withStatedRequestDeadline(request.headers, () => options.problems.unavailable()),
       Effect.catchCauseIf(Cause.hasDies, () =>
         Effect.annotateLogs(Effect.logError('Unexpected governed-read HTTP defect'), {
           correlationId: correlationId === undefined || correlationId.trim().length === 0 ? 'missing' : correlationId,

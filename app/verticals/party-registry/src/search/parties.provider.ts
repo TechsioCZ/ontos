@@ -129,7 +129,7 @@ const mapCounterpartyProjectionHit = Effect.fn('PartiesProvider.mapCounterpartyP
 );
 
 export const makePartySearchProjectionGateway = (
-  coreSearch: CoreSearchQueryRuntimePort,
+  coreSearch: Pick<CoreSearchQueryRuntimePort, 'search'>,
 ): PartySearchProjectionGatewayPort =>
   Object.freeze({
     searchCounterparties: (

@@ -1,4 +1,3 @@
-import { defineRelations } from 'drizzle-orm';
 import { index, pgSchema, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 
 export const AVAILABILITY_SCHEMA_NAME = 'availability';
@@ -23,5 +22,3 @@ export const gatewayAssertionRedemptions = availabilitySchema.table(
 );
 
 export const AVAILABILITY_TABLES = [gatewayAssertionRedemptions] as const;
-
-export const availabilityRelations = defineRelations({ gatewayAssertionRedemptions });

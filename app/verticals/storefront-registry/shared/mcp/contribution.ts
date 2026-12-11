@@ -33,6 +33,8 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
   reads: {
     // Owner-to-owner reads of the Storefront API edge and the owners serving a storefront, never an agent tool.
     'current-storefront-application': 'hidden',
+    // Search uses this narrower list authority; the public MCP list is storefront-applications.
+    'list-storefront-applications': 'hidden',
     'resolve-storefront-client-binding': 'hidden',
     'storefront-applications': {
       title: {

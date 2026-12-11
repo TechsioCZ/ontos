@@ -621,7 +621,10 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
               from trust.scope_sealing_keys`;
             expect(key).toEqual({ count: 1, valid: true });
             expect(yield* clone`select audience,role_name from trust.gateway_audience_roles order by audience`).toEqual(
-              [{ audience: 'party-registry', role_name: 'party_registry_runtime' }],
+              [
+                { audience: 'assortment', role_name: 'assortment_runtime' },
+                { audience: 'party-registry', role_name: 'party_registry_runtime' },
+              ],
             );
             const [empty] = yield* clone<{
               readonly grants: number;

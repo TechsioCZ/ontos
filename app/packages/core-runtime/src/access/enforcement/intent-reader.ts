@@ -1,4 +1,5 @@
 import { Effect, Layer } from 'effect';
+import type { DateTime } from 'effect';
 
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
@@ -12,7 +13,12 @@ import type { TenantIntentLoaderService } from '../intent/tenant-intent-loader.t
 /** The four decision reads of the intent loader, seen as a port rather than as a service. */
 export type AccessIntentReads = Pick<
   TenantIntentLoaderService,
-  'loadAuthorityCells' | 'loadConfigureBases' | 'loadConnection' | 'loadScope' | 'loadTeamIds'
+  | 'loadAuthorityCells'
+  | 'loadAuthorityCellsMany'
+  | 'loadConfigureBases'
+  | 'loadConnection'
+  | 'loadScope'
+  | 'loadTeamIds'
 >;
 
 /**
@@ -32,6 +38,7 @@ const intentUnavailable = (cause: AccessIntentError) =>
 /** The engine's ports for one request scope, answered by the intent loader. */
 export const decisionAuthorityOf = (reads: AccessIntentReads, scope: OperationalScope): DecisionAuthorityPort => ({
   readCells: (query) => reads.loadAuthorityCells(scope, query).pipe(Effect.mapError(intentUnavailable)),
+  readCellsMany: (queries) => reads.loadAuthorityCellsMany(scope, queries).pipe(Effect.mapError(intentUnavailable)),
   readConfigureBases: (query) => reads.loadConfigureBases(scope, query).pipe(Effect.mapError(intentUnavailable)),
   readConnection: (query) => reads.loadConnection(scope, query).pipe(Effect.mapError(intentUnavailable)),
   readScope: (query) => reads.loadScope(scope, query).pipe(Effect.mapError(intentUnavailable)),
@@ -45,10 +52,10 @@ export const AccessIntentLive: Layer.Layer<AccessIntent, never, TenantIntentLoad
     const reads = yield* TenantIntentLoader;
     const source: AccessIntentSource = {
       authorityFor: (scope: OperationalScope) => decisionAuthorityOf(reads, scope),
-      joined: (transaction: CoreTransaction) => {
+      joined: (transaction: CoreTransaction, operationAt?: DateTime.Utc) => {
         // A loader that cannot join keeps the request source; the shipped loader joins its own
         // `callerTransactions` factory, so an owner-phase decision reads the owner's transaction.
-        const joinedReads = reads.joined?.(transaction) ?? reads;
+        const joinedReads = reads.joined?.(transaction, operationAt) ?? reads;
         return { authorityFor: (scope: OperationalScope) => decisionAuthorityOf(joinedReads, scope) };
       },
     };

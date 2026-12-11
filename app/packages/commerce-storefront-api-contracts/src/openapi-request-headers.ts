@@ -32,14 +32,17 @@ type RequestForm = typeof RequestFormSchema.Type;
 
 const isChange = (method: string) => storefrontChangeMethods.some((changeMethod) => changeMethod === method);
 
-/** A change of a versioned resource answers `428` without `If-Match`, so its stated errors say so. */
+/**
+ * A public read sends the read headers whatever its method: a question (ADR-0037, decision 8, proposed) is a `POST`
+ * that takes no key. A change of a versioned resource answers `428` without `If-Match`, so its stated errors say so.
+ */
 const requestFormOf = (method: string, { audience, errorCodes }: StorefrontEndpointAnnotations): RequestForm => {
   const guest = audience.actors.every((actor) => actor === 'guest');
   if (!isChange(method)) {
     return guest ? 'publicRead' : 'customerRead';
   }
   if (guest) {
-    return 'publicAction';
+    return errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED') ? 'publicAction' : 'publicRead';
   }
   return errorCodes.includes('ACTION_REVISION_REQUIRED') ? 'versionedChange' : 'customerAction';
 };

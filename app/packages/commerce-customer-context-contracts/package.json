@@ -12,8 +12,14 @@
     "./counterparty-refs": "./src/counterparty-refs.ts",
     "./customer-change-commits": "./src/customer-change-commits.ts",
     "./customer-payment-terms": "./src/customer-payment-terms.ts",
+    "./guest-discovery-slice-basis": "./src/apis/guest-discovery-slice-basis.ts",
+    "./guest-discovery-slice-basis/client": "./src/api/guest-discovery-slice-basis-client.ts",
+    "./guest-projection-basis": "./src/domain/guest-projection-basis.ts",
+    "./guest-storefront-discovery-context": "./src/apis/guest-storefront-discovery-context.ts",
+    "./guest-storefront-discovery-context/client": "./src/api/guest-storefront-discovery-context-client.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
+    "./outbox/commerce-customer-context-market-bootstrap-policy-changed": "./src/outbox/commerce-customer-context-market-bootstrap-policy-changed.ts",
     "./portal-access-subjects": "./src/portal-access-subjects.ts",
     "./portal-counterparty-subjects": "./src/portal-counterparty-subjects.ts",
     "./portal-enrollment": "./src/portal-enrollment.ts",
@@ -22,17 +28,19 @@
     "./portal-session/client": "./src/portal-session-client.ts",
     "./purchasing-context": "./src/purchasing-context.ts",
     "./purchasing-context/client": "./src/purchasing-context-client.ts",
+    "./resources/retail-portal-profile-binding": "./src/resources/retail-portal-profile-binding.ts",
     "./retail-address-book": "./src/retail-address-book.ts",
     "./retail-address-changes": "./src/retail-address-changes.ts",
-    "./retail-profile": "./src/retail-profile.ts",
+    "./retail-customer/client": "./src/retail-customer-client.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
-    "./retail-customer/client": "./src/retail-customer-client.ts"
+    "./retail-profile": "./src/retail-profile.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@modern-js/bff-effect": "catalog:ultramodern",
     "effect": "4.1.4"
@@ -42,6 +50,15 @@
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@types/node": "^26.6.6",
     "effect-rstest": "1.0.0"
+  },
+  "ontosContractOwner": {
+    "appId": "commerce-customer-context",
+    "moduleApis": [
+      "guest-discovery-slice-basis",
+      "guest-storefront-discovery-context"
+    ],
+    "moduleId": "commerce.customer-context",
+    "packageName": "@app/commerce-customer-context"
   },
   "ultramodern": {
     "supportArtifacts": {

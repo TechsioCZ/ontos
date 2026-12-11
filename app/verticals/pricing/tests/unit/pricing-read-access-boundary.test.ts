@@ -62,9 +62,6 @@ const makeHarness = Effect.fn(function* makePricingReadAccessHarness(options: Ha
   const operationalScope = options.operationalScope ?? scope;
   const database = {
     executor: yield* makeTestDatabase((text) => {
-      if (text.includes('transaction_timestamp')) {
-        return Effect.succeed([{ operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(observedAt)) }]);
-      }
       if (text.includes('data_access_events')) {
         return Effect.succeed([]);
       }
@@ -72,6 +69,8 @@ const makeHarness = Effect.fn(function* makePricingReadAccessHarness(options: Ha
         return Effect.succeed([
           {
             legal_entity_id: operationalScope.legalEntityId ?? '',
+            // The governed opener's scope read-back also carries the trusted operation time.
+            operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(observedAt)),
             role: 'ontos_runtime',
             tenant_id: operationalScope.tenantId,
           },

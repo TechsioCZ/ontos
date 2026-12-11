@@ -22,7 +22,7 @@ import {
   outboxMessages,
   tenantModuleStates,
 } from '../../../../packages/core-runtime/src/db/schema.ts';
-import { lockApplicationCompositionAuthority } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import { openGovernedTransaction } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   defineOutboxWorker,
   extractOutboxWorkerSubscriptions,
@@ -97,7 +97,7 @@ const nativeDatabase = Effect.gen(function* evidenceNativeDatabase() {
 const makeEvidenceRuntimes = Effect.fn('EvidenceNative.makeRuntimes')(function* makeEvidenceRuntimes(
   database: EvidenceNativeDatabase,
   compositionRevision: string,
-  lockCompositionAuthority: typeof lockApplicationCompositionAuthority = openActionRuntimeOptions.lockCompositionAuthority,
+  openOwnerTransaction: typeof openGovernedTransaction = openActionRuntimeOptions.openGovernedTransaction,
 ) {
   const crypto = yield* SecureRandom.SecureRandom;
   const accessDecision = makeScriptedBoundAccessGate('allowed').bound;
@@ -110,7 +110,7 @@ const makeEvidenceRuntimes = Effect.fn('EvidenceNative.makeRuntimes')(function* 
       ...openActionRuntimeOptions,
       accessDecision,
       contextAccess: evidenceContextAccess,
-      lockCompositionAuthority,
+      openGovernedTransaction: openOwnerTransaction,
       ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
       ownerRegistration: paymentRegistration,
       resolveCompositionRevision: () => Effect.succeed(compositionRevision),
@@ -273,7 +273,7 @@ const recoveryDelivery = Effect.fn('EvidenceRecoveryTest.delivery')(function* re
     tenantId: scope.tenantId,
   });
   const { revision } = snapshot.composition;
-  const r1 = yield* makeEvidenceRuntimes(database, revision, lockApplicationCompositionAuthority);
+  const r1 = yield* makeEvidenceRuntimes(database, revision, openGovernedTransaction);
   const evidence = evidenceScenarioOf({ native: database, r1, r2: r1, scope });
   const crypto = yield* SecureRandom.SecureRandom;
   const repository = makeOutboxRepository(database.database, crypto);

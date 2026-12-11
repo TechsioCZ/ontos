@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -11,25 +16,27 @@ import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decisi
 import type { AssortmentCompleteOrdinaryCandidateSetV1 } from '../../shared/domain/decision-set-query.ts';
 import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
-import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import {
   makeTestDatabaseFromClient,
-  testDatabaseClients,
+  makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 
 const operationTime = DateTime.makeUnsafe('2030-01-01T00:00:00.000Z');
 
+/** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
 const databases = Effect.gen(function* guestVisibilityDatabases() {
-  const clients = yield* testDatabaseClients;
+  const connections = yield* loadDatabaseIdentityConnections({ envPath: '/dev/null' });
+  const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+  const issuer = yield* makeTestPgClient(connections.runtime[SHELL_GATEWAY_ISSUER_IDENTITY.id].connectionString);
+  const request = yield* makeTestPgClient(connections.runtime[ASSORTMENT_REQUEST_IDENTITY.id].connectionString);
   const [admin, runtime] = yield* Effect.all(
-    [
-      makeTestDatabaseFromClient(clients.admin, coreRelations),
-      makeTestDatabaseFromClient(clients.runtime, coreRelations),
-    ],
+    [makeTestDatabaseFromClient(adminClient, coreRelations), makeTestDatabaseFromClient(request, coreRelations)],
     { concurrency: 1 },
   );
-  return { admin, runtime };
+  const sealed: GuestVisibilityDatabases = { admin, gateway: { admin: adminClient, issuer }, runtime };
+  return sealed;
 });
 
 const resolve = (set: AssortmentCompleteOrdinaryCandidateSetV1) => {
@@ -76,7 +83,7 @@ const read = (fixture: GuestVisibilityFixture, ...productIds: string[]) => readA
 const outcomes = (fixture: GuestVisibilityFixture, ...productIds: string[]) =>
   read(fixture, ...productIds).pipe(Effect.map((sets) => sets.map(resolve)));
 
-it.live('resolves anonymous visibility from the owner routine under the runtime role', () =>
+it.live('resolves anonymous visibility from the owner routine under the Assortment request login', () =>
   Effect.scoped(
     Effect.gen(function* resolveGuestVisibility() {
       const fixture = guestVisibilityFixture(yield* databases);

@@ -6,7 +6,7 @@ import { projectsRegistration } from '../../vertical.registration.ts';
 
 import { archiveProjectAction } from '../../src/actions/archive-project.action.ts';
 import { unarchiveProjectAction } from '../../src/actions/unarchive-project.action.ts';
-import { creatorId, projectFixture, projectId, tenantId } from '../support/project.ts';
+import { creatorId, projectFixture, projectId, tenantId, withoutStaffWrites } from '../support/project.ts';
 
 const principal = {
   authBindingId: '40000000-0000-4000-8000-000000000001',
@@ -80,5 +80,5 @@ it.effect('refuses an archived Project whose gate denies the record and runs it 
     expect((yield* allowed.runtime.runAction(request)).projectId).toBe(projectId);
     expect(transitions).toBe(1);
     expect(allowed.snapshot().committed).toHaveLength(1);
-  }),
+  }).pipe(withoutStaffWrites),
 );

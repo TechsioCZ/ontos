@@ -4,7 +4,7 @@ import { expect, it } from 'effect-rstest';
 
 import { makePrincipalResolver } from '../../src/auth/principal-resolver.ts';
 import type { PrincipalResolutionError } from '../../src/auth/principal-resolver-errors.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import { principalAuthBindings, principals, tenants } from '../../src/db/schema.ts';
@@ -23,7 +23,7 @@ const commerceAuthenticationNamespaceId = 'test.commerce.identity.v1';
 it.live('lists and selects multiple tenant-scoped principals and fails closed after access changes', () =>
   Effect.gen(function* principalResolverIntegration() {
     const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-    const { executor: database } = yield* makeCoreDatabase(configuration);
+    const { executor: database } = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
     const resolver = makePrincipalResolver(
       { executor: database },
       { authenticationNamespaceId: staffAuthenticationNamespaceId },
@@ -201,7 +201,7 @@ const refusalOf = <Value>(lookup: Effect.Effect<Value, PrincipalResolutionError>
 it.live('resolves an exact external user binding and a service Principal’s keys only while all are Current', () =>
   Effect.gen(function* delegationLookups() {
     const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-    const { executor: database } = yield* makeCoreDatabase(configuration);
+    const { executor: database } = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
     const resolver = makePrincipalResolver(
       { executor: database },
       { authenticationNamespaceId: staffAuthenticationNamespaceId },

@@ -15,6 +15,7 @@ import { StorefrontAdministrationPersistenceUnavailable } from '../../src/action
 import { storefrontAdministrationPersistence } from '../../src/persistence/storefront-administration-persistence.ts';
 import type { StorefrontAdministrationService } from '../../src/services/storefront-administration.service.ts';
 import { StorefrontApplicationRefSchema } from '../../shared/resources/storefront-application.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -149,7 +150,7 @@ describe('Storefront Registry administration Actions', () => {
       expect(replay.evidence.auditEvidence).toMatchObject({ changed: false });
       expect(replay.evidence.domainEvents).toHaveLength(0);
       expect(replay.evidence.outboxMessages).toHaveLength(0);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('requires the observed revision and publishes a lifecycle revision only after optimistic success', () =>
@@ -208,7 +209,7 @@ describe('Storefront Registry administration Actions', () => {
       expect(successCollector.snapshot().auditEvidence).toMatchObject({ operation: 'REVISE', revision: 2 });
       expect(successCollector.snapshot().domainEvents).toHaveLength(1);
       expect(successCollector.snapshot().outboxMessages).toHaveLength(1);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('keeps the routine failure as the cause and out of the contract error', () =>
@@ -256,6 +257,6 @@ describe('Storefront Registry administration Actions', () => {
       expect(encoded).not.toHaveProperty('cause');
       expect(encoded).toHaveProperty('code', 'storefront_administration_persistence_unavailable');
       expect(collector.snapshot().domainEvents).toHaveLength(0);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 });

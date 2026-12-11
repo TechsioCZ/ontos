@@ -1,5 +1,6 @@
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
 import { AntiResurrectionProtectionSchema } from '@app/privacy/domain/anti-resurrection';
@@ -316,6 +317,13 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     if (options.includeErpMembership === true) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},'core.identity','active') on conflict do nothing`;
     }
+    // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      principalId: systemId,
+      snapshot,
+      tenantId,
+    });
     yield* options.initializeScopes({ admin, legalEntityId, principalId: governancePrincipalId, tenantId });
     for (const principalId of [integration.principalId, systemId]) {
       for (const workload of configuration.workloads) {

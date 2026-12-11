@@ -1,0 +1,20 @@
+import { Schema } from 'effect';
+
+export const CATALOG_USE_NOT_GRANTED = 'CATALOG_USE_NOT_GRANTED';
+export const INVALID_LEXICON = 'INVALID_LEXICON';
+export const INVALID_MERCHANDISING = 'INVALID_MERCHANDISING';
+export const INVALID_OPTIONS = 'INVALID_OPTIONS';
+export const NO_ACTIVE_SLICE = 'NO_ACTIVE_SLICE';
+
+export const ValidationProblemCodeSchema = Schema.Literals([
+  'CAPABILITY_NOT_INSTALLED',
+  CATALOG_USE_NOT_GRANTED,
+  INVALID_LEXICON,
+  INVALID_MERCHANDISING,
+  INVALID_OPTIONS,
+  NO_ACTIVE_SLICE,
+  'PROFILE_GENERATION_REQUIRED',
+  'UNSUPPORTED_FIELD',
+  'UNSUPPORTED_SORT',
+]);
+export const ValidationWarningCodeSchema = Schema.Never;

@@ -6,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 
 import { makeActionRepository } from '../../src/actions/repository.ts';
 import { makeActionRuntime } from '../../src/actions/runtime.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import { assetMetadataRead } from '../../src/generated-reads/asset-metadata.ts';
@@ -222,7 +222,7 @@ const openHarness = Effect.fn('CoreMediaMetadataTest.harness')(function* openHar
   const connections = yield* loadDatabaseConnectionPair();
   const admin = yield* makeTestPgClient(connections.admin.connectionString);
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-  const database = yield* makeCoreDatabase(configuration);
+  const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
   const readerFor = (access: Authorization) => {
     // Like the Shell host: no owner registration, so the read must be a genuine Core operation to run at all.
     const runtime = makeReadRuntime(

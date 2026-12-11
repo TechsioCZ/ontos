@@ -1,0 +1,1665 @@
+import { outboxWorkers } from '../../src/workers/index.ts';
+import {
+  CoreSearchProjectionStore,
+  DatabaseConfig,
+  OntosMcpHidden,
+  ReadHandlerUnavailable,
+  ReadInputValidationError,
+  ReadRuntime,
+  makeInMemoryCoreSearchProjectionStore,
+  trustVerifiedGatewayPrincipalContext,
+  getVerticalRuntimeActions,
+  getVerticalRuntimeEntrypoints,
+  getVerticalRuntimeOutboxWorkers,
+  scopedRoutineInvokerFromTransaction,
+} from '@app/core-runtime';
+import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
+import { describe, expect, it } from 'effect-rstest';
+
+import { CoreDatabase } from '@app/core-runtime/db/client';
+import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
+import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
+import { bindActionTestServices, getActionHandler, makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
+import { GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
+import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { Reactivity } from 'effect/reactivity';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
+import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
+import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
+import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
+import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
+import { SecureRandom } from 'effect/crypto';
+import { validateSearchConfigurationAction } from '../../src/actions/validate-search-configuration.action.ts';
+import {
+  CommerceSearchCapabilities,
+  CommerceSearchCapabilitiesLive,
+  catalogSearchSourceAttestation,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { ConfigurationPersistenceUnavailable } from '../../src/configuration/lifecycle/errors.ts';
+import { configurationCommandsForContext } from '../../src/configuration/lifecycle/operations.ts';
+import type { ConfigurationCommandContext } from '../../src/configuration/lifecycle/operations.ts';
+import type {
+  ConfigurationCommandRecords,
+  ConfigurationCommandSections,
+} from '../../src/configuration/lifecycle/save.ts';
+import type {
+  ConfigurationActivation,
+  ConfigurationRevision,
+} from '../../src/configuration/persistence/configuration-persistence.ts';
+import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
+import { discoveryProfileFingerprint, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
+import { searchConfigurationActivationStatusRead } from '../../src/api/search-configuration-activation-status.read.ts';
+import { searchConfigurationCapabilitiesRead } from '../../src/api/search-configuration-capabilities.read.ts';
+import { searchConfigurationCurrentRead } from '../../src/api/search-configuration-current.read.ts';
+import { searchConfigurationRevisionsRead } from '../../src/api/search-configuration-revisions.read.ts';
+import { searchProjectionStatusRead } from '../../src/api/search-projection-status.read.ts';
+import {
+  runStorefrontProductSearch,
+  storefrontProductSearchRead,
+} from '../../src/api/storefront-product-search.read.ts';
+import { runStorefrontSearch, storefrontSearchRead } from '../../src/api/storefront-search.read.ts';
+import {
+  runStorefrontSearchSuggestions,
+  storefrontSearchSuggestionsRead,
+} from '../../src/api/storefront-search-suggestions.read.ts';
+import {
+  discoveryGroupCalls,
+  discoveryGroupRequirements,
+  discoveryQueryRequirements,
+} from '../../src/requirements/query-calls.ts';
+import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import type { DiscoveryQueryServices } from '../../api/query-live.ts';
+import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
+import { storefrontSearchOperation } from '@app/commerce-search-contracts/storefront-search';
+import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
+import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
+import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
+import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
+import {
+  GuestCoverageBuildIdSchema,
+  GuestCoverageBuildResponseSchema,
+} from '@app/assortment-contracts/guest-discovery-coverage';
+import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { PublicCategorySearchResponseSchema } from '@app/catalog-selection-contracts/public-category-search';
+import { PublishedContentSearchResponseSchema } from '@app/content-contracts/published-content-search';
+import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import {
+  GuestStorefrontDiscoveryContextSchema,
+  guestDiscoveryEvidenceType,
+  guestDiscoveryOwner,
+} from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
+import {
+  coreSearchStableJson,
+  coreSearchStructuredProfileFingerprint,
+} from '@app/core-runtime/search/structured/contracts';
+import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
+import { TestClock } from 'effect/testing';
+import { commerceSearchApi } from '../../shared/api.ts';
+import { SearchProjectionStatusRequestSchema } from '../../shared/apis/search-projection-status.ts';
+import {
+  COMMERCE_SEARCH_APP_ID,
+  COMMERCE_SEARCH_CONTRACT_VERSION,
+  COMMERCE_SEARCH_MODULE_ID,
+} from '../../src/module.ts';
+import { commerceSearchManifest } from '../../vertical.manifest.ts';
+import { commerceSearchRegistration } from '../../vertical.registration.ts';
+
+const draftRisks = new Map([
+  ['commerce.search.save-search-configuration-draft', 'routine'],
+  ['commerce.search.save-search-lexicon-draft', 'sensitive'],
+  ['commerce.search.save-search-merchandising-draft', 'sensitive'],
+]);
+const actionKeys = [
+  'commerce.search.activate-storefront-search-configuration',
+  'commerce.search.activate-tenant-search-configuration',
+  'commerce.search.request-search-projection-work',
+  'commerce.search.save-search-configuration-draft',
+  'commerce.search.save-search-lexicon-draft',
+  'commerce.search.save-search-merchandising-draft',
+  'commerce.search.validate-search-configuration',
+];
+
+const storefrontApiKeys = ['storefront-product-search', 'storefront-search', 'storefront-search-suggestions'];
+const storefrontReads = [
+  { entrypointKey: 'commerce.search.api.storefront-product-search', read: storefrontProductSearchRead },
+  { entrypointKey: 'commerce.search.api.storefront-search', read: storefrontSearchRead },
+  { entrypointKey: 'commerce.search.api.storefront-search-suggestions', read: storefrontSearchSuggestionsRead },
+] as const;
+const storefrontActor = {
+  callers: ['commerce-storefront-api'],
+  reason: 'The Commerce Storefront API edge relays an anonymous visitor of its B2C storefront, not customer authority.',
+  subject: 'rights',
+  subjectWorkloads: ['commerce.storefront-client'],
+};
+const retiredRequirementKeys = new Set([
+  'commerce.search.requirement.full-search-guest-discovery-context',
+  'commerce.search.requirement.guest-discovery-context',
+  'commerce.search.requirement.discovery-disclosure',
+  'commerce.search.requirement.product-detail',
+  'commerce.search.requirement.product-inventory',
+]);
+const retiredProviders = new Set([
+  'commerce.assortment.api.discovery-disclosure',
+  'commerce.catalog.api.product-detail',
+  'commerce.catalog.api.catalog-product-inventory',
+]);
+
+describe('native Commerce Search consumer module', () => {
+  it('keeps application and semantic module identities separate', () => {
+    expect(COMMERCE_SEARCH_APP_ID).toBe('commerce-search');
+    expect(COMMERCE_SEARCH_CONTRACT_VERSION).toBe(1);
+    expect(commerceSearchManifest.module.id).toBe(COMMERCE_SEARCH_MODULE_ID);
+    expect(commerceSearchRegistration.moduleId).toBe(COMMERCE_SEARCH_MODULE_ID);
+  });
+
+  it('starts inactive and registers all configuration and projection actions and the hosted workers', () => {
+    expect(commerceSearchManifest.activation.defaultState).toBe('inactive');
+    expect(commerceSearchManifest.publicSurface.actions.map(({ descriptor }) => descriptor.actionKey)).toEqual(
+      actionKeys,
+    );
+    expect(getVerticalRuntimeActions(commerceSearchRegistration).map(({ descriptor }) => descriptor.actionKey)).toEqual(
+      actionKeys,
+    );
+    expect(commerceSearchManifest.publicSurface.resourceTypes).toEqual([]);
+    expect(commerceSearchManifest.publicSurface.search).toEqual([]);
+    expect(commerceSearchManifest.publicSurface.shellContributions?.pages).toEqual([]);
+    expect(
+      getVerticalRuntimeOutboxWorkers(commerceSearchRegistration).map(({ descriptor }) => descriptor.workerKey),
+    ).toEqual(outboxWorkers.map(({ descriptor }) => descriptor.workerKey));
+  });
+
+  it('saves configuration drafts Tenant-wide, idempotently, with the risk of each section', () => {
+    const drafts = getVerticalRuntimeActions(commerceSearchRegistration)
+      .filter(({ descriptor }) => draftRisks.has(descriptor.actionKey))
+      .map(({ descriptor }) => ({
+        actionKey: descriptor.actionKey,
+        idempotency: descriptor.idempotency,
+        legalEntityScope: descriptor.legalEntityScope,
+        risk: descriptor.accessDeclaration?.risk,
+      }));
+    expect(drafts).toEqual(
+      [...draftRisks].map(([actionKey, risk]) => ({
+        actionKey,
+        idempotency: 'required',
+        legalEntityScope: 'forbidden',
+        risk,
+      })),
+    );
+  });
+
+  it('uses separate protected validation and activation declarations', () => {
+    const expected = new Map([
+      [
+        'commerce.search.activate-storefront-search-configuration',
+        ['commerce.search.storefront-search-configuration.activate', 'sensitive'],
+      ],
+      [
+        'commerce.search.activate-tenant-search-configuration',
+        ['commerce.search.tenant-search-configuration.activate', 'critical'],
+      ],
+      ['commerce.search.validate-search-configuration', ['commerce.search.search-configuration.validate', 'routine']],
+    ]);
+    expect(
+      getVerticalRuntimeActions(commerceSearchRegistration)
+        .filter(({ descriptor }) => expected.has(descriptor.actionKey))
+        .map(({ descriptor }) => ({
+          actionKey: descriptor.actionKey,
+          authorization: descriptor.entrypoint.authorization.kind,
+          declaration: [descriptor.accessDeclaration?.key, descriptor.accessDeclaration?.risk],
+          legalEntityScope: descriptor.legalEntityScope,
+        })),
+    ).toEqual(
+      [...expected].map(([actionKey, declaration]) => ({
+        actionKey,
+        authorization: 'protected',
+        declaration,
+        legalEntityScope: 'forbidden',
+      })),
+    );
+  });
+
+  it('publishes the governed reads without synthetic shop pages or search providers', () => {
+    expect(Object.keys(commerceSearchApi.groups)).toEqual([
+      'foundation',
+      'activateStorefrontSearchConfigurationAction',
+      'activateTenantSearchConfigurationAction',
+      'requestSearchProjectionWorkAction',
+      'saveSearchConfigurationDraftAction',
+      'saveSearchLexiconDraftAction',
+      'saveSearchMerchandisingDraftAction',
+      'searchConfigurationActivationStatus',
+      'searchConfigurationCapabilities',
+      'searchConfigurationCurrent',
+      'searchConfigurationRevisions',
+      'searchProjectionStatus',
+      'storefrontProductSearch',
+      'storefrontSearch',
+      'storefrontSearchSuggestions',
+      'validateSearchConfigurationAction',
+    ]);
+    expect(Object.keys(commerceSearchApi.groups.foundation.endpoints)).toEqual(['readiness']);
+    const readKeys = [
+      'search-configuration-activation-status',
+      'search-configuration-capabilities',
+      'search-configuration-current',
+      'search-configuration-revisions',
+      'search-projection-status',
+      'storefront-product-search',
+      'storefront-search',
+      'storefront-search-suggestions',
+    ];
+    expect(readKeys.slice(-3)).toEqual(storefrontApiKeys);
+    expect(Object.keys(commerceSearchManifest.publicSurface.api)).toEqual(readKeys);
+    const mcpReads = commerceSearchManifest.publicSurface.mcp?.reads ?? {};
+    expect(Object.keys(mcpReads)).toEqual(readKeys);
+    expect(Object.values(mcpReads).every((visibility) => visibility === OntosMcpHidden)).toBe(true);
+    expect(Object.keys(getVerticalRuntimeEntrypoints(commerceSearchRegistration).api)).toEqual(readKeys);
+    const governedReads = [
+      searchConfigurationActivationStatusRead,
+      searchConfigurationCapabilitiesRead,
+      searchConfigurationCurrentRead,
+      searchConfigurationRevisionsRead,
+      searchProjectionStatusRead,
+    ];
+    expect(
+      governedReads.map(({ descriptor }) => ({
+        apiKey: descriptor.readKey.slice('commerce.search.api.'.length),
+        authorization: descriptor.entrypoint.authorization.kind,
+        evidence: descriptor.evidencePolicy.captureMode,
+        legalEntityScope: descriptor.legalEntityScope,
+        placement: descriptor.accessDeclaration?.placement,
+        risk: descriptor.accessDeclaration?.risk,
+      })),
+    ).toEqual(
+      readKeys.slice(0, 5).map((apiKey) => ({
+        apiKey,
+        authorization: 'protected',
+        evidence: 'metadata_only',
+        legalEntityScope:
+          apiKey === 'search-configuration-capabilities' || apiKey === 'search-projection-status'
+            ? 'required'
+            : 'forbidden',
+        placement: {
+          group: apiKey === 'search-projection-status' ? 'search-projection' : 'search-configuration',
+          level: 'basic',
+        },
+        risk: 'routine',
+      })),
+    );
+  });
+
+  it('publishes the three storefront reads as Guest discovery relayed by the Storefront API edge', () => {
+    expect(
+      storefrontReads.map(({ read }) => {
+        const { descriptor } = read;
+        return {
+          accessActor: descriptor.accessActor,
+          apiKey: descriptor.readKey.slice('commerce.search.api.'.length),
+          authorization: descriptor.entrypoint.authorization.kind,
+          evidence: descriptor.evidencePolicy.captureMode,
+          hasAccessWorkload: Object.hasOwn(descriptor, 'accessWorkload'),
+          key: descriptor.accessDeclaration?.key,
+          legalEntityScope: descriptor.legalEntityScope,
+          placement: descriptor.accessDeclaration?.placement,
+          risk: descriptor.accessDeclaration?.risk,
+        };
+      }),
+    ).toEqual(
+      storefrontApiKeys.map((apiKey) => ({
+        accessActor: storefrontActor,
+        apiKey,
+        authorization: 'protected',
+        evidence: 'metadata_only',
+        hasAccessWorkload: false,
+        key: `commerce.search.${apiKey}.read`,
+        legalEntityScope: 'required',
+        placement: { group: apiKey, level: 'basic' },
+        risk: 'sensitive',
+      })),
+    );
+    expect(
+      commerceSearchManifest.publicSurface.operationContracts
+        ?.filter(({ apiKey }) => apiKey.startsWith('storefront-'))
+        .map(({ apiKey, registration }) => [apiKey, registration]),
+    ).toEqual([
+      ['storefront-product-search', storefrontProductSearchRead],
+      ['storefront-search-suggestions', storefrontSearchSuggestionsRead],
+      ['storefront-search', storefrontSearchRead],
+    ]);
+  });
+
+  it('declares one manifest requirement per discovery call of each storefront read and nothing of the old path', () => {
+    const operations = commerceSearchManifest.requirements?.operations ?? [];
+    const manifestKeys = operations.map(({ key }) => key);
+    for (const { entrypointKey, read } of storefrontReads) {
+      expect(operations.filter((requirement) => requirement.entrypointKey === entrypointKey)).toEqual(
+        entrypointKey === 'commerce.search.api.storefront-product-search'
+          ? discoveryQueryRequirements(entrypointKey)
+          : discoveryGroupRequirements(entrypointKey),
+      );
+      for (const { operation, requirementKey } of Object.values(getReadCalls(read))) {
+        expect(manifestKeys.filter((key) => key === requirementKey)).toEqual([requirementKey]);
+        expect(operations.find(({ key }) => key === requirementKey)?.provider).toEqual(operation.provider);
+      }
+    }
+    const storefrontEntrypoints = new Set<string>(storefrontReads.map(({ entrypointKey }) => entrypointKey));
+    expect(manifestKeys.filter((key) => retiredRequirementKeys.has(key))).toEqual([]);
+    expect(
+      operations.filter(
+        ({ entrypointKey, provider }) =>
+          storefrontEntrypoints.has(entrypointKey) && retiredProviders.has(provider.entrypointKey),
+      ),
+    ).toEqual([]);
+  });
+
+  it('accepts only an empty object as the projection status request', () => {
+    const decode = Schema.decodeUnknownOption(SearchProjectionStatusRequestSchema);
+    expect(decode({})).toEqual(Option.some({}));
+    expect(decode({ marketId: 'other' })).toEqual(Option.none());
+    expect(decode([])).toEqual(Option.none());
+    expect(decode('other')).toEqual(Option.none());
+    expect(decode(null)).toEqual(Option.none());
+  });
+});
+
+const tenantId = '11111111-1111-4111-8111-111111111111';
+const invocationId = '22222222-2222-4222-8222-222222222222';
+const revisionId = '33333333-3333-4333-8333-333333333333';
+const storefrontAppId = 'shop-cz';
+const otherStorefront = 'shop-en';
+const tenantTarget = { kind: 'TENANT' } as const;
+const identifier = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+const section = { layers: [], schemaVersion: 1 } as const;
+const sections: ConfigurationCommandSections = { lexicon: section, merchandising: section, options: section };
+const revision: ConfigurationRevision = {
+  actionInvocationId: invocationId,
+  basedOnRevisionId: null,
+  businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+  editedSection: 'OPTIONS',
+  editedTarget: tenantTarget,
+  fingerprint: 'revision',
+  lexiconFingerprint: 'lexicon',
+  lexiconKind: 'LEXICON',
+  merchandisingFingerprint: 'merchandising',
+  merchandisingKind: 'MERCHANDISING',
+  optionsFingerprint: 'options',
+  optionsKind: 'OPTIONS',
+  principalId: invocationId,
+  recordedAt: new Date(0),
+  revisionId,
+  revisionNumber: 1,
+  tenantId,
+};
+
+const inventorySlice = (
+  profileFingerprint: string,
+  storefront: string,
+  index: number,
+  servingLaneId: string | null = null,
+) => ({
+  attribute_role_bindings: {},
+  lane_id: identifier(index + 2),
+  lane_state: 'VERIFIED',
+  language_tag: 'en',
+  metric_layout: { metricBindings: {}, metrics: [] },
+  profile_fingerprint: profileFingerprint,
+  serving_lane_id: servingLaneId,
+  slice_id: identifier(index),
+  slice_state: 'ACTIVE',
+  storefront_app_id: storefront,
+});
+
+const unused = () => Effect.die('Unexpected records operation');
+
+const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function* bindingsHarness() {
+  const fingerprint = yield* discoveryProfileFingerprint({
+    analyzer: { kind: 'none' },
+    group: 'PRODUCTS',
+    language: 'en',
+    metrics: [],
+    options: discoveryDefaultsV1.options,
+  });
+  const first = inventorySlice(fingerprint, storefrontAppId, 0);
+  const second = inventorySlice(fingerprint, otherStorefront, 1);
+  const slices = [first, second];
+  const calls: string[] = [];
+  const laneWrites: { readonly routine: string; readonly values: readonly unknown[] }[] = [];
+  type Retirement = Effect.Success<ReturnType<ConfigurationCommandRecords['loadRetirements']>>[number];
+  const retirements: Retirement[] = [];
+  const activationWrites: { readonly actionInvocationId: string; readonly retirementIds: readonly string[] }[] = [];
+  const activations = new Map<string, ConfigurationActivation>();
+  let active: ConfigurationActivation | undefined;
+  let validation:
+    | {
+        readonly actionInvocationId: string;
+        readonly observedGeneration: number;
+        readonly outcome: 'READY' | 'BLOCKED';
+        readonly problems: readonly string[];
+        readonly revisionId: string;
+        readonly validationId: string;
+        readonly warnings: readonly string[];
+      }
+    | undefined;
+  const validations = new Map<string, NonNullable<typeof validation>>();
+  let missingNonTargetEvidence = false;
+  let corruptLayout = false;
+  const inventoryInvoker = scopedRoutineInvokerFromTransaction(
+    () =>
+      Effect.sync(() => [
+        first,
+        {
+          ...second,
+          metric_layout: corruptLayout ? { metricBindings: { cost: 'price' }, metrics: [] } : second.metric_layout,
+        },
+      ]),
+    { tenantId },
+  );
+  const recordRetirements = (written: ConfigurationActivation, ids: readonly string[]) => {
+    retirements.push(
+      ...ids.map((ruleId) => ({
+        actionInvocationId: written.actionInvocationId,
+        principalId: written.principalId,
+        recordedAt: written.recordedAt,
+        retiredInActivationId: written.activationId,
+        ruleId,
+        tenantId,
+      })),
+    );
+  };
+  const records: ConfigurationCommandRecords = {
+    commitActivation: (request, assess) =>
+      Effect.gen(function* commitActivation() {
+        const replay = activations.get(request.actionInvocationId);
+        if (replay !== undefined) {
+          return replay;
+        }
+        const candidate = 'resolve' in request ? yield* request.resolve(Effect.succeed(revision), replay) : request;
+        expect(candidate.validationId).toBe(validation?.validationId);
+        const row = yield* assess(
+          revision,
+          sections,
+          request.target,
+          { operation: request.operation, previous: sections },
+          (assessment) => {
+            activationWrites.push({
+              actionInvocationId: request.actionInvocationId,
+              retirementIds: [...assessment.targetRetirementIds],
+            });
+            expect(assessment.outcome).toBe('READY');
+            const written = {
+              actionInvocationId: request.actionInvocationId,
+              activationId: request.actionInvocationId,
+              basisFingerprint: 'basis',
+              generation: request.expectedGeneration + 1,
+              operation: request.operation,
+              previousActivationId: active?.activationId ?? null,
+              previousGeneration: active?.generation ?? null,
+              principalId: invocationId,
+              recordedAt: revision.recordedAt,
+              revisionId,
+              sourceActivationId: null,
+              sourceGeneration: null,
+              target: request.target,
+              tenantId,
+              validationId: candidate.validationId,
+              validationOutcome: 'READY',
+            } satisfies ConfigurationActivation;
+            recordRetirements(written, assessment.targetRetirementIds);
+            return Effect.succeed(written);
+          },
+        );
+        activations.set(request.actionInvocationId, row);
+        active = row;
+        return row;
+      }),
+    listActivations: unused,
+    listRevisions: unused,
+    loadActivation: unused,
+    loadActivationByInvocation: unused,
+    loadActive: () => Effect.sync(() => active),
+    loadHead: unused,
+    loadLatestValidation: unused,
+    loadRetirements: (ruleIds) =>
+      Effect.sync(() => retirements.filter(({ ruleId }) => ruleIds === undefined || ruleIds.includes(ruleId))),
+    loadRevision: () => Effect.succeed(revision),
+    loadSections: () => Effect.succeed(sections),
+    recordValidation: (request, assess) =>
+      Effect.gen(function* recordValidation() {
+        const verdict = yield* assess(revision, request.target);
+        const row = {
+          ...verdict,
+          actionInvocationId: request.actionInvocationId,
+          basisFingerprint: 'basis',
+          observedGeneration: request.expectedGeneration,
+          principalId: invocationId,
+          recordedAt: revision.recordedAt,
+          revisionFingerprint: revision.fingerprint,
+          revisionId,
+          target: request.target,
+          tenantId,
+          validationId: request.actionInvocationId,
+        };
+        validation = row;
+        validations.set(request.actionInvocationId, row);
+        return row;
+      }),
+    saveDraft: unused,
+  };
+  const routines: ConfigurationCommandContext['routines'] = {
+    invoke: (routine, values) => {
+      if (routine.name.endsWith('_configuration_lane_inventory')) {
+        return inventoryInvoker.invoke(routine, values);
+      }
+      return Effect.sync(() => {
+        if (
+          routine.name.endsWith('_request_configuration_lane') ||
+          routine.name.endsWith('_promote_configuration_lane')
+        ) {
+          laneWrites.push({ routine: routine.name, values: [...values] });
+        }
+        if (routine.name.endsWith('_promote_configuration_lane')) {
+          const [laneId] = values;
+          const slice = slices.find((entry) => entry.lane_id === laneId);
+          if (slice?.lane_id !== undefined) {
+            slice.serving_lane_id = slice.lane_id;
+            calls.push(slice.storefront_app_id);
+          }
+        }
+        return [{ applied: true }];
+      }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))), Effect.orDie);
+    },
+  };
+  const context = (actionInvocationId: string) => ({
+    actionInvocationId,
+    addDomainEvent: unused,
+    addOutboxMessage: unused,
+    compositionRevision: 'test-composition',
+    recordAuditEvidence: () => Effect.void,
+    recordDataAccess: () => Effect.void,
+    scope: { authMethod: 'system' as const, correlationId: invocationId, principalId: invocationId, tenantId },
+    services: configurationCommandsForContext({ records, routines, tenantId }),
+  });
+  const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+  const states = {
+    ...commerceSearchCapabilityStates,
+    'catalog.category-public': installed,
+    'catalog.search-source': installed,
+    'content.publication': installed,
+    'pricing.listing-price': installed,
+  };
+  const attestations = yield* Effect.forEach(
+    [storefrontAppId, otherStorefront],
+    (storefront) => {
+      const scope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+        languageTag: 'en',
+        storefrontAppId: storefront,
+        tenantId,
+      });
+      return resolveEffectivePolicy({ businessDefaults: discoveryDefaultsV1, revisionId, scope, section }).pipe(
+        Effect.flatMap(effectiveCapabilityRequirements),
+        Effect.map(({ catalogUses }) => ({
+          ...scope,
+          catalog: { grants: catalogUses, protectedIdentityTerms: ['SKU-42'], revision: 'catalog-1' },
+        })),
+      );
+    },
+    { concurrency: 1 },
+  );
+  return {
+    calls,
+    context,
+    corruptNonTargetLayout: () => {
+      corruptLayout = true;
+    },
+    lanes: () => slices.map(({ serving_lane_id }) => serving_lane_id),
+    omitNonTarget: () => {
+      missingNonTargetEvidence = true;
+    },
+    registry: Layer.effect(
+      CommerceSearchCapabilities,
+      CommerceSearchCapabilities.pipe(
+        Effect.map((service) => ({
+          ...service,
+          scopeEvidence: (scope) =>
+            missingNonTargetEvidence && scope.storefrontAppId === otherStorefront && scope.languageTag === 'en'
+              ? Option.none()
+              : service.scopeEvidence(scope),
+        })),
+      ),
+    ).pipe(Layer.provide(commerceSearchCapabilitiesLayer(states, attestations))),
+    registryWithoutCatalog: commerceSearchCapabilitiesLayer(states),
+    snapshot: () =>
+      structuredClone({
+        activations: [...activations.values()],
+        activationWrites,
+        active,
+        generation: active?.generation ?? 0,
+        laneWrites,
+        retirements,
+        servingPointers: slices.map(({ serving_lane_id }) => serving_lane_id),
+        validations: [...validations.values()],
+      }),
+    validation: () => validation,
+  };
+});
+
+const storefrontAction = activateStorefrontSearchConfigurationAction;
+const tenantAction = activateTenantSearchConfigurationAction;
+const validateAction = validateSearchConfigurationAction;
+const operation = (validationId: string) => ({ kind: 'ACTIVATE' as const, revisionId, validationId });
+const validatePayload = (
+  expectedGeneration: number,
+  target: Schema.Codec.Encoded<typeof validateAction.descriptor.payloadSchema>['target'],
+) => Schema.decodeUnknownSync(validateAction.descriptor.payloadSchema)({ expectedGeneration, revisionId, target });
+
+it.effect('activates only the authorized lane scopes and replays without current facts', () =>
+  Effect.gen(function* verifyBindings() {
+    const harness = yield* bindingsHarness();
+    const validateId = identifier(0);
+    const storefrontId = identifier(1);
+    const validateAllId = identifier(2);
+    const tenantActivationId = identifier(3);
+    const target = { kind: 'STOREFRONT', storefrontAppId } as const;
+    const scoped = yield* getActionHandler(validateAction)(
+      validatePayload(0, target),
+      harness.context(validateId),
+    ).pipe(Effect.provide(harness.registry));
+    expect(scoped).toMatchObject({ outcome: 'READY', validationId: validateId });
+    const payload = { expectedGeneration: 0, operation: operation(validateId), storefrontAppId };
+    const runStorefront = getActionHandler(storefrontAction)(
+      Schema.decodeUnknownSync(storefrontAction.descriptor.payloadSchema)(payload),
+      harness.context(storefrontId),
+    ).pipe(Effect.provide(harness.registry));
+    const activated = yield* runStorefront;
+    expect(activated).toEqual({ activationId: storefrontId, generation: 1, revisionId });
+    expect(harness.calls).toEqual([storefrontAppId]);
+    const all = yield* getActionHandler(validateAction)(
+      validatePayload(1, tenantTarget),
+      harness.context(validateAllId),
+    ).pipe(Effect.provide(harness.registry));
+    expect(all).toMatchObject({ outcome: 'READY', validationId: validateAllId });
+    const tenant = yield* getActionHandler(tenantAction)(
+      Schema.decodeUnknownSync(tenantAction.descriptor.payloadSchema)({
+        expectedGeneration: 1,
+        operation: operation(validateAllId),
+      }),
+      harness.context(tenantActivationId),
+    ).pipe(Effect.provide(harness.registry));
+    expect(tenant).toEqual({ activationId: tenantActivationId, generation: 2, revisionId });
+    expect(harness.calls).toEqual([storefrontAppId, otherStorefront]);
+    harness.omitNonTarget();
+    expect(yield* runStorefront).toEqual(activated);
+    expect(
+      Schema.decodeUnknownOption(storefrontAction.descriptor.payloadSchema, { onExcessProperty: 'error' })({
+        ...payload,
+        target: tenantTarget,
+      }),
+    ).toEqual(Option.none());
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+);
+
+it.effect('distinguishes missing non-target scope facts from missing Catalog attestation', () =>
+  Effect.gen(function* verifyUnavailableEvidence() {
+    const harness = yield* bindingsHarness();
+    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const validate = (id: string) => getActionHandler(validateAction)(payload, harness.context(id));
+    const blocked = yield* validate(identifier(4)).pipe(Effect.provide(harness.registryWithoutCatalog));
+    expect(blocked).toMatchObject({
+      outcome: 'BLOCKED',
+      problems: expect.arrayContaining(['CATALOG_USE_NOT_GRANTED']),
+    });
+    const ready = yield* validate(identifier(5)).pipe(Effect.provide(harness.registry));
+    expect(ready).toMatchObject({ outcome: 'READY', validationId: identifier(5) });
+    const before = harness.snapshot();
+    harness.omitNonTarget();
+    expect(yield* Effect.flip(validate(identifier(6)).pipe(Effect.provide(harness.registry)))).toBeInstanceOf(
+      ConfigurationPersistenceUnavailable,
+    );
+    expect(harness.snapshot()).toEqual(before);
+    const activate = getActionHandler(storefrontAction)(
+      Schema.decodeUnknownSync(storefrontAction.descriptor.payloadSchema)({
+        expectedGeneration: 0,
+        operation: operation(identifier(5)),
+        storefrontAppId,
+      }),
+      harness.context(identifier(7)),
+    );
+    expect(yield* Effect.flip(activate.pipe(Effect.provide(harness.registry)))).toBeInstanceOf(
+      ConfigurationPersistenceUnavailable,
+    );
+    expect(harness.snapshot()).toEqual(before);
+    expect(harness.snapshot().laneWrites).toEqual([]);
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+);
+
+it.effect('rejects malformed persisted layout on a non-target slice before recording validation', () =>
+  Effect.gen(function* verifyInvalidLayout() {
+    const harness = yield* bindingsHarness();
+    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const validate = (id: string) =>
+      getActionHandler(validateAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
+    yield* validate(identifier(4));
+    const before = harness.validation();
+    const lanes = harness.lanes();
+    harness.corruptNonTargetLayout();
+    expect(yield* Effect.flip(validate(identifier(5)))).toBeInstanceOf(ConfigurationPersistenceUnavailable);
+    expect(harness.validation()).toBe(before);
+    expect(harness.lanes()).toEqual(lanes);
+    expect(harness.calls).toEqual([]);
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+);
+
+const jsonBody = Schema.fromJsonString(Schema.Json);
+const httpIssuer = 'https://shell.configuration.test';
+const httpKeyId = 'configuration-http';
+
+const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function* mountConfigurationHttp(
+  harness: Effect.Success<ReturnType<typeof bindingsHarness>>,
+  useAttestedEvidence: boolean,
+) {
+  const { services } = harness.context(invocationId);
+  const actions = yield* makeActionTestHarness({
+    access: 'allowed',
+    ownerRegistration: commerceSearchRegistration,
+    services: [
+      bindActionTestServices(validateAction, services),
+      bindActionTestServices(storefrontAction, services),
+      bindActionTestServices(tenantAction, services),
+    ],
+  });
+  const composition = makeApplicationCompositionSnapshotFixture(
+    [ultramodernApiMarker.appId],
+    ultramodernApiMarker.buildMarker,
+  );
+  const snapshot = yield* composition;
+  const compositionText = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
+    snapshot,
+  );
+  const { privateKey, publicKey } = yield* Effect.promise(() => generateKeyPair('Ed25519'));
+  const publicJwk = yield* Effect.promise(() => exportJWK(publicKey));
+  const jwks = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+    keys: [{ ...publicJwk, alg: 'EdDSA', kid: httpKeyId, use: 'sig' }],
+  });
+  const database = scriptedPgClientLayer(
+    Effect.succeed(
+      testSqlConnection((sql) =>
+        Effect.succeed(
+          sql.includes('INSERT INTO "commerce_search"."gateway_assertion_redemptions"') ? [{ accepted: true }] : [],
+        ),
+      ),
+    ),
+  ).pipe(Layer.provide(Reactivity.layer));
+  const infrastructure = Layer.mergeAll(
+    Layer.succeed(DatabaseConfig, {
+      connectionString: 'postgres://configuration-http.invalid/test',
+      database: 'test',
+      host: 'configuration-http.invalid',
+      port: 5432,
+      user: 'test',
+    }),
+    Reactivity.layer,
+    RequestSchemaProblemLive,
+    Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(compositionText) }),
+    nodeCryptoLayer,
+  ).pipe(
+    Layer.provideMerge(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          ONTOS_GATEWAY_ISSUER: httpIssuer,
+          ONTOS_GATEWAY_PUBLIC_JWKS: jwks,
+        }),
+      ),
+    ),
+  );
+  const runtime = makeCommerceSearchApiRuntime(
+    Layer.mock(ReadRuntime, {}),
+    actions.layer,
+    database,
+    useAttestedEvidence ? harness.registry : CommerceSearchCapabilitiesLive,
+    infrastructure,
+    Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
+      Layer.provide(database),
+    ),
+  );
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() => runtime.createHandler()),
+    ({ dispose }) => Effect.promise(dispose),
+  );
+  return Effect.fn('test.configurationHttpRequest')(function* configurationHttpRequest(
+    action: string,
+    index: number,
+    payload: Schema.Json,
+  ) {
+    const issuedAt = Math.floor(DateTime.toEpochMillis(snapshot.observedAt) / 1000);
+    const key = identifier(index);
+    const token = yield* Effect.promise(() =>
+      new SignJWT({
+        compositionRevision: snapshot.composition.revision,
+        principal: {
+          authBindingId: identifier(10),
+          authContextRef: 'better-auth-session:configuration-http',
+          authMethod: 'session',
+          principalId: invocationId,
+          tenantId,
+        },
+        targetBuildMarker: ultramodernApiMarker.buildMarker,
+        ver: 1,
+      })
+        .setProtectedHeader({ alg: 'EdDSA', kid: httpKeyId, typ: 'JWT' })
+        .setIssuer(httpIssuer)
+        .setAudience(ACTION_GATEWAY_AUDIENCE)
+        .setSubject(invocationId)
+        .setIssuedAt(issuedAt)
+        .setExpirationTime(issuedAt + GATEWAY_ASSERTION_TTL_SECONDS)
+        .setJti(key)
+        .sign(privateKey),
+    );
+    const body = yield* Schema.encodeEffect(jsonBody)(payload);
+    const response = yield* Effect.promise(() =>
+      server.handler(
+        new Request(`https://commerce-search.test/commerce-search/actions/${action}`, {
+          body,
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            'idempotency-key': key,
+            'x-correlation-id': key,
+          },
+          method: 'POST',
+        }),
+      ),
+    );
+    const result = yield* Effect.promise(() => response.text());
+    expect(response.status, `${action}: ${result}`).toBe(200);
+    return yield* Schema.decodeEffect(jsonBody)(result);
+  });
+});
+
+it.live('supplies assessment evidence on the assembled HTTP router for all configuration commands', () =>
+  Effect.gen(function* verifyConfigurationHttp() {
+    const validateSlug = 'validate-search-configuration';
+    const target = { kind: 'STOREFRONT', storefrontAppId } as const;
+    const candidate = { expectedGeneration: 0, revisionId, target };
+    const production = yield* bindingsHarness();
+    const sendProduction = yield* mountConfigurationHttp(production, false);
+    const decodeValidation = Schema.decodeUnknownEffect(validateAction.descriptor.resultSchema);
+    const blocked = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
+    expect(blocked.outcome).toBe('BLOCKED');
+    expect(production.snapshot().validations).toMatchObject([
+      { outcome: 'BLOCKED', validationId: blocked.validationId },
+    ]);
+    expect(production.snapshot().laneWrites).toEqual([]);
+
+    const attested = yield* bindingsHarness();
+    const send = yield* mountConfigurationHttp(attested, true);
+    const scoped = yield* decodeValidation(yield* send(validateSlug, 12, candidate));
+    expect(scoped.outcome).toBe('READY');
+    const storefront = yield* Schema.decodeUnknownEffect(storefrontAction.descriptor.resultSchema)(
+      yield* send('activate-storefront-search-configuration', 13, {
+        expectedGeneration: 0,
+        operation: operation(scoped.validationId),
+        storefrontAppId,
+      }),
+    );
+    expect(storefront).toMatchObject({ generation: 1, revisionId });
+    expect(attested.lanes()).toEqual([identifier(2), null]);
+    const all = yield* decodeValidation(
+      yield* send(validateSlug, 14, {
+        expectedGeneration: 1,
+        revisionId,
+        target: tenantTarget,
+      }),
+    );
+    expect(all.outcome).toBe('READY');
+    const tenant = yield* Schema.decodeUnknownEffect(tenantAction.descriptor.resultSchema)(
+      yield* send('activate-tenant-search-configuration', 15, {
+        expectedGeneration: 1,
+        operation: operation(all.validationId),
+      }),
+    );
+    expect(tenant).toMatchObject({ generation: 2, revisionId });
+    expect(attested.snapshot()).toMatchObject({
+      activations: [{ activationId: storefront.activationId }, { activationId: tenant.activationId }],
+      activationWrites: [
+        { actionInvocationId: storefront.activationId, retirementIds: [] },
+        { actionInvocationId: tenant.activationId, retirementIds: [] },
+      ],
+      active: { activationId: tenant.activationId, generation: 2 },
+      servingPointers: [identifier(2), identifier(3)],
+      validations: [{ validationId: scoped.validationId }, { validationId: all.validationId }],
+    });
+  }).pipe(Effect.scoped, Effect.provide(SecureRandom.layerWebCrypto)),
+);
+
+const pipelineId = (digit: string) =>
+  `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+const pipelineTenant = pipelineId('a');
+const pipelineSeller = pipelineId('b');
+const pipelinePrincipal = pipelineId('c');
+const pipelineLane = pipelineId('d');
+const pipelineStorefrontApplication = pipelineId('0');
+const pipelineStorefront = 'shop-test';
+const pipelineLanguage = 'en';
+const pipelineBasisKey = `v1:${'a'.repeat(64)}`;
+const pipelineParse = { onExcessProperty: 'error' } as const;
+const pipelineScope = trustVerifiedGatewayPrincipalContext(
+  {
+    authBindingId: pipelineId('e'),
+    authContextRef: 'unit:shop',
+    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'api_key',
+    correlationId: pipelineId('f'),
+    legalEntityId: pipelineSeller,
+    principalId: pipelinePrincipal,
+    tenantId: pipelineTenant,
+    trustedStorefrontId: pipelineStorefront,
+  },
+  'a'.repeat(64),
+  undefined,
+  { appId: 'commerce-storefront-api', buildMarker: 'storefront-read-test', principalId: pipelinePrincipal },
+);
+const pipelineTuple = {
+  channel: 'B2C',
+  languageTag: pipelineLanguage,
+  marketId: 'online',
+  sellingLegalEntityId: pipelineSeller,
+  storefrontAppId: pipelineStorefront,
+  tenantId: pipelineTenant,
+} as const;
+const catalogRef = <Kind extends string>(kind: Kind, digit: string) => ({
+  moduleId: 'commerce.catalog' as const,
+  resourceId: pipelineId(digit),
+  resourceType: `commerce.catalog.${kind}` as const,
+  tenantId: pipelineTenant,
+});
+const pipelineCategories = [catalogRef('product-category', '2'), catalogRef('product-category', '3')];
+const pipelineUses = ['DISPLAY', 'MATCH'];
+const pipelineFamily = { digest: 'c'.repeat(64), state: 'PRESENT' };
+const pipelineEmpty = { ...pipelineFamily, state: 'ESTABLISHED_EMPTY' };
+const pipelineSection = { layers: [], schemaVersion: 1 } as const;
+
+const pipelineCategoryAnswer = Schema.decodeUnknownSync(PublicCategorySearchResponseSchema)({
+  hits: [{ categoryRef: pipelineCategories[0], title: 'Tables' }],
+});
+const pipelineContentAnswer = Schema.decodeUnknownSync(PublishedContentSearchResponseSchema)({
+  hits: [
+    {
+      contentRef: {
+        moduleId: 'commerce.content',
+        resourceId: pipelineId('7'),
+        resourceType: 'commerce.content.content',
+        tenantId: pipelineTenant,
+      },
+      language: pipelineLanguage,
+      revisionId: pipelineId('8'),
+      title: 'Table care',
+      useKey: 'table-care',
+      variantId: pipelineId('9'),
+    },
+  ],
+});
+
+const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
+  entrypointKey: (typeof storefrontReads)[number]['entrypointKey'],
+  {
+    admission = 'ADMITTED',
+    coverage = 'CURRENT',
+    lane = 'SERVING',
+    patch,
+    states = commerceSearchCapabilityStates,
+  }: {
+    readonly admission?: 'ADMITTED' | 'DENIED' | 'UNAVAILABLE';
+    readonly coverage?: 'CURRENT' | 'STALE';
+    readonly lane?: 'SERVING' | 'VERIFIED' | 'missing';
+    readonly patch?: SearchOptionsPatch;
+    readonly states?: CommerceSearchCapabilityStates;
+  } = {},
+) {
+  yield* TestClock.setTime(1_800_000_000_000);
+  const now = yield* DateTime.now;
+  const until = DateTime.add(now, { minutes: 1 });
+  const guest = Schema.decodeUnknownSync(
+    GuestStorefrontDiscoveryContextSchema,
+    pipelineParse,
+  )({
+    ...pipelineTuple,
+    evaluatedAt: DateTime.formatIso(now),
+    guestEvidence: {
+      evidenceRef: {
+        moduleId: guestDiscoveryOwner,
+        resourceId: pipelineBasisKey,
+        resourceType: guestDiscoveryEvidenceType,
+        tenantId: pipelineTenant,
+      },
+      ownerModuleId: guestDiscoveryOwner,
+    },
+    materialBasis: {
+      basisKey: pipelineBasisKey,
+      interval: { validUntil: DateTime.formatIso(until) },
+      revisions: {
+        marketAssociationId: pipelineLane,
+        marketAssociationRevision: 1,
+        marketDefinitionRevisionId: pipelineLane,
+        registryOwnerRevision: '1',
+      },
+      storefrontApplicationId: pipelineStorefrontApplication,
+      tuple: pipelineTuple,
+    },
+    nextApplicabilityBoundary: DateTime.formatIso(until),
+    subject: { kind: 'GUEST', subjectRef: pipelineBasisKey },
+  });
+  const lexicalScope = Schema.decodeUnknownSync(
+    LexicalScopeSchema,
+    pipelineParse,
+  )({
+    actualLanguage: pipelineLanguage,
+    consumer: 'commerce-search',
+    storefrontId: pipelineStorefront,
+    tenantId: pipelineTenant,
+  });
+  const profile = yield* discoveryStructuredProfile({
+    analyzer: { kind: 'none' },
+    group: 'PRODUCTS',
+    language: pipelineLanguage,
+    metrics: [],
+    options: discoveryDefaultsV1.options,
+  });
+  const unit = yield* discoveryProjectionUnit({ laneId: pipelineLane, tenantId: pipelineTenant });
+  const {
+    moduleId,
+    projection: { projectionKey, writerModuleKey },
+    resourceType,
+  } = unit;
+  const { topic, workerKey } = discoveryProjectionWorker;
+  const registrations: readonly CoreSearchProjectionRegistration[] = [
+    {
+      projectionKey,
+      sources: [{ moduleId, resourceType }],
+      structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+      validateCoverage: () => Effect.void,
+      workers: [{ producerModuleKey: moduleId, topic, workerKey }],
+      writerModuleKey,
+    },
+  ];
+  const memory = yield* makeInMemoryCoreSearchStructuredSearch(registrations).pipe(
+    Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
+  );
+  const worker = attestOutboxWorkerHandlerContext({
+    attemptNumber: 1,
+    claimId: pipelineLane,
+    compositionRevision: 'a'.repeat(64),
+    consumerModuleKey: writerModuleKey,
+    deliveryId: pipelineLane,
+    domainEventId: pipelineLane,
+    legalEntityScope: 'required',
+    messageId: pipelineLane,
+    producerModuleKey: moduleId,
+    tenantId: pipelineTenant,
+    tenantSequenceNo: 1n,
+    topic,
+    workerKey,
+  });
+  const fence = { expectedActiveRevision: '0', expectedInvalidationRevision: '0' };
+  const generation = { ...unit, generationKey: pipelineId('1') };
+  yield* memory.projectionStore.rebuildGeneration(
+    { ...generation, ...fence, kind: 'begin', rebuildVersion: '1' },
+    worker,
+  );
+  const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(pipelineLane);
+  const documents = yield* Effect.forEach(
+    pipelineCategories,
+    (categoryRef, index) =>
+      Effect.gen(function* buildPipelineDocument() {
+        const productRef = {
+          moduleId,
+          resourceId: pipelineId(String(index + 4)),
+          resourceType,
+          tenantId: pipelineTenant,
+        };
+        const document = yield* buildDiscoveryDocument({
+          binding: {
+            fingerprint: coreSearchStructuredProfileFingerprint(profile),
+            lexicalScope,
+            profile,
+            slicePin: coreSearchStableJson(lexicalScope),
+          },
+          coverage: {
+            buildId,
+            pageOrdinal: 0,
+            receipt: Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+              buildId,
+              includedProductRefs: [productRef],
+              outcome: 'STAGED',
+              pageOrdinal: 0,
+              step: 'PAGE',
+            }),
+            step: 'PAGE',
+          },
+          facetOptions: { attributes: [], axes: [], brand: false, categories: true, variantAxes: false },
+          languageTag: pipelineLanguage,
+          lexicalAttributeRefs: [],
+          projectionVersion: '1',
+          row: {
+            _tag: 'CANDIDATE',
+            brand: {
+              brandRef: {
+                moduleId,
+                resourceId: pipelineId('9'),
+                resourceType: 'commerce.catalog.brand',
+                tenantId: pipelineTenant,
+              },
+              kind: 'ASSIGNED',
+              label: { locale: pipelineLanguage, revision: 1, text: 'table', uses: pipelineUses },
+              revision: 1,
+              uses: pipelineUses,
+            },
+            categories: {
+              ancestors: [],
+              direct: [
+                {
+                  categoryRef,
+                  label: { locale: pipelineLanguage, revision: 1, text: `Category ${index}`, uses: ['FACET'] },
+                  uses: ['FACET'],
+                },
+              ],
+              revision: { assignments: 1, hierarchy: 1 },
+            },
+            docDigest: 'b'.repeat(64),
+            lifecycle: 'ACTIVE',
+            locale: pipelineLanguage,
+            productRef,
+            productValues: [],
+            title: { locale: pipelineLanguage, revision: 1, text: `Table ${index}`, uses: ['DISPLAY', 'MATCH'] },
+            validUntil: { kind: 'UNBOUNDED' },
+            variants: [],
+            vector: {
+              attributes: pipelineEmpty,
+              brand: pipelineFamily,
+              classification: { assignments: 1, hierarchy: 1 },
+              codes: pipelineEmpty,
+              localized: { revision: 1, state: 'PRESENT' },
+              measurementUnits: pipelineEmpty,
+              members: pipelineEmpty,
+              packages: pipelineEmpty,
+              product: 1,
+              publicFields: pipelineFamily,
+            },
+          },
+        });
+        if (document?.structured === undefined) {
+          return yield* Effect.die('Fixture must build a structured Product');
+        }
+        return document;
+      }),
+    { concurrency: 1 },
+  );
+  const staged = yield* memory.projectionStore.rebuildGeneration(
+    { ...generation, documents, kind: 'stage', page: 0 },
+    worker,
+  );
+  yield* memory.projectionStore.rebuildGeneration(
+    {
+      ...generation,
+      ...fence,
+      coverage: { current: true },
+      expectedDigest: staged.digest,
+      expectedDocumentCount: staged.documentCount,
+      kind: 'activate',
+    },
+    worker,
+  );
+  const publication = yield* memory.projectionStore.readGeneration(unit, pipelineScope);
+  const configurationGeneration = Number(patch !== undefined);
+  const catalogBasis = Schema.decodeUnknownSync(
+    CatalogSearchBasisSchema,
+    pipelineParse,
+  )({
+    incarnation: pipelineLane,
+    inventoryEpoch: '1',
+    locale: pipelineLanguage,
+    schemaVersion: '1',
+    sourceEpoch: '2',
+    tenantId: pipelineTenant,
+  });
+  // The listing makes only the Guest and coverage calls of this set; Full Search and suggestions make all four.
+  const standIn = makeExecutionStandIn<DiscoveryQueryServices, ReturnType<typeof discoveryGroupCalls>>(
+    discoveryGroupCalls(
+      entrypointKey === 'commerce.search.api.storefront-product-search'
+        ? 'commerce.search.api.storefront-search'
+        : entrypointKey,
+    ),
+    {
+      answers: {
+        categories: () => Effect.succeed({ _tag: 'Ok', value: pipelineCategoryAnswer }),
+        content: () => Effect.succeed({ _tag: 'Ok', value: pipelineContentAnswer }),
+        coverage: () =>
+          Effect.succeed({
+            _tag: 'Ok',
+            value:
+              coverage === 'CURRENT' ? { status: coverage, validFrom: now, validUntil: until } : { status: coverage },
+          }),
+        guest: () =>
+          Effect.succeed({
+            _tag: 'Ok',
+            value: (
+              {
+                ADMITTED: { context: guest, outcome: 'ADMITTED' },
+                DENIED: { outcome: 'DENIED' },
+                UNAVAILABLE: { outcome: 'UNAVAILABLE', retryable: true },
+              } as const
+            )[admission],
+          }),
+      },
+      operationAt: now,
+      services: () => ({
+        configuration: {
+          loadActive: () => Effect.succeed(Option.some({ generation: configurationGeneration, revisionId: 'options' })),
+          loadHead: () => Effect.succeed({ activeGeneration: configurationGeneration }),
+          loadRetirements: () => Effect.succeed([]),
+          loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+          loadSections: () =>
+            Effect.succeed({
+              lexicon: pipelineSection,
+              merchandising: pipelineSection,
+              options:
+                patch === undefined
+                  ? pipelineSection
+                  : { layers: [{ kind: 'TENANT', options: patch }], schemaVersion: 1 },
+            }),
+        },
+        directory: {
+          lookup: () =>
+            Effect.succeed(
+              Option.liftPredicate(
+                {
+                  configurationGeneration,
+                  lane: {
+                    analyzerIdentity: 'none',
+                    attributeRoleBindings: {},
+                    catalogBasis,
+                    classificationBasis: formatDiscoveryClassificationBasis({ assignments: 1, hierarchy: 1 }),
+                    coreActiveRevision: BigInt(publication.activeRevision),
+                    coreInvalidationRevision: BigInt(publication.invalidationRevision),
+                    coverageDigest: `v1-${'a'.repeat(64)}`,
+                    coverageSetId: pipelineId('5'),
+                    laneId: pipelineLane,
+                    policyEpoch: '1',
+                    profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+                    releaseDeadline: null,
+                    sealRevision: 1n,
+                    sliceBasisKey: pipelineBasisKey,
+                    sliceId: pipelineId('6'),
+                    state: lane === 'VERIFIED' ? lane : 'SERVING',
+                    successor: null,
+                    tenantId: pipelineTenant,
+                    validFrom: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
+                    validUntil: DateTime.toDateUtc(until),
+                  },
+                  marketId: pipelineTuple.marketId,
+                  sliceState: 'ACTIVE',
+                },
+                () => lane !== 'missing',
+              ),
+            ),
+        },
+      }),
+    },
+  );
+  // The production host's capabilities: Catalog's search source attests every storefront scope.
+  const capabilities = commerceSearchCapabilitiesLayer(states, [], catalogSearchSourceAttestation);
+  return {
+    calls: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
+    context: { call: standIn.call, scope: pipelineScope, transaction: standIn.transaction },
+    inputs: (name: string) =>
+      standIn.steps.flatMap((step) => (step.kind === 'call' && step.name === name ? [step.input] : [])),
+    provide: <A, E, R>(read: Effect.Effect<A, E, R>) =>
+      read.pipe(
+        Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
+        Effect.provideService(
+          DiscoveryReadStores,
+          DiscoveryReadStores.of({ forLane: () => Effect.succeed(memory.structuredStore) }),
+        ),
+        Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
+      ),
+  };
+});
+
+const listingKey = 'commerce.search.api.storefront-product-search';
+const fullSearchKey = 'commerce.search.api.storefront-search';
+const suggestionsKey = 'commerce.search.api.storefront-search-suggestions';
+const pipelineCalls = ['coverage'];
+const tableQuery = { languageTag: pipelineLanguage, query: 'table' };
+const isListingResponse = Schema.is(storefrontProductSearchOperation.response);
+
+describe('storefront reads on the discovery pipeline', () => {
+  it('registers the run functions exercised below', () => {
+    expect(getReadRun(storefrontProductSearchRead)).toBe(runStorefrontProductSearch);
+    expect(getReadRun(storefrontSearchRead)).toBe(runStorefrontSearch);
+    expect(getReadRun(storefrontSearchSuggestionsRead)).toBe(runStorefrontSearchSuggestions);
+  });
+
+  it.effect('answers a text listing on a current lane after exactly one owner call', () =>
+    Effect.gen(function* textListing() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const { evidence, result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
+      expect(isListingResponse(result)).toBe(true);
+      expect(result).toMatchObject({ appliedSort: 'RELEVANCE', products: { total: { value: 2 } }, state: 'results' });
+      expect(evidence).toEqual({ resultCount: 2 });
+      expect(pipeline.calls()).toEqual(pipelineCalls);
+    }),
+  );
+
+  it.effect('browses a Category filter without a query as results, not empty_query', () =>
+    Effect.gen(function* filterBrowse() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const { evidence, result } = yield* pipeline.provide(
+        runStorefrontProductSearch(
+          { filters: { categories: pipelineCategories.slice(0, 1) }, languageTag: pipelineLanguage },
+          pipeline.context,
+        ),
+      );
+      expect(result.state).toBe('results');
+      expect(evidence).toEqual({ resultCount: 1 });
+      expect(pipeline.calls()).toEqual(pipelineCalls);
+    }),
+  );
+
+  it.effect('answers a listing with facets included and every facet disabled without any count', () =>
+    Effect.gen(function* allFacetsDisabled() {
+      const pipeline = yield* storefrontPipeline(listingKey, {
+        patch: {
+          facetSelections: (['BRAND', 'CATEGORY', 'VARIANT_AXES'] as const).map((kind) => ({
+            enabled: false,
+            key: { kind },
+          })),
+        },
+      });
+      const { evidence, result } = yield* pipeline.provide(
+        runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context),
+      );
+      expect(isListingResponse(result)).toBe(true);
+      expect(result).toMatchObject({ facets: { groups: [], state: 'ready' }, state: 'results' });
+      expect(evidence).toEqual({ resultCount: 2 });
+      expect(pipeline.calls()).toEqual(pipelineCalls);
+    }),
+  );
+
+  it.effect('answers the Products of a listing whose enabled facets have no facet dictionary, facets unavailable', () =>
+    Effect.gen(function* enabledFacetCounts() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const { evidence, result } = yield* pipeline.provide(
+        runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context),
+      );
+      expect(isListingResponse(result)).toBe(true);
+      expect(result).toMatchObject({
+        facets: { state: 'unavailable' },
+        products: { total: { value: 2 } },
+        state: 'results',
+      });
+      expect(evidence).toEqual({ resultCount: 2 });
+      expect(pipeline.calls()).toEqual(pipelineCalls);
+    }),
+  );
+
+  it.effect('answers a listing that leaves facets out without any facets', () =>
+    Effect.gen(function* facetsLeftOut() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const { result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
+      expect(result).toMatchObject({ products: { total: { value: 2 } }, state: 'results' });
+      expect(result).not.toHaveProperty('facets');
+    }),
+  );
+
+  it.effect('answers a blank query with empty_query after the Guest admission only', () =>
+    Effect.gen(function* blankQuery() {
+      const pipeline = yield* storefrontPipeline(listingKey);
+      const answer = yield* pipeline.provide(
+        runStorefrontProductSearch({ languageTag: pipelineLanguage, query: '   ' }, pipeline.context),
+      );
+      expect(answer).toEqual({ evidence: { resultCount: 0 }, result: { state: 'empty_query' } });
+      expect(pipeline.calls()).toEqual(['guest']);
+    }),
+  );
+
+  it.effect('answers Full Search with Products and explicitly disabled Categories and Content', () =>
+    Effect.gen(function* explicitFullSearch() {
+      const pipeline = yield* storefrontPipeline(fullSearchKey, {
+        patch: { fullSearch: { categories: false, content: false } },
+      });
+      const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
+      expect(result).toMatchObject({
+        categories: { state: 'disabled' },
+        content: { state: 'disabled' },
+        products: { state: 'ready' },
+        state: 'results',
+      });
+      expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
+      expect(pipeline.calls()).toEqual(pipelineCalls);
+    }),
+  );
+
+  it.effect('answers default Full Search with Products, Categories and Content from their owners', () =>
+    Effect.gen(function* defaultFullSearch() {
+      const pipeline = yield* storefrontPipeline(fullSearchKey);
+      const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
+      expect(result).toMatchObject({
+        categories: {
+          hits: [{ identity: { categoryRef: pipelineCategories[0], kind: 'category' }, title: 'Tables' }],
+          state: 'ready',
+        },
+        content: {
+          hits: [
+            {
+              identity: {
+                kind: 'content',
+                language: pipelineLanguage,
+                pageUse: 'table-care',
+                publicationRevision: pipelineId('8'),
+                representationId: pipelineId('9'),
+              },
+              title: 'Table care',
+            },
+          ],
+          state: 'ready',
+        },
+        products: { state: 'ready' },
+        state: 'results',
+      });
+      expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
+      // The group owners are asked beside Assortment's coverage call, which is issued first.
+      expect(pipeline.calls()).toEqual(['coverage', 'categories', 'content']);
+    }),
+  );
+
+  it.effect(
+    'asks the group owners with the effective word-prefix setting, and no owner whose title is not matched',
+    () =>
+      Effect.gen(function* groupMatchingPolicy() {
+        const pipeline = yield* storefrontPipeline(fullSearchKey, {
+          patch: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }], wordPrefixEnabled: false },
+        });
+        const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
+        expect(pipeline.inputs('categories')).toEqual([expect.objectContaining({ query: 'table', wordPrefix: false })]);
+        expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
+        expect(pipeline.calls()).toEqual(['coverage', 'categories']);
+      }),
+  );
+
+  it.effect('answers default suggestions with every group in the configured order', () =>
+    Effect.gen(function* defaultSuggestions() {
+      const pipeline = yield* storefrontPipeline(suggestionsKey);
+      const { result } = yield* pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context));
+      expect(result).toMatchObject({
+        groups: [
+          expect.objectContaining({ group: 'PRODUCTS' }),
+          { group: 'CATEGORIES', hits: [expect.objectContaining({ title: 'Tables' })] },
+          { group: 'CONTENT', hits: [expect.objectContaining({ title: 'Table care' })] },
+        ],
+      });
+      expect(pipeline.calls()).toEqual(['coverage', 'categories', 'content']);
+    }),
+  );
+
+  it.effect('fails the listing as unavailable when Assortment coverage is stale', () =>
+    Effect.gen(function* staleCoverage() {
+      const pipeline = yield* storefrontPipeline(listingKey, { coverage: 'STALE' });
+      const failure = yield* Effect.flip(pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context)));
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+    }),
+  );
+
+  it.effect('rejects a sort the effective configuration does not allow as invalid input', () =>
+    Effect.gen(function* unsupportedSort() {
+      const pipeline = yield* storefrontPipeline(listingKey, { patch: { allowedSorts: ['RELEVANCE'] } });
+      const failure = yield* Effect.flip(
+        pipeline.provide(runStorefrontProductSearch({ ...tableQuery, sort: 'TITLE_ASC' }, pipeline.context)),
+      );
+      expect(failure).toBeInstanceOf(ReadInputValidationError);
+    }),
+  );
+
+  it.effect('answers disabled suggestions when autocomplete is explicitly switched off', () =>
+    Effect.gen(function* disabledSuggestions() {
+      const pipeline = yield* storefrontPipeline(suggestionsKey, { patch: { autocompleteEnabled: false } });
+      const answer = yield* pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context));
+      expect(answer).toEqual({ evidence: { resultCount: 0 }, result: { state: 'disabled' } });
+    }),
+  );
+
+  /*
+   * P-5 equivalence: an unambiguous lane skips the first admission only where Assortment's fresh admission answered
+   * CURRENT. Every early exit answers exactly what the admitted-first path answers: the owner's denial or
+   * unavailability decides first, otherwise the admitted outcome, and the first admission is paid whenever coverage
+   * is not CURRENT.
+   */
+  type Pipeline = Effect.Success<ReturnType<typeof storefrontPipeline>>;
+  type PublicOutcome = { readonly failure: string } | { readonly state: string };
+  interface EarlyExit {
+    readonly calls: readonly ('coverage' | 'guest')[];
+    readonly entrypointKey: typeof listingKey | typeof fullSearchKey | typeof suggestionsKey;
+    readonly name: string;
+    readonly options?: Omit<NonNullable<Parameters<typeof storefrontPipeline>[1]>, 'admission'>;
+    readonly outcome: PublicOutcome;
+    readonly read: (pipeline: Pipeline) => Effect.Effect<PublicOutcome>;
+  }
+
+  const publicOutcome = <
+    A extends { readonly result: { readonly state: string } },
+    E extends { readonly _tag: string },
+  >(
+    read: Effect.Effect<A, E>,
+  ): Effect.Effect<PublicOutcome> =>
+    read.pipe(
+      Effect.match({
+        onFailure: (failure): PublicOutcome => ({ failure: failure._tag }),
+        onSuccess: ({ result }): PublicOutcome => ({ state: result.state }),
+      }),
+    );
+  const listing =
+    (request: Parameters<typeof runStorefrontProductSearch>[0]) =>
+    (pipeline: Pipeline): Effect.Effect<PublicOutcome> =>
+      publicOutcome(pipeline.provide(runStorefrontProductSearch(request, pipeline.context)));
+  const unavailableOutcome = { failure: 'ReadHandlerUnavailable' };
+
+  const earlyExits: readonly EarlyExit[] = [
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'blank query',
+      outcome: { state: 'empty_query' },
+      read: listing({ languageTag: pipelineLanguage, query: '   ' }),
+    },
+    {
+      calls: ['coverage'],
+      entrypointKey: listingKey,
+      name: 'filter-only browse',
+      outcome: { state: 'results' },
+      read: listing({ filters: { categories: pipelineCategories.slice(0, 1) }, languageTag: pipelineLanguage }),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'invalid continuation',
+      outcome: { state: 'restart_required' },
+      read: listing({ ...tableQuery, cursor: 'x' }),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'stale lane',
+      options: { lane: 'VERIFIED' },
+      outcome: unavailableOutcome,
+      read: listing(tableQuery),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: listingKey,
+      name: 'missing lane',
+      options: { lane: 'missing' },
+      outcome: unavailableOutcome,
+      read: listing(tableQuery),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: fullSearchKey,
+      name: 'missing adapter',
+      options: { states: { ...commerceSearchCapabilityStates, 'catalog.category-public': { kind: 'not_installed' } } },
+      outcome: unavailableOutcome,
+      read: (pipeline) => publicOutcome(pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context))),
+    },
+    {
+      calls: ['guest'],
+      entrypointKey: suggestionsKey,
+      name: 'disabled group',
+      options: { patch: { autocompleteEnabled: false } },
+      outcome: { state: 'disabled' },
+      read: (pipeline) => publicOutcome(pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context))),
+    },
+    {
+      calls: ['coverage', 'guest'],
+      entrypointKey: listingKey,
+      name: 'refusal',
+      options: { coverage: 'STALE' },
+      outcome: unavailableOutcome,
+      read: listing(tableQuery),
+    },
+  ];
+  const admissions = ['ADMITTED', 'DENIED', 'UNAVAILABLE'] as const;
+  const admissionOutcome = { DENIED: { failure: 'ReadPermissionDenied' }, UNAVAILABLE: unavailableOutcome };
+
+  it.effect('answers every early exit of a deferred admission exactly as the admitted-first path', () =>
+    Effect.forEach(
+      earlyExits.flatMap((exit) => admissions.map((admission) => ({ admission, exit }))),
+      ({ admission, exit }) =>
+        Effect.gen(function* earlyExit() {
+          const pipeline = yield* storefrontPipeline(exit.entrypointKey, { ...exit.options, admission });
+          const outcome = yield* exit.read(pipeline);
+          // Without the first admission only a CURRENT coverage answer decides, and it carries Assortment's fresh one.
+          const decidedByAdmission = admission !== 'ADMITTED' && exit.calls.includes('guest');
+          expect({ admission, name: exit.name, outcome }).toEqual({
+            admission,
+            name: exit.name,
+            outcome: decidedByAdmission ? admissionOutcome[admission] : exit.outcome,
+          });
+          expect(pipeline.calls()).toEqual(exit.calls);
+        }),
+      { concurrency: 1, discard: true },
+    ),
+  );
+});

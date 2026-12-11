@@ -4,7 +4,8 @@
  * its facts stated by its group's `storefrontEndpoints` annotation. Each group is handled in one of the gateway
  * adapter's forms behind the channel boundary, and mounted by the HTTP composition, the manifest and the registration.
  * The one other group is the public documentation of the definition, served from the contract package's generator. A change method
- * (POST, PUT, PATCH, DELETE) is published only by a `write` entrypoint. The runtime serves no batch endpoint, and the
+ * (POST, PUT, PATCH, DELETE) is published only by a `write` entrypoint, except a question (ADR-0037, decision 8,
+ * proposed): a `POST` with a body and no query in a group handled only by `publicRead`. The runtime serves no batch endpoint, and the
  * pinned server guard keeps a body only for a published change. The unit holds no data and runs no Core Action or Read.
  */
 
@@ -99,16 +100,22 @@ const isGatewayBinding = (code: string, name: string, use: string): boolean =>
 const declaredAccessOf = (source: string): string | undefined =>
   /defineTenantModuleEntrypoint\(\{\s*access: '(?<access>[a-z]+)'/u.exec(withoutComments(source))?.groups?.['access'];
 
-const handlerViolations = (source: string, group: string, moduleId: string): readonly string[] => {
-  const code = withoutComments(source);
-  const violations: string[] = [];
-  const handled = [
-    ...code.matchAll(/\.handle(?<raw>Raw)?\s*\(\s*'[^']*'\s*,\s*(?<form>\w+)(?<call>\s*\(\s*\{\s*channels:\s*\[)?/gu),
-  ];
-  const forms = handled.flatMap(({ groups }) => {
+const handlerCalls = (code: string) => [
+  ...code.matchAll(/\.handle(?<raw>Raw)?\s*\(\s*'[^']*'\s*,\s*(?<form>\w+)(?<call>\s*\(\s*\{\s*channels:\s*\[)?/gu),
+];
+
+/** The gateway forms a group's handlers are written in. */
+const handlerFormsOf = (code: string): readonly string[] =>
+  handlerCalls(code).flatMap(({ groups }) => {
     const form = groups?.['form'] ?? '';
     return HANDLER_FORMS.has(form) ? [form] : [];
   });
+
+const handlerViolations = (source: string, group: string, moduleId: string): readonly string[] => {
+  const code = withoutComments(source);
+  const violations: string[] = [];
+  const handled = handlerCalls(code);
+  const forms = handlerFormsOf(code);
   const handlers = handled.every(
     ({ groups }) =>
       groups?.['raw'] === undefined && HANDLER_FORMS.has(groups?.['form'] ?? '') && groups?.['call'] !== undefined,
@@ -150,6 +157,8 @@ const handlerViolations = (source: string, group: string, moduleId: string): rea
 };
 
 interface DefinedEndpoint {
+  /** Whether the endpoint declares a request body and no query: the only shape a question may have. */
+  readonly bodyOnly: boolean;
   readonly method: string;
   readonly name: string;
   readonly path: string;
@@ -191,7 +200,9 @@ const definedEndpoints = (source: string): readonly DefinedEndpoint[] => {
     const open = match.index + match[0].length - 1;
     const close = matchingDelimiter(masked, open, '(', ')') ?? masked.length;
     const stated = endpointArguments.exec(source.slice(open, close + 1))?.groups;
+    const options = masked.slice(open, close + 1);
     return {
+      bodyOnly: /\bpayload\s*:/u.test(options) && !/\bquery\s*:/u.test(options),
       method: (match.groups?.['method'] ?? '').toUpperCase(),
       name: stated?.['name'] ?? '',
       path: stated?.['path'] ?? '',
@@ -201,6 +212,21 @@ const definedEndpoints = (source: string): readonly DefinedEndpoint[] => {
 };
 
 const CHANGE_METHODS = new Set(['DELETE', 'PATCH', 'POST', 'PUT']);
+
+/**
+ * A question (ADR-0037, decision 8, proposed) reads and changes nothing: a `POST` whose whole question is its body, in a
+ * `read` group whose every handler is `publicRead`.
+ */
+const isQuestion = (endpoint: DefinedEndpoint, ingress: string): boolean => {
+  const forms = handlerFormsOf(withoutComments(ingress));
+  return (
+    endpoint.method === 'POST' &&
+    endpoint.bodyOnly &&
+    declaredAccessOf(ingress) === 'read' &&
+    forms.length > 0 &&
+    forms.every((form) => form === 'publicRead')
+  );
+};
 
 const contractViolations = (unit: ChannelUnit, group: string): readonly string[] => {
   const file = `packages/${unit.appId}-contracts/src/${group}.ts`;
@@ -221,11 +247,15 @@ const contractViolations = (unit: ChannelUnit, group: string): readonly string[]
         `${label} must be one of the group's endpoints, stated with .annotateMerge(storefrontEndpoints(<endpoints>, {...}))`,
       );
     }
+    const ingress = unit.source(`api/ingress/${group}-ingress.ts`);
     if (
       CHANGE_METHODS.has(endpoint.method) &&
-      declaredAccessOf(unit.source(`api/ingress/${group}-ingress.ts`)) !== 'write'
+      declaredAccessOf(ingress) !== 'write' &&
+      !isQuestion(endpoint, ingress)
     ) {
-      violations.push(`${label} is a change, so api/ingress/${group}-ingress.ts must declare a write entrypoint`);
+      violations.push(
+        `${label} is a change, so api/ingress/${group}-ingress.ts must declare a write entrypoint; only a POST question with a body and no query is read by publicRead alone`,
+      );
     }
   }
   return violations;

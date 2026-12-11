@@ -619,6 +619,7 @@
       "label": "Hledat v tenantovi a vybraném právním subjektu",
       "legal_entity": "Právní subjekt",
       "name_hidden": "Název není viditelný",
+      "next_page": "Další stránka",
       "partial": "Někteří poskytovatelé vyhledávání jsou dočasně nedostupní. Zobrazujeme dostupné výsledky.",
       "party": "Subjekt",
       "reconciliation_required": "Vyžaduje sjednocení",
@@ -629,6 +630,7 @@
       "selection_required": "Před vyhledáváním se přihlaste a vyberte tenanta.",
       "seoDescription": "Vyhledávání autorizovaných zdrojů ve vybraném kontextu OntOS.",
       "submit": "Hledat",
+      "suggestions": "Návrhy",
       "title": "Výsledky hledání",
       "unavailable": "Vyhledávání je dočasně nedostupné. Zkuste to znovu."
     },

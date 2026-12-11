@@ -9,8 +9,11 @@ import {
 import { Effect, Option } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
-import { ProductDetailRequestSchema, ProductDetailResponseSchema } from '../../shared/apis/product-detail.ts';
-import type { ProductDetailRequest, ProductDetailResponse } from '../../shared/apis/product-detail.ts';
+import {
+  ProductDetailRequestSchema,
+  ProductDetailResponseSchema,
+} from '@app/catalog-selection-contracts/product-detail';
+import type { ProductDetailRequest, ProductDetailResponse } from '@app/catalog-selection-contracts/product-detail';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
 import { catalogPersistenceWithCurrentSelectionEvidenceForScope } from '../persistence/catalog-persistence.ts';
 import type { LocalizedFactsReads } from '../persistence/localized-facts-reads.ts';
@@ -55,21 +58,20 @@ export const readProductDetail = Effect.fn('ProductDetailRead.read')(function* r
   }
   const localized = yield* services.currentProduct(input.productRef, input.locale).pipe(Effect.mapError(unavailable));
   const { description: _legacyDescription, name: _legacyName, ...canonicalProduct } = product.value;
-  let localizedResult: ProductDetailResponse['localized'];
   if (localized.kind !== 'PRESENT' || localized.name === undefined) {
-    localizedResult = { kind: 'MISSING_TRANSLATION', requestedLocale: input.locale };
-  } else if (localized.description === undefined) {
-    localizedResult = { kind: 'PRESENT', locale: localized.locale, name: localized.name };
-  } else {
-    localizedResult = {
-      description: localized.description,
-      kind: 'PRESENT',
-      locale: localized.locale,
-      name: localized.name,
+    return {
+      localized: { kind: 'MISSING_TRANSLATION', requestedLocale: input.locale },
+      product: canonicalProduct,
     };
   }
+  const title = {
+    kind: 'PRESENT',
+    locale: localized.locale,
+    name: localized.name,
+    revision: localized.revision,
+  } satisfies ProductDetailResponse['localized'];
   return {
-    localized: localizedResult,
+    localized: localized.description === undefined ? title : { ...title, description: localized.description },
     product: canonicalProduct,
   };
 });

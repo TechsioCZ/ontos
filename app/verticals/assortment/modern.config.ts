@@ -3,7 +3,7 @@ import { bffPlugin } from '@modern-js/plugin-bff-build-extensions';
 import { i18nPlugin } from '@modern-js/plugin-i18n';
 import { tanstackRouterPlugin } from '@modern-js/plugin-tanstack';
 import { moduleFederationPlugin } from '@module-federation/modern-js-v3';
-import { SHARED_RUNTIME_IDENTITY } from '../../packages/core-runtime/src/db/database-identity-manifest.ts';
+import { ASSORTMENT_REQUEST_IDENTITY } from '../../packages/core-runtime/src/db/database-identity-manifest.ts';
 import { createWorkspaceModernConfig } from '../../packages/shared-contracts/tooling/modern-config.ts';
 
 const appId = 'assortment';
@@ -13,7 +13,7 @@ export default defineConfig(
     {
       ...createWorkspaceModernConfig({
         appId,
-        cloudflareHyperdrives: [SHARED_RUNTIME_IDENTITY.cloudflareHyperdrive],
+        cloudflareHyperdrives: [ASSORTMENT_REQUEST_IDENTITY.cloudflareHyperdrive],
         moduleUrl: import.meta.url,
       }),
       bff: {

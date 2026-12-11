@@ -4,8 +4,8 @@ import { expect, it } from 'effect-rstest';
 import {
   AssortmentProductClassificationV1RequestSchema,
   AssortmentProductClassificationV1ResponseSchema,
-} from '../../shared/apis/assortment-product-classification-v1.ts';
-import type { AssortmentProductClassificationFactsV1Schema } from '../../shared/apis/assortment-product-classification-v1.ts';
+} from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import type { AssortmentProductClassificationFactsV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import {
   AssortmentSetCompositionV1RequestSchema,
   AssortmentSetCompositionV1ResponseSchema,

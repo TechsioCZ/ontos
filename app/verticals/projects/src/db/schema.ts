@@ -1,11 +1,38 @@
 import { tenantRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
-import { check, foreignKey, index, pgSchema, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  check,
+  foreignKey,
+  index,
+  pgSchema,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
 
 export const PROJECTS_SCHEMA_NAME = 'projects';
-export const PROJECTS_TABLE_INVENTORY = ['projects'] as const;
+export const PROJECTS_TABLE_INVENTORY = ['gateway_assertion_redemptions', 'projects'] as const;
 
 export const projectsSchema = pgSchema(PROJECTS_SCHEMA_NAME);
+
+/** One-use assertion replay evidence written before the authenticated Tenant scope is installed. */
+export const gatewayAssertionRedemptions = projectsSchema.table(
+  'gateway_assertion_redemptions',
+  {
+    audience: text('audience').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    issuer: text('issuer').notNull(),
+    jti: uuid('jti').notNull(),
+    redeemedAt: timestamp('redeemed_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('projects_gateway_redemptions_identity_uk').on(table.issuer, table.audience, table.jti),
+    index('projects_gateway_redemptions_expiry_idx').on(table.expiresAt),
+  ],
+);
 export const projects = projectsSchema.table.withRLS(
   'projects',
   {
@@ -19,6 +46,7 @@ export const projects = projectsSchema.table.withRLS(
     parentProjectId: uuid('parent_project_id'),
     prefix: text('prefix').notNull(),
     projectId: uuid('project_id').defaultRandom().primaryKey(),
+    revision: bigint('revision', { mode: 'bigint' }).default(1n).notNull(),
     shortText: text('short_text'),
     tenantId: uuid('tenant_id').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -44,7 +72,7 @@ export const projects = projectsSchema.table.withRLS(
   ],
 );
 
-export const projectsDatabaseSchema = { projects } as const;
+export const projectsDatabaseSchema = { gatewayAssertionRedemptions, projects } as const;
 
 export type ProjectRecord = typeof projects.$inferSelect;
 

@@ -33,7 +33,7 @@ export const bindFixedAccessGate = (input: {
   const ports = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: input.check,
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: input.authorityFor },
     principalKinds,
     workloadBindings,

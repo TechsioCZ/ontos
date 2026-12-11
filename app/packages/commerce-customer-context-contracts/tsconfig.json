@@ -9,8 +9,21 @@
     "noEmit": false,
     "outDir": "../../node_modules/.cache/tsgo/declarations/packages__commerce-customer-context-contracts",
     "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__commerce-customer-context-contracts.tsbuildinfo",
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["src", "tests", "*.config.ts"],
-  "references": [{ "path": "../shared-contracts" }]
+  "include": [
+    "src",
+    "tests",
+    "*.config.ts"
+  ],
+  "references": [
+    {
+      "path": "../core-runtime"
+    },
+    {
+      "path": "../shared-contracts"
+    }
+  ]
 }

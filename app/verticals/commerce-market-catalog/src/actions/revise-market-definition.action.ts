@@ -12,10 +12,8 @@ import {
 import type { ReviseMarketDefinitionPayload } from '../../shared/action-contracts.ts';
 import { OutboxPayloadSchema as MarketDefinitionRevisedOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-market-definition-revised-v1.ts';
 import type { MarketAdministrationService } from '../services/market-administration.service.ts';
-import {
-  MarketAdministrationPersistenceUnavailable,
-  marketAdministrationService,
-} from '../services/market-administration.service.ts';
+import { marketStaffSearchedService } from '../services/market-staff-index.service.ts';
+import { MarketAdministrationPersistenceUnavailable } from '../services/market-administration.service.ts';
 import { createReviseMarketDefinitionCommerceMarketCatalogMarketDefinitionRevisedV1OutboxMessage as createOutboxMessage } from './revise-market-definition-commerce-market-catalog-market-definition-revised-v1.outbox-message.ts';
 import {
   MODULE_KEY,
@@ -133,5 +131,5 @@ export const reviseMarketDefinitionAction = defineAction(
     schemaVersion: '1',
   },
   handleReviseMarketDefinition,
-  marketAdministrationService,
+  marketStaffSearchedService,
 );

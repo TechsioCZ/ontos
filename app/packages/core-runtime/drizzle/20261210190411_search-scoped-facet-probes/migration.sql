@@ -1,0 +1,2 @@
+DROP INDEX "core"."core_search_structured_value_segments_scope_idx";--> statement-breakpoint
+CREATE INDEX "core_search_structured_value_segments_scope_idx" ON "core"."search_structured_value_segments" ("tenant_id","scope_id","entry_id","value_level","member_ordinal","value_kind","facet_key");

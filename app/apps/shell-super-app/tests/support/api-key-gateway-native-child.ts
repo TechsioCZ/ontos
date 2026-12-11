@@ -13,7 +13,9 @@ import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 
 import {
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   GatewayScopeGrantRegistrarLive,
   DatabaseConfig,
   DatabaseConfigLive,
@@ -29,30 +31,37 @@ import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/module
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { NodeHttpServer, NodeRuntime, NodeServices, NodeCrypto, NodeSocket } from '@effect/platform-node';
 import {
+  Cause,
   Config,
   ConfigProvider,
+  Clock,
   Context,
   FileSystem,
   Path,
   Duration,
   Effect,
+  Exit,
   Layer,
   Logger,
+  Match,
   Option,
   Redacted,
   Ref,
+  Result,
   Schema,
   Stream,
+  Tracer,
 } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { SecureRandom } from 'effect/crypto';
 import { Socket } from 'effect/socket';
-import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient, HttpClientError, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import { AuthConfig, AuthConfigLive, loadAuthConfig } from '../../api/auth/config.ts';
 import { AuthDatabase, makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { AuthenticationServiceLive, makeAuthenticationService } from '../../api/auth/service.ts';
 import { makeApiKeyService } from '../../api/auth/api-key-service.ts';
-import { GatewayIssuer, GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
+import { GatewayIssuer, GatewayIssuerError, GatewayIssuerLive } from '../../api/auth/gateway-issuer.ts';
 import { ShellGatewayReleaseObserver } from '../../api/auth/gateway-release-diagnostic.ts';
 import { GatewayModuleCredentialBindingSchema } from '../../api/auth/gateway-delegation-policy.ts';
 import { ShellInstalledModuleCatalogLive } from '../../api/modules/installed-module-catalog.ts';
@@ -80,6 +89,8 @@ import {
   observeShellNativeRequestDispatch,
   describeShellNativeIssuerFailure,
   ShellNativeStartupEventSchema,
+  ShellNativeCustomerPageSpanNameSchema,
+  ShellNativeCustomerPageSpansEventSchema,
   ShellNativeSetupKeyIssueCommandSchema,
   ShellNativeSetupKeyBoundCommandSchema,
   ShellNativeTenantSetupGatewayCommandSchema,
@@ -93,6 +104,8 @@ import type {
   ShellNativeRequestDiagnosticSchema,
   ShellNativeReleaseDiagnosticSchema,
   ShellNativeStartupStageSchema,
+  ShellNativeCustomerPageSpanMetricSchema,
+  ShellNativeCustomerPagePostFailuresSchema,
 } from '../fixtures/api-key-gateway-native.ts';
 import { nativeShellAccessGateLive } from './native-shell-access-gate.ts';
 
@@ -112,6 +125,223 @@ const startupStage = (stage: typeof ShellNativeStartupStageSchema.Type) =>
     Effect.asVoid,
   );
 
+const makeCustomerPageSpanMetric = () =>
+  ({
+    failure: 0,
+    interrupted: 0,
+    maxMillis: 0,
+    started: 0,
+    success: 0,
+    totalMillis: 0,
+  }) satisfies typeof ShellNativeCustomerPageSpanMetricSchema.Type;
+const makeCustomerPageSpanObservation = () => ({
+  closed: false,
+  metrics: {
+    'GatewayIssuer.issue': makeCustomerPageSpanMetric(),
+    'ModuleApi.dispatchRequest': makeCustomerPageSpanMetric(),
+    'SymmyReadProjection.acquire': makeCustomerPageSpanMetric(),
+    'SymmyReadProjection.customerParty': makeCustomerPageSpanMetric(),
+    'SymmyReadProjection.customers': makeCustomerPageSpanMetric(),
+    'SymmyRouteScope.acquire': makeCustomerPageSpanMetric(),
+  },
+  postFailures: {
+    native_effect_header_deadline: 0,
+    native_undici_header_deadline: 0,
+    other_transport_failure: 0,
+    received_http_503: 0,
+  } satisfies typeof ShellNativeCustomerPagePostFailuresSchema.Type,
+});
+type CustomerPageSpanObservation = ReturnType<typeof makeCustomerPageSpanObservation>;
+type CustomerPagePostFailure = keyof typeof ShellNativeCustomerPagePostFailuresSchema.Type;
+
+const nativeHeaderDeadlineCauseSchema = Schema.Union([
+  Schema.Struct({
+    _tag: Schema.Literal('ModuleReleaseTransportError'),
+    reason: Schema.Literal('The approved owner response timed out'),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('ModuleReleaseTransportError'),
+    cause: Schema.Struct({ code: Schema.Literal('UND_ERR_HEADERS_TIMEOUT') }),
+    reason: Schema.Literal('The approved independent owner release is unavailable'),
+  }),
+]);
+
+const classifyCustomerPageTransportFailure = (cause: unknown): CustomerPagePostFailure => {
+  const parsed = Schema.decodeUnknownResult(nativeHeaderDeadlineCauseSchema)(cause);
+  if (Result.isFailure(parsed)) {
+    return 'other_transport_failure';
+  }
+  return Match.value(parsed.success.reason).pipe(
+    Match.when('The approved owner response timed out', (): CustomerPagePostFailure => 'native_effect_header_deadline'),
+    Match.when(
+      'The approved independent owner release is unavailable',
+      (): CustomerPagePostFailure => 'native_undici_header_deadline',
+    ),
+    Match.exhaustive,
+  );
+};
+
+const recordCustomerPagePostFailure = (page: CustomerPageSpanObservation, spanCause: Cause.Cause<unknown>) => {
+  for (const reason of spanCause.reasons) {
+    if (!Cause.isFailReason(reason) || !HttpClientError.isHttpClientError(reason.error)) {
+      continue;
+    }
+    const classification = Match.value(reason.error.reason).pipe(
+      Match.tag('TransportError', ({ cause }) => Option.some(classifyCustomerPageTransportFailure(cause))),
+      Match.tag('StatusCodeError', ({ response }) =>
+        response.status === 503
+          ? Option.some<CustomerPagePostFailure>('received_http_503')
+          : Option.none<CustomerPagePostFailure>(),
+      ),
+      Match.orElse(() => Option.none<CustomerPagePostFailure>()),
+    );
+    if (Option.isSome(classification)) {
+      page.postFailures = Match.value(classification.value).pipe(
+        Match.when('native_effect_header_deadline', () => ({
+          ...page.postFailures,
+          native_effect_header_deadline: page.postFailures.native_effect_header_deadline + 1,
+        })),
+        Match.when('native_undici_header_deadline', () => ({
+          ...page.postFailures,
+          native_undici_header_deadline: page.postFailures.native_undici_header_deadline + 1,
+        })),
+        Match.when('received_http_503', () => ({
+          ...page.postFailures,
+          received_http_503: page.postFailures.received_http_503 + 1,
+        })),
+        Match.when('other_transport_failure', () => ({
+          ...page.postFailures,
+          other_transport_failure: page.postFailures.other_transport_failure + 1,
+        })),
+        Match.exhaustive,
+      );
+      return;
+    }
+  }
+};
+
+// Weak keys do not retain spans; concurrent pages never share an observation.
+const parentCustomerPageObservation = (
+  observations: WeakMap<Tracer.AnySpan, CustomerPageSpanObservation>,
+  parent: Option.Option<Tracer.AnySpan>,
+) => {
+  let ancestor = parent;
+  while (Option.isSome(ancestor)) {
+    const observation = observations.get(ancestor.value);
+    if (observation !== undefined) {
+      return Option.some(observation);
+    }
+    ancestor = Match.value(ancestor.value).pipe(
+      Match.tagsExhaustive({ ExternalSpan: () => Option.none<Tracer.AnySpan>(), Span: (span) => span.parent }),
+    );
+  }
+  return Option.none<CustomerPageSpanObservation>();
+};
+
+const customerPageMetric = (
+  observation: CustomerPageSpanObservation,
+  name: typeof ShellNativeCustomerPageSpanNameSchema.Type,
+) =>
+  Match.value(name).pipe(
+    Match.when('GatewayIssuer.issue', () => observation.metrics['GatewayIssuer.issue']),
+    Match.when('ModuleApi.dispatchRequest', () => observation.metrics['ModuleApi.dispatchRequest']),
+    Match.when('SymmyReadProjection.acquire', () => observation.metrics['SymmyReadProjection.acquire']),
+    Match.when('SymmyReadProjection.customerParty', () => observation.metrics['SymmyReadProjection.customerParty']),
+    Match.when('SymmyReadProjection.customers', () => observation.metrics['SymmyReadProjection.customers']),
+    Match.when('SymmyRouteScope.acquire', () => observation.metrics['SymmyRouteScope.acquire']),
+    Match.exhaustive,
+  );
+
+const recordCustomerPageSpanOutcome = (
+  metric: ReturnType<typeof makeCustomerPageSpanMetric>,
+  exit: Exit.Exit<unknown, unknown>,
+): typeof ShellNativeCustomerPageSpansEventSchema.Type.outcome => {
+  if (Exit.isSuccess(exit)) {
+    metric.success += 1;
+    return 'success';
+  }
+  if (Exit.hasInterrupts(exit)) {
+    metric.interrupted += 1;
+    return 'interrupted';
+  }
+  metric.failure += 1;
+  return 'failure';
+};
+
+const makeCustomerPageSpanTracer = (clock: Clock.Clock) => {
+  const observations = new WeakMap<Tracer.AnySpan, CustomerPageSpanObservation>();
+  return Tracer.make({
+    span(options) {
+      if (options.name === 'POST') {
+        const span = new Tracer.NativeSpan(options);
+        const observation = parentCustomerPageObservation(observations, options.parent);
+        if (Option.isNone(observation) || observation.value.closed) {
+          return span;
+        }
+        const page = observation.value;
+        const end = span.end.bind(span);
+        span.end = (endTime, exit) => {
+          if (Match.value(span.status).pipe(Match.tagsExhaustive({ Ended: () => true, Started: () => false }))) {
+            return;
+          }
+          end(endTime, exit);
+          if (!page.closed && Exit.isFailure(exit)) {
+            recordCustomerPagePostFailure(page, exit.cause);
+          }
+        };
+        return span;
+      }
+      if (!Schema.is(ShellNativeCustomerPageSpanNameSchema)(options.name)) {
+        return new Tracer.NativeSpan(options);
+      }
+      const parent = parentCustomerPageObservation(observations, options.parent);
+      const pageRoot = options.name === 'SymmyReadProjection.customers' && Option.isNone(parent);
+      const observation = pageRoot ? Option.some(makeCustomerPageSpanObservation()) : parent;
+      if (Option.isNone(observation) || observation.value.closed) {
+        return new Tracer.NativeSpan(options);
+      }
+      const page = observation.value;
+      const metric = customerPageMetric(page, options.name);
+      const span = new Tracer.NativeSpan(options);
+      observations.set(span, page);
+      const started = clock.monotonicTimeNanosUnsafe();
+      metric.started += 1;
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        if (Match.value(span.status).pipe(Match.tagsExhaustive({ Ended: () => true, Started: () => false }))) {
+          return;
+        }
+        end(endTime, exit);
+        if (page.closed) {
+          return;
+        }
+        const elapsedMillis = Number(clock.monotonicTimeNanosUnsafe() - started) / 1e6;
+        const outcome = recordCustomerPageSpanOutcome(metric, exit);
+        metric.totalMillis += elapsedMillis;
+        metric.maxMillis = Math.max(metric.maxMillis, elapsedMillis);
+        if (pageRoot) {
+          page.closed = true;
+          // Inclusive spans overlap; only descendants in this Shell process are observed, not owner internals.
+          const event = {
+            _tag: 'customer-page-spans',
+            capture: 'shell-process-descendants',
+            durationKind: 'inclusive',
+            metrics: page.metrics,
+            outcome,
+            ownerInternalsCaptured: false,
+            postFailures: page.postFailures,
+          } satisfies typeof ShellNativeCustomerPageSpansEventSchema.Type;
+          const encoded = Schema.encodeResult(Schema.fromJsonString(ShellNativeCustomerPageSpansEventSchema))(event);
+          if (Result.isSuccess(encoded)) {
+            process.stderr.write(`${encoded.success}\n`);
+          }
+        }
+      };
+      return span;
+    },
+  });
+};
+
 const appendIssuerOutcome = (
   outcomes: Ref.Ref<readonly (typeof ShellNativeIssuerDiagnosticSchema.Type)[]>,
   outcome: typeof ShellNativeIssuerDiagnosticSchema.Type,
@@ -123,12 +353,15 @@ const observeProductionIssuer = (outcomes: Ref.Ref<readonly (typeof ShellNativeI
     Effect.gen(function* observeActualProductionIssuer() {
       const actual = yield* GatewayIssuer;
       return GatewayIssuer.of({
-        issue: (input) => {
+        issue: (input, delegation) => {
           const audience = Schema.is(ShellNativeModuleAppIdSchema)(input.audience) ? input.audience : 'other';
-          return actual.issue(input).pipe(
+          return actual.issue(input, delegation).pipe(
             Effect.tap(() => appendIssuerOutcome(outcomes, { audience, outcome: 'success' })),
+            // A delegated mint's own reservation refusal is not an issuer outcome.
             Effect.tapError((failure) =>
-              appendIssuerOutcome(outcomes, { audience, ...describeShellNativeIssuerFailure(failure) }),
+              Schema.is(GatewayIssuerError)(failure)
+                ? appendIssuerOutcome(outcomes, { audience, ...describeShellNativeIssuerFailure(failure) })
+                : Effect.void,
             ),
           );
         },
@@ -188,7 +421,10 @@ const serve = Effect.scoped(
     const configuration = yield* loadAuthConfig({ envPath: '/dev/null' });
     yield* startupStage('creating_authentication');
     const database = yield* makeAuthDatabase(configuration);
-    const core = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)));
+    const core = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
+    );
     const resolver = yield* Layer.build(
       PrincipalResolverLive({ authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }).pipe(Layer.provide(core)),
     );
@@ -289,7 +525,11 @@ const serve = Effect.scoped(
     const setupKeyBound = yield* Ref.make(false);
     const selectedCookies = new Map<string, string>();
     yield* startupStage('composing_runtime');
-    const runtimeCore = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+    const runtimeCore = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+      Layer.provide(DatabaseConfigLive),
+    );
     const runtimeResolver = PrincipalResolverLive({
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
     }).pipe(Layer.provide(runtimeCore));
@@ -301,7 +541,7 @@ const serve = Effect.scoped(
     );
     const issuer = GatewayIssuerLive.pipe(
       Layer.provide(ShellInstalledModuleCatalogLive.pipe(Layer.provide(composition))),
-      Layer.provide(GatewayScopeGrantRegistrarLive),
+      Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer))),
     );
     // The child scripts one access gate for the fixture's own manager journey: a scripted ALLOW, and the
     // tenant's own companies for the company question.
@@ -310,6 +550,7 @@ const serve = Effect.scoped(
     );
     const [productionAuthentication, productionIssuer, ...productionArguments] = shellProductionRuntimeArguments;
     const observedProductionIssuer = observeProductionIssuer(issuerOutcomes).pipe(Layer.provide(productionIssuer));
+    const customerPageSpanTracer = makeCustomerPageSpanTracer(yield* Clock.Clock);
     const runtime = productionGate
       ? makeShellAuthenticationApiRuntime(productionAuthentication, observedProductionIssuer, ...productionArguments)
       : makeShellAuthenticationApiRuntime(
@@ -335,6 +576,7 @@ const serve = Effect.scoped(
                 ),
               ),
             ),
+            Layer.provideMerge(Layer.succeed(Tracer.Tracer, customerPageSpanTracer)),
           ),
         }
       : runtime;

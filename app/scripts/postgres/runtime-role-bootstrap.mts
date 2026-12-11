@@ -23,7 +23,11 @@ import {
 import { selectDatabaseIdentities } from '../../packages/core-runtime/src/db/config.ts';
 import { DATABASE_ROLE_GRANT_MANIFEST, TRUST_ROUTINES } from './database-role-manifest.mts';
 import type { DatabaseRoleGrantManifestEntry } from './database-role-manifest.mts';
-import { PRICING_RUNTIME_ROUTINE_SIGNATURES, PRICING_RUNTIME_TABLE_GRANTS } from './runtime-role-grants.mts';
+import {
+  PRICING_RUNTIME_ROUTINE_SIGNATURES,
+  PRICING_RUNTIME_TABLE_GRANTS,
+  SHARED_RUNTIME_REVOKED_SEQUENCES,
+} from './runtime-role-grants.mts';
 
 const tableExistsQuery = 'select pg_catalog.to_regclass($1) is not null as exists';
 const routineExistsQuery = 'select pg_catalog.to_regprocedure($1) is not null as exists';
@@ -197,6 +201,19 @@ export const grantSharedRuntimeRole = (
             yield* query(
               client,
               `alter default privileges in schema ${schema} grant usage, select on sequences to ontos_runtime`,
+            );
+          }
+        }),
+      { concurrency: 1, discard: true },
+    );
+    yield* Effect.forEach(
+      SHARED_RUNTIME_REVOKED_SEQUENCES,
+      (sequence) =>
+        Effect.gen(function* revokeSharedSequenceEffect() {
+          if (yield* exists(client, tableExistsQuery, sequence)) {
+            yield* query(
+              client,
+              `revoke all on sequence ${qualifiedRelation(sequence)} from public, ${quoteIdentifier(entry.identity.role)}`,
             );
           }
         }),

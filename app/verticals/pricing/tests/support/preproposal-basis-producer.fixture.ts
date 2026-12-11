@@ -1,7 +1,13 @@
 // @effect-diagnostics asyncFunction:off nestedEffectGenYield:off nodeBuiltinImport:off globalJsonInEffect:off strictEffectProvide:off -- Native proof producer child is a process entrypoint that reads private config and writes protocol frames on inherited file descriptors; expires: 2027-03-31.
 import { readFileSync, writeSync } from 'node:fs';
 import { inspect } from 'node:util';
-import { DatabaseConfig, TrustedPrincipalContextSchema, parseDatabaseConfig } from '@app/core-runtime';
+import {
+  DatabaseConfig,
+  TrustedPrincipalContextSchema,
+  parseDatabaseConfig,
+  DATABASE_POOLS,
+  CoreDatabasePool,
+} from '@app/core-runtime';
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Context, Effect, Layer, Redacted, Schema } from 'effect';
@@ -139,7 +145,10 @@ const execute = Effect.gen(function* executePreproposalPricingSetup() {
       const stored = yield* Effect.scoped(
         Effect.gen(function* storeWithinDatabaseScope() {
           const databaseContext = yield* Layer.build(
-            CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration))),
+            CoreDatabaseLive.pipe(
+              Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+              Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+            ),
           );
           const database = Context.get(databaseContext, CoreDatabase);
           const scope = {

@@ -10,6 +10,8 @@ import {
   makeActionRuntimeLive,
   parseDatabaseConfig,
   parseDatabaseConnectionPair,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -177,7 +179,10 @@ export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNat
           inherited,
         );
         const database = Layer.succeed(DatabaseConfig, runtime);
-        const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+        const persistence = CorePersistenceLive.pipe(
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+          Layer.provide(database),
+        );
         const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
         const gate = ModuleStateGateLive.pipe(Layer.provide(states));
         const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));

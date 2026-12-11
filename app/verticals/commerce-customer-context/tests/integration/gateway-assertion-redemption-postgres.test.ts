@@ -62,7 +62,7 @@ import {
 } from '../support/gateway-redemption-restart-child.ts';
 
 const issuer = 'https://commerce_customer_context-gateway-postgres.ontos.test';
-const audience = 'commerce_customer_context-gateway-postgres';
+const audience = 'commerce-customer-context';
 const jti = '79700000-0000-4000-8000-000000000001';
 const relations = defineRelations({ gatewayAssertionRedemptions });
 const DatabaseEpochRowSchema = Schema.Struct({ nowEpochSeconds: Schema.FiniteFromString });
@@ -95,10 +95,7 @@ it.live('durably rejects replay through the exact global least-privilege table',
   Effect.scoped(
     Effect.gen(function* gatewayAssertionPostgresProof() {
       const { admin: adminClient, runtime: runtimeClient } = yield* redemptionClients;
-      const executor = yield* makeWithDefaults({ relations }).pipe(
-        Effect.provideService(PgClient.PgClient, runtimeClient),
-      );
-      const redemption = makeGatewayAssertionRedemption(executor);
+      const redemption = makeGatewayAssertionRedemption(runtimeClient);
       const cleanup = adminClient.unsafe(
         'delete from commerce_customer_context.gateway_assertion_redemptions where issuer = $1',
         [issuer],
@@ -129,13 +126,12 @@ it.live('durably rejects replay through the exact global least-privilege table',
       }
       // A different native pool proves cross-instance persistence; the separate-process case below proves restart.
       const secondClients = yield* redemptionClients;
-      const restartedExecutor = yield* makeWithDefaults({ relations }).pipe(
-        Effect.provideService(PgClient.PgClient, secondClients.runtime),
-      );
-      const replay = yield* makeGatewayAssertionRedemption(restartedExecutor).consume(assertion).pipe(Effect.flip);
+      const replay = yield* makeGatewayAssertionRedemption(secondClients.runtime).consume(assertion).pipe(Effect.flip);
       expect(Schema.is(GatewayAssertionReplayError)(replay)).toBe(true);
 
-      yield* redemption.consume({ ...assertion, audience: `${audience}-other` });
+      // Another audience's assertion is never redeemed here: the owner redeems only its own audience.
+      const foreign = yield* redemption.consume({ ...assertion, audience: `${audience}-other` }).pipe(Effect.flip);
+      expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
 
       const [grant] = yield* adminClient.unsafe<GrantRow>(
         `select

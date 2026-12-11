@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
@@ -132,6 +133,13 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
   for (const module of snapshot.composition.modules) {
     yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
   }
+  // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+    principalId: system.principalId,
+    snapshot,
+    tenantId,
+  });
   const spiceDb = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
   const grantHuman = (includeRetention: boolean) =>
     grantTestTenantRoleAccess({

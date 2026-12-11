@@ -39,7 +39,9 @@ import {
   makeReadRuntimeLive,
   ContextAccessLive,
   OperationalScopeResolver,
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   DatabaseConfig,
   GatewayScopeGrantRegistrarLive,
@@ -79,7 +81,7 @@ import {
   OperationalScopeResolverLive,
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
+import { AccessDecisionGate, withAdmissionReads } from '@app/core-runtime/access/enforcement';
 import type { GatewayContextProblem } from '@app/shared-contracts';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Cookies, HttpApiBuilder, HttpEffect, HttpServerResponse, Layer } from '@modern-js/bff-effect/effect-edge';
@@ -99,10 +101,12 @@ import {
   Redacted,
   References,
   Schema,
+  Struct,
   Tracer,
   Logger,
 } from 'effect';
-import { FetchHttpClient, HttpServerRequest } from 'effect/http';
+import { Reactivity } from 'effect/reactivity';
+import { FetchHttpClient, HttpClient, HttpServerRequest } from 'effect/http';
 import { flow } from 'effect/Function';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import {
@@ -185,6 +189,7 @@ import {
 } from './access-admin/session.ts';
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { ModuleApiTransportLive } from '../src/module-api/transport.ts';
+import { OwnerResourceGateway, OwnerResourceGatewayLive } from './modules/owner-resource-gateway.ts';
 import {
   admitSymmyCaller,
   SymmyHostMount,
@@ -237,8 +242,9 @@ import {
   ResolvedModuleTargetSchema,
   SelfApiKeyListResponseSchema,
   ShellCompositionSchema,
+  OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
   ShellResourceResponseSchema,
-  ShellSearchResponseSchema,
   SignInResponseSchema,
   SupportImpersonationResponseSchema,
   SwitchLegalEntityResponseSchema,
@@ -261,6 +267,7 @@ import type {
   ShellPolicyConflictProblem,
   ShellPolicyUnprocessableProblem,
   ShellPreconditionRequiredProblem,
+  ShellSearchRestartRequiredProblem,
   ShellSelectionRequiredProblem,
   ShellReloadRequiredProblem,
   ShellTargetForbiddenProblem,
@@ -343,6 +350,8 @@ import type {
 } from './modules/installed-module-catalog.ts';
 import { InstalledOutboxMatcherLive } from './modules/installed-outbox-matcher.ts';
 import { ShellCompositionFactoryLive } from './modules/shell-composition.ts';
+import { OntosSearchRequestRejected } from './ontos-search/contracts.ts';
+import { OntosSearchCorpusLive, OntosSearchFactoryLive } from './ontos-search/service.ts';
 import { CapturedShellCompositionCatalog, narrowToCapturedRelease } from './modules/captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './modules/shell-governed-read-definitions.ts';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
@@ -350,7 +359,12 @@ import { SHELL_HOST_APP_ID } from '@app/core-runtime/sdk/core';
 import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
 import { authenticateHostedOperation, hostedOperationProblems } from './core-hosted-operations.ts';
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
-import { StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
+import {
+  StorefrontAdmissionRequest,
+  StorefrontClientAdmission,
+  storefrontRequestShare,
+  storefrontSearchReadShare,
+} from './auth/storefront-client/admission.ts';
 import { StorefrontClientAdmissionLive } from './auth/storefront-client/admission.service.ts';
 import { StorefrontClientRegistryBinding, readRegistryBinding } from './auth/storefront-client/registry-binding.ts';
 import { forwardStorefrontRegistryRelease } from './auth/storefront-client/registry-release-transport.ts';
@@ -394,6 +408,26 @@ const headerValue = (headers: RequestHeaders, name: string): string | undefined 
 
 const correlationFromRequest = (request: RequestWithHeaders): string =>
   headerValue(request.headers, 'x-correlation-id') ?? 'missing';
+
+/**
+ * The storefront request a delegated exchange names, as the edge sends it (`STOREFRONT_REQUEST_HEADER` of
+ * `@app/shared-contracts/storefront-request`; this composition root takes no value import beyond its reviewed ones).
+ */
+const STOREFRONT_REQUEST_HEADER = 'x-ontos-storefront-request';
+/** `STOREFRONT_SEARCH_READ_HEADER` and its one value, of the same module. */
+const STOREFRONT_SEARCH_READ_HEADER = 'x-ontos-storefront-search-read';
+const STOREFRONT_SEARCH_READ = 'search';
+const generatedRequestIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** The edge states that the exchange serves a read-only storefront search (`STOREFRONT_SEARCH_READ_HEADER`). */
+const storefrontSearchReadOf = (request: RequestWithHeaders): boolean =>
+  headerValue(request.headers, STOREFRONT_SEARCH_READ_HEADER) === STOREFRONT_SEARCH_READ;
+
+/** The storefront request an edge exchange names (`STOREFRONT_REQUEST_HEADER`), when it names a generated one. */
+const storefrontRequestOf = (request: RequestWithHeaders): Option.Option<string> =>
+  Option.filter(Option.fromNullishOr(headerValue(request.headers, STOREFRONT_REQUEST_HEADER)), (value) =>
+    generatedRequestIdentifier.test(value),
+  );
 
 const requestLogAnnotations = (
   request: RequestWithHeaders,
@@ -892,6 +926,27 @@ const shellPolicyUnprocessableProblem = (): ShellPolicyUnprocessableProblem =>
     'https://ontos.dev/problems/policy-violation',
   );
 
+/**
+ * A search continuation that is not the caller's continuation of the request under its current
+ * access: a 422 the client tells apart from a refused filter and answers by restarting from the
+ * first page, never a reload of the application.
+ */
+const shellSearchRestartRequiredProblem = (): ShellSearchRestartRequiredProblem =>
+  extendedProblemDetails(
+    'ShellSearchRestartRequiredProblem',
+    'The search continuation no longer matches your access or the results. Restart from the first page.',
+    422,
+    'Search restart required',
+    'https://ontos.dev/problems/search-restart-required',
+    { reason: 'cursor' as const },
+  );
+
+/** A discovery request refused as asked: a stale continuation restarts; anything else is a policy refusal. */
+const ontosSearchRefusalProblem = (
+  refusal: OntosSearchRequestRejected,
+): ShellPolicyUnprocessableProblem | ShellSearchRestartRequiredProblem =>
+  refusal.code === 'cursor' ? shellSearchRestartRequiredProblem() : shellPolicyUnprocessableProblem();
+
 const shellInvalidRequestProblem = (): ShellInvalidRequestProblem =>
   problemDetails(
     'ShellInvalidRequestProblem',
@@ -1059,6 +1114,8 @@ const shellReadProblem = (
     Match.exhaustive,
   );
 
+const isOntosSearchRequestRejected = Schema.is(OntosSearchRequestRejected);
+
 const shellListReadProblem = (error: ReadCoreError) => {
   const mappedProblem = shellReadProblem(error);
   return Predicate.isTagged(mappedProblem, 'ShellTargetNotFoundProblem') ? shellInternalProblem() : mappedProblem;
@@ -1085,6 +1142,7 @@ type ShellProblem =
   | ShellInternalProblem
   | ShellPolicyConflictProblem
   | ShellPolicyUnprocessableProblem
+  | ShellSearchRestartRequiredProblem
   | ShellSelectionRequiredProblem
   | ShellTargetForbiddenProblem
   | ShellTargetNotFoundProblem;
@@ -1468,16 +1526,6 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
 
 export type { ShellResourceGateways } from './modules/shell-resources.ts';
 
-const unavailableResourceGateways: ShellResourceGateways = {
-  resource: {
-    detail: () => Effect.fail(new ShellProviderUnavailableError()),
-    timeline: () => Effect.fail(new ShellProviderUnavailableError()),
-  },
-  search: {
-    search: () => Effect.fail(new ShellProviderUnavailableError()),
-  },
-};
-
 const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resources', (handlers) =>
   handlers
     .handle('search', ({ payload, request }) =>
@@ -1493,11 +1541,46 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
           })
           .pipe(
             Effect.provideService(CapturedShellCompositionCatalog, catalog),
-            Effect.catch((error) => pipe(error, shellListReadProblem, failShellProblem)),
+            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+            // A request the module cannot answer as asked is never retried as is: 422, not 503. A stale
+            // continuation is its own 422 the client answers by restarting from the first page.
+            Effect.catch((error) =>
+              failShellProblem(
+                isOntosSearchRequestRejected(error) ? ontosSearchRefusalProblem(error) : shellListReadProblem(error),
+              ),
+            ),
           );
-        return yield* decodeResponse(ShellSearchResponseSchema, response, shellInternalProblem);
+        return yield* decodeResponse(OntosSearchResponseSchema, response, shellInternalProblem);
       }).pipe(
         recoverUnexpectedDefect(request, 'Unexpected Shell search defect', () =>
+          failShellProblem(shellInternalProblem()),
+        ),
+      ),
+    )
+    .handle('suggestions', ({ payload, request }) =>
+      Effect.gen(function* suggestionsHandler() {
+        const session = yield* requireShellSession(request.headers);
+        const catalog = yield* captureShellRelease(payload.compositionRevision);
+        const governedReads = yield* ShellGovernedReads;
+        const response = yield* governedReads
+          .suggestions({
+            correlationId: correlationFromRequest(request),
+            principal: session.principal,
+            ...payload,
+          })
+          .pipe(
+            Effect.provideService(CapturedShellCompositionCatalog, catalog),
+            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+            // A typeahead request has no continuation: every refusal is a policy refusal, never retried as is.
+            Effect.catch((error) =>
+              failShellProblem(
+                isOntosSearchRequestRejected(error) ? shellPolicyUnprocessableProblem() : shellListReadProblem(error),
+              ),
+            ),
+          );
+        return yield* decodeResponse(OntosSearchSuggestionsResponseSchema, response, shellInternalProblem);
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell search suggestions defect', () =>
           failShellProblem(shellInternalProblem()),
         ),
       ),
@@ -2442,56 +2525,72 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
       ),
     )
     .handle('issueDelegatedGatewayContext', ({ headers, payload, request }) =>
-      Effect.gen(function* issueDelegatedGatewayContextHandler() {
-        yield* requireGatewayRelease(payload.compositionRevision);
-        const keys = yield* ApiKeyService;
-        const rawKey = headers['x-api-key'];
-        if (rawKey === undefined || rawKey.trim().length === 0) {
-          return yield* failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem());
-        }
-        const verified = yield* keys
-          .verify(rawKey)
-          .pipe(Effect.catch((error) => failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))));
-        yield* refuseStorefrontClientCaller(verified.providerKeyId);
-        const delegationNamespaceRegistry = yield* delegationNamespaceRegistryEffect.pipe(
-          Effect.catchTag('GatewayDelegationError', () =>
-            failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem()),
-          ),
-        );
-        return yield* issueDelegatedGatewayContextAssertion({
-          payload,
-          requestCorrelation: correlationFromRequest(request),
-          verifiedProviderKeyId: verified.providerKeyId,
-        }).pipe(
-          Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
-          Effect.catchTags({
-            GatewayDelegationError: (error) =>
-              Match.value(error.code).pipe(
-                Match.when('authentication_required', () =>
-                  failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem()),
-                ),
-                Match.when('forbidden', () => failApiKeyGatewayProblem(gatewayForbiddenProblem())),
-                Match.when('unavailable', () => failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
-                Match.when('reload_required', () =>
-                  failApiKeyGatewayProblem(
-                    extendedProblemDetails(
-                      'GatewayReloadRequiredProblem',
-                      'The document release is no longer admitted. Reload to continue.',
-                      409,
-                      'Reload required',
-                      'https://ontos.dev/problems/gateway-reload-required',
-                      { reloadRequired: true as const },
+      // One mint resolves each key and asks each identity question once (`withAdmissionReads`).
+      withAdmissionReads(
+        Effect.gen(function* issueDelegatedGatewayContextHandler() {
+          yield* requireGatewayRelease(payload.compositionRevision);
+          const keys = yield* ApiKeyService;
+          const rawKey = headers['x-api-key'];
+          if (rawKey === undefined || rawKey.trim().length === 0) {
+            return yield* failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem());
+          }
+          const verified = yield* keys
+            .verify(rawKey)
+            .pipe(Effect.catch((error) => failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))));
+          yield* refuseStorefrontClientCaller(verified.providerKeyId);
+          const delegationNamespaceRegistry = yield* delegationNamespaceRegistryEffect.pipe(
+            Effect.catchTag('GatewayDelegationError', () =>
+              failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem()),
+            ),
+          );
+          const requestCorrelation = correlationFromRequest(request);
+          return yield* issueDelegatedGatewayContextAssertion({
+            payload,
+            requestCorrelation,
+            verifiedProviderKeyId: verified.providerKeyId,
+          }).pipe(
+            Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
+            // The exchanges of one storefront request share its client binding read: one caller, one request the
+            // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
+            // it; an exchange that names no generated request shares nothing. A read-only storefront search shares
+            // the caller's binding reads across requests for five seconds (`storefrontSearchReadShare`).
+            Effect.provideService(
+              StorefrontAdmissionRequest,
+              Option.map(storefrontRequestOf(request), (storefrontRequest) =>
+                storefrontSearchReadOf(request)
+                  ? storefrontSearchReadShare(verified.providerKeyId)
+                  : storefrontRequestShare(verified.providerKeyId, storefrontRequest),
+              ),
+            ),
+            Effect.catchTags({
+              GatewayDelegationError: (error) =>
+                Match.value(error.code).pipe(
+                  Match.when('authentication_required', () =>
+                    failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem()),
+                  ),
+                  Match.when('forbidden', () => failApiKeyGatewayProblem(gatewayForbiddenProblem())),
+                  Match.when('unavailable', () => failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
+                  Match.when('reload_required', () =>
+                    failApiKeyGatewayProblem(
+                      extendedProblemDetails(
+                        'GatewayReloadRequiredProblem',
+                        'The document release is no longer admitted. Reload to continue.',
+                        409,
+                        'Reload required',
+                        'https://ontos.dev/problems/gateway-reload-required',
+                        { reloadRequired: true as const },
+                      ),
                     ),
                   ),
+                  Match.exhaustive,
                 ),
-                Match.exhaustive,
-              ),
-            GatewayIssuerError: (error) => pipe(error, gatewayIssuerProblem, failApiKeyGatewayProblem),
-          }),
-        );
-      }).pipe(
-        recoverUnexpectedDefect(request, 'Unexpected gateway delegation defect', () =>
-          failApiKeyGatewayProblem(gatewayInternalProblem()),
+              GatewayIssuerError: (error) => pipe(error, gatewayIssuerProblem, failApiKeyGatewayProblem),
+            }),
+          );
+        }).pipe(
+          recoverUnexpectedDefect(request, 'Unexpected gateway delegation defect', () =>
+            failApiKeyGatewayProblem(gatewayInternalProblem()),
+          ),
         ),
       ),
     ),
@@ -2534,7 +2633,11 @@ const storefrontClientTokenHandlersLive = storefrontClientTokenGroupLive.pipe(
   Layer.provide(storefrontClientTokenBoundaryLive),
 );
 
-const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
+/** The Shell's Core pool, stated once: every Core persistence layer of the Shell opens it. */
+const shellCorePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+);
+const corePersistenceLive = shellCorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
 /**
  * The five enforcement ports this composition reads its authority through (CUTOVER-PLAN §3.1).
  * They stay in the output on purpose: the Action and Read runtimes bind the same gate through
@@ -2542,7 +2645,7 @@ const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfi
  */
 const accessEnforcementPortsLive = AccessEnforcementPortsLive.pipe(
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(shellCorePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(ShellCryptoLive),
 );
@@ -3383,7 +3486,7 @@ const shellReadAuthorityLayerFor = (shellReadAuthority: ActiveApplicationComposi
     : Layer.succeed(ActiveApplicationCompositionService, shellReadAuthority);
 const approvedGatewayIssuerLive = GatewayIssuerLive.pipe(
   Layer.provide(approvedModuleCatalogLive),
-  Layer.provide(GatewayScopeGrantRegistrarLive),
+  Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer))),
 );
 type ShellGatewayIssuerLayer = Layer.Layer<GatewayIssuer, Layer.Error<typeof approvedGatewayIssuerLive>>;
 
@@ -3416,7 +3519,7 @@ export const makeShellAuthenticationApiRuntime = (
     loadInstalledModuleCatalog,
     enableInstalledOutboxMatcher = false,
     contextAccessLayer = defaultContextAccessLive,
-    resourceGateways = unavailableResourceGateways,
+    resourceGateways,
     scopedModuleStateFactory = defaultScopedModuleStateFactory,
     externalIdentityDeploymentLayer = ExternalIdentityNotInstalledLive,
     accessDecisionLayer,
@@ -3426,7 +3529,7 @@ export const makeShellAuthenticationApiRuntime = (
   const runtimeCorePersistenceLive =
     runtimeDatabase === undefined
       ? corePersistenceLive
-      : CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeDatabase.runtime)));
+      : shellCorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeDatabase.runtime)));
   const runtimeAuthConfigLive =
     runtimeDatabase === undefined
       ? AuthConfigLive
@@ -3523,81 +3626,68 @@ export const makeShellAuthenticationApiRuntime = (
   const identityLifecycleLayer = IdentityLifecycleLive.pipe(
     Layer.provide(Layer.mergeAll(actionRuntimeLayer, runtimeApiKeyServiceLive, runtimePrincipalResolverLive)),
   );
+  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; it calls no owner.
+  const ontosSearchFactoryLayer = OntosSearchFactoryLive.pipe(
+    Layer.provide(OntosSearchCorpusLive.pipe(Layer.provide(runtimeCorePersistenceLive))),
+  );
   const shellGovernedReadsLayer = Layer.unwrap(
-    GatewayIssuer.pipe(
-      Effect.map((gatewayIssuer) => {
-        const providerAssertionIssuer = {
-          issueAssertion: ({
-            appId,
+    Effect.gen(function* composeShellGovernedReads() {
+      const gatewayIssuer = yield* GatewayIssuer;
+      const gateways = resourceGateways ?? { resource: yield* OwnerResourceGateway };
+      const issueProviderAssertion = ({
+        appId,
+        compositionRevision,
+        context,
+      }: {
+        readonly appId: string;
+        readonly compositionRevision: string;
+        readonly context: ShellResourceContext;
+      }) =>
+        gatewayIssuer
+          .issue({
+            audience: appId,
             compositionRevision,
-            context,
-          }: {
-            readonly appId: string;
-            readonly compositionRevision: string;
-            readonly context: ShellResourceContext;
-          }) =>
-            gatewayIssuer
-              .issue({
-                audience: appId,
-                compositionRevision,
-                principal: withOptionalProperty(
-                  withOptionalProperty(
-                    withOptionalProperty(
-                      withOptionalProperty(
-                        {
-                          authMethod: context.authMethod,
-                          principalId: context.principalId,
-                          tenantId: context.tenantId,
-                        },
-                        context.legalEntityId !== undefined,
-                        'legalEntityId',
-                        context.legalEntityId,
-                        {},
-                      ),
-                      context.authBindingId !== undefined,
-                      'authBindingId',
-                      context.authBindingId,
-                      {},
-                    ),
-                    context.authContextRef !== undefined,
-                    'authContextRef',
-                    context.authContextRef,
-                    {},
-                  ),
-                  context.impersonatedByPrincipalId !== undefined,
-                  'impersonatedByPrincipalId',
-                  context.impersonatedByPrincipalId,
-                  {},
-                ),
-              })
-              .pipe(
-                Effect.map(({ token }) => `Bearer ${token}`),
-                Effect.catchTag('GatewayIssuerError', () => Effect.fail(new ShellProviderUnavailableError())),
+            principal: Struct.pick(context, [
+              'authBindingId',
+              'authContextRef',
+              'authenticationNamespaceId',
+              'authMethod',
+              'impersonatedByPrincipalId',
+              'legalEntityId',
+              'principalId',
+              'tenantId',
+              'trustedStorefrontId',
+            ]),
+          })
+          .pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(new ShellProviderUnavailableError())));
+      const providerAssertionIssuer = {
+        issueAssertion: (input: Parameters<typeof issueProviderAssertion>[0]) =>
+          issueProviderAssertion(input).pipe(
+            Effect.map(({ apiBaseUrl, token }) => ({ apiBaseUrl, authorization: Redacted.make(`Bearer ${token}`) })),
+          ),
+      };
+      const definitionsLayer = createShellGovernedReadDefinitionsLayer(
+        gateways,
+        providerAssertionIssuer,
+        scopedModuleStateFactory,
+      );
+      return Layer.unwrap(
+        Effect.gen(function* makeShellHostedReadRuntime() {
+          const registrations = yield* ShellGovernedReadDefinitions;
+          const authority = yield* ActiveApplicationCompositionService;
+          const capturedAuthority = narrowToCapturedRelease(authority);
+          return createShellGovernedReadsLayer(registrations).pipe(
+            Layer.provide(
+              makeReadRuntimeLive(ultramodernDeliveryUnit, { shellSystemReads: registrations }).pipe(
+                Layer.provide(Layer.succeed(ActiveApplicationCompositionService, capturedAuthority)),
               ),
-        };
-        const definitionsLayer = createShellGovernedReadDefinitionsLayer(
-          resourceGateways,
-          providerAssertionIssuer,
-          scopedModuleStateFactory,
-        );
-        return Layer.unwrap(
-          Effect.gen(function* makeShellHostedReadRuntime() {
-            const registrations = yield* ShellGovernedReadDefinitions;
-            const authority = yield* ActiveApplicationCompositionService;
-            const capturedAuthority = narrowToCapturedRelease(authority);
-            return createShellGovernedReadsLayer(registrations).pipe(
-              Layer.provide(
-                makeReadRuntimeLive(ultramodernDeliveryUnit, { shellSystemReads: registrations }).pipe(
-                  Layer.provide(Layer.succeed(ActiveApplicationCompositionService, capturedAuthority)),
-                ),
-              ),
-            );
-          }),
-        ).pipe(Layer.provide(definitionsLayer));
-      }),
-    ),
+            ),
+          );
+        }),
+      ).pipe(Layer.provide(definitionsLayer));
+    }),
   ).pipe(
-    Layer.provide(issuerLayer),
+    Layer.provide(Layer.mergeAll(issuerLayer, OwnerResourceGatewayLive.pipe(Layer.provide(shellReadAuthorityLayer)))),
     Layer.provide(
       Layer.mergeAll(
         sharedOperationLayers,
@@ -3607,6 +3697,7 @@ export const makeShellAuthenticationApiRuntime = (
         contextAccessLayer,
         accessEnforcementLive,
         ShellCompositionFactoryLive,
+        ontosSearchFactoryLayer,
         ShellResourceServicesFactoryLive,
       ),
     ),
@@ -3924,7 +4015,7 @@ export const shellProductionRuntimeArguments = Object.freeze([
   undefined,
   true,
   CommerceExternalIdentityContextAccessLive,
-  unavailableResourceGateways,
+  undefined,
   defaultScopedModuleStateFactory,
   CommerceExternalIdentityDeploymentLive,
 ] as const);

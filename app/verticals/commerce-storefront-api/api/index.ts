@@ -19,7 +19,9 @@ import {
 } from '@app/commerce-storefront-api-contracts/openapi';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
+  CoreDatabasePool,
   CorePersistenceLive,
+  DATABASE_POOLS,
   DatabaseConfigLive,
   ModuleStateGateLive,
   TenantModuleStateServiceLive,
@@ -57,6 +59,7 @@ import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-
 import { marketsChannelIngressLive } from './ingress/markets-ingress.ts';
 import { customerEnrollmentsChannelIngressLive } from './ingress/customer-enrollments-ingress.ts';
 import { customerEnrollmentDetailChannelIngressLive } from './ingress/customer-enrollment-detail-ingress.ts';
+import { searchChannelIngressLive } from './ingress/search-ingress.ts';
 // </generated-governed-http-handler-imports>
 
 // Readiness only: a public route is published when its owner capability is real (ADR-0034).
@@ -150,6 +153,7 @@ const apiHandlersLive = Layer.mergeAll(
   marketsChannelIngressLive,
   customerEnrollmentsChannelIngressLive,
   customerEnrollmentDetailChannelIngressLive,
+  searchChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
@@ -161,6 +165,7 @@ const channelGatewayDependenciesLive = Layer.mergeAll(
   ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive),
     Layer.provide(CorePersistenceLive),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
     Layer.provide(DatabaseConfigLive),
   ),
   ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive)),

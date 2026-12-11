@@ -42,7 +42,7 @@ import { makeModuleContractFixture } from '../../src/testing/module-contract.ts'
 import { writeTestTenantScopes } from '../../src/testing/tenant-access.ts';
 import { testOperationalScopeResolver as baseTestOperationalScopeResolver } from '../fixtures/operational-scope.ts';
 import { allowTenantPermissions, openActionRuntimeOptions } from '../support/action-runtime-options.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { injectStatementFaults } from '../support/database-faults.ts';
 import { makeInstalledCatalogFixture as catalogFrom } from '../support/installed-catalog.ts';
 
@@ -120,7 +120,7 @@ const withDatabase = <Value, Error, Requirements>(
   Effect.scoped(
     Effect.gen(function* tenantModuleStateDatabaseScope() {
       const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-      const database = yield* makeCoreDatabase(configuration);
+      const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
       return yield* operation(database).pipe(
         Effect.provideService(InstalledModuleCatalogService, {
           loadForRevision: (_compositionRevision) => Effect.succeed(installedCatalog),
@@ -801,8 +801,14 @@ const tenantModuleStateIntrinsicSerialization = withDatabase((observer) =>
   Effect.gen(function* serializesIntrinsicActivationWithProviderSuspension() {
     const crypto = yield* SecureRandom.SecureRandom;
     const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-    const providerDatabase = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
-    const consumerDatabase = yield* makeCoreDatabase({ ...configuration, maxConnections: 1 });
+    const providerDatabase = yield* makeCoreDatabase(configuration, {
+      ...DATABASE_POOLS.ownerRequest,
+      maxConnections: 1,
+    });
+    const consumerDatabase = yield* makeCoreDatabase(configuration, {
+      ...DATABASE_POOLS.ownerRequest,
+      maxConnections: 1,
+    });
     const target = testModuleKey('serialized-target', tenantOne);
     const provider = testModuleKey('serialized-provider', tenantOne);
     const transitive = testModuleKey('serialized-transitive', tenantOne);

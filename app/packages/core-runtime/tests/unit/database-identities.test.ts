@@ -28,6 +28,7 @@ it('declares unique roles, URL keys, and Hyperdrive bindings', () => {
     'shell_gateway_issuer',
     'party_registry_runtime',
     'party_registry_worker',
+    'assortment_runtime',
   ]);
 });
 
@@ -38,7 +39,11 @@ it('lets exactly one identity register gateway scope grants', () => {
 
 it('runs protected Actions only on the request identities', () => {
   const runners = DATABASE_IDENTITIES.filter((identity) => identity.runsActions);
-  expect(runners.map((identity) => identity.role)).toEqual(['ontos_runtime', 'party_registry_runtime']);
+  expect(runners.map((identity) => identity.role)).toEqual([
+    'ontos_runtime',
+    'party_registry_runtime',
+    'assortment_runtime',
+  ]);
   for (const identity of runners) {
     expect(identity.scopeAuthority).not.toBe('none');
     expect(identity.registersGatewayScopeGrants).toBe(false);
@@ -61,6 +66,7 @@ it('maps each gateway audience to exactly one gateway-grant role', () => {
 
 it('resolves gateway scope roles only for enrolled audiences', () => {
   expect(Option.getOrNull(gatewayScopeGrantRoleForAudience('party-registry'))).toBe('party_registry_runtime');
+  expect(Option.getOrNull(gatewayScopeGrantRoleForAudience('assortment'))).toBe('assortment_runtime');
   expect(Option.isNone(gatewayScopeGrantRoleForAudience('catalog'))).toBe(true);
   expect(Option.isNone(gatewayScopeGrantRoleForAudience('shell-super-app'))).toBe(true);
 });
@@ -71,6 +77,6 @@ it('uses canonical owner module keys', () => {
       expect(identity.ownerModuleKey).toMatch(MODULE_KEY_PATTERN);
     }
   }
-  expect(DEDICATED_IDENTITY_MODULE_KEYS).toEqual(['party.registry']);
+  expect(DEDICATED_IDENTITY_MODULE_KEYS).toEqual(['party.registry', 'commerce.assortment']);
   expect(BEARER_ASSERTION_ROLE_SETTINGS).toEqual(['log_parameter_max_length=0', 'log_parameter_max_length_on_error=0']);
 });

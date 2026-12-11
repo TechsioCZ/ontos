@@ -13,6 +13,13 @@ const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead'
 export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
 
 interface ChannelRouteDeclaration {
+  /**
+   * `question` on a public read whose whole question is the strict JSON body of a `POST`, because it is free text a
+   * customer typed (ADR-0037, decision 8, proposed). The request keeps nothing the caller sent beside the body: its
+   * correlation id is generated and its trace starts anew, so the question never travels on in a header, a span or a
+   * log line.
+   */
+  readonly body?: 'question';
   readonly channels: readonly StorefrontChannel[];
   readonly form: ChannelRouteForm;
   /**
@@ -43,6 +50,12 @@ export type ChangeRouteKey = Extract<Operation, { readonly method: 'DELETE' | 'P
 
 /** The operations that read: handled as `publicRead` or `customerRead`, as the definition's actors say. */
 export type ReadRouteKey = Extract<Operation, { readonly method: 'GET' }>['id'];
+
+/**
+ * The operations that may be a question: a `POST`. The route's `body` says whether one is, and the handler form its
+ * definition gives it holds the handler to that (`declaredRoute`).
+ */
+export type QuestionRouteKey = Extract<Operation, { readonly method: 'POST' }>['id'];
 
 /*
  * The Product list scan. These are constants, not deployment configuration, because they decide what a page may reveal.
@@ -97,17 +110,24 @@ const hasOwnerAttempts = Schema.is(Schema.Literals(Struct.keys(ownerAttemptsOf))
  */
 const formOf = ({ annotations, method }: StorefrontEndpoint): ChannelRouteForm => {
   if (annotations.audience.actors.includes('guest')) {
-    return method === 'GET' ? 'publicRead' : 'publicAction';
+    return annotations.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED') ? 'publicAction' : 'publicRead';
   }
   return method === 'GET' ? 'customerRead' : 'customerAction';
 };
 
+/**
+ * A public read sent as a `POST` is a question (ADR-0037, decision 8, proposed): the definition states it once, as a
+ * guest endpoint with that method, and the boundary gate admits it only so.
+ */
+const bodyOf = (endpoint: StorefrontEndpoint, form: ChannelRouteForm) =>
+  form === 'publicRead' && endpoint.method === 'POST' ? { body: 'question' as const } : {};
 /** Whether a route of this form changes something: it states an Idempotency-Key and is forwarded once. */
 export const isChangeForm = (form: ChannelRouteForm): boolean => form === 'customerAction' || form === 'publicAction';
 
 const declarationOf = (endpoint: StorefrontEndpoint): ChannelRouteDeclaration => {
   const { audience, ownerOperations } = endpoint.annotations;
-  const base = { channels: audience.channels, form: formOf(endpoint), ownerCalls: ownerOperations };
+  const form = formOf(endpoint);
+  const base = { ...bodyOf(endpoint, form), channels: audience.channels, form, ownerCalls: ownerOperations };
   return hasOwnerAttempts(endpoint.operationId)
     ? { ...base, ownerAttempts: ownerAttemptsOf[endpoint.operationId](ownerOperations.length) }
     : base;
@@ -184,6 +204,9 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'retail-profile.address.list': declared('retail-profile.address.list'),
       'retail-profile.address.read': declared('retail-profile.address.read'),
       'retail-profile.read': declared('retail-profile.read'),
+      'search.full': declared('search.full'),
+      'search.list': declared('search.list'),
+      'search.suggestions': declared('search.suggestions'),
     },
     () => undefinedEndpoints.length === 0,
   ),
@@ -196,6 +219,10 @@ export const channelRoutePath = (routeKey: ChannelRouteKey) =>
   Option.getOrThrow(Option.fromNullishOr(pathsOf.get(routeKey)));
 
 export const channelRouteKeys = Struct.keys(channelRoutes);
+
+/** What a route's body is: `question` when the body is the whole free-text question of a public read. */
+export const channelRouteBody = (routeKey: ChannelRouteKey): ChannelRouteDeclaration['body'] =>
+  channelRoutes[routeKey].body;
 
 /** The least owner attempt budget a route's configuration may state. */
 export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => {

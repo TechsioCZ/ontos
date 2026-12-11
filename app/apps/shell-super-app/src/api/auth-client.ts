@@ -138,13 +138,18 @@ import type {
   SetManagedApiKeyStatusPayload,
   StartSupportImpersonationPayload,
   SupportImpersonationResponse,
+  ShellPolicyConflictProblem,
+  ShellPolicyUnprocessableProblem,
+  ShellSearchRestartRequiredProblem,
   ShellSelectionRequiredProblem,
   ShellTargetForbiddenProblem,
   ShellTargetNotFoundProblem,
   ShellResourceRequest,
   ShellResourceResponse,
-  ShellSearchPayload,
-  ShellSearchResponse,
+  OntosSearchReadInput,
+  OntosSearchResponse,
+  OntosSearchSuggestionsReadInput,
+  OntosSearchSuggestionsResponse,
 } from '../../shared/browser-api.ts';
 
 export { issueGatewayContext } from '@app/shared-contracts';
@@ -215,7 +220,14 @@ export type ShellTargetClientError =
   | ShellTargetForbiddenProblem
   | ShellTargetNotFoundProblem;
 
-export type ShellSearchClientError = ShellCompositionClientError | ShellSelectionRequiredProblem;
+export type ShellSearchClientError =
+  | ShellCompositionClientError
+  | ShellPolicyConflictProblem
+  | ShellPolicyUnprocessableProblem
+  | ShellSearchRestartRequiredProblem
+  | ShellSelectionRequiredProblem
+  | ShellTargetForbiddenProblem;
+export type ShellSearchSuggestionsClientError = Exclude<ShellSearchClientError, ShellSearchRestartRequiredProblem>;
 export type ShellResourceClientError = ShellTargetClientError;
 
 export type IdentityClientError = IdentityProblem | HttpClientError.HttpClientError | Schema.SchemaError;
@@ -334,10 +346,17 @@ export const resolveModuleTarget = (
   invokeShellAuthenticationClient(options, (client) => client.composition.resolveModuleTarget({ payload }));
 
 export const searchResources = (
-  payload: ShellSearchPayload,
+  payload: OntosSearchReadInput,
   options: ShellAuthenticationClientOptions = {},
-): Effect.Effect<ShellSearchResponse, ShellSearchClientError> =>
+): Effect.Effect<OntosSearchResponse, ShellSearchClientError> =>
   invokeShellAuthenticationClient(options, (client) => client.resources.search({ payload }));
+
+/** The typeahead suggestions of the Shell search bar: the same governed search read, without total or continuation. */
+export const suggestResources = (
+  payload: OntosSearchSuggestionsReadInput,
+  options: ShellAuthenticationClientOptions = {},
+): Effect.Effect<OntosSearchSuggestionsResponse, ShellSearchSuggestionsClientError> =>
+  invokeShellAuthenticationClient(options, (client) => client.resources.suggestions({ payload }));
 
 export const resourceDetail = (
   payload: ShellResourceRequest,

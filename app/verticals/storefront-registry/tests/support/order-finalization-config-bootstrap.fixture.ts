@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Native proof bootstrap child reads its private config file before any Effect layer exists; expires: 2027-03-31.
+import { Reactivity } from 'effect/reactivity';
+import { PgClient } from '@effect/sql-pg';
 import { readFileSync, writeSync } from 'node:fs';
 import {
   ActionRuntime,
@@ -9,6 +11,8 @@ import {
   TenantModuleStateServiceLive,
   makeActionRuntimeLive,
   parseDatabaseConfig,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -33,6 +37,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
@@ -41,6 +46,7 @@ import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,
 } from '../../shared/actions/register-storefront-application.ts';
+import { UnrecordedStaffWritersLive } from './unrecorded-staff-writers.ts';
 
 const bounded = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 const requestContext = {
@@ -78,7 +84,10 @@ const main = Effect.scoped(
       return yield* unavailable();
     }
     const database = Layer.succeed(DatabaseConfig, configuration);
-    const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(database),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -110,7 +119,13 @@ const main = Effect.scoped(
     const live = Layer.mergeAll(
       actions,
       ActionPrincipalVerifierLive,
-      GatewayAssertionRedemptionLive.pipe(Layer.provide(GatewayAssertionRedemptionDatabaseLive)),
+      // The fixture proves order finalization configuration; the application's staff search entry is not its subject.
+      UnrecordedStaffWritersLive,
+      GatewayAssertionRedemptionLive.pipe(
+        Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
+      ),
     ).pipe(
       Layer.provide(database),
       Layer.provide(

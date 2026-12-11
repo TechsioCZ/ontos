@@ -17,7 +17,12 @@ import {
 } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
-import { CoreDatabase, CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
+import {
+  CoreDatabase,
+  CoreDatabaseLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
+} from '../packages/core-runtime/src/db/client.ts';
 import type { CoreTransaction } from '../packages/core-runtime/src/db/types.ts';
 import { DatabaseConfig, parseDatabaseConnectionPair } from '../packages/core-runtime/src/db/config.ts';
 import { applicationCompositionAuthority } from '../packages/core-runtime/src/db/schema.ts';
@@ -100,6 +105,7 @@ const ApplicationCompositionAuthorityAdminDatabaseConfigLive = Layer.effect(
 
 export const ApplicationCompositionAuthorityAdminDatabaseLive = CoreDatabaseLive.pipe(
   Layer.provide(ApplicationCompositionAuthorityAdminDatabaseConfigLive),
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
   Layer.catchTag('DatabaseConnectionError', () =>
     Layer.effect(CoreDatabase, Effect.fail(unavailable('The administrative Core database is unavailable'))),
   ),

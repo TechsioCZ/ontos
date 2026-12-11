@@ -7,6 +7,7 @@ import { installOperationalScope } from '../../db/scoped-transaction.ts';
 import { accessWorkloadBindings } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
+import { admissionQuestion, rememberedAdmissionRead } from '../enforcement/admission-reads.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import { AccessWorkloadBindingSource } from '../enforcement/workload-port.ts';
 import type { AccessWorkloadBindings, WorkloadBindingQuery } from '../enforcement/workload-port.ts';
@@ -31,6 +32,9 @@ export interface AccessWorkloadBindingDatabase {
 
 const readUnavailable = (cause?: unknown): AccessDecisionUnavailable =>
   accessDecisionUnavailable('The registered workloads of this actor could not be read', cause);
+
+/** The active workload bindings of the queried principal, read in its scope for the verified workload it names. */
+const WorkloadKeysQuestion = admissionQuestion<readonly { readonly workloadKey: string }[]>('workload-keys');
 
 export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindingDatabase): AccessWorkloadBindings => ({
   readActiveWorkloadKeys: Effect.fn('AccessWorkloadBindings.readActiveWorkloadKeys')(
@@ -82,8 +86,37 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
               ),
           ),
         );
-      const keys = yield* (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
-        Effect.mapError(readUnavailable),
+      // One admission asks this once (`rememberedAdmissionRead`): the answer depends on the queried principal, the
+      // scope its rows are read in and the verified workload its assertion names.
+      const parameters = [
+        query.tenantId,
+        query.principalId,
+        query.scope.tenantId,
+        query.scope.legalEntityId ?? '',
+        ...(workload === undefined
+          ? ['no-workload']
+          : [
+              workload.sourceMode,
+              workload.workloadKey,
+              workload.bindingIncarnation,
+              workload.runReference,
+              workload.claimId ?? '',
+              workload.workerKey ?? '',
+              workload.workerModuleKey ?? '',
+              workload.originalPrincipalId ?? '',
+              workload.originalWorkloadKey ?? '',
+              workload.originalWorkloadBindingIncarnation ?? '',
+              workload.originalOwnerBindingIncarnation ?? '',
+              workload.recovery === undefined ? 'original' : 'recovery',
+            ]),
+      ];
+      const keys = yield* rememberedAdmissionRead(
+        WorkloadKeysQuestion,
+        parameters,
+        transaction !== undefined,
+        (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
+          Effect.mapError(readUnavailable),
+        ),
       );
       return new Set(keys.map(({ workloadKey }) => workloadKey));
     },

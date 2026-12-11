@@ -45,7 +45,12 @@
         "!repos/**",
         "!tools/oxlint/effect-native/tests/fixtures/**",
         "scripts/**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-        "quality-audit/knip-reporter.mts"
+        "quality-audit/knip-reporter.mts",
+        "scripts/bench/search-foundation/run.mts",
+        "scripts/search-dev-proof/cli.mts",
+        "scripts/search-local/cli.mts",
+        "scripts/search-local/composition.mts",
+        "scripts/search-local/module-credentials.mts"
       ],
       "project": [
         "scripts/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",

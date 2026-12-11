@@ -14,7 +14,8 @@ import {
   PaymentTermAffectedUseAssessmentUnavailable,
 } from '../../shared/domain/payment-term-errors.ts';
 import { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
-import type { PaymentTermAffectedUseAuthority } from '../actions/retire-payment-term.action.ts';
+import type { CustomerContextGatewayConnection } from '../../shared/domain/customer-context-gateway-credential.ts';
+import type { PaymentTermAffectedUseAuthority } from '../services/payment-term-retirement-preparation.ts';
 
 export { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
 
@@ -31,14 +32,21 @@ type AffectedUseExecutor = (
 >;
 type AuthorizedAffectedUseExecutor = (
   payload: PaymentTermAffectedUseAssessmentRequest,
-  credential: Redacted.Redacted,
+  connection: CustomerContextGatewayConnection,
   requestCorrelation: string,
 ) => Effect.Effect<
   PaymentTermAffectedUseAssessmentResponse,
   AffectedUseClientError | PaymentTermAffectedUseAssessmentUnavailable
 >;
-const executeAuthorizedAffectedUse: AuthorizedAffectedUseExecutor = (payload, credential, requestCorrelation) =>
-  executePaymentTermAffectedUseAssessmentWithAuthorization(payload, Redacted.value(credential), requestCorrelation);
+const executeAuthorizedAffectedUse: AuthorizedAffectedUseExecutor = (
+  payload,
+  { baseUrl, compositionRevision, credential },
+  requestCorrelation,
+) =>
+  executePaymentTermAffectedUseAssessmentWithAuthorization(payload, Redacted.value(credential), requestCorrelation, {
+    baseUrl,
+    compositionRevision,
+  });
 
 const unavailable = (cause: unknown): PaymentTermAffectedUseAssessmentUnavailable => {
   const failure = new PaymentTermAffectedUseAssessmentUnavailable({
@@ -102,7 +110,7 @@ export const customerPaymentTermAffectedUseAuthorityFromEnvironment = (
             requestCorrelation: correlation,
             scope,
           })
-          .pipe(Effect.flatMap((credential) => execute(payload, credential, correlation))),
+          .pipe(Effect.flatMap((connection) => execute(payload, connection, correlation))),
       );
     }),
   );

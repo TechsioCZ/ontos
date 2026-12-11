@@ -107,10 +107,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               expect((yield* currentOf(world, asker, [refA])).entries).toEqual([answer.entries[0]]);
               const owner = person(world, 'owner');
               expect((yield* downloadOf(edge, owner, a)).bytes).toEqual(first);
+              // Core Search keeps its own staff version ledger (search_*); it stores no media version.
               const stores = yield* world.admin
                 .unsafe<{ readonly table_name: string }>(
                   `select table_name from information_schema.tables where table_schema = 'core'
-                      and (table_name ilike '%document%' or table_name ilike '%version%' or table_name ilike '%revision%current%')`,
+                      and (table_name ilike '%document%' or table_name ilike '%version%' or table_name ilike '%revision%current%')
+                      and table_name not like 'search\\_%'`,
                 )
                 .pipe(Effect.orDie);
               expect(stores.map(({ table_name }) => table_name)).toEqual([]);

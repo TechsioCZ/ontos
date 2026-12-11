@@ -1,5 +1,6 @@
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
+import { DATABASE_POOLS } from '@app/core-runtime';
 import { fileURLToPath } from 'node:url';
 
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -49,7 +50,7 @@ it.layer(nativeServices, { excludeTestServices: true })('verification removal up
           purpose: 'party-verification-removal',
         });
         yield* isolated.migrateCoreSchema();
-        const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+        const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
         // Gateway redemption uses the separately journaled Contacts schema.
         yield* migrate(admin, {
           migrationsFolder: fileURLToPath(new URL('../../drizzle-contacts/', import.meta.url)),

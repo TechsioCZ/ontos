@@ -1,0 +1,313 @@
+import { Schema } from 'effect';
+
+import { OntosSearchRequestSchema, ResourceRefSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  StorefrontProductSearchRequestSchema,
+  StorefrontSearchRequestSchema,
+  StorefrontSearchSuggestionsRequestSchema,
+} from '../../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { SearchConfigurationCurrentRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
+import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
+
+/*
+ * The fixture manifest of the DEV capacity job (P-8, F-7 T4): which owner-seeded population the job measures, and
+ * every question it asks with the typed answer it must get. The manifest is produced when the worst-case population is
+ * seeded on DEV and is committed with the run, so the questions and their oracles are pinned with the SHA. It holds no
+ * secret: staff accounts are named by email (their passwords are read from the accounts file inside the job), the
+ * storefront client by the managed key the job reads from its environment.
+ */
+
+/** The request classes the owner's budgets name, each with its own p99 bound. */
+export const capacityClasses = [
+  'staff.full',
+  'staff.suggestions',
+  'storefront.listing',
+  'storefront.full',
+  'storefront.suggestions',
+  'operator',
+] as const;
+const CapacityClassSchema = Schema.Literals(capacityClasses);
+export type CapacityClass = typeof CapacityClassSchema.Type;
+
+/**
+ * The worst cases the owner named, plus the ordinary population: Products with 1,000 Variants (4,000 codes), deep
+ * Category trees, long texts in several locales, and staff callers whose units are restricted.
+ */
+export const capacityCohorts = [
+  'ordinary',
+  'variants-1000',
+  'deep-categories',
+  'long-multilocale-texts',
+  'restricted-staff-units',
+] as const;
+const CapacityCohortSchema = Schema.Literals(capacityCohorts);
+export type CapacityCohort = typeof CapacityCohortSchema.Type;
+
+const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200), Schema.isTrimmed());
+const questionId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,79}$/u));
+const accountKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39}$/u));
+const uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
+/** The public identifiers of the Storefront API: a Product and a Category are never interchangeable here. */
+const CapacityProductIdSchema = uuid.pipe(Schema.brand('CapacityProductId'));
+const CapacityCategoryIdSchema = uuid.pipe(Schema.brand('CapacityCategoryId'));
+const CapacityLegalEntityIdSchema = uuid.pipe(Schema.brand('CapacityLegalEntityId'));
+const CapacityTenantIdSchema = uuid.pipe(Schema.brand('CapacityTenantId'));
+const CapacityStorefrontAppIdSchema = uuid.pipe(Schema.brand('CapacityStorefrontAppId'));
+const CapacityRunAssignmentIdSchema = uuid.pipe(Schema.brand('CapacityRunAssignmentId'));
+const CapacityFixtureIdSchema = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,79}$/u)).pipe(
+  Schema.brand('CapacityFixtureId'),
+);
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const listedOnce = Schema.makeFilter((ids: readonly string[]) =>
+  new Set(ids).size === ids.length ? undefined : 'identifiers are listed once',
+);
+const productIds = Schema.Array(CapacityProductIdSchema).check(listedOnce);
+const categoryIds = Schema.Array(CapacityCategoryIdSchema).check(listedOnce);
+
+/** An exact count, or a lower bound where the population grows between seedings. */
+const TotalExpectationSchema = Schema.Union([Schema.Struct({ exact: count }), Schema.Struct({ atLeast: count })]);
+export type TotalExpectation = typeof TotalExpectationSchema.Type;
+
+/** What one page of Products must show: the oracle the seeding recorded, never derived from a response. */
+const ProductPageExpectationFields = {
+  excludedProductIds: Schema.optionalKey(productIds),
+  firstProductId: Schema.optionalKey(CapacityProductIdSchema),
+  requiredProductIds: Schema.optionalKey(productIds),
+  total: Schema.optionalKey(TotalExpectationSchema),
+};
+const ProductPageExpectationSchema = Schema.Struct(ProductPageExpectationFields);
+export type ProductPageExpectation = typeof ProductPageExpectationSchema.Type;
+
+const emptyQuery = Schema.Struct({ state: Schema.Literal('empty_query') });
+
+const ListingExpectationSchema = Schema.Union([
+  emptyQuery,
+  Schema.Struct({
+    ...ProductPageExpectationFields,
+    facets: Schema.optionalKey(Schema.Literals(['present', 'absent'])),
+    state: Schema.Literal('results'),
+  }),
+]);
+export type ListingExpectation = typeof ListingExpectationSchema.Type;
+
+const FullExpectationSchema = Schema.Union([
+  emptyQuery,
+  Schema.Struct({
+    products: ProductPageExpectationSchema,
+    requiredCategoryIds: Schema.optionalKey(categoryIds),
+    state: Schema.Literal('results'),
+  }),
+]);
+export type FullExpectation = typeof FullExpectationSchema.Type;
+
+const SuggestionsExpectationSchema = Schema.Union([
+  emptyQuery,
+  Schema.Struct({ state: Schema.Literal('disabled') }),
+  Schema.Struct({
+    requiredCategoryIds: Schema.optionalKey(categoryIds),
+    requiredProductIds: Schema.optionalKey(productIds),
+    state: Schema.Literal('suggestions'),
+  }),
+]);
+export type SuggestionsExpectation = typeof SuggestionsExpectationSchema.Type;
+
+const StaffRefSchema = Schema.Struct({
+  moduleId: ResourceRefSchema.fields.moduleId,
+  resourceId: ResourceRefSchema.fields.resourceId,
+  resourceType: ResourceRefSchema.fields.resourceType,
+});
+export type StaffRef = typeof StaffRefSchema.Type;
+
+/**
+ * What a staff discovery page must show. `forbiddenRefs` are records outside the caller's units: an answer that names
+ * one is a wrong answer however fast it was, and so is a `partial` flag other than the one the seeding recorded.
+ */
+const StaffRefExpectationSchema = Schema.Struct({
+  forbiddenRefs: Schema.optionalKey(Schema.Array(StaffRefSchema)),
+  requiredRefs: Schema.optionalKey(Schema.Array(StaffRefSchema)),
+});
+export type StaffRefExpectation = typeof StaffRefExpectationSchema.Type;
+const StaffExpectationSchema = Schema.Struct({
+  ...StaffRefExpectationSchema.fields,
+  partial: Schema.optionalKey(Schema.Boolean),
+  total: Schema.optionalKey(TotalExpectationSchema),
+});
+export type StaffExpectation = typeof StaffExpectationSchema.Type;
+/**
+ * What a typeahead answer must show: its refs, and how many suggestions it returns. A typeahead answer has no total, so
+ * `returned` is required: without it an empty answer would satisfy a question that names no required record.
+ */
+const StaffSuggestionsExpectationSchema = Schema.Struct({
+  ...StaffRefExpectationSchema.fields,
+  returned: TotalExpectationSchema,
+});
+export type StaffSuggestionsExpectation = typeof StaffSuggestionsExpectationSchema.Type;
+
+const questionFields = { cohort: CapacityCohortSchema, id: questionId } as const;
+
+const StorefrontListingQuestionSchema = Schema.Struct({
+  ...questionFields,
+  class: Schema.Literal('storefront.listing'),
+  expect: ListingExpectationSchema,
+  request: StorefrontProductSearchRequestSchema,
+});
+const StorefrontFullQuestionSchema = Schema.Struct({
+  ...questionFields,
+  class: Schema.Literal('storefront.full'),
+  expect: FullExpectationSchema,
+  request: StorefrontSearchRequestSchema,
+});
+const StorefrontSuggestionsQuestionSchema = Schema.Struct({
+  ...questionFields,
+  class: Schema.Literal('storefront.suggestions'),
+  expect: SuggestionsExpectationSchema,
+  request: StorefrontSearchSuggestionsRequestSchema,
+});
+
+/** A staff question carries no composition revision: the job adds the one the caller's session currently has. */
+const staffQuestionFields = { ...questionFields, account: accountKey } as const;
+const StaffFullQuestionSchema = Schema.Struct({
+  ...staffQuestionFields,
+  class: Schema.Literal('staff.full'),
+  expect: StaffExpectationSchema,
+  request: OntosSearchRequestSchema,
+});
+/**
+ * Staff suggestions are the typeahead answers of the Shell search bar (`POST /shell/search-suggestions` with the prefix
+ * typed so far), the same governed search read without total or continuation; the 300 ms budget applies to them. Their
+ * oracle checks the refs and the number of suggestions returned: a typeahead answer has no `partial` flag or total.
+ */
+const StaffSuggestionsQuestionSchema = Schema.Struct({
+  ...staffQuestionFields,
+  class: Schema.Literal('staff.suggestions'),
+  expect: StaffSuggestionsExpectationSchema,
+  request: Schema.Struct({ query: OntosSearchRequestSchema.fields.query }),
+});
+
+/**
+ * The operator operations every one of which must answer in under one second: opening a staff hit (a governed owner
+ * read), and the Commerce Search operator reads of projection status and configuration.
+ */
+const OperatorOperationSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('open-hit'), ref: StaffRefSchema }),
+  Schema.Struct({
+    kind: Schema.Literal('projection-status'),
+    /** The slices that must be ACTIVE with a serving lane: a lane that stopped serving is a wrong answer. */
+    minServingSlices: count,
+  }),
+  Schema.Struct({ kind: Schema.Literal('configuration-current'), request: SearchConfigurationCurrentRequestSchema }),
+  Schema.Struct({
+    kind: Schema.Literal('configuration-revisions'),
+    request: SearchConfigurationRevisionsRequestSchema,
+  }),
+]);
+export type OperatorOperation = typeof OperatorOperationSchema.Type;
+
+const OperatorQuestionSchema = Schema.Struct({
+  ...questionFields,
+  account: accountKey,
+  class: Schema.Literal('operator'),
+  operation: OperatorOperationSchema,
+});
+
+const CapacityQuestionSchema = Schema.Union([
+  StorefrontListingQuestionSchema,
+  StorefrontFullQuestionSchema,
+  StorefrontSuggestionsQuestionSchema,
+  StaffFullQuestionSchema,
+  StaffSuggestionsQuestionSchema,
+  OperatorQuestionSchema,
+]);
+export type CapacityQuestion = typeof CapacityQuestionSchema.Type;
+
+/** One staff caller: the account by email, and the company it selects when its units list per company. */
+const StaffAccountSchema = Schema.Struct({
+  email: Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(320), Schema.isLowercased()),
+  key: accountKey,
+  legalEntityId: Schema.optionalKey(CapacityLegalEntityIdSchema),
+  /** What the account stands for in the report, for example `restricted: Sklad role, no Finance unit`. */
+  purpose: text,
+  /** The run role assignment the seeding gave the account; revoking it removes everything the seeding granted. */
+  runAssignmentId: Schema.optionalKey(CapacityRunAssignmentIdSchema),
+});
+export type StaffAccount = typeof StaffAccountSchema.Type;
+
+/** The worst case the seeding produced, as the seeder verified it; recorded verbatim in the report. */
+const PopulationSchema = Schema.Struct({
+  categoryDepth: count,
+  locales: Schema.Array(Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64))).check(
+    Schema.isMinLength(1),
+  ),
+  longestTextCharacters: count,
+  maxCodesPerProduct: count.check(Schema.isLessThanOrEqualTo(4000)),
+  maxVariantsPerProduct: count.check(Schema.isLessThanOrEqualTo(1000)),
+  products: count,
+  staffUnits: count,
+  variants: count,
+});
+
+/**
+ * A gate of the owner's worst case that the seeding could not populate on the measured deployment: the run measures
+ * without it, and the report names it next to the verdict instead of claiming it.
+ */
+const UnmeasuredGateSchema = Schema.Struct({ gate: text, reason: text });
+
+const everyAccountDeclared = (manifest: {
+  readonly questions: readonly CapacityQuestion[];
+  readonly staff: { readonly accounts: readonly StaffAccount[] };
+}) => {
+  const keys = new Set(manifest.staff.accounts.map(({ key }) => key));
+  const missing = manifest.questions.find((question) => 'account' in question && !keys.has(question.account));
+  return missing === undefined ? undefined : `question ${missing.id} names an undeclared account`;
+};
+
+const everyClassAsked = (manifest: { readonly questions: readonly CapacityQuestion[] }) => {
+  const asked = new Set(manifest.questions.map((question) => question.class));
+  const missing = capacityClasses.filter((capacityClass) => !asked.has(capacityClass));
+  return missing.length === 0 ? undefined : `no question for ${missing.join(', ')}`;
+};
+
+const distinctQuestionIds = (manifest: { readonly questions: readonly CapacityQuestion[] }) =>
+  new Set(manifest.questions.map(({ id }) => id)).size === manifest.questions.length
+    ? undefined
+    : 'question identifiers are listed once';
+
+const CapacityFixtureManifestSchema = Schema.Struct({
+  fixtureId: CapacityFixtureIdSchema,
+  kind: Schema.Literal('ontos.search-capacity.fixture'),
+  population: PopulationSchema,
+  questions: Schema.Array(CapacityQuestionSchema).check(Schema.isMinLength(1)),
+  schemaVersion: Schema.Literal(1),
+  /** The seeder and its seed: the same seed on the same SHA reproduces the same population. */
+  seed: Schema.Struct({
+    digest: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+    generator: text,
+    seed: Schema.Int.check(Schema.isBetween({ maximum: 4_294_967_295, minimum: 0 })),
+  }),
+  staff: Schema.Struct({
+    accounts: Schema.Array(StaffAccountSchema).check(
+      Schema.makeFilter((accounts) =>
+        new Set(accounts.map(({ key }) => key)).size === accounts.length ? undefined : 'account keys are listed once',
+      ),
+    ),
+  }),
+  storefront: Schema.Struct({
+    /** The Selling Legal Entity the token is issued for when the client is bound to several. */
+    legalEntityId: Schema.optionalKey(CapacityLegalEntityIdSchema),
+    /** The storefront application the client is bound to: the edge keys the client's limits on it. */
+    storefrontAppId: CapacityStorefrontAppIdSchema,
+    tenantId: CapacityTenantIdSchema,
+  }),
+  unmeasured: Schema.Array(UnmeasuredGateSchema),
+}).check(
+  Schema.makeFilter(everyAccountDeclared),
+  Schema.makeFilter(everyClassAsked),
+  Schema.makeFilter(distinctQuestionIds),
+);
+export type CapacityFixtureManifest = typeof CapacityFixtureManifestSchema.Type;
+/** The manifest as the seeder writes it. */
+export type CapacityFixtureManifestJson = typeof CapacityFixtureManifestSchema.Encoded;
+
+export const decodeCapacityFixtureManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CapacityFixtureManifestSchema),
+);

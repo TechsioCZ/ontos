@@ -1,5 +1,5 @@
 // @effect-diagnostics globalConsole:off strictEffectProvide:off -- Operator verifier is an executable boundary; expires: 2026-12-31.
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Effect, Layer, Order, Schema } from 'effect';
@@ -24,6 +24,7 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly force_rls_count: number;
   readonly foreign_key_count: number;
   readonly governed_routine_count: number;
+  readonly guest_projection_routine_valid: boolean;
   readonly identity_trigger_count: number;
   readonly journal_count: number;
   readonly policy_count: number;
@@ -42,6 +43,8 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly unsafe_governed_routine_count: number;
   readonly wrong_owner_count: number;
 }
+
+const guestProjectionRoutine = 'commerce_market_catalog.read_guest_projection_market_snapshot(uuid,uuid,text)';
 
 const expectedColumns = EffectArray.sort(
   COMMERCE_MARKET_CATALOG_TABLES.flatMap((table) => {
@@ -139,9 +142,22 @@ const verification = Effect.gen(function* verifyDatabase() {
       (select count(*)::integer from pg_catalog.pg_trigger trigger_record join pg_catalog.pg_class triggered on triggered.oid = trigger_record.tgrelid join pg_catalog.pg_namespace ns on ns.oid = triggered.relnamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and trigger_record.tgname in (${'commerce_market_catalog_definition_revisions_append_only'}, ${'commerce_market_catalog_association_revisions_append_only'}) and not trigger_record.tgisinternal) as append_only_trigger_count,
       (select count(*)::integer from pg_catalog.pg_trigger trigger_record join pg_catalog.pg_class triggered on triggered.oid = trigger_record.tgrelid join pg_catalog.pg_namespace ns on ns.oid = triggered.relnamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and trigger_record.tgname in (${'commerce_market_catalog_markets_identity_immutable'}, ${'commerce_market_catalog_associations_identity_immutable'}) and not trigger_record.tgisinternal) as identity_trigger_count,
       (select count(*)::integer from pg_catalog.pg_class journal join pg_catalog.pg_namespace ns on ns.oid = journal.relnamespace where ns.nspname = ${'drizzle'} and journal.relname = ${'__drizzle_migrations_commerce_market_catalog'}) as journal_count,
-      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}) and routine.prosecdef and has_function_privilege(${'ontos_runtime'}, routine.oid, ${'EXECUTE'})) as governed_routine_count,
-      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}) and (not routine.prosecdef or not coalesce(routine.proconfig @> array[${'search_path=pg_catalog, pg_temp'}]::text[], false))) as unsafe_governed_routine_count,
-      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname not in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}) and has_function_privilege(${'ontos_runtime'}, routine.oid, ${'EXECUTE'})) as unexpected_runtime_routine_count,
+      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}, ${'list_markets'}) and routine.prosecdef and has_function_privilege(${'ontos_runtime'}, routine.oid, ${'EXECUTE'})) as governed_routine_count,
+      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}, ${'list_markets'}) and (not routine.prosecdef or not coalesce(routine.proconfig @> array[${'search_path=pg_catalog, pg_temp'}]::text[], false))) as unsafe_governed_routine_count,
+      (select count(*)::integer from pg_catalog.pg_proc routine join pg_catalog.pg_namespace ns on ns.oid = routine.pronamespace where ns.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and routine.proname not in (${'create_market'}, ${'revise_market_definition'}, ${'transition_market_lifecycle'}, ${'associate_storefront'}, ${'revise_storefront_association'}, ${'remove_storefront_association'}, ${'read_market_eligibility_snapshot'}, ${'read_current_market_catalog'}, ${'read_market_history'}, ${'read_pricing_current_market_evidence'}, ${'list_markets'}) and routine.oid is distinct from pg_catalog.to_regprocedure(${guestProjectionRoutine}) and has_function_privilege(${'ontos_runtime'}, routine.oid, ${'EXECUTE'})) as unexpected_runtime_routine_count,
+      exists (
+        select 1 from pg_catalog.pg_proc routine
+        where routine.oid = pg_catalog.to_regprocedure(${guestProjectionRoutine})
+          and routine.prokind = 'f'
+          and not routine.prosecdef
+          and routine.proconfig @> array[${'search_path=pg_catalog, pg_temp'}]::text[]
+          and has_function_privilege(runtime_role.oid, routine.oid, ${'EXECUTE'})
+          and not exists (
+            select 1 from pg_catalog.aclexplode(coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))) acl
+            where acl.privilege_type = ${'EXECUTE'}
+              and (acl.grantee = 0 or (acl.grantee <> routine.proowner and (acl.grantee <> runtime_role.oid or acl.is_grantable)))
+          )
+      ) as guest_projection_routine_valid,
       has_function_privilege(${'ontos_runtime'}, ${'commerce_market_catalog.assert_operation_scope(uuid,uuid)'}, ${'EXECUTE'}) or has_function_privilege(${'ontos_runtime'}, ${'commerce_market_catalog.advance_completeness_generation(uuid,uuid)'}, ${'EXECUTE'}) as private_routine_executable,
       has_schema_privilege(${'ontos_runtime'}, ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME}, ${'CREATE'}) as runtime_create,
       has_schema_privilege(${'ontos_runtime'}, ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME}, ${'USAGE'}) as runtime_usage,
@@ -163,7 +179,7 @@ const verification = Effect.gen(function* verifyDatabase() {
       from pg_catalog.pg_class relation join pg_catalog.pg_namespace namespace on namespace.oid = relation.relnamespace
       cross join pg_catalog.pg_roles runtime_role
       where namespace.nspname = ${COMMERCE_MARKET_CATALOG_SCHEMA_NAME} and relation.relkind in (${'r'}, ${'p'}) and runtime_role.rolname = ${'ontos_runtime'}
-      group by runtime_role.rolsuper, runtime_role.rolbypassrls`,
+      group by runtime_role.oid, runtime_role.rolsuper, runtime_role.rolbypassrls`,
     'objects',
   );
   if (
@@ -176,7 +192,8 @@ const verification = Effect.gen(function* verifyDatabase() {
     infrastructure.append_only_trigger_count !== 2 ||
     infrastructure.identity_trigger_count !== 2 ||
     infrastructure.journal_count !== 1 ||
-    infrastructure.governed_routine_count !== 10 ||
+    infrastructure.governed_routine_count !== 11 ||
+    !infrastructure.guest_projection_routine_valid ||
     infrastructure.unsafe_governed_routine_count !== 0 ||
     infrastructure.unexpected_runtime_routine_count !== 0 ||
     infrastructure.private_routine_executable ||
@@ -201,6 +218,7 @@ const verification = Effect.gen(function* verifyDatabase() {
 
 const runtime = CommerceMarketCatalogDatabaseLive.pipe(
   Layer.provide(Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin)))),
+  Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
 const result = await Effect.runPromise(Effect.provide(verification, runtime));
 console.log(

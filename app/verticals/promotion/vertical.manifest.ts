@@ -125,6 +125,42 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       ],
       timelines: [],
     },
+    // OntOS Search adoption (F-4): exact-lookup only. A Promotion has no name or title and no staff read returns a
+    // Voucher code, so there is no staff-searchable text; staff read one Promotion by its promotionId
+    // (read-promotions) and one Voucher by its voucherId (read-vouchers). The registry reports both blocked with
+    // their reason until a Shell resource detail binds those reads.
+    staffSearch: [
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'promotion-id' },
+        unit: {
+          moduleId: promotionResourceDescriptor.owningModuleId,
+          resourceType: promotionResourceDescriptor.key,
+          writerModuleKey: promotionResourceDescriptor.owningModuleId,
+        },
+      },
+      {
+        declaration: {
+          dimensions: ['legal-entity', 'record-key'],
+          exactLookup: true,
+          fieldGrantsInexpressible: false,
+          legalEntityScope: 'required',
+          searchable: false,
+        },
+        fields: { body: [], identifiers: [], secondary: [], title: 'voucher-id' },
+        unit: {
+          moduleId: voucherResourceDescriptor.owningModuleId,
+          resourceType: voucherResourceDescriptor.key,
+          writerModuleKey: voucherResourceDescriptor.owningModuleId,
+        },
+      },
+    ],
   },
   requirements: {
     coreCapabilities: [],

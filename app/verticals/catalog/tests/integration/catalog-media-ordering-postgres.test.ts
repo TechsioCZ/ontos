@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import {
   MediaOrderingNativeFailure,
   mediaOrderingFailure,
+  mediaOrderingReceiverFailure,
   requireMediaOrderingCondition,
 } from '../support/media-ordering-native-failure.ts';
 import type { TrustedPrincipalContextSchema } from '@app/core-runtime';
@@ -447,10 +448,12 @@ const startReceiver = Effect.fn('MediaOrderingNative.startReceiver')(function* s
   });
   let stderrBytes = 0;
   let retainedStderrBytes = 0;
+  const stderrCapture = new Uint8Array(65_536);
   const captureStderr = yield* child.stderr.pipe(
     Stream.runForEach((chunk) => {
       stderrBytes += chunk.byteLength;
-      const retained = chunk.subarray(0, Math.max(0, 65_536 - retainedStderrBytes));
+      const retained = chunk.subarray(0, stderrCapture.byteLength - retainedStderrBytes);
+      stderrCapture.set(retained, retainedStderrBytes);
       retainedStderrBytes += retained.byteLength;
       return retained.byteLength === 0 ? Effect.void : stderr.writeAll(retained);
     }),
@@ -471,6 +474,15 @@ const startReceiver = Effect.fn('MediaOrderingNative.startReceiver')(function* s
     Effect.forkScoped,
   );
   yield* Stream.runDrain(child.stdout).pipe(Effect.forkScoped);
+  const reportFailure = (stage: 'receiver-eof' | 'receiver-protocol') =>
+    Effect.suspend(() =>
+      mediaOrderingReceiverFailure(
+        stage,
+        child,
+        stderrCapture.subarray(0, retainedStderrBytes),
+        stage === 'receiver-protocol' || stderrBytes > retainedStderrBytes,
+      ).pipe(Effect.flatMap((failure) => Queue.offer(responses, failure))),
+    );
   yield* child.getOutputFd(3).pipe(
     Stream.decodeText(),
     Stream.splitLines,
@@ -481,8 +493,8 @@ const startReceiver = Effect.fn('MediaOrderingNative.startReceiver')(function* s
     ),
     Stream.runForEach((response) => Queue.offer(responses, response)),
     Effect.andThen(Fiber.join(captureStderr)),
-    Effect.andThen(Queue.offer(responses, mediaOrderingFailure('receiver-eof'))),
-    Effect.catch(() => Queue.offer(responses, mediaOrderingFailure('receiver-protocol'))),
+    Effect.andThen(reportFailure('receiver-eof')),
+    Effect.catch(() => reportFailure('receiver-protocol')),
     Effect.forkScoped,
   );
   const receive = Queue.take(responses).pipe(

@@ -1,24 +1,28 @@
 /**
- * Evidence of a `{ run }` read: the read's own row plus one row per call, written in one fenced,
- * scoped write transaction of its own after the module's code, all rows or none (see
- * `run-evidence.ts`).
+ * Evidence of a `{ run }` read: the read's own row plus one row per call, in call order and including
+ * every failed, refused and interrupted call, written after the module's code in ONE fenced, scoped write
+ * transaction of its own, all of them or none, in call order (see `run-evidence.ts`). The transaction
+ * opens through the governed opener, so the fence, the post-lock authority snapshot, the scope install and
+ * its read-back are the same four statements every governed transaction pays. The rows follow as one
+ * insert statement for a run of up to `READ_EVIDENCE_ROWS_PER_STATEMENT` rows (every run inside the
+ * kernel's call budget) and as further statements of the same transaction beyond that, because no row is
+ * dropped to fit PostgreSQL's bind-parameter limit.
  */
-import { Effect, Layer, Schema } from 'effect';
+import { Array as Arr, Effect, Layer, Schema } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { recoverSqlTransactionError } from '../actions/repository.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import type { CallRecord } from '../execution/contract.ts';
 import {
   ApplicationCompositionAuthorityError,
-  lockApplicationCompositionAuthority,
+  openGovernedTransaction,
 } from '../modules/application-composition-authority.ts';
 import { TransactionAborted } from '../sdk/index.ts';
 import { ReadEvidencePersistenceError } from './errors.ts';
-import { persistReadEvidence } from './repository.ts';
-import type { PersistReadEvidenceInput } from './repository.ts';
+import { persistReadEvidenceRows } from './repository.ts';
+import type { PersistReadEvidenceInput, ReadEvidenceRows } from './repository.ts';
 import { ReadRunEvidence } from './run-evidence.ts';
 import type { CallEvidenceRows, ReadRunEvidenceService } from './run-evidence.ts';
 
@@ -62,22 +66,30 @@ const persistenceFailure = (cause: unknown): ReadEvidencePersistenceError => {
 
 type SettleInput = Parameters<ReadRunEvidenceService['settle']>[0];
 
+/**
+ * The evidence transaction's body: the governed opener (fenced to the admitted revision when there is
+ * one, otherwise scoped only), then every row in call order: one insert statement for up to
+ * `READ_EVIDENCE_ROWS_PER_STATEMENT` rows, further statements of this same transaction beyond that, all
+ * rows or none. A composition the post-lock snapshot no longer admits is `composition_changed`; nothing is
+ * written then.
+ */
 const writeRows = Effect.fn('ReadRunEvidence.writeRows')(function* writeRows(
   transaction: CoreTransaction,
   input: SettleInput,
+  rows: ReadEvidenceRows,
 ) {
-  if (input.admittedRevision !== undefined) {
-    yield* lockApplicationCompositionAuthority(transaction, input.admittedRevision, 'read').pipe(
-      Effect.mapError((failure) =>
-        Schema.is(ApplicationCompositionAuthorityError)(failure)
-          ? new TransactionAborted({ reason: 'composition_changed' })
-          : persistenceFailure(failure),
-      ),
-    );
-  }
-  yield* installOperationalScope(transaction, input.scope).pipe(Effect.mapError(persistenceFailure));
-  // One transaction, one connection: the rows go in order, and all of them commit or none does.
-  yield* Effect.forEach(input.rows, (row) => persistReadEvidence(transaction, row), { concurrency: 1, discard: true });
+  yield* openGovernedTransaction(
+    transaction,
+    input.scope,
+    input.admittedRevision === undefined ? undefined : { expectedRevision: input.admittedRevision, kind: 'read' },
+  ).pipe(
+    Effect.mapError((failure) =>
+      Schema.is(ApplicationCompositionAuthorityError)(failure)
+        ? new TransactionAborted({ reason: 'composition_changed' })
+        : persistenceFailure(failure),
+    ),
+  );
+  yield* persistReadEvidenceRows(transaction, rows);
 });
 
 /** The Core database the evidence is written to; the caller owns the pool and its deadlines. */
@@ -86,11 +98,12 @@ interface EvidenceDatabase {
 }
 
 const settle = Effect.fn('ReadRunEvidence.settle')(function* settle(database: EvidenceDatabase, input: SettleInput) {
-  if (input.rows.length === 0) {
+  const { rows } = input;
+  if (!Arr.isReadonlyArrayNonEmpty(rows)) {
     return;
   }
   yield* database.executor
-    .transaction((transaction) => writeRows(transaction, input), {
+    .transaction((transaction) => writeRows(transaction, input, rows), {
       accessMode: 'read write',
       isolationLevel: 'read committed',
     })

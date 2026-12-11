@@ -1,6 +1,5 @@
-/* oxlint-disable sonarjs/no-built-in-override -- Existing compatibility boundary; expires: 2026-12-31. */
 import { and, eq, sql } from 'drizzle-orm';
-import { Context, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Option, Schema, Semaphore } from 'effect';
 import { SqlError, isSqlError } from 'effect/sql/SqlError';
 
 import type { DatabaseDriverFailure } from '../database/driver-failure.ts';
@@ -12,6 +11,7 @@ import { lockApplicationCompositionAuthority } from '../modules/application-comp
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import { CORE_SEARCH_INGESTION_REGISTRATIONS } from './ingestion.ts';
+import type { CoreSearchIngestionRegistration } from './ingestion.ts';
 import type { CoreSearchProjectionUnavailableError } from './projection.ts';
 import { CoreSearchProjectionInvalid, CoreSearchProjectionUnavailable } from './projection.ts';
 
@@ -24,23 +24,23 @@ type SnapshotError = CoreSearchProjectionInvalid | CoreSearchProjectionUnavailab
 export interface CoreSearchWorkerSnapshotView {
   /** Diagnostic committed-event watermark, not a document version. */
   readonly eventWatermark: string;
-  readonly forLegalEntity: <Value, Error>(
+  readonly forLegalEntity: <Value, Failure>(
     legalEntityId: string,
-    read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Error>,
-  ) => Effect.Effect<Value, Error | SnapshotError>;
+    read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Failure>,
+  ) => Effect.Effect<Value, Failure | SnapshotError>;
   readonly legalEntityIds: readonly string[];
   readonly projectionVersion: string;
-  readonly tenant: <Value, Error>(
-    read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Error>,
-  ) => Effect.Effect<Value, Error | SnapshotError>;
+  readonly tenant: <Value, Failure>(
+    read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Failure>,
+  ) => Effect.Effect<Value, Failure | SnapshotError>;
   readonly tenantId: string;
 }
 
 export interface CoreSearchWorkerSnapshotService {
-  readonly read: <Value, Error>(
+  readonly read: <Value, Failure>(
     context: OutboxWorkerHandlerContext,
-    read: (snapshot: CoreSearchWorkerSnapshotView) => Effect.Effect<Value, Error>,
-  ) => Effect.Effect<Value, Error | SnapshotError>;
+    read: (snapshot: CoreSearchWorkerSnapshotView) => Effect.Effect<Value, Failure>,
+  ) => Effect.Effect<Value, Failure | SnapshotError>;
 }
 
 export class CoreSearchWorkerSnapshot extends Context.Service<
@@ -78,72 +78,90 @@ interface OwnedSnapshotView {
 }
 
 export interface CoreSearchSnapshotBackend {
-  readonly run: <Value, Error>(
+  readonly run: <Value, Failure>(
     context: OutboxWorkerHandlerContext,
     use: (
       scope: SnapshotScope,
       executor: CoreSearchSnapshotReadExecutor,
       install: (legalEntityId?: string) => Effect.Effect<void, CoreSearchProjectionUnavailableError>,
-    ) => Effect.Effect<Value, Error>,
-  ) => Effect.Effect<Value, Error | CoreSearchProjectionUnavailableError>;
+    ) => Effect.Effect<Value, Failure>,
+  ) => Effect.Effect<Value, Failure | CoreSearchProjectionUnavailableError>;
 }
 
-const viewForSnapshot = (
+const viewForSnapshot = Effect.fn('WorkerSnapshot.viewForSnapshot')(function* makeOwnedSnapshotView({
+  executor,
+  install,
+  scope,
+}: {
+  readonly executor: CoreSearchSnapshotReadExecutor;
+  readonly install: (legalEntityId?: string) => Effect.Effect<void, CoreSearchProjectionUnavailableError>;
+  readonly scope: SnapshotScope;
+}): Effect.fn.Return<OwnedSnapshotView> {
+  const admission = yield* Semaphore.make(1);
+  let active = true;
+  const close = () => {
+    active = false;
+  };
+  const scoped = <Value, Failure>(
+    legalEntityId: string | undefined,
+    read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Failure>,
+  ): Effect.Effect<Value, Failure | SnapshotError> =>
+    Effect.suspend((): Effect.Effect<Value, Failure | SnapshotError> => {
+      if (!active || (legalEntityId !== undefined && !scope.legalEntityIds.includes(legalEntityId))) {
+        return Effect.fail(invalid());
+      }
+      const installedRead = Effect.suspend(() => install(legalEntityId)).pipe(
+        Effect.andThen(Effect.suspend(() => read(executor))),
+      );
+      const reset = Effect.suspend(() => install()).pipe(Effect.onError(() => Effect.sync(close)));
+      return Effect.acquireUseRelease(
+        Effect.void,
+        () => installedRead,
+        () => reset,
+      );
+    }).pipe(
+      admission.withPermitsIfAvailable(1),
+      Effect.flatMap((result) => (Option.isSome(result) ? Effect.succeed(result.value) : Effect.fail(invalid()))),
+    );
+  const view = Object.freeze({
+    ...scope,
+    forLegalEntity: <Value, Failure>(
+      legalEntityId: string,
+      read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Failure>,
+    ) => scoped(legalEntityId, read),
+    tenant: <Value, Failure>(read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Failure>) =>
+      scoped(undefined, read),
+  });
+  return { close, view };
+});
+
+const useSnapshot = <Value, Failure>(
   scope: SnapshotScope,
   executor: CoreSearchSnapshotReadExecutor,
   install: (legalEntityId?: string) => Effect.Effect<void, CoreSearchProjectionUnavailableError>,
-): OwnedSnapshotView => {
-  let active = true;
-  let inUse = false;
-  const scoped = <Value, Error>(
-    legalEntityId: string | undefined,
-    read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Error>,
-  ): Effect.Effect<Value, Error | SnapshotError> =>
-    Effect.suspend((): Effect.Effect<Value, Error | SnapshotError> => {
-      if (!active || inUse || (legalEntityId !== undefined && !scope.legalEntityIds.includes(legalEntityId))) {
-        return Effect.fail(invalid());
-      }
-      inUse = true;
-      return Effect.gen(function* readOwnedScope() {
-        const exit = yield* Effect.exit(install(legalEntityId).pipe(Effect.andThen(read(executor))));
-        yield* install();
-        return yield* Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause);
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            inUse = false;
-          }),
-        ),
-      );
-    });
-  const view = Object.freeze({
-    ...scope,
-    forLegalEntity: <Value, Error>(
-      legalEntityId: string,
-      read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Error>,
-    ) => scoped(legalEntityId, read),
-    tenant: <Value, Error>(read: (executor: CoreSearchSnapshotReadExecutor) => Effect.Effect<Value, Error>) =>
-      scoped(undefined, read),
-  });
-  return {
-    close: () => {
-      active = false;
-    },
-    view,
-  };
-};
+  read: (snapshot: CoreSearchWorkerSnapshotView) => Effect.Effect<Value, Failure>,
+) =>
+  Effect.acquireUseRelease(
+    viewForSnapshot({ executor, install, scope }),
+    (snapshot) => Effect.suspend(() => read(snapshot.view)),
+    (snapshot) => Effect.sync(snapshot.close),
+  );
 
-export const makeCoreSearchWorkerSnapshot = (backend: CoreSearchSnapshotBackend): CoreSearchWorkerSnapshotService => ({
-  read: <Value, Error>(
+export const makeCoreSearchWorkerSnapshot = (
+  backend: CoreSearchSnapshotBackend,
+  registrations: readonly CoreSearchIngestionRegistration[] = CORE_SEARCH_INGESTION_REGISTRATIONS,
+): CoreSearchWorkerSnapshotService => ({
+  read: <Value, Failure>(
     context: OutboxWorkerHandlerContext,
-    read: (snapshot: CoreSearchWorkerSnapshotView) => Effect.Effect<Value, Error>,
+    read: (snapshot: CoreSearchWorkerSnapshotView) => Effect.Effect<Value, Failure>,
   ) => {
     if (
       !isVerifiedOutboxWorkerHandlerContext(context) ||
       !/^[a-f0-9]{64}$/u.test(context.compositionRevision) ||
-      !CORE_SEARCH_INGESTION_REGISTRATIONS.some(
+      !registrations.some(
         (registration) =>
           registration.producerModuleKey === context.producerModuleKey &&
+          registration.consumerModuleKey === context.consumerModuleKey &&
           registration.topic === context.topic &&
           registration.workerKey === context.workerKey,
       )
@@ -151,10 +169,7 @@ export const makeCoreSearchWorkerSnapshot = (backend: CoreSearchSnapshotBackend)
       return Effect.fail(invalid());
     }
     return backend
-      .run(context, (scope, executor, install) => {
-        const snapshot = viewForSnapshot(scope, executor, install);
-        return read(snapshot.view).pipe(Effect.ensuring(Effect.sync(snapshot.close)));
-      })
+      .run(context, (scope, executor, install) => useSnapshot(scope, executor, install, read))
       .pipe(Effect.withSpan('CoreSearch.workerSnapshot'));
   },
 });
@@ -180,9 +195,9 @@ const serializationFailure = (cause: unknown): boolean =>
   );
 
 /** Retry the complete coherent read only when PostgreSQL or the generation CAS reports contention. */
-export const retryCoreSearchSnapshot = <Value, Error, Requirements>(
-  run: Effect.Effect<Value, Error, Requirements>,
-): Effect.Effect<Value, Error, Requirements> =>
+export const retryCoreSearchSnapshot = <Value, Failure, Requirements>(
+  run: Effect.Effect<Value, Failure, Requirements>,
+): Effect.Effect<Value, Failure, Requirements> =>
   run.pipe(
     Effect.retry({
       times: 3,
@@ -196,13 +211,13 @@ export const makePostgresCoreSearchSnapshotBackend = (
   database: CoreSearchSnapshotDatabase,
 ): CoreSearchSnapshotBackend => {
   const run: CoreSearchSnapshotBackend['run'] = Effect.fn('CoreSearchSnapshotBackend.runPostgres')(
-    function* runPostgresCoreSearchSnapshot<Value, Error>(
+    function* runPostgresCoreSearchSnapshot<Value, Failure>(
       context: OutboxWorkerHandlerContext,
       readSnapshot: (
         scope: SnapshotScope,
         executor: CoreSearchSnapshotReadExecutor,
         install: (legalEntityId?: string) => Effect.Effect<void, CoreSearchProjectionUnavailableError>,
-      ) => Effect.Effect<Value, Error>,
+      ) => Effect.Effect<Value, Failure>,
     ) {
       const transactionProgram = Effect.fn('CoreSearchSnapshotBackend.transaction')(
         function* runCoreSearchSnapshotTransaction(transaction: CoreTransaction) {

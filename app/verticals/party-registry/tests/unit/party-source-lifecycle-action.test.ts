@@ -17,6 +17,7 @@ import { SourceOnboardReplaySchema } from '../../src/services/party-source-lifec
 import { OrganizationBusinessOnboardedSchema } from '../../src/services/organization-business-onboard.service.ts';
 import { OrganizationBusinessCounterpartyContextReason } from '../../shared/apis/organization-record-facts.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = 'ac110000-0000-4000-8000-000000000001';
 const legalEntityId = 'ac120000-0000-4000-8000-000000000001';
@@ -100,7 +101,7 @@ it.effect('source Contact replay strips its private flag and retains invariant a
     expect(commit.evidence.domainEvents).toEqual([]);
     expect(commit.evidence.outboxMessages).toEqual([]);
     expect(commit.evidence.dataAccessEvents).toHaveLength(1);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('source no-change update strips its private flag and commits no update event', () =>
@@ -165,7 +166,7 @@ it.effect('source no-change update strips its private flag and commits no update
     assert.isOk(commit !== undefined);
     expect(commit.evidence.domainEvents).toEqual([]);
     expect(commit.evidence.outboxMessages).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect(

@@ -102,11 +102,13 @@ export const cartOpenSelectionPopulationLive = Layer.effect(
           },
           crypto,
         ).pipe(Effect.mapError(unavailableBecause('The Cart population gateway credential could not be issued')));
-        // Shell dispatches every non-Shell owner through its approved module-release route.
+        // The Shell names the Cart release's own API base, at the backend this composition approves for it.
         const apiUrl = new URL(credential.apiBaseUrl);
+        const cart = snapshot.composition.modules.find(({ deployment }) => deployment.appId === 'commerce-cart');
         if (
           credential.compositionRevision !== snapshot.composition.revision ||
-          !/^\/shell-super-app-api\/module-api\/commerce-cart\/[^/]+\/commerce-cart-api$/u.test(apiUrl.pathname)
+          cart === undefined ||
+          apiUrl.href !== new URL('/commerce-cart-api', cart.backend.baseUrl).href
         ) {
           return yield* unavailable('The Cart population credential does not name the expected owner and composition');
         }

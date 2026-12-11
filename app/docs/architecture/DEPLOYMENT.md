@@ -349,6 +349,8 @@ keys and drops the three change-resolution keys. The invitation delivery release
 The registered-access release (ADR-0039) adds `markets.list` (at least 12 owner attempts: Registry, the Market
 bootstrap and one display currency for each of up to 10 Markets), `customer-enrollments.start` and
 `customer-enrollment-detail.read` (at least 2 each).
+The Search release adds `search.list`, `search.full` and `search.suggestions` (at least 2 owner
+attempts each: Storefront Registry, then Commerce Search).
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 

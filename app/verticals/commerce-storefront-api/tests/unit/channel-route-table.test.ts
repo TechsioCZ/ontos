@@ -37,7 +37,7 @@ const keysOfForm = (form: string) =>
 describe('the route table the edge reads from the definition', () => {
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(51);
+    expect(endpoints).toHaveLength(54);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -50,6 +50,7 @@ describe('the route table the edge reads from the definition', () => {
   });
 
   it('handles a guest read as a public read, a customer read as a read and every other method as a change', () => {
+    // A question (ADR-0037, decision 8, proposed) is a guest read sent as POST; the table marks it, and only it.
     expect(keysOfForm('publicRead')).toStrictEqual([
       'contents.changes',
       'contents.list',
@@ -63,10 +64,16 @@ describe('the route table the edge reads from the definition', () => {
       'products.detail',
       'products.list',
       'products.price',
+      'search.full',
+      'search.list',
+      'search.suggestions',
     ]);
     for (const { method, operationId } of endpoints) {
-      const { form } = routeOf(operationId);
-      expect(method === 'GET', operationId).toBe(form !== 'customerAction' && form !== 'publicAction');
+      const { body, form } = routeOf(operationId);
+      expect(method === 'GET' || body === 'question', operationId).toBe(
+        form !== 'customerAction' && form !== 'publicAction',
+      );
+      expect(body === 'question', operationId).toBe(method === 'POST' && form === 'publicRead');
     }
     expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start']);
     expect(keysOfForm('customerAction')).toHaveLength(23);
@@ -110,11 +117,14 @@ describe('the handlers of a route', () => {
     // `GET` routes are public or customer reads; the compiler tells them from changes, and this tells them from each other.
     expect(() => publicRead({ channels: ['B2C', 'B2B'], routeKey: 'me.read' }, load)).toThrow();
     expect(() => customerRead({ channels: ['B2C'], routeKey: 'products.list' }, load)).toThrow();
+    // A `POST` may be a question, so the compiler admits it to a public read; only a question's own route is one.
+    expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.add' }, load)).toThrow();
+    expect(() => publicRead({ channels: ['B2C'], routeKey: 'search.list' }, load)).not.toThrow();
   });
 
   it('are not made for a change by a read wrapper, nor for a read by the change wrapper (compile time)', () => {
     // @ts-expect-error A change route is not a read.
-    expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.add' }, load)).toThrow();
+    expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.update' }, load)).toThrow();
     // @ts-expect-error A read route is not a change.
     expect(() => customerAction({ channels: ['B2C', 'B2B'], routeKey: 'me.read' }, load)).toThrow();
   });

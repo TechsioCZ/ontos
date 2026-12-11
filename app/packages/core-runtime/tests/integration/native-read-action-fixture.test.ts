@@ -10,7 +10,7 @@ import { makeAccessWriteJournalStore } from '../../src/access/lifecycle/persiste
 import { defineAction } from '../../src/actions/definition.ts';
 import { ActionPermissionCheckError } from '../../src/actions/errors.ts';
 import { ActionRuntime, runAction } from '../../src/actions/runtime.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { accessScopeFences } from '../../src/db/schema.ts';
 import {
@@ -78,7 +78,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
           const owner = makeTestOperationOwner({ actions: [probe], moduleId: MODULE_KEY });
           const snapshot = yield* owner.snapshot;
           const connections = yield* loadDatabaseConnectionPair();
-          const admin = yield* makeCoreDatabase(connections.admin);
+          const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
           yield* publishTestApplicationCompositionAuthority(admin.executor, snapshot);
           const unusedReadFixture = yield* makeNativeReadTestContext({
             contextPermissions: [],
@@ -125,7 +125,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
             .where(eq(accessScopeFences.tenantId, fixture.principal.tenantId));
           expect(fences).toHaveLength(2);
           expect(fences.every((fence) => fence.state === 'Ready')).toBe(true);
-          const database = yield* makeCoreDatabase(connections.runtime);
+          const database = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
           const store = makeAccessWriteJournalStore({ executor: database.executor });
           const scope = yield* fixture
             .prepareOwner((_transaction, trustedScope) => Effect.succeed(trustedScope))

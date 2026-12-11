@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
-import { loadDatabaseConnectionPair, OutboxRepositoryLive, OutboxRuntime, OutboxRuntimeLive } from '@app/core-runtime';
+import {
+  loadDatabaseConnectionPair,
+  OutboxRepositoryLive,
+  OutboxRuntime,
+  OutboxRuntimeLive,
+  DATABASE_POOLS,
+} from '@app/core-runtime';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -124,7 +130,7 @@ describe('Communications never backfills source events (E22, ADR-0013) on the re
           expect(yield* deliveriesOf([...sourceMessages, ownMessage])).toEqual([]);
 
           // 2. the composition that contains Communications is the authority in force: Core's own matcher runs
-          const coreRuntime = yield* makeCoreDatabase(connections.runtime);
+          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
           const outboxServices = yield* Layer.build(
             OutboxRuntimeLive.pipe(
               Layer.provide(OutboxRepositoryLive),

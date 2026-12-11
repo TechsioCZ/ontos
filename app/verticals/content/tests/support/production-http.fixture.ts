@@ -1,4 +1,4 @@
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -28,6 +28,7 @@ import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permiss
 import type { makeContentApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { STOREFRONT_EDGE, STOREFRONT_EDGE_BUILD, publishComposition } from './production-composition.fixture.ts';
+import { provisionContentStaffCorpus } from './staff-corpus.fixture.ts';
 
 const ORIGIN = 'http://content.production-http.test';
 const ISSUER = 'https://shell.content-production-http.test';
@@ -112,8 +113,10 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     }),
     (value) => value.close().pipe(Effect.orDie),
   );
-  const fixture = yield* newTenant;
-  const core = yield* makeCoreDatabase(connections.admin);
+  const core = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+  /** A new Tenant whose OntOS Search staff corpus Core provisioned, as the Content activation does. */
+  const provisionedTenant = newTenant.pipe(Effect.tap((tenant) => provisionContentStaffCorpus(core, tenant.tenantId)));
+  const fixture = yield* provisionedTenant;
   const administrator = Context.get(
     yield* Layer.build(
       PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(Layer.provide(Reactivity.layer)),
@@ -227,7 +230,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
   );
   return {
     administrator,
-    anotherTenant: newTenant.pipe(Effect.map(withEvidence), Effect.orDie),
+    anotherTenant: provisionedTenant.pipe(Effect.map(withEvidence), Effect.orDie),
     fixture: withEvidence(fixture),
     makeWorkload,
     post,

@@ -18,6 +18,7 @@ import {
   publishApplicationCompositionAuthority,
   readVerifiedGatewayCompositionRevision,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import type {
   ActiveApplicationCompositionService,
@@ -95,6 +96,7 @@ import {
   ShellInstalledModuleCatalog,
 } from '../../api/modules/installed-module-catalog.ts';
 import { ShellCompositionFactoryLive } from '../../api/modules/shell-composition.ts';
+import { OntosSearchCorpusLive, OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
 import {
   ShellGovernedReads,
   createShellGovernedReadDefinitionsLayer,
@@ -104,7 +106,6 @@ import {
   ResourceRefSchema,
   ShellProviderUnavailableError,
   ShellResourceServicesFactoryLive,
-  makeShellSearch,
 } from '../../api/modules/shell-resources.ts';
 import type { ShellResourceGateways } from '../../api/modules/shell-resources.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -586,14 +587,14 @@ it.live(
     const admin = yield* makeTestPgClient(connections.admin.connectionString);
     // Probes runtime-role reads outside any request scope after the owner paths have run.
     const runtimeClient = yield* makeTestPgClient(connections.runtime.connectionString);
-    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime);
+    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
     const fixture = yield* createGeneratedOwnerFixture(schemaName).pipe(Effect.provide(NodeServices.layer));
     const contract = yield* deriveOntosModuleDeploymentContract({
       vertical: GENERATED_OWNER.slug,
       workspaceRoot: fixture.root,
     }).pipe(Effect.provide(NodeServices.layer));
     yield* materializeOwnerRelease(fixture.verticalRoot, contract);
-    const adminDatabase = yield* makeCoreDatabase(connections.admin);
+    const adminDatabase = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
     const approvedSnapshot = yield* adminDatabase.executor.transaction((transaction) =>
       Effect.gen(function* publishGeneratedOwnerComposition() {
         yield* lockApplicationCompositionPublication(transaction);
@@ -1006,7 +1007,7 @@ it.live(
               generated.detail,
               '/reads/resource-detail',
               { resourceId: ref.resourceId },
-              authorization,
+              Redacted.value(authorization),
               correlationId,
             );
             if (!response.ok) {
@@ -1026,7 +1027,7 @@ it.live(
               generated.list,
               '/reads/resource-list',
               { resourceId: ref.resourceId },
-              authorization,
+              Redacted.value(authorization),
               correlationId,
             );
             if (!response.ok) {
@@ -1034,28 +1035,6 @@ it.live(
             }
             const timeline = yield* decodeResponse(response, OwnerTimelineSchema);
             return Schema.encodeSync(OwnerTimelineSchema)(timeline);
-          },
-          Effect.catchCause(() => Effect.fail(new ShellProviderUnavailableError())),
-        ),
-      },
-      search: {
-        search: Effect.fnUntraced(
-          function* integrationEffect28({
-            authorization,
-            correlationId,
-            query,
-          }: Parameters<ShellResourceGateways['search']['search']>[0]) {
-            const response = yield* requestOwner(
-              generated.search,
-              `/${GENERATED_OWNER.moduleId}/search/records`,
-              { query },
-              authorization,
-              correlationId,
-            );
-            if (!response.ok) {
-              throw new Error('Owner search request failed');
-            }
-            return yield* decodeResponse(response, OwnerSearchSchema);
           },
           Effect.catchCause(() => Effect.fail(new ShellProviderUnavailableError())),
         ),
@@ -1085,53 +1064,6 @@ it.live(
         key: `${GENERATED_OWNER.moduleId}:${GENERATED_OWNER.resourceType}:${collidingResourceId}`,
       },
     ]);
-    expect(
-      yield* gateway.search.search({
-        appId: GENERATED_OWNER.appId,
-        authorization: yield* issueAuthorization(principalA1),
-        correlationId: randomUUID(),
-        query: 'searchable',
-        searchKey: `${GENERATED_OWNER.moduleId}.records`,
-      }),
-    ).toEqual([
-      {
-        ref: resourceRef,
-        title: 'A1 searchable',
-      },
-    ]);
-    const directShellSearch = makeShellSearch(
-      {
-        access: accessGate,
-        catalog: Effect.succeed(catalog),
-        issueAssertion: Effect.fnUntraced(
-          function* integrationEffect29({
-            compositionRevision,
-            context,
-          }: {
-            readonly compositionRevision: string;
-            readonly context: TrustedPrincipalContext;
-          }) {
-            return yield* issueProviderAuthorization(context, compositionRevision);
-          },
-          Effect.catchCause(() => Effect.fail(new ShellProviderUnavailableError())),
-        ),
-        moduleStates,
-      },
-      gateway.search,
-    );
-    expect(
-      yield* directShellSearch.search(
-        {
-          ...principalA1,
-          correlationId: randomUUID(),
-          legalEntityId: entityA1,
-        },
-        'searchable',
-      ),
-    ).toEqual({
-      partial: false,
-      results: [{ kind: 'resource', ref: resourceRef, title: 'A1 searchable' }],
-    });
     const shellDefinitionsLayer = createShellGovernedReadDefinitionsLayer(
       gateway,
       {
@@ -1143,7 +1075,8 @@ it.live(
             readonly compositionRevision: string;
             readonly context: TrustedPrincipalContext;
           }) {
-            return yield* issueProviderAuthorization(context, compositionRevision);
+            const authorization = yield* issueProviderAuthorization(context, compositionRevision);
+            return { apiBaseUrl: 'https://isolation-owner.example.test', authorization: Redacted.make(authorization) };
           },
           Effect.catchCause(() => Effect.fail(new ShellProviderUnavailableError())),
         ),
@@ -1191,6 +1124,11 @@ it.live(
           }),
           ShellCompositionFactoryLive,
           ShellResourceServicesFactoryLive,
+          // OntOS Search reads the tenant's staff corpus in-process over the same Core database.
+          OntosSearchFactoryLive.pipe(
+            Layer.provide(OntosSearchCorpusLive),
+            Layer.provide(Layer.succeed(CoreDatabase, runtimeDatabase)),
+          ),
         ),
       ),
     );
@@ -1225,14 +1163,19 @@ it.live(
         ref: resourceRef,
       })
       .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog));
-    expect(searchA.results.map(({ title }) => title)).toEqual(['A1 searchable']);
+    // The generated owner registers no staff search unit: Shell search matches none of its records for
+    // either tenant, never searching them as visible to everyone. Without a list read of its own no
+    // caller's visibility of the unit is established, so it is no coverage these callers lack.
+    for (const search of [searchA, searchB]) {
+      expect(search).toEqual({ partial: false, reports: [], results: [], total: 0 });
+    }
     expect(detailA.detail.title).toBe('A1 searchable');
     expect(detailA.timeline.map(({ summary }) => summary)).toEqual(['Tenant A list']);
-    expect(searchB.results.map(({ title }) => title)).toEqual(['B1 searchable']);
     expect(detailB.detail.title).toBe('B1 searchable');
     expect(detailB.timeline.map(({ summary }) => summary)).toEqual(['Tenant B list']);
-    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(9);
-    expect(providerRevisions).toEqual(Array.from({ length: 7 }, () => catalog.composition.revision));
+    // The owner search probe and the four provider calls of the two Shell resource reads; search calls no owner.
+    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(5);
+    expect(providerRevisions).toEqual(Array.from({ length: 4 }, () => catalog.composition.revision));
     capturedLogs.length = 0;
     const beforeForgedShell = { ...generated.counts };
     expect(
@@ -1258,7 +1201,7 @@ it.live(
       ),
     ).toBe(true);
     expect(generated.counts).toEqual(beforeForgedShell);
-    expect(assertionCount).toBe(9);
+    expect(assertionCount).toBe(5);
     yield* Effect.all(
       [principal(tenantA, entityA2, principalA, bindingA), principal(tenantB, entityB1, principalA, bindingA)].map(
         Effect.fnUntraced(function* runIntegration31(forgedPrincipal) {
@@ -1503,7 +1446,8 @@ it.live(
       `select evidence_policy_key, outcome, query_hash from core.data_access_events where tenant_id in ($1, $2) and outcome = 'allowed' order by evidence_policy_key`,
       [tenantA, tenantB],
     );
-    expect(allowedEvidence.length).toBeGreaterThanOrEqual(10);
+    // Shell search calls no owner read, so only the governed owner reads and Actions leave allowed evidence.
+    expect(allowedEvidence.length).toBeGreaterThanOrEqual(9);
     expect(allowedEvidence.every(({ outcome }) => outcome === 'allowed')).toBe(true);
     expect(allowedEvidence.every(({ query_hash }) => query_hash === null)).toBe(true);
     const unscopedEntityRows = yield* runtimeClient.unsafe(`select * from ${schemaName}.entity_records`);

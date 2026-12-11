@@ -1,4 +1,9 @@
-import { configureDatabasePool, GatewayAssertionReplayError, loadDatabaseConnectionPair } from '@app/core-runtime';
+import {
+  configureDatabasePool,
+  GatewayAssertionReplayError,
+  loadDatabaseConnectionPair,
+  DATABASE_POOLS,
+} from '@app/core-runtime';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { NodeCrypto } from '@effect/platform-node';
@@ -15,11 +20,14 @@ it.live('atomically redeems real native Privacy ingress assertions and preserves
   Effect.scoped(
     Effect.gen(function* nativeRedemption() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-      const pool = yield* configureDatabasePool(Redacted.make(connections.runtime.connectionString));
+      const pool = yield* configureDatabasePool(
+        Redacted.make(connections.runtime.connectionString),
+        DATABASE_POOLS.ownerRequest,
+      );
       const client = yield* PgClient.make(pool);
       const relations = defineRelations({ gatewayAssertionRedemptions });
       const executor = yield* makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
-      const redeem = makeGatewayAssertionRedemption(executor);
+      const redeem = makeGatewayAssertionRedemption(client);
       const crypto = yield* SecureRandom.SecureRandom;
       const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
       const input = {
@@ -39,12 +47,9 @@ it.live('atomically redeems real native Privacy ingress assertions and preserves
         expect(Schema.is(GatewayAssertionReplayError)(result.failure)).toBe(true);
       }
       const freshClient = yield* PgClient.make(pool);
-      const freshExecutor = yield* makeWithDefaults({ relations }).pipe(
-        Effect.provideService(PgClient.PgClient, freshClient),
-      );
       expect(
         Schema.is(GatewayAssertionReplayError)(
-          yield* Effect.flip(makeGatewayAssertionRedemption(freshExecutor).consume(input)),
+          yield* Effect.flip(makeGatewayAssertionRedemption(freshClient).consume(input)),
         ),
       ).toBe(true);
       expect(

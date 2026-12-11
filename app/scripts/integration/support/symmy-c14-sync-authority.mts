@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
@@ -70,6 +71,13 @@ export const prepareInternalSyncAuthority = Effect.fn('InternalC14Sync.prepareAu
   for (const module of snapshot.composition.modules) {
     yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
   }
+  // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(ownedDatabase.connections.admin.connectionString),
+    principalId: systemPrincipalId,
+    snapshot,
+    tenantId,
+  });
   for (const [principalId, workloadKeys] of [
     [
       integration.principalId,

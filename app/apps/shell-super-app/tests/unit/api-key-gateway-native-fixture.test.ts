@@ -28,6 +28,7 @@ import {
   decodeShellNativeRegionsEnvironment,
   decodeShellNativePriceReadEnvironment,
   ShellNativeStartupEventSchema,
+  ShellNativeCustomerPageSpansEventSchema,
   ShellNativeSetupKeyIssueCommandSchema,
   ShellNativeSetupKeyIssuedResponseSchema,
   ShellNativeTenantSetupGatewayCommandSchema,
@@ -552,6 +553,65 @@ it.effect('keeps the exact twenty-second timeout and records its safe phase with
       { elapsedMillis: 20_000, phase: 'dispatch_timeout', surface: 'symmy' },
     ]);
   }).pipe(Effect.provide(TestClock.layer())),
+);
+
+it.effect('accepts only bounded customer-page aggregates without identifying span data', () =>
+  Effect.gen(function* customerPageAggregateBoundary() {
+    const metric = { failure: 0, interrupted: 0, maxMillis: 100, started: 1, success: 1, totalMillis: 100 };
+    const event = {
+      _tag: 'customer-page-spans',
+      capture: 'shell-process-descendants',
+      durationKind: 'inclusive',
+      metrics: {
+        'GatewayIssuer.issue': metric,
+        'ModuleApi.dispatchRequest': metric,
+        'SymmyReadProjection.acquire': metric,
+        'SymmyReadProjection.customerParty': metric,
+        'SymmyReadProjection.customers': metric,
+        'SymmyRouteScope.acquire': metric,
+      },
+      outcome: 'success',
+      ownerInternalsCaptured: false,
+      postFailures: {
+        native_effect_header_deadline: 0,
+        native_undici_header_deadline: 0,
+        other_transport_failure: 0,
+        received_http_503: 0,
+      },
+    };
+    const decode = Schema.decodeUnknownEffect(ShellNativeCustomerPageSpansEventSchema, { onExcessProperty: 'error' });
+    const admitted = yield* decode(event);
+    const wire = yield* Schema.encodeEffect(Schema.fromJsonString(ShellNativeCustomerPageSpansEventSchema))(admitted);
+    expect(wire.length).toBeLessThan(4096);
+    expect(
+      yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ShellNativeCustomerPageSpansEventSchema))(wire),
+    ).toEqual(admitted);
+    for (const outcome of ['failure', 'interrupted']) {
+      expect((yield* decode({ ...event, outcome })).outcome).toBe(outcome);
+    }
+    for (const invalid of [
+      { ...event, attributes: { token: 'credential' } },
+      { ...event, cause: 'private-error-message' },
+      { ...event, ownerInternalsCaptured: true },
+      { ...event, outcome: 'caller-selected' },
+      { ...event, postFailures: { ...event.postFailures, native_effect_header_deadline: -1 } },
+      { ...event, postFailures: { ...event.postFailures, native_undici_header_deadline: 100_001 } },
+      { ...event, postFailures: { ...event.postFailures, other_transport_failure: 0.5 } },
+      { ...event, postFailures: { ...event.postFailures, received_http_503: Number.POSITIVE_INFINITY } },
+      { ...event, postFailures: { ...event.postFailures, error: 'private-error-message' } },
+      { ...event, metrics: { ...event.metrics, privateSpan: metric } },
+      { ...event, metrics: { ...event.metrics, 'GatewayIssuer.issue': { ...metric, principalId: 'private-id' } } },
+      { ...event, metrics: { ...event.metrics, 'GatewayIssuer.issue': { ...metric, started: 100_001 } } },
+      { ...event, metrics: { ...event.metrics, 'GatewayIssuer.issue': { ...metric, totalMillis: 3_600_001 } } },
+      { ...event, metrics: { ...event.metrics, 'GatewayIssuer.issue': { ...metric, maxMillis: -1 } } },
+      {
+        ...event,
+        metrics: { ...event.metrics, 'GatewayIssuer.issue': { ...metric, maxMillis: Number.POSITIVE_INFINITY } },
+      },
+    ]) {
+      expect(Schema.isSchemaError(yield* decode(invalid).pipe(Effect.flip))).toBe(true);
+    }
+  }),
 );
 
 it('keeps startup phases and private human setup commands closed to bounded data', () => {

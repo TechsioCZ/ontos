@@ -11,11 +11,16 @@ import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/tes
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
-import { GatewayAssertionRedemptionLive } from '../../api/auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
+} from '../../api/auth/gateway-assertion-redemption.ts';
 import { createPromotionDraftActionApiLive } from '../../api/create-promotion-draft-action-server.ts';
 import { publishPromotionActionApiLive } from '../../api/publish-promotion-action-server.ts';
 import { provisionVoucherActionApiLive } from '../../api/provision-voucher-action-server.ts';
@@ -37,7 +42,6 @@ import { executeDisableVoucherWithAuthorization } from '../../src/api/disable-vo
 import { createPromotionDraftAction } from '../../src/actions/create-promotion-draft.action.ts';
 import { executeCreatePromotionDraftWithAuthorization } from '../../src/api/create-promotion-draft-action-client.ts';
 import { executeReadPromotionsWithAuthorization } from '../../src/api/read-promotions-client.ts';
-import { PromotionDatabaseLive, PromotionPgClientLive } from '../../src/database/client.ts';
 import { createNativeManagementFixture } from '../support/management.fixture.ts';
 import { nativeServices, nextId } from '../support/persistence.fixture.ts';
 
@@ -99,8 +103,8 @@ describe('generated Promotion receiving HTTP boundary', () => {
         const content = `${header}.${payload}`;
         return `Bearer ${content}.${sign(null, Buffer.from(content), keys.privateKey).toString('base64url')}`;
       });
-      const database = PromotionDatabaseLive.pipe(
-        Layer.provide(PromotionPgClientLive),
+      const redemptionDatabase = GatewayAssertionRedemptionDatabaseLive.pipe(
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
         Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, test.connections.runtime)),
       );
@@ -124,7 +128,7 @@ describe('generated Promotion receiving HTTP boundary', () => {
             ),
           ),
         ),
-        GatewayAssertionRedemptionLive.pipe(Layer.provide(database)),
+        GatewayAssertionRedemptionLive.pipe(Layer.provide(redemptionDatabase)),
       );
       const api = HttpApi.make('PromotionApi')
         .add(promotionApi.groups.createPromotionDraftAction)

@@ -8,6 +8,7 @@ import {
   isTrustedSupportRecoveryPrincipalContext,
   readVerifiedGatewayCompositionRevision,
 } from '../auth/system-principal-context-provenance.ts';
+import { withAdmissionReads } from '../access/enforcement/admission-reads.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   loadModuleOperationAdmission,
@@ -26,7 +27,7 @@ import { getVerticalRuntimeReads } from '../modules/runtime-registration.ts';
 import type { VerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
 import { KernelCallsLive } from '../execution/call.ts';
 import { ExecutionRuleViolation } from '../execution/contract.ts';
-import type { CallRoute, CoreRunRead } from '../execution/contract.ts';
+import type { CallRoute, CoreRunRead, OwnerTransactionOpening } from '../execution/contract.ts';
 import { CoreCallRoute } from '../execution/core-call-route.ts';
 import { coreCallRouteFor } from '../execution/core-route.ts';
 import { ModuleCallRoute } from '../execution/module-call-route.ts';
@@ -47,6 +48,7 @@ import { Cause, Context, DateTime, Effect, Exit, Layer, Match, Option, Predicate
 import type { AccessDeclaration, AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessDecision, AccessRecordTarget, ParentReadRequirement } from '../access/decision/contract.ts';
 import type { GateInput, ListGateInput } from '../access/enforcement/contract.ts';
+import type { ListManyInput } from '../access/enforcement/list-many.ts';
 import type { ListAccessResolution } from '../access/decision/engine.ts';
 import { capabilityPolicyOf } from '../access/enforcement/capability.ts';
 import { withOptional } from '../access/decision/optional.ts';
@@ -58,10 +60,13 @@ import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import { computeCanonicalValueHash } from '../actions/repository.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { trustedTransactionTime } from '../operations/transaction-time.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
-import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
+import {
+  ApplicationCompositionAuthorityError,
+  enterGovernedTransaction,
+  openGovernedTransaction,
+} from '../modules/application-composition-authority.ts';
+import type { GovernedTransactionEntry } from '../modules/application-composition-authority.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -73,7 +78,11 @@ import {
 } from '../permissions/context-access.ts';
 import { LEGAL_ENTITY_PERMISSION_KEYS } from '../permissions/context-permissions.ts';
 import { OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
-import type { OwnerAccessFacts, OwnerAuthorizationTarget } from '../access/enforcement/owner-overlay.ts';
+import type {
+  OwnerAccessFacts,
+  OwnerAuthorizationDecision,
+  OwnerAuthorizationTarget,
+} from '../access/enforcement/owner-overlay.ts';
 import { validateReadEvidenceMetadata } from './context.ts';
 import type {
   AtomicResolvedReadPermissionTarget,
@@ -82,6 +91,7 @@ import type {
   ReadResourcePermissionTarget,
   ResolvedReadConditionalPermissionRequirement,
   ResolvedReadPermissionTarget,
+  ShellSystemReadAccess,
 } from './definition.ts';
 import {
   getReadAccessQuestions,
@@ -1107,17 +1117,94 @@ const unavailableReadComposition = (cause?: unknown) =>
     cause,
   );
 
-const fenceReadRevision = Effect.fn('ReadRuntime.fenceNativeRevision')(function* fenceNativeRevision(
+/**
+ * The access gate of one registered Shell system read, bound to the read's transaction, its trusted
+ * scope and its opener's trusted `operationAt`. Every question is asked in that scope and at that one
+ * instant, whatever scope or `now` the caller put on it, and the joined intent reads it triggers
+ * (memberships, assignments, delegations, connections) are evaluated at the same instant. The instant
+ * is captured as epoch milliseconds, so each question and each `now` read gets its own fresh `Date`:
+ * a caller that mutates one cannot move another. A gate without batch support binds no Shell access.
+ */
+export const bindShellSystemReadAccess = (
+  gate: BoundAccessGate,
   transaction: CoreTransaction,
-  inboundRevision: string | undefined,
-  admittedRevision: string | undefined,
-) {
-  if (inboundRevision === undefined && admittedRevision !== undefined) {
-    yield* lockApplicationCompositionAuthority(transaction, admittedRevision, 'read').pipe(
-      Effect.mapError(unavailableReadComposition),
-    );
+  scope: OperationalScope,
+  operationAt: DateTime.Utc,
+): ShellSystemReadAccess | undefined => {
+  const { decideMany, listMany } = gate;
+  if (decideMany === undefined || listMany === undefined) {
+    return undefined;
   }
-});
+  const trustedMillis = DateTime.toEpochMillis(operationAt);
+  const trustedInstant = DateTime.makeUnsafe(trustedMillis);
+  const trustedNow = () => DateTime.toDateUtc(trustedInstant);
+  const bound = <Question extends { readonly now: Date; readonly scope: OperationalScope }>(question: Question) => ({
+    ...question,
+    now: trustedNow(),
+    scope,
+  });
+  return Object.freeze({
+    decide: (question: GateInput) => gate.decide(bound(question), transaction, trustedInstant),
+    decideMany: (questions: readonly GateInput[]) => decideMany(questions.map(bound), transaction, trustedInstant),
+    list: (question: ListGateInput) => gate.list(bound(question), transaction, trustedInstant),
+    listMany: (questions: readonly ListManyInput[]) => listMany(questions.map(bound), transaction, trustedInstant),
+    get now() {
+      return trustedNow();
+    },
+  });
+};
+
+/**
+ * The access gate of one registered Shell system read written `{ run }`, bound to one owner transaction
+ * of its execution (decision 14): `bindShellSystemReadAccess` over that transaction, its scope and its
+ * opener's trusted `operationAt`, and every question asked once that transaction's body ended dies
+ * `transaction_ended`, so the gate never outlives the transaction it reads through.
+ */
+export const bindRunFormShellSystemReadAccess = (
+  gate: BoundAccessGate,
+  opening: OwnerTransactionOpening,
+  scope: OperationalScope,
+): ShellSystemReadAccess | undefined => {
+  const access = bindShellSystemReadAccess(gate, opening.transaction, scope, opening.operationAt);
+  return access === undefined
+    ? undefined
+    : Object.freeze({
+        decide: (question: GateInput) => opening.whileOpen(access.decide(question)),
+        decideMany: (questions: readonly GateInput[]) => opening.whileOpen(access.decideMany(questions)),
+        list: (question: ListGateInput) => opening.whileOpen(access.list(question)),
+        listMany: (questions: readonly ListManyInput[]) => opening.whileOpen(access.listMany(questions)),
+        get now() {
+          return access.now;
+        },
+      });
+};
+
+/**
+ * Opens the body transaction of a classic read through the governed opener. A read with an inbound
+ * revision was entered at its inbound admission (`enterGovernedTransaction`: fence and post-lock
+ * authority), so its body completes that same opening with the single-use `entry`: the scope install
+ * through the role the fence reported and the read-back with the trusted post-wait time, two
+ * statements and no second role, isolation or fence statement. A native read with an admitted revision
+ * takes the fence itself (four statements); a read without one opens unfenced (three statements).
+ * Either way the owner rule is decided at the returned post-wait `operationAt`.
+ */
+const openReadTransaction = (
+  transaction: CoreTransaction,
+  scope: OperationalScope,
+  entry: GovernedTransactionEntry | undefined,
+  admittedRevision: string | undefined,
+) =>
+  entry === undefined
+    ? openGovernedTransaction(
+        transaction,
+        scope,
+        admittedRevision === undefined ? undefined : { expectedRevision: admittedRevision, kind: 'read' },
+      ).pipe(
+        Effect.mapError((failure) =>
+          Schema.is(ApplicationCompositionAuthorityError)(failure) ? unavailableReadComposition(failure) : failure,
+        ),
+      )
+    : entry.open(scope);
 
 const isModuleRoute = Schema.is(ModuleOperationRouteSchema);
 
@@ -1709,6 +1796,7 @@ const readRuntimeFromDependencies = <
       readonly admittedCompositionRevision: string | undefined;
       readonly executionRevision: string;
       readonly gateAuthorization: ReadGateAuthorization;
+      readonly ownerDecidedAtAdmission: OwnerAuthorizationDecision | undefined;
       readonly ownerQuestion: ReturnType<typeof ownerQuestionOf>;
       readonly permissionTargetMetadata: ActionPolicyTarget;
       readonly scope: OperationalScope;
@@ -1720,53 +1808,83 @@ const readRuntimeFromDependencies = <
               input.registration,
               withOptional(
                 withOptional(
-                  {
-                    access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
-                    decodedInput,
-                    deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
-                    facts: {
-                      compositionRevision: admitted.admittedCompositionRevision,
-                      identity: requestExecutionOf(principal),
-                      operationKey: descriptor.readKey,
-                      owningModuleKey: descriptor.owningModuleKey,
-                    },
-                    lease: (effect) =>
-                      withReadExecution(
-                        {
-                          loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
-                          ownerRegistration: options.ownerRegistration,
-                          phase: 'execution',
-                          registration: input.registration,
-                          revision: admitted.executionRevision,
-                          scope: admitted.scope,
+                  withOptional(
+                    withOptional(
+                      {
+                        access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
+                        decodedInput,
+                        deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
+                        facts: {
+                          compositionRevision: admitted.admittedCompositionRevision,
+                          identity: requestExecutionOf(principal),
+                          operationKey: descriptor.readKey,
+                          owningModuleKey: descriptor.owningModuleKey,
                         },
-                        effect,
-                      ),
-                    ownerQuestion: admitted.ownerQuestion,
-                    permissionTargetMetadata: admitted.permissionTargetMetadata,
-                    queryHash,
-                    scope: admitted.scope,
-                    usesAccessGate,
-                    workloadAdmission: withOptional(
-                      { carrier: accessCarrier },
-                      'decision',
-                      admitted.gateAuthorization.mainAccessDecision,
+                        lease: (effect) =>
+                          withReadExecution(
+                            {
+                              loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
+                              ownerRegistration: options.ownerRegistration,
+                              phase: 'execution',
+                              registration: input.registration,
+                              revision: admitted.executionRevision,
+                              scope: admitted.scope,
+                            },
+                            effect,
+                          ),
+                        ownerQuestion: admitted.ownerQuestion,
+                        permissionTargetMetadata: admitted.permissionTargetMetadata,
+                        queryHash,
+                        scope: admitted.scope,
+                        usesAccessGate,
+                        workloadAdmission: withOptional(
+                          { carrier: accessCarrier },
+                          'decision',
+                          admitted.gateAuthorization.mainAccessDecision,
+                        ),
+                      },
+                      'listAccess',
+                      admitted.gateAuthorization.listAccess,
                     ),
-                  },
-                  'listAccess',
-                  admitted.gateAuthorization.listAccess,
+                    'audience',
+                    input.audience,
+                  ),
+                  'ownerDecidedAtAdmission',
+                  admitted.ownerDecidedAtAdmission,
                 ),
-                'audience',
-                input.audience,
+                'shellAccess',
+                isBoundShellSystemRead(input.registration, shellSystemReads) && accessDecision !== undefined
+                  ? (opening: OwnerTransactionOpening, ownerScope: OperationalScope) =>
+                      bindRunFormShellSystemReadAccess(accessDecision, opening, ownerScope)
+                  : undefined,
               ),
             ).pipe(Effect.provideContext(kernel)),
           ),
         ),
       );
 
+    /** The owner rule of a `{ run }` read, decided in its governed admission transaction (`ownerDecidedAtAdmission`). */
+    const decideOwnerAtAdmission = Effect.fn('ReadRuntime.decideOwnerAtAdmission')(function* decideOwnerAtAdmission(
+      governedEntry: GovernedTransactionEntry,
+      scope: OperationalScope,
+      ownerQuestion: ReturnType<typeof ownerQuestionOf>,
+      mainAccessDecision: ReadGateAuthorization['mainAccessDecision'],
+    ) {
+      const opening = yield* governedEntry.open(scope);
+      const sealed = bindScopedWorkloadAdmission(
+        opening.executor,
+        { carrier: accessCarrier, scope },
+        mainAccessDecision,
+      );
+      return yield* ownerAuthorizationOverlay
+        .authorize(sealed.transaction, Object.freeze({ ...ownerQuestion, operationAt: opening.operationAt }))
+        .pipe(Effect.ensuring(Effect.sync(sealed.close)));
+    });
+
     const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
       executor: CoreDbExecutor,
       ownedTransaction?: CoreTransaction,
+      governedEntry?: GovernedTransactionEntry,
     ) {
       const scope = yield* scopeResolver.resolve(
         withOptionalProperty(
@@ -1958,6 +2076,14 @@ const readRuntimeFromDependencies = <
       const accessAnswers = yield* answerReadAccessQuestions(gateAuthorization, scope, ownedTransaction);
       const ownerQuestion = ownerQuestionOf(scope, ownerAuthorizationTargets, accessTarget, accessOwnerFacts);
       if (getReadRun(input.registration) !== undefined) {
+        // In a governed admission transaction the owner rule is decided here (PF-SETTLE), before any module code:
+        // the scope install, workload seal and trusted time this transaction completes are what the session's
+        // opening check would open again in a transaction of its own only to roll it back. Every transaction the
+        // read opens later still decides the rule again.
+        const ownerDecidedAtAdmission =
+          governedEntry === undefined
+            ? undefined
+            : yield* decideOwnerAtAdmission(governedEntry, scope, ownerQuestion, gateAuthorization.mainAccessDecision);
         // Admitted: the caller runs it after the admission transaction ended (see below).
         return {
           _tag: 'AdmittedRun' as const,
@@ -1966,6 +2092,7 @@ const readRuntimeFromDependencies = <
             admittedCompositionRevision,
             executionRevision,
             gateAuthorization,
+            ownerDecidedAtAdmission,
             ownerQuestion,
             permissionTargetMetadata,
             scope,
@@ -1978,8 +2105,8 @@ const readRuntimeFromDependencies = <
       const transactionResult = executor
         .transaction(
           Effect.fn('ReadRuntime.readTransactionBody')(function* readTransactionBody(transaction: CoreTransaction) {
-            yield* fenceReadRevision(transaction, compositionRevision, admittedCompositionRevision);
-            let scoped = yield* installOperationalScope(transaction, scope);
+            const opening = yield* openReadTransaction(transaction, scope, governedEntry, admittedCompositionRevision);
+            let scoped = opening.executor;
             stage('scope_installed');
             const workloadAdmission = bindScopedWorkloadAdmission(
               scoped,
@@ -1988,10 +2115,9 @@ const readRuntimeFromDependencies = <
             );
             scoped = workloadAdmission.transaction;
             closeWorkloadAdmission = workloadAdmission.close;
-            const operationAt = yield* trustedTransactionTime(transaction);
             const ownerAuthorizationDecision = yield* ownerAuthorizationOverlay.authorize(
               scoped,
-              Object.freeze({ ...ownerQuestion, operationAt }),
+              Object.freeze({ ...ownerQuestion, operationAt: opening.operationAt }),
             );
             if (ownerAuthorizationDecision === 'denied') {
               return yield* new ReadPermissionDenied({
@@ -2005,20 +2131,9 @@ const readRuntimeFromDependencies = <
                 reason: 'Owner-local Read authorization is temporarily unavailable',
               });
             }
-            const decideMany = accessDecision?.decideMany;
             const shellAccess =
-              isBoundShellSystemRead(input.registration, shellSystemReads) &&
-              accessDecision !== undefined &&
-              decideMany !== undefined
-                ? {
-                    decide: (question: GateInput) => accessDecision.decide({ ...question, scope }, transaction),
-                    decideMany: (questions: readonly GateInput[]) =>
-                      decideMany(
-                        questions.map((question) => ({ ...question, scope })),
-                        transaction,
-                      ),
-                    list: (question: ListGateInput) => accessDecision.list({ ...question, scope }, transaction),
-                  }
+              isBoundShellSystemRead(input.registration, shellSystemReads) && accessDecision !== undefined
+                ? bindShellSystemReadAccess(accessDecision, transaction, scope, opening.operationAt)
                 : undefined;
             const services = yield* getReadServiceFactory(input.registration)(
               scoped,
@@ -2214,21 +2329,29 @@ const readRuntimeFromDependencies = <
           Effect.fn('ReadRuntime.governedReadTransaction')(function* governedReadTransaction(
             transaction: CoreTransaction,
           ) {
-            yield* lockApplicationCompositionAuthority(transaction, governedRevision, 'read').pipe(
+            // The inbound admission enters the governed transaction (fence and post-lock authority) once; the
+            // classic body completes that same opening with the entry after it resolved its scope, and a
+            // `{ run }` admission leaves it unopened. The decision row was written into this transaction, so
+            // an owner's typed answer commits it and the caller still receives that same failure below.
+            // Defects and interrupts roll back, and so do an owner outage and a failed evidence write, either
+            // of which may leave the transaction unusable.
+            const executionExit = yield* enterGovernedTransaction(
+              transaction,
+              { expectedRevision: governedRevision, kind: 'read' },
+              (entry) => Effect.exit(executeTrustedRead(transaction, transaction, entry)),
+            ).pipe(
               Effect.mapError((cause) =>
-                preserveFailureCause(
-                  new ReadHandlerUnavailable({
-                    code: 'read_handler_unavailable',
-                    reason: 'The approved Application Composition no longer admits this Read',
-                  }),
-                  cause,
-                ),
+                Schema.is(ApplicationCompositionAuthorityError)(cause)
+                  ? preserveFailureCause(
+                      new ReadHandlerUnavailable({
+                        code: 'read_handler_unavailable',
+                        reason: 'The approved Application Composition no longer admits this Read',
+                      }),
+                      cause,
+                    )
+                  : cause,
               ),
             );
-            // The decision row was written into this transaction, so an owner's typed answer commits it and
-            // the caller still receives that same failure below. Defects and interrupts roll back, and so do an
-            // owner outage and a failed evidence write, either of which may leave the transaction unusable.
-            const executionExit = yield* Effect.exit(executeTrustedRead(transaction, transaction));
             if (
               Exit.isFailure(executionExit) &&
               !executionExit.cause.reasons.every(
@@ -2266,10 +2389,10 @@ const readRuntimeFromDependencies = <
     // evidence) in the same fenced governed transaction as any other governed read, and that transaction
     // ends before `run` starts: no transaction or composition lock is held across its module code, whose
     // kernel transactions, evidence write and module route each check the admitted revision again.
-    const outcome =
-      compositionRevision === undefined
-        ? yield* executeTrustedRead(database.executor)
-        : yield* governedRead(compositionRevision);
+    // The admission asks each Core identity question once (`withAdmissionReads`); module code runs after it, outside.
+    const outcome = yield* withAdmissionReads(
+      compositionRevision === undefined ? executeTrustedRead(database.executor) : governedRead(compositionRevision),
+    );
     return yield* Match.valueTags(outcome, {
       AdmittedRun: ({ admittedRun }) => admittedRun,
       Released: ({ released }) => Effect.succeed(released),

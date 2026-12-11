@@ -52,6 +52,7 @@ const eligibleTuple: EligibleMarketTuple = {
     resourceType: 'core.identity.legal-entity',
     tenantId,
   },
+  supportedLocales: ['cs-CZ', 'en-GB'],
 };
 const snapshot: MarketEligibilitySnapshot = {
   completenessEvidence: Schema.decodeUnknownSync(OwnerVerifiableSetCompletenessEvidenceSchema)({

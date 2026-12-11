@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import {
@@ -205,6 +206,14 @@ it.live(
             writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId: issuer.principalId, tenantId }),
           ),
         );
+        // The modules are active, so the Tenant's staff corpus is provisioned as an activation leaves it: the
+        // Catalog owner's Product import writes its OntOS Search staff entry.
+        yield* provisionFixtureStaffSearch({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+          principalId: issuer.principalId,
+          snapshot,
+          tenantId,
+        });
         const integration = yield* seedPrincipal(admin, tenantId, 'integration');
         const integrationWorkloads = [
           'integration.symmy-admit',

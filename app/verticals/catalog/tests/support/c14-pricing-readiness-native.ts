@@ -39,6 +39,7 @@ import {
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import { axisFreeCombinationKey } from '../../src/persistence/variant-current-basis.ts';
+import { withUnrecordedStaffWrites } from './recording-staff-writers.ts';
 
 export class InternalC14CatalogPricingReadinessUnavailable extends Schema.TaggedError<InternalC14CatalogPricingReadinessUnavailable>()(
   'InternalC14CatalogPricingReadinessUnavailable',
@@ -326,6 +327,7 @@ const storeReadiness = Effect.fn('InternalC14CatalogPricingReadiness.store')(fun
     .insert(variantUnitDivisibilityRevisions)
     .values({ ...evidence, divisible: input.fixtureFacts.divisible, revision: 1, unitId, variantId })
     .pipe(Effect.mapError(failureAt('native-variantUnitDivisibilityRevisions')));
+  // The fixture seeds Catalog readiness for Pricing; its Category staff entries are recorded nowhere.
   const categories = yield* categoryPersistenceForScope(transaction, scope);
   const createdCategory = yield* categories
     .createCategory({
@@ -336,7 +338,7 @@ const storeReadiness = Effect.fn('InternalC14CatalogPricingReadiness.store')(fun
       reason: fixtureReason,
       tenantId,
     })
-    .pipe(Effect.mapError(failureAt('native-category-create')));
+    .pipe(withUnrecordedStaffWrites, Effect.mapError(failureAt('native-category-create')));
   yield* Match.value(createdCategory).pipe(
     Match.tag('created', () => Effect.void),
     Match.orElse((outcome) => Effect.fail(failureAt('native-category-create-outcome')(outcome))),
@@ -350,7 +352,7 @@ const storeReadiness = Effect.fn('InternalC14CatalogPricingReadiness.store')(fun
       reason: fixtureReason,
       tenantId,
     })
-    .pipe(Effect.mapError(failureAt('native-category-assign')));
+    .pipe(withUnrecordedStaffWrites, Effect.mapError(failureAt('native-category-assign')));
   yield* Match.value(assignedCategory).pipe(
     Match.tag('added', () => Effect.void),
     Match.orElse((outcome) => Effect.fail(failureAt('native-category-assign-outcome')(outcome))),

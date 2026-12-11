@@ -2,6 +2,7 @@
 // @ontos-action-owner commerce.market-catalog
 // @ontos-action-slug retire-market
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { SecureRandom } from 'effect/crypto';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -18,10 +19,8 @@ import type {
 } from '../../shared/domain/market-retirement-impact.ts';
 import { OutboxPayloadSchema as MarketRetiredOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-market-retired-v1.ts';
 import type { MarketAdministrationService } from '../services/market-administration.service.ts';
-import {
-  MarketAdministrationPersistenceUnavailable,
-  marketAdministrationService,
-} from '../services/market-administration.service.ts';
+import { marketStaffSearchedService } from '../services/market-staff-index.service.ts';
+import { MarketAdministrationPersistenceUnavailable } from '../services/market-administration.service.ts';
 import {
   PreparedMarketRetirementImpact,
   marketRetirementRecoveryService,
@@ -65,9 +64,10 @@ export type RetireMarketServices = MarketAdministrationService &
       MarketRetirementImpactAssessmentUnavailable
     >;
   };
-const makeRetireMarketServices: ActionServiceFactory<RetireMarketServices, SecureRandom.SecureRandom> = Effect.fn(
-  'RetireMarketAction.makeServices',
-)(function* makeServices(transaction, scope, compositionRevision) {
+const makeRetireMarketServices: ActionServiceFactory<
+  RetireMarketServices,
+  SecureRandom.SecureRandom | CoreSearchStaffWriters
+> = Effect.fn('RetireMarketAction.makeServices')(function* makeServices(transaction, scope, compositionRevision) {
   const prepared = yield* Effect.serviceOption(PreparedMarketRetirementImpact);
   if (Option.isNone(prepared)) {
     return yield* new OperationContextUnavailable({
@@ -78,7 +78,7 @@ const makeRetireMarketServices: ActionServiceFactory<RetireMarketServices, Secur
   const preparedRetirement = prepared.value.take;
   const [catalog, admission] = yield* Effect.all(
     [
-      marketAdministrationService(transaction, scope, compositionRevision),
+      marketStaffSearchedService(transaction, scope, compositionRevision),
       marketRetirementRecoveryService(transaction, scope, compositionRevision),
     ],
     { concurrency: 1 },
@@ -117,14 +117,19 @@ const validateProviderSet = (
     : Effect.void;
 };
 
+/**
+ * A provider's evidence must still hold when it is used: at the effective instant of a retirement that has already
+ * taken effect, and now for one effective later (the owner reservation fences new uses from now on).
+ */
 const validateProviderCurrentness = (
   provider: MarketRetirementProviderAssessment,
   effectiveAt: string,
+  evidenceUsedAt: string,
 ): Effect.Effect<void, MarketRetirementImpactAssessmentStale | MarketRetirementImpactAssessmentUnavailable> => {
   if (provider.effectiveAt !== effectiveAt) {
     return Effect.fail(staleAssessment('A provider assessed Market retirement for a different effective instant'));
   }
-  if (provider.nextBoundaryAt !== undefined && provider.nextBoundaryAt <= effectiveAt) {
+  if (provider.nextBoundaryAt !== undefined && provider.nextBoundaryAt <= evidenceUsedAt) {
     return Effect.fail(staleAssessment('A provider retirement-impact assessment crossed its next material boundary'));
   }
   if (
@@ -158,10 +163,12 @@ const validateAssessment = Effect.fn('RetireMarketAction.validateAssessment')(fu
     return yield* staleAssessment('The retirement effective instant changed after owner impact evidence was reserved');
   }
   yield* validateProviderSet(assessment);
-  yield* Effect.forEach(assessment.providers, (provider) => validateProviderCurrentness(provider, effectiveAt), {
-    concurrency: 1,
-    discard: true,
-  });
+  const evidenceUsedAt = DateTime.formatIso(DateTime.min(payload.effectiveAt, yield* DateTime.now));
+  yield* Effect.forEach(
+    assessment.providers,
+    (provider) => validateProviderCurrentness(provider, effectiveAt, evidenceUsedAt),
+    { concurrency: 1, discard: true },
+  );
   return assessment;
 });
 

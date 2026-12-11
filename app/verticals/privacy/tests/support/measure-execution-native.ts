@@ -1,5 +1,5 @@
 import type { DatabaseConnectionPair } from '@app/core-runtime';
-import { configureDatabasePool, parseDatabaseConnectionPair } from '@app/core-runtime';
+import { configureDatabasePool, parseDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
@@ -140,8 +140,8 @@ const withNativeTransaction = <A, E, R>(
     yield* assertIsolatedConnections(connections);
     const { admin, runtime } = connections;
     const [adminConfiguration, runtimeConfiguration] = yield* Effect.all([
-      configureDatabasePool(Redacted.make(admin.connectionString)),
-      configureDatabasePool(Redacted.make(runtime.connectionString)),
+      configureDatabasePool(Redacted.make(admin.connectionString), DATABASE_POOLS.operator),
+      configureDatabasePool(Redacted.make(runtime.connectionString), DATABASE_POOLS.ownerRequest),
     ]).pipe(Effect.mapError(unavailable));
     const adminClient = yield* PgClient.make({ ...adminConfiguration, maxConnections: 1 }).pipe(
       Effect.mapError(unavailable),

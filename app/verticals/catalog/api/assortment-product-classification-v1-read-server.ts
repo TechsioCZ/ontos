@@ -12,7 +12,7 @@ import {
   AssortmentProductClassificationV1PolicyConflictProblemSchema,
   AssortmentProductClassificationV1PolicyProblemSchema,
   AssortmentProductClassificationV1UnavailableProblemSchema,
-} from '../shared/apis/assortment-product-classification-v1.ts';
+} from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { assortmentProductClassificationV1Read } from '../src/api/assortment-product-classification-v1.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

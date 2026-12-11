@@ -1,6 +1,7 @@
 import { OrganizationIcoApplicabilityRequestSchema } from '@app/privacy/api';
 import { randomUUID } from 'node:crypto';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
@@ -96,6 +97,13 @@ export const makeOrganizationProfileIcoOwnerFixture = Effect.fn('OrganizationPro
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
     }
+    // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      principalId: human.principalId,
+      snapshot,
+      tenantId,
+    });
     yield* grantTestTenantRoleAccess({
       adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       holders: [{ capabilityKeys: humanCapabilities, principalId: human.principalId }],

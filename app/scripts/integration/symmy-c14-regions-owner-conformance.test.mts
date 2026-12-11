@@ -1,6 +1,7 @@
 import { executeCreateMarketWithAuthorization } from '@app/commerce-market-catalog/api/client';
 import { MarketRefSchema } from '@app/commerce-market-catalog/resources/market';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { SymmySourceRecordKeySchema } from '@app/shared-contracts/symmy';
@@ -123,9 +124,19 @@ it.live(
         yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
           values(${legalEntityId},${tenantId},'INTERNAL_C14 explicit CZ selling legal entity','CZ','INTERNAL_C14_REGIONS','active')`;
         const integration = yield* seedPrincipal(admin, tenantId, 'integration', shell.providerUserId);
+        const systemId = yield* uuid;
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
+          values(${systemId},${tenantId},'system','active','INTERNAL_C14 Regions enrolled system')`;
         for (const module of snapshot.composition.modules) {
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
         }
+        // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+        yield* provisionFixtureStaffSearch({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+          principalId: systemId,
+          snapshot,
+          tenantId,
+        });
         yield* Effect.logInfo(fixtureStageMessage, {
           stage: 'native tenant and provider principals enrolled',
         });

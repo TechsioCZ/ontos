@@ -55,6 +55,7 @@ import { productUnitPersistenceForScope } from '../../src/persistence/product-un
 import { productUnitTargetBasisForScope } from '../../src/persistence/product-unit-target-basis.ts';
 import { variantAxisPersistenceForScope } from '../../src/persistence/variant-axis-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -127,15 +128,17 @@ it.live(
             const effectiveAt = DateTime.toDateUtc(composition.observedAt);
             const absentText = Option.getOrUndefined(Option.none<string>());
             const catalog = yield* catalogPersistenceForScope(transaction, scope);
-            const created = yield* catalog.create({
-              actionInvocationId: yield* nextId,
-              description: absentText,
-              name: 'Observed sample',
-              principalId,
-              reason,
-              tenantId: scope.tenantId,
-              variantId: absentText,
-            });
+            const created = yield* catalog
+              .create({
+                actionInvocationId: yield* nextId,
+                description: absentText,
+                name: 'Observed sample',
+                principalId,
+                reason,
+                tenantId: scope.tenantId,
+                variantId: absentText,
+              })
+              .pipe(withUnrecordedStaffWrites);
             const createdResult = Match.value(created).pipe(
               Match.tag('created', (result) => result),
               Match.orElse((failure) => assert.fail(JSON.stringify(failure))),
@@ -275,16 +278,18 @@ it.live(
               Match.tag('confirmed', (result) => result),
               Match.orElse((failure) => assert.fail(JSON.stringify(failure))),
             );
-            const localized = yield* localizedProductFactsPersistenceForScope(transaction, scope).changeProduct({
-              actionInvocationId: yield* nextId,
-              evidenceRefs,
-              expectedRevision: 0,
-              locale: 'en',
-              principalId,
-              productRef,
-              reason,
-              value: { facts: { name: 'Observed sample' }, kind: 'SET' },
-            });
+            const localized = yield* localizedProductFactsPersistenceForScope(transaction, scope)
+              .changeProduct({
+                actionInvocationId: yield* nextId,
+                evidenceRefs,
+                expectedRevision: 0,
+                locale: 'en',
+                principalId,
+                productRef,
+                reason,
+                value: { facts: { name: 'Observed sample' }, kind: 'SET' },
+              })
+              .pipe(withUnrecordedStaffWrites);
             expect(localized.kind).toBe('CHANGED');
             const activated = yield* catalog.update({
               actionInvocationId: yield* nextId,
@@ -352,14 +357,16 @@ it.live(
             });
             const categories = yield* categoryPersistenceForScope(transaction, scope);
             const categoryId = yield* nextId;
-            yield* categories.createCategory({
-              actionInvocationId: yield* nextId,
-              categoryId,
-              name: 'Samples',
-              principalId,
-              reason,
-              tenantId: scope.tenantId,
-            });
+            yield* categories
+              .createCategory({
+                actionInvocationId: yield* nextId,
+                categoryId,
+                name: 'Samples',
+                principalId,
+                reason,
+                tenantId: scope.tenantId,
+              })
+              .pipe(withUnrecordedStaffWrites);
             yield* categories.addAssignment({
               actionInvocationId: yield* nextId,
               categoryId,

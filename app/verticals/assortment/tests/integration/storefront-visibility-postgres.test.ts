@@ -2,21 +2,27 @@ import { randomUUID } from 'node:crypto';
 
 import { StorefrontVisibilityProductIdSchema } from '@app/assortment-storefront-contracts/storefront-visibility';
 import type { StorefrontVisibilityProductId } from '@app/assortment-storefront-contracts/storefront-visibility';
-import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  ReadHandlerUnavailable,
+  ReadPermissionDenied,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { runStorefrontProductListing } from '../../src/api/storefront-product-listing.read.ts';
 import { runStorefrontProductVisibility } from '../../src/api/storefront-product-visibility.read.ts';
 import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decision-contracts.ts';
 import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
+import {
+  makeTestDatabaseFromClient,
+  makeTestPgClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
@@ -26,16 +32,18 @@ import type {
   VisibilityContextOptions,
 } from '../support/storefront-visibility-owners.ts';
 
+/** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
 const connections = Effect.gen(function* storefrontVisibilityDatabases() {
-  const clients = yield* testDatabaseClients;
+  const identities = yield* loadDatabaseIdentityConnections({ envPath: '/dev/null' });
+  const adminClient = yield* makeTestPgClient(identities.admin.connectionString);
+  const issuer = yield* makeTestPgClient(identities.runtime[SHELL_GATEWAY_ISSUER_IDENTITY.id].connectionString);
+  const request = yield* makeTestPgClient(identities.runtime[ASSORTMENT_REQUEST_IDENTITY.id].connectionString);
   const [admin, runtime] = yield* Effect.all(
-    [
-      makeTestDatabaseFromClient(clients.admin, coreRelations),
-      makeTestDatabaseFromClient(clients.runtime, coreRelations),
-    ],
+    [makeTestDatabaseFromClient(adminClient, coreRelations), makeTestDatabaseFromClient(request, coreRelations)],
     { concurrency: 1 },
   );
-  return { admin, runtime };
+  const sealed: GuestVisibilityDatabases = { admin, gateway: { admin: adminClient, issuer }, runtime };
+  return sealed;
 });
 
 const productId = () => Schema.decodeSync(StorefrontVisibilityProductIdSchema)(randomUUID());
@@ -285,7 +293,7 @@ it.live('never blocks a policy writer, however long or often anonymous requests 
         },
         kind: 'GUEST_PURCHASE_CONTEXT',
       });
-      /** The proof of the set as the runtime role reads it now. */
+      /** The proof of the set as the Assortment request login reads it now. */
       const candidates = (transaction: ScopedTransactionExecutor) =>
         readAssortmentGuestVisibilityCandidatesV1(transaction, {
           productRefs: [fixture.productRef(id)],

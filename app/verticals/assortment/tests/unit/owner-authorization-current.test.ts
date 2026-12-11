@@ -5,17 +5,31 @@ import type {
   OwnerAuthorizationOverlayService,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
-import { Context, DateTime, Effect, Layer, Option } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { withAssortmentOwnerAuthorizationOverlay } from '../../api/index.ts';
 import {
+  AssortmentFixtureOwnerCurrentness,
+  assortmentOwnerAuthorizationOverlayLive,
   assortmentAuthorizationCurrentForTransaction,
-  assortmentCurrentnessFacts,
-  assortmentCurrentnessTargetFromFacts,
   assortmentOwnerAuthorizationOverlay,
 } from '../../src/services/assortment-currentness.ts';
-import type { AssortmentCurrentnessTarget } from '../../src/services/assortment-currentness.ts';
+import {
+  assortmentCurrentnessFacts,
+  assortmentCurrentnessTargetFromFacts,
+} from '../../src/services/assortment-currentness-target.ts';
+import type { AssortmentCurrentnessTarget } from '../../src/services/assortment-currentness-target.ts';
 import { historicalOwnerTarget } from '../../../../packages/core-runtime/tests/support/historical-owner-targets.ts';
+
+import {
+  CreateApplicabilityBindingPayloadSchema,
+  CreateRulePayloadSchema,
+} from '../../shared/actions/policy-administration.ts';
+import {
+  createBindingCurrentnessTarget,
+  createRuleCurrentnessTarget,
+} from '../../src/actions/policy-administration-support.ts';
+import { AssortmentProposedOwnerCurrentness } from '../../src/services/assortment-proposed-owner-currentness.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -666,4 +680,127 @@ it.effect('installs the real owner overlay through the production read and actio
       );
     }
   }),
+);
+
+const proposedProduct = {
+  moduleId: 'commerce.catalog',
+  resourceId: '50000000-0000-4000-8000-000000000001',
+  resourceType: 'commerce.catalog.product',
+  tenantId,
+};
+const proposedOwner = Layer.provide(
+  assortmentOwnerAuthorizationOverlayLive,
+  Layer.merge(
+    Layer.succeed(AssortmentFixtureOwnerCurrentness, {
+      check: () => Effect.die('ordinary authorization used the fixture path'),
+    }),
+    Layer.succeed(AssortmentProposedOwnerCurrentness, {
+      bindingScope: (_, __, binding) =>
+        Effect.succeed(
+          binding.audience.kind === 'SHARED' &&
+            binding.commercialScope.commerceMarketRef !== undefined &&
+            binding.commercialScope.storefrontRef !== undefined,
+        ),
+      product: (boundScope, atTime, product) =>
+        Effect.succeed(
+          boundScope.tenantId === tenantId &&
+            DateTime.Order(atTime, operationAt) === 0 &&
+            product.resourceId === proposedProduct.resourceId &&
+            product.tenantId === tenantId,
+        ),
+    }),
+  ),
+);
+
+it.effect('requires the exact fingerprinted ordinary Product proposal and matching owner Current result', () =>
+  Effect.gen(function* exactProductProposal() {
+    const { legalEntityId: _, ...tenantScope } = scope;
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const payload = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
+      effect: 'ALLOW',
+      provenanceRef: 'source',
+      purpose: 'VISIBILITY',
+      reason: 'publish',
+      selector: { kind: 'PRODUCT', productRef: proposedProduct },
+      stableCode: 'test-current',
+    });
+    const target = createRuleCurrentnessTarget(payload, tenantScope);
+    const request = ownerInput(target, { operationKey: 'commerce.assortment.create-rule', scope: tenantScope });
+    const scopedTransaction = { ...transaction([]), scope: tenantScope };
+    expect(yield* overlay.authorize(scopedTransaction, request)).toBe('allowed');
+    expect(
+      yield* overlay.authorize(scopedTransaction, {
+        ...request,
+        operationKey: 'commerce.assortment.create-rule-revision',
+      }),
+    ).toBe('unavailable');
+    expect(
+      yield* overlay.authorize(scopedTransaction, {
+        ...request,
+        ownerFacts: { ...request.ownerFacts, 'assortment.currentness.proposedFingerprint': 'stale' },
+      }),
+    ).toBe('unavailable');
+    const foreignScope = { ...tenantScope, tenantId: '60000000-0000-4000-8000-000000000001' };
+    expect(
+      yield* overlay.authorize({ ...scopedTransaction, scope: foreignScope }, { ...request, scope: foreignScope }),
+    ).toBe('unavailable');
+  }).pipe(Effect.provide(proposedOwner)),
+);
+
+it.effect('requires the exact unretired local revision and its stored Current Product before binding', () =>
+  Effect.gen(function* exactBindingProposal() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const proposal = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
+      audience: { kind: 'SHARED' },
+      commercialScope: {
+        channelRef: {
+          moduleId: 'commerce.channel',
+          resourceId: 'B2C',
+          resourceType: 'commerce.channel.channel',
+          tenantId,
+        },
+        commerceMarketRef: {
+          moduleId: 'commerce.market-catalog',
+          resourceId: '50000000-0000-4000-8000-000000000001',
+          resourceType: 'commerce.market-catalog.market',
+          tenantId,
+        },
+        sellingLegalEntityRef: {
+          moduleId: 'core.identity',
+          resourceId: legalEntityId,
+          resourceType: 'core.identity.legal-entity',
+          tenantId,
+        },
+        storefrontRef: {
+          moduleId: 'commerce.storefront-registry',
+          resourceId: '70000000-0000-4000-8000-000000000001',
+          resourceType: 'commerce.storefront-registry.storefront-application',
+          tenantId,
+        },
+      },
+      effectiveFrom: '2021-01-01T00:00:00.000Z',
+      provenanceRef: 'source',
+      reason: 'publish',
+      ruleRevisionRef: { ownerModuleId: 'commerce.assortment', revision: '1', sourceRef: { ...revisionRef, tenantId } },
+    });
+    const request = ownerInput(createBindingCurrentnessTarget(proposal, scope), {
+      operationKey: 'commerce.assortment.create-applicability-binding',
+    });
+    const row = {
+      purpose: 'VISIBILITY',
+      recordedAt: at,
+      revisionNumber: 1,
+      selectorKind: 'PRODUCT',
+      selectorTargetOwnerModuleId: proposedProduct.moduleId,
+      selectorTargetResourceId: proposedProduct.resourceId,
+      selectorTargetResourceType: proposedProduct.resourceType,
+      stableRuleId: 'stable-rule-1',
+    };
+    expect(yield* overlay.authorize(transaction([[row], []]), request)).toBe('allowed');
+    expect(yield* overlay.authorize(transaction([[{ ...row, revisionNumber: 2 }], []]), request)).toBe('unavailable');
+    expect(yield* overlay.authorize(transaction([[row], [{ effectiveAt: at }]]), request)).toBe('unavailable');
+    expect(yield* overlay.authorize(transaction([[{ ...row, selectorTargetResourceId: 'other' }], []]), request)).toBe(
+      'unavailable',
+    );
+  }).pipe(Effect.provide(proposedOwner)),
 );

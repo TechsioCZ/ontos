@@ -43,11 +43,27 @@ interface Allowance {
 const allowedMutations: readonly Allowance[] = [
   {
     file: 'src/auth/gateway-assertion-redemption-runtime.ts',
-    kind: /^access to \.delete$/u,
+    kind: /^raw SQL DELETE$/u,
     occurrences: 1,
     reason:
-      'generated replay protection of the gateway assertion ledger: issuer, audience and jti only, no subject, actor or message data',
-    text: /\.delete\(gatewayAssertionRedemptions\)/u,
+      'generated replay protection of the gateway assertion ledger: issuer, audience and jti only, no subject, actor or message data; the F-5 bounded background sweep of expired nonces',
+    text: /"communications"\."gateway_assertion_redemptions"/u,
+  },
+  {
+    file: 'src/auth/gateway-assertion-redemption-runtime.ts',
+    kind: /^import of Schedule$/u,
+    occurrences: 1,
+    reason:
+      'the Schedule of the F-5 bounded background sweep of the gateway assertion ledger (issuer, audience and jti only, no personal data)',
+    text: /^Schedule$/u,
+  },
+  {
+    file: 'src/auth/gateway-assertion-redemption-runtime.ts',
+    kind: /^scheduling \.repeat$/u,
+    occurrences: 2,
+    reason:
+      'the F-5 bounded background sweep of the gateway assertion ledger (issuer, audience and jti only, no personal data): drain a full batch, then repeat on the sweep interval',
+    text: /^Effect\.repeat$/u,
   },
   {
     file: 'src/services/template-revision.service.ts',
@@ -182,13 +198,14 @@ describe('No automatic destructive mechanism (#1410 AC-05 AC-12, PRIV-COM-05/06/
     for (const { reason } of [...allowedMutations, ...allowedMigrationStatements]) {
       expect(reason.length).toBeGreaterThan(20);
     }
-    expect(allowedMutations.map(({ file }) => file).toSorted()).toEqual([
+    expect([...new Set(allowedMutations.map(({ file }) => file))].toSorted()).toEqual([
       'src/auth/gateway-assertion-redemption-runtime.ts',
       'src/services/template-revision.service.ts',
     ]);
     // each allowed source statement really exists once: an entry that no longer matches must be deleted, not kept as cover
-    for (const { file, occurrences } of allowedMutations) {
-      expect(scanFile(file).length, file).toBeGreaterThanOrEqual(occurrences);
+    for (const { file, kind, occurrences, text } of allowedMutations) {
+      const matching = scanFile(file).filter((finding) => kind.test(finding.kind) && text.test(finding.text));
+      expect(matching.length, `${file} ${kind}`).toBeGreaterThanOrEqual(occurrences);
     }
   });
 
@@ -368,7 +385,10 @@ describe('The guard catches what a text search missed (negative controls)', () =
   it('covers a statement count: a second allowed-looking statement in the same file is not covered by the first', () => {
     const findings = scanSourceForDestruction(
       'src/auth/gateway-assertion-redemption-runtime.ts',
-      'await db.delete(gatewayAssertionRedemptions);\nawait db.delete(gatewayAssertionRedemptions);',
+      [
+        'await client`DELETE FROM "communications"."gateway_assertion_redemptions" WHERE expires_at < now()`;',
+        'await client`DELETE FROM "communications"."gateway_assertion_redemptions" WHERE expires_at < now()`;',
+      ].join('\n'),
     );
     expect(unallowed('src/auth/gateway-assertion-redemption-runtime.ts', findings, allowedMutations)).toHaveLength(1);
   });

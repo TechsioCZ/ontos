@@ -2,6 +2,7 @@ import { enrollCustomerProfileSourceReaderNativeFixture } from '@app/commerce-cu
 import { randomUUID } from 'node:crypto';
 import { issueDelegatedGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { CreateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/create-customer-group-action';
 import { CreatePriceGroupPayloadSchema } from '@app/price-group-catalog/actions/create-price-group';
 import { encodeSymmySourceSelector } from '@app/symmy-integration/symmy-source-selector';
@@ -164,6 +165,13 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
     }
+    // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      principalId: systemId,
+      snapshot,
+      tenantId,
+    });
     yield* grantTestTenantRoleAccess({
       adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       holders: [

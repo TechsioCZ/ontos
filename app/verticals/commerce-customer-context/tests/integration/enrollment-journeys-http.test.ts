@@ -13,6 +13,8 @@ import {
   ContextAccessLive,
   CorePersistenceLive,
   DatabaseConfigLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -264,7 +266,9 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
       ActionAuthorizationPreflightDatabaseLive.pipe(
-        Layer.provideMerge(CorePersistenceLive),
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
         Layer.provide(DatabaseConfigLive),
       ),
     ),
@@ -421,7 +425,9 @@ const continuationLive = Effect.fnUntraced(function* continuationLive() {
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
       ActionAuthorizationPreflightDatabaseLive.pipe(
-        Layer.provideMerge(CorePersistenceLive),
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
         Layer.provide(DatabaseConfigLive),
       ),
     ),
@@ -1867,7 +1873,7 @@ interface GovernedStartSubject {
  */
 const seedGovernedStartSubject = Effect.fnUntraced(function* seedGovernedStartSubject(tenantId: string) {
   const connections = yield* loadDatabaseConnectionPair();
-  const admin = yield* makeCoreDatabase(connections.admin);
+  const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const subject: GovernedStartSubject = {
     authBindingId: randomUUID(),
     legalEntityId: randomUUID(),
@@ -1965,7 +1971,7 @@ const seedSecondGovernedStartPrincipal = Effect.fnUntraced(function* seedSecondG
   legalEntityId: string,
 ) {
   const connections = yield* loadDatabaseConnectionPair();
-  const admin = yield* makeCoreDatabase(connections.admin);
+  const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const subject: GovernedStartSubject = {
     authBindingId: randomUUID(),
     legalEntityId,
@@ -2139,7 +2145,7 @@ const STOREFRONT_EDGE_BUILD = 'enrollment-journeys-http-edge';
  */
 const seedRelayedStorefrontClient = Effect.fnUntraced(function* seedRelayedStorefrontClient(tenantId: string) {
   const connections = yield* loadDatabaseConnectionPair();
-  const admin = yield* makeCoreDatabase(connections.admin);
+  const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const client = { authBindingId: randomUUID(), principalId: randomUUID() };
   const cleanup = admin.executor.delete(accessWorkloadBindings).where(eq(accessWorkloadBindings.tenantId, tenantId));
   yield* Effect.acquireRelease(cleanup, () => cleanup.pipe(Effect.orDie));

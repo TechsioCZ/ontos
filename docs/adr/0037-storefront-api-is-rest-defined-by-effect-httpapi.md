@@ -11,6 +11,10 @@ status: accepted
 >
 > **Amended on 9 December 2026.** An [As built](#as-built) section records what the branch ships. Amendment accepted
 > by the product owner, 2026-12-09.
+>
+> **Amendment proposed on 10 December 2026: [Questions](#amendment-questions-proposed).** Raised by the #1599 delivery
+> (Commerce Search storefront) as a decision for the owner of this ADR; it is `proposed`, not accepted. It adds one
+> form of read, a question, and changes no other rule.
 
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
@@ -200,6 +204,73 @@ decides.
   `ACTION_REVISION_CONFLICT` (`ingress/owner-outcome-mapping.ts:378-390`; the test
   `app/verticals/commerce-storefront-api/tests/unit/change-semantics.test.ts:336-347`). The catalogue declares both
   statuses for the code (`contracts/error-catalogue.ts:117-123`).
+
+## Amendment: Questions (proposed)
+
+> **Status.** `proposed` by #1599. Decision 2 says "`GET` reads, `POST` creates on the collection"; this amendment
+> adds one exception to it and takes effect only when the owner of this ADR accepts it. When it is accepted, decision
+> 2 gains "(except a question, decision 8)" after "`POST` creates on the collection".
+
+The Storefront API gains three reads whose input is free text a customer typed: a Product listing with a query,
+filters, facets and sort; a full search over Products, Categories and Content; and suggestions for a prefix. Such a
+question must never appear in a URL, a header, a correlation id or a log. The edge redacts URL parameters in its own
+diagnostics, but it cannot redact the access logs of the storefront's HTTP stack, proxies, load balancers or CDNs. A
+read is a `GET` whose selectors travel in the URL, and a `POST` creates, so no form of this ADR fits.
+
+8. **Questions.** A read whose input contains free text a person typed (a search query, a suggestion prefix) is a
+   question. A question is a `POST` of the whole question as one strict JSON body to a plural noun that names the
+   kind of question. It reads and changes nothing:
+   - It answers `200` with the result. Never `201`, never `Location`; no resource is created or kept.
+   - It takes no `Idempotency-Key` and carries no `ETag` or `If-Match`. Asking again is asking again.
+   - Everything that belongs to the question travels in the body, filters, sort, locale, page size and the
+     continuation cursor included. The endpoint has no query-string schema; a path holds no part of the question.
+   - The question appears nowhere else: not in the path, the query string, a response header, a Problem, a span
+     attribute or a log line. On a question route the edge always generates the correlation id and starts a new
+     trace, ignoring an inbound `x-correlation-id` and trace context, so a storefront cannot copy the question into
+     them.
+   - Only `publicRead` handles a question, in a `read` entrypoint, and a group that publishes a question publishes
+     only `publicRead` routes.
+   - A read whose selectors are ids, codes, enumerations or a cursor alone stays a `GET` with a typed query schema.
+     A question is the exception for typed text, not a second style of read.
+
+   | operationId          | Route                                    | Answers                                        |
+   | -------------------- | ---------------------------------------- | ---------------------------------------------- |
+   | `search.list`        | `POST /storefront/v1/product-searches`   | ranked, faceted Product listing                |
+   | `search.full`        | `POST /storefront/v1/searches`           | Products, Categories and Content for one query |
+   | `search.suggestions` | `POST /storefront/v1/search-suggestions` | suggestions for a prefix                       |
+
+   A stale continuation is `409` `SEARCH_RESTART_REQUIRED`; an unavailable Search is `503` `SEARCH_UNAVAILABLE`
+   (retryable). Neither Problem repeats the question.
+
+**How it is held.** The definition states a question once: a guest endpoint (`publicRead`) sent as `POST`. The edge's
+route table derives `body: 'question'` from it (`api/ingress/channel-routes.ts`), and that one fact drives the
+generated correlation id and the new root trace (`channel-gateway.ts`, `request-identity-seam.ts`). The boundary
+gate (`app/scripts/channel-ingress-boundary.mts`) still requires a `write` entrypoint for every `POST`, `PUT`,
+`PATCH` and `DELETE`, except a `POST` that declares a `payload` and no `query` in a group whose ingress declares
+`read` and whose every handler is `publicRead`. Nothing changes in the success status (form-based: every
+`publicRead` answers `200`), the server guard (it keeps a bounded JSON body of every published `POST` path), the
+OpenAPI generator or Swagger: the operations appear as `post` with a request body and a `200` response, and their
+purpose says they are questions.
+
+**Options considered.**
+
+1. `GET` with the question in the query string. Rejected: the question lands in the URL and in every hop's access
+   log, which OntOS cannot redact; faceted filter sets also run into URL length limits.
+2. `GET` with a body. Rejected: RFC 9110 gives content in a `GET` no defined meaning, intermediaries may drop it,
+   the pinned server guard drops it by design, and OpenAPI 3.1 tooling does not describe it.
+3. The HTTP `QUERY` method. Rejected for now: `OpenApi.fromApi` writes it under an uppercase `QUERY` key, invalid in
+   OpenAPI 3.1; Swagger UI cannot render it; storefront clients, proxies and CDNs do not handle it uniformly. If the
+   definition moves to OpenAPI 3.2, questions can become `QUERY` without changing their bodies.
+4. `POST` creates a search resource (`201` + `Location`), then `GET` reads it. Rejected: it stores the customer's
+   question with retention and erasure obligations, and adds a write, a key and a round trip to every keystroke of
+   suggestions (p99 budget 300 ms uncached).
+5. Encode or encrypt the question into the URL. Rejected: the ciphertext is still a per-question value in every log
+   and needs a key and its rotation.
+
+**Consequences.** Three `POST` routes are reads; a storefront may repeat them freely. HTTP caches do not store them
+(no explicit freshness, no `Content-Location`), so any cache of Search answers lives inside OntOS and never counts
+toward the uncached budgets. The gate admits exactly one exception bound to one fact, and it cannot be used for a
+read whose selectors are not typed text.
 
 ## Considered options
 

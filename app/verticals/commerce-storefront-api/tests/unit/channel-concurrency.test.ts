@@ -7,6 +7,8 @@ import {
   ChannelClientSlotsLive,
   DEFAULT_CLIENT_IN_FLIGHT_LIMIT,
   clientInFlightLimit,
+  clientLimitEntries,
+  clientLimitsOf,
   DEFAULT_CLIENT_REQUEST_RATE,
   clientRequestRate,
 } from '../../api/ingress/channel-concurrency.ts';
@@ -158,6 +160,30 @@ describe('Commerce Storefront client request rate configuration', () => {
       expect(yield* statedRate('{"requests":10,"windowSeconds":1}')).toEqual(
         Exit.succeed({ requests: 10, windowSeconds: 1 }),
       );
+    }),
+  );
+});
+
+describe('Commerce Storefront named client limits', () => {
+  it.effect('gives a named client its own limits and every other client the defaults', () =>
+    Effect.gen(function* named() {
+      const entries = yield* clientLimitEntries.pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              ONTOS_STOREFRONT_CLIENT_LIMITS: JSON.stringify([
+                { ...client, inFlight: 50, requestRate: { requests: 10_000, windowSeconds: 10 } },
+              ]),
+            }),
+          ),
+        ),
+      );
+      const defaults = { inFlight: DEFAULT_CLIENT_IN_FLIGHT_LIMIT, requestRate: DEFAULT_CLIENT_REQUEST_RATE };
+      expect(clientLimitsOf(client, defaults, entries)).toEqual({
+        inFlight: 50,
+        requestRate: { requests: 10_000, windowSeconds: 10 },
+      });
+      expect(clientLimitsOf({ ...client, storefrontAppId: 'other-shop' }, defaults, entries)).toEqual(defaults);
     }),
   );
 });

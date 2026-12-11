@@ -68,6 +68,15 @@ describe('Commerce Storefront correlation', () => {
     }),
   );
 
+  it.effect('keeps neither a supplied correlation nor a trace context for a question', () =>
+    Effect.gen(function* question() {
+      const headers = Headers.fromInput({ traceparent, 'x-correlation-id': 'support-42' });
+      expect(yield* resolveChannelRequestIdentity(headers, 'question').pipe(Effect.provide(cryptoLive))).toEqual({
+        correlationId: generated,
+      });
+    }),
+  );
+
   it.effect('generates a correlation for a missing or unsafe one and drops an invalid trace', () =>
     Effect.gen(function* unsafe() {
       for (const headers of [{}, { 'x-correlation-id': 'a b' }, { 'x-correlation-id': 'x'.repeat(129) }]) {

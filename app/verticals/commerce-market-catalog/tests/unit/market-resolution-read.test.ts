@@ -62,6 +62,7 @@ const eligibleTuple: EligibleMarketTuple = {
     tenantId,
   },
   sellingLegalEntityRef: sellerRef,
+  supportedLocales: ['cs-CZ', 'en-GB'],
 };
 const snapshot: MarketEligibilitySnapshot = {
   completenessEvidence: Schema.decodeUnknownSync(OwnerVerifiableSetCompletenessEvidenceSchema)({
@@ -687,6 +688,72 @@ describe('Commerce Market governed resolution reads', () => {
         }),
       { discard: true },
     ),
+  );
+
+  it.effect('narrows a storefront client bound to two sellers to its signed seller on both reads', () =>
+    Effect.forEach(
+      readsUnderTest,
+      ({ name, run }) =>
+        Effect.gen(function* storefrontClientSeller() {
+          const otherSellerRef = { ...sellerRef, resourceId: '99999999-9999-4999-8999-999999999990' };
+          const clientScope: OperationalScope = { ...scope, authMethod: 'api_key' };
+          const attempt = (clientSellerScope: OperationalScope, restriction?: typeof sellerRef) => {
+            const sellers: unknown[] = [];
+            const persistence: MarketResolutionPersistence = {
+              load: (request, restrictions) => {
+                sellers.push(request.sellingLegalEntityRestriction);
+                return available.load(request, restrictions);
+              },
+            };
+            const encoded = { channel: 'B2C' as const, effectiveAt: at, storefrontRef };
+            const { outcome, probe } = run(
+              restriction === undefined ? encoded : { ...encoded, sellingLegalEntityRestriction: restriction },
+              { persistence, scope: clientSellerScope },
+            );
+            const answered: Effect.Effect<unknown, unknown> = outcome;
+            return answered.pipe(
+              Effect.map(() => 'answered'),
+              Effect.catchIf(Schema.is(ReadPermissionDenied), () => Effect.succeed('denied')),
+              Effect.map((answer) => ({ answer, name, sellers, steps: probe.steps() })),
+            );
+          };
+          expect(yield* attempt(clientScope, otherSellerRef)).toEqual({
+            answer: 'denied',
+            name,
+            sellers: [],
+            steps: [],
+          });
+          expect(yield* attempt(clientScope)).toEqual({
+            answer: 'answered',
+            name,
+            sellers: [sellerRef],
+            steps: ['begin', 'end'],
+          });
+          expect(yield* attempt(clientScope, sellerRef)).toMatchObject({ answer: 'answered', sellers: [sellerRef] });
+          const { legalEntityId: _unsigned, ...unsignedSeller } = clientScope;
+          expect(yield* attempt(unsignedSeller, sellerRef)).toMatchObject({ answer: 'denied', sellers: [] });
+          // A staff session keeps its wider branch: an absent restriction still reads every seller.
+          const staff = yield* attempt(scope);
+          expect(staff).toMatchObject({ answer: 'answered', sellers: [undefined] });
+        }),
+      { discard: true },
+    ),
+  );
+
+  it.effect('denies a storefront client explicit selection of another seller before any call', () =>
+    Effect.gen(function* explicitForeignSeller() {
+      const otherSellerRef = { ...sellerRef, resourceId: '99999999-9999-4999-8999-999999999990' };
+      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+        channel: 'B2C',
+        effectiveAt: at,
+        explicitSelection: { marketRef: eligibleTuple.marketRef, sellingLegalEntityRef: otherSellerRef },
+        storefrontRef,
+      });
+      const failure = yield* Effect.flip(
+        resolve(input, { persistence: available, scope: { ...scope, authMethod: 'api_key' } }),
+      );
+      expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
+    }),
   );
 
   it.effect('denies a request outside the trusted scope before any call or transaction', () =>

@@ -1,4 +1,4 @@
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -272,6 +272,7 @@ const verification = Effect.gen(function* verifyContentDatabase() {
 
 const ContentVerifierLive = ContentDatabaseLive.pipe(
   Layer.provide(ContentPgClientLive),
+  Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
   Layer.provide(
     Layer.mergeAll(
       Layer.effect(DatabaseConfig, loadDatabaseConnectionPair().pipe(Effect.map(({ admin }) => admin))),

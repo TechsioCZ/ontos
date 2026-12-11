@@ -5,7 +5,6 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/assortment-product-classification-batch-v1": "./shared/apis/assortment-product-classification-batch-v1.ts",
-    "./api/assortment-product-classification-v1": "./shared/apis/assortment-product-classification-v1.ts",
     "./api/client": "./src/api/catalog-client.ts",
     "./api/add-product-category-assignment-action": "./shared/apis/add-product-category-assignment-action.ts",
     "./api/add-product-category-assignment-recovery": "./shared/apis/add-product-category-assignment-recovery.ts",

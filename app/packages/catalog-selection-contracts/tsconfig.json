@@ -15,9 +15,15 @@
   },
   "include": [
     "src",
-    "tests"
+    "tests",
+    "*.config.ts"
   ],
   "references": [
-    { "path": "../shared-contracts" }
+    {
+      "path": "../shared-contracts"
+    },
+    {
+      "path": "../core-runtime"
+    }
   ]
 }

@@ -9,6 +9,7 @@ import {
   generateZeropsProviderImports,
   generateZeropsProviderMigrations,
   generateZeropsMigratorInventory,
+  readProviderDataPlaneRequirement,
   readZeropsProviderTopology,
   readZeropsToolchain,
 } from '../generate-zerops-provider-deployment.mts';
@@ -25,7 +26,66 @@ const ledger = {
   package: '@app/ledger',
   path: ledgerPath,
   port: 4140,
+  requiresDataPlane: true,
 };
+
+const modernConfigWith = (bindings: string) => `
+import { defineConfig, presetUltramodernWorkspace } from '@modern-js/ultramodern-app-tools';
+import { createWorkspaceModernConfig as workspacePolicy } from '../../packages/shared-contracts/tooling/modern-config.ts';
+const config = presetUltramodernWorkspace({
+  ...workspacePolicy({ cloudflareHyperdrives: ${bindings} }),
+}, {});
+export default defineConfig(config);
+`;
+
+it.effect('reads data-plane requirements from the canonical policy composed into the exported config', () =>
+  Effect.gen(function* declaredRequirements() {
+    expect(yield* readProviderDataPlaneRequirement(modernConfigWith('[]'))).toBe(false);
+    expect(
+      yield* readProviderDataPlaneRequirement(modernConfigWith('[SHARED_RUNTIME_IDENTITY.cloudflareHyperdrive]')),
+    ).toBe(true);
+    for (const source of [
+      '// cloudflareHyperdrives: []',
+      modernConfigWith('bindings'),
+      modernConfigWith('[...bindings]'),
+      modernConfigWith('[]').replace('...workspacePolicy({ cloudflareHyperdrives: [] })', ''),
+      modernConfigWith('[]').replace('export default defineConfig(config);', 'export default defineConfig({});'),
+      modernConfigWith('[]').replace('cloudflareHyperdrives: []', 'cloudflareHyperdrives: [], ...override'),
+      modernConfigWith('[]').replace(
+        'cloudflareHyperdrives: []',
+        'cloudflareHyperdrives: [], cloudflareHyperdrives: []',
+      ),
+    ]) {
+      expect((yield* Effect.flip(readProviderDataPlaneRequirement(source))).reason).toMatch(
+        /Invalid provider Modern configuration|Provider (?:config|workspace policy) must/u,
+      );
+    }
+  }),
+);
+
+it.effect('generates a stateless provider without database or SpiceDB credentials and retains its health policy', () =>
+  Effect.gen(function* statelessProvider() {
+    const generated = yield* generateZeropsProviderDeployment(
+      ledgerSource,
+      { verticals: [{ ...ledger, requiresDataPlane: false }] },
+      toolchain,
+    );
+    expect(generated).not.toContain('DATABASE_URL');
+    expect(generated).not.toContain('SPICEDB_');
+    expect(generated).not.toContain('ONTOS_GATEWAY_MODULE_API_KEY');
+    expect(generated).toContain("path: '/ledger-api/ledger/readiness'");
+    expect(generated).toContain("PORT: '4140'");
+    expect(generated).toContain('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage');
+    expect(generated).toContain("pnpm --filter '@app/ledger' run build");
+    expect(
+      yield* generateZeropsProviderDeployment(
+        generated,
+        { verticals: [{ ...ledger, requiresDataPlane: false }] },
+        toolchain,
+      ),
+    ).toBe(generated);
+  }),
+);
 
 it.effect('reproduces the checked-in provider setups from topology and preserves other services', () =>
   Effect.gen(function* testProviderReproducer() {
@@ -124,12 +184,14 @@ it.effect('keeps provider startup independent of composition availability', () =
       package: '@app/commerce-customer-context',
       path: 'verticals/commerce-customer-context',
       port: 4101,
+      requiresDataPlane: true,
     };
     const partyRegistry = {
       id: PARTY_REGISTRY,
       package: '@app/party-registry',
       path: 'verticals/party-registry',
       port: 4102,
+      requiresDataPlane: true,
     };
     const source = "zerops:\n  - setup: 'commerce-customer-context'\n\n  - setup: 'shellsuperapp'\n";
     const generated = yield* generateZeropsProviderDeployment(
@@ -226,7 +288,13 @@ it.effect('ships missing migration owners without changing other deployment file
 
 const CART = 'commerce-cart';
 const SHELL = { id: 'shell-super-app', port: 3020 };
-const provider = (id: string, port: number) => ({ id, package: `@app/${id}`, path: `verticals/${id}`, port });
+const provider = (id: string, port: number) => ({
+  id,
+  package: `@app/${id}`,
+  path: `verticals/${id}`,
+  port,
+  requiresDataPlane: true,
+});
 
 const databaseUrls = (section: string) => section.match(/^ {8}[A-Z_]*DATABASE_URL: .*$/gmu) ?? [];
 
@@ -267,6 +335,7 @@ it.effect('binds Party Registry to its dedicated request identity and every othe
       package: '@app/party-registry',
       path: 'verticals/party-registry',
       port: 4102,
+      requiresDataPlane: true,
     };
     const generated = yield* generateZeropsProviderDeployment(
       "zerops:\n  - setup: 'party-registry'\n\n  - setup: 'shellsuperapp'\n",

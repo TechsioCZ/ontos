@@ -1,0 +1,57 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/verticals__commerce-search",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/verticals__commerce-search.tsbuildinfo"
+  },
+  "include": [
+    "src",
+    "locales/**/*.json",
+    "package.json",
+    "shared",
+    "shared/ultramodern-build.json",
+    "server",
+    "api",
+    "*.config.ts",
+    "vertical.manifest.ts",
+    "vertical.registration.ts"
+  ],
+  "references": [
+    {
+      "path": "../../packages/assortment-contracts"
+    },
+    {
+      "path": "../../packages/catalog-selection-contracts"
+    },
+    {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
+      "path": "../../packages/commerce-search-contracts"
+    },
+    {
+      "path": "../../packages/content-contracts"
+    },
+    {
+      "path": "../../packages/core-runtime"
+    },
+    {
+      "path": "../../packages/gateway-principal-verifier"
+    },
+    {
+      "path": "../../packages/party-registry-contracts"
+    },
+    {
+      "path": "../../packages/shared-contracts"
+    },
+    {
+      "path": "../../packages/storefront-registry-contracts"
+    }
+  ]
+}

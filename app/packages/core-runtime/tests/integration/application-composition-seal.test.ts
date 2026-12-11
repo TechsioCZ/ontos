@@ -4,7 +4,7 @@ import { DateTime, Deferred, Effect, Exit, Fiber, Option, Schema } from 'effect'
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import {
   applicationCompositionAuthority,
@@ -36,8 +36,8 @@ import {
 const fixture = (drain = true) =>
   Effect.gen(function* sealFixture() {
     const configuration = yield* loadDatabaseConnectionPair();
-    const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
-    const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
+    const { executor: database } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.ownerRequest);
+    const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin, DATABASE_POOLS.operator);
     const crypto = yield* SecureRandom.SecureRandom;
     const tenantId = yield* crypto.uuidV4();
     const domainEventId = yield* crypto.uuidV4();
@@ -319,9 +319,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         .update(outboxMessages)
         .set({ matchedAt: yield* DateTime.nowAsDate })
         .where(eq(outboxMessages.outboxMessageId, messageId));
-      yield* adminDatabase
-        .insert(outboxDeliveries)
-        .values({ consumerModuleKey: 'seal.consumer', outboxMessageId: messageId, workerKey: 'seal.consumer.worker' });
+      yield* adminDatabase.insert(outboxDeliveries).values({
+        consumerModuleKey: 'seal.consumer',
+        outboxMessageId: messageId,
+        workerKey: 'seal.consumer.worker',
+      });
       for (const status of ['pending', 'processing', 'dead'] as const) {
         yield* adminDatabase
           .update(outboxDeliveries)
@@ -341,7 +343,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       }
       yield* adminDatabase
         .update(outboxDeliveries)
-        .set({ status: 'done' })
+        .set({ availableAt: sql`clock_timestamp() + interval '1 hour'`, status: 'pending' })
         .where(eq(outboxDeliveries.outboxMessageId, messageId));
       expect(
         yield* adminDatabase.transaction((transaction) =>
@@ -351,6 +353,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       yield* adminDatabase.transaction((transaction) =>
         sealApplicationCompositionAuthority(transaction, composition.revision),
       );
+      const [scheduledWake] = yield* adminDatabase
+        .select({ status: outboxDeliveries.status })
+        .from(outboxDeliveries)
+        .where(eq(outboxDeliveries.outboxMessageId, messageId));
+      expect(scheduledWake?.status).toBe('pending');
     }),
   );
 

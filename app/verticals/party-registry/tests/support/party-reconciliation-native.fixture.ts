@@ -28,6 +28,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import {
   GatewayAssertionRedemptionLive,
   GatewayAssertionRedemptionDatabaseLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -244,6 +245,8 @@ export const makePartyReconciliationGateway = Effect.fn('PartyReconciliation.mak
     const redemptionContext = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, native.partyConfiguration)),
       ),
     );

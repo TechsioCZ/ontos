@@ -98,7 +98,7 @@ export const readDecisionSetFenceTokenFromQuery = (readFence: DecisionSetFenceQu
   );
 
 /** Read and lock the owner fence under the Core-installed tenant scope. */
-export const readDecisionSetFenceToken = (transaction: ScopedTransactionExecutor) =>
+export const readDecisionSetFenceToken = (transaction: Pick<ScopedTransactionExecutor, 'invoke'>) =>
   readDecisionSetFenceTokenFromQuery(() =>
     transaction.invoke(lockDecisionSetFence, []).pipe(
       Effect.mapError((cause) => {

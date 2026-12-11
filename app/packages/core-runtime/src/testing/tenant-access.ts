@@ -34,7 +34,7 @@ import { AccessProjectionWriter, AccessProjectionWriterLive } from '../access/in
 import { TenantIntentLoaderLive } from '../access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../access/lifecycle/persistence/journal-store.ts';
 import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
-import { CoreDatabase, makeCoreDatabase } from '../db/client.ts';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { loadDatabaseConnectionPair, parseDatabaseConfig } from '../db/config.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
 import { stageScopeOf } from '../install/stage-context-bootstrap.ts';
@@ -164,7 +164,7 @@ const accessInstallation = Effect.fn('TestTenantAccess.installation')(function* 
   const databaseConfiguration = yield* parseDatabaseConfig({
     DATABASE_URL: Redacted.value(target.adminConnectionString),
   });
-  const database = Context.make(CoreDatabase, yield* makeCoreDatabase(databaseConfiguration));
+  const database = Context.make(CoreDatabase, yield* makeCoreDatabase(databaseConfiguration, DATABASE_POOLS.operator));
   const transport = yield* Effect.acquireRelease(
     Effect.sync(() => makeAccessProjectionTransport(target.spiceDb)),
     (opened) => Effect.sync(() => opened.close()),

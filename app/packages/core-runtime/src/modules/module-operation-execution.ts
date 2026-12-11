@@ -28,14 +28,11 @@ import {
   loadInstalledModuleCatalogForRevision,
 } from './active-application-composition.ts';
 import type { ActiveApplicationCompositionServiceContract } from './active-application-composition.ts';
-import { copyOntosModuleRequirements } from './manifest.ts';
 import type { OntosDeploymentIdentitySchema } from './manifest.ts';
 import {
   isCoreOperationProvider,
   isShellHostedCoreProvider,
   sameOperationProvider,
-  OntosModuleRequirementsSchema,
-  OntosOperationContractSchema,
   tenantModuleIntrinsicDependencyClosure,
   providesRequiredOperationContracts,
 } from './module-dependency-contracts.ts';
@@ -51,6 +48,7 @@ import type { InstalledModuleCatalog } from './catalog.ts';
 import {
   extractVerticalRuntimeSafeDescriptors,
   getVerticalRuntimeActions,
+  getVerticalRuntimeContractProjection,
   getVerticalRuntimeOutboxWorkers,
   getVerticalRuntimeReads,
 } from './runtime-registration.ts';
@@ -327,7 +325,7 @@ export const readBoundOperationOwner = Effect.fn('ModuleOperation.readBoundOwner
   if (owner.moduleId !== registration.descriptor.entrypoint.moduleKey) {
     return yield* unavailable();
   }
-  return owner;
+  return ownerRegistration;
 });
 
 const coreReads = Object.freeze([
@@ -349,34 +347,15 @@ export const isGenuineCoreOperation = (registration: ModuleOperationRegistration
   isGenuineCoreAction(registration) ||
   (isReadRegistration(registration) && coreReads.some((read) => read === registration));
 
-const canonicalEmptyRequirements = { coreCapabilities: [], intrinsic: [], operations: [], schemaVersion: '1' } as const;
-const requirementsJson = Schema.fromJsonString(OntosModuleRequirementsSchema);
-const operationsJson = Schema.fromJsonString(Schema.Array(OntosOperationContractSchema));
-
+/**
+ * The owner's own registration must declare exactly the contract its installed manifest does. Both sides were projected
+ * once when they were built (`ownerContractProjection`), so the check is a comparison of two strings.
+ */
 const validateOwnerContractProjection = Effect.fn('ModuleOperation.validateOwnerContractProjection')(
-  function* validateOwnerProjection(
-    owner: ReturnType<typeof extractVerticalRuntimeSafeDescriptors>,
-    catalog: InstalledModuleCatalog,
-  ) {
-    const observed = catalog.getByModuleId(owner.moduleId);
-    if (observed === undefined) {
-      return yield* unavailable();
-    }
-    const authoredRequirements = yield* Schema.encodeEffect(requirementsJson)(
-      copyOntosModuleRequirements(owner.requirements ?? canonicalEmptyRequirements),
-    ).pipe(Effect.mapError(unavailable));
-    const observedRequirements = yield* Schema.encodeEffect(requirementsJson)(
-      copyOntosModuleRequirements(observed.manifest.requirements ?? canonicalEmptyRequirements),
-    ).pipe(Effect.mapError(unavailable));
-    const authoredOperations = yield* Schema.encodeEffect(operationsJson)(
-      owner.operationContracts.toSorted((a, b) => a.entrypoint.entrypointKey.localeCompare(b.entrypoint.entrypointKey)),
-    ).pipe(Effect.mapError(unavailable));
-    const observedOperations = yield* Schema.encodeEffect(operationsJson)(
-      (observed.manifest.publicSurface.operationContracts ?? []).toSorted((a, b) =>
-        a.entrypoint.entrypointKey.localeCompare(b.entrypoint.entrypointKey),
-      ),
-    ).pipe(Effect.mapError(unavailable));
-    if (authoredRequirements !== observedRequirements || authoredOperations !== observedOperations) {
+  function* validateOwnerProjection(owner: VerticalRuntimeRegistration, catalog: InstalledModuleCatalog) {
+    const authored = yield* Effect.try({ catch: unavailable, try: () => getVerticalRuntimeContractProjection(owner) });
+    const installed = catalog.getContractProjection(owner.moduleId);
+    if (installed === undefined || installed !== authored) {
       return yield* unavailable();
     }
     return yield* Effect.void;
@@ -602,19 +581,20 @@ export const captureShellSystemReadRegistrations = (
     return undefined;
   }
   const { composition, moduleTarget, resourceDetail, search } = registrations;
+  // OntOS Search is the `{ run }` read of schema version 2; the other system reads are version 1.
   const definitions = [
-    [composition, 'core.shell.composition', 'api'],
-    [moduleTarget, 'core.shell.module-target', 'api'],
-    [resourceDetail, 'core.shell.resource-detail-timeline', 'api'],
-    [search, 'core.shell.search', 'search'],
+    [composition, 'core.shell.composition', 'api', '1'],
+    [moduleTarget, 'core.shell.module-target', 'api', '1'],
+    [resourceDetail, 'core.shell.resource-detail-timeline', 'api', '1'],
+    [search, 'core.shell.search', 'search', '2'],
   ] as const;
   if (
     definitions.some(
-      ([read, key, role]) =>
+      ([read, key, role, schemaVersion]) =>
         !isReadRegistration(read) ||
         read.descriptor.owningModuleKey !== 'core.shell' ||
         read.descriptor.readKey !== key ||
-        read.descriptor.schemaVersion !== '1' ||
+        read.descriptor.schemaVersion !== schemaVersion ||
         read.descriptor.entrypoint.moduleKey !== 'core.shell' ||
         read.descriptor.entrypoint.entrypointKey !== key ||
         read.descriptor.entrypoint.scope !== 'system' ||
@@ -659,10 +639,8 @@ export const loadModuleOperationAdmission = Effect.fn('ModuleOperation.loadAdmis
     return yield* unavailable();
   }
   const genuineCore = isGenuineCoreOperation(registration) || shellSystemRead;
-  const host =
-    genuineCore && hostRegistration !== undefined
-      ? yield* Effect.try({ catch: unavailable, try: () => extractVerticalRuntimeSafeDescriptors(hostRegistration) })
-      : undefined;
+  // A forged registration has no contract projection: `validateOwnerContractProjection` refuses it.
+  const host = genuineCore ? hostRegistration : undefined;
   const hostModuleId = host?.moduleId ?? registration.descriptor.entrypoint.moduleKey;
   const selected = snapshot.composition.modules.find(
     ({ deployment, moduleId }) =>
@@ -760,7 +738,10 @@ export const prepareOperationIntrinsicState = Effect.fn('ModuleOperation.prepare
       return empty;
     }
     const owner = yield* readBoundOperationOwner(registration, binding.ownerRegistration);
-    if (owner !== undefined && (owner.requirements?.intrinsic.length ?? 0) === 0) {
+    if (
+      owner !== undefined &&
+      (extractVerticalRuntimeSafeDescriptors(owner).requirements?.intrinsic.length ?? 0) === 0
+    ) {
       return empty;
     }
     if (binding.applicationComposition === undefined || binding.expectedDeployment === undefined) {

@@ -1,4 +1,4 @@
-import { Duration, Effect } from 'effect';
+import { Array as Arr, Duration, Effect } from 'effect';
 
 import { recoverSqlTransactionError } from '../actions/repository.ts';
 import { dataAccessEvents } from '../db/schema.ts';
@@ -27,6 +27,9 @@ export interface PersistReadEvidenceInput {
   readonly targetResourceType?: string;
 }
 
+/** The rows of one evidence write, in the order they were produced; never empty. */
+export type ReadEvidenceRows = readonly [PersistReadEvidenceInput, ...PersistReadEvidenceInput[]];
+
 const accessKind = (kind: ReadAccessKind): 'download' | 'export' | 'list' | 'read' | 'search' =>
   kind === 'detail' || kind === 'report' ? 'read' : kind;
 
@@ -43,43 +46,62 @@ const readEvidencePersistenceFailure = (cause: unknown): ReadEvidencePersistence
   });
 };
 
+const eventRow = (input: PersistReadEvidenceInput) => ({
+  accessKind: accessKind(input.accessKind),
+  authBindingId: input.scope.authBindingId,
+  authContextRef: input.scope.authContextRef,
+  authMethod: input.scope.authMethod,
+  evidenceCaptureMode: input.captureMode,
+  evidencePolicyKey: input.policyKey,
+  impersonatedByPrincipalId: input.scope.impersonatedByPrincipalId,
+  legalEntityId: input.scope.legalEntityId,
+  outcome: input.outcome,
+  outcomeCode: input.outcomeCode,
+  outcomeStage: input.outcomeStage,
+  principalId: input.scope.principalId,
+  queryHash: input.queryHash,
+  resultCount: input.resultCount,
+  resultFingerprintHash: input.resultFingerprintHash,
+  resultFingerprintSchema: input.resultFingerprintSchema,
+  servingModuleKey: input.servingModuleKey,
+  targetModuleKey: input.targetModuleKey,
+  targetResourceId: input.targetResourceId,
+  targetResourceType: input.targetResourceType,
+  tenantId: input.scope.tenantId,
+});
+
+/**
+ * Rows per insert statement. One PostgreSQL statement accepts at most 65,535 bind parameters and
+ * `eventRow` binds at most 21 values per row, so 3,000 rows bind at most 3,000 x 21 = 63,000 <= 65,535.
+ */
+export const READ_EVIDENCE_ROWS_PER_STATEMENT = 3000;
+
+/**
+ * Writes every row of one read's evidence in the order given, on the caller's executor and so inside the
+ * caller's one transaction: one multi-row insert statement per 3,000 rows, one after another, all of them
+ * or none. No row is ever dropped or capped to fit the bind-parameter limit; one timeout bounds the whole
+ * write.
+ */
+export const persistReadEvidenceRows = (
+  executor: CoreDbExecutor,
+  rows: ReadEvidenceRows,
+): Effect.Effect<void, ReadEvidencePersistenceError> =>
+  Effect.forEach(
+    Arr.chunksOf(rows, READ_EVIDENCE_ROWS_PER_STATEMENT),
+    (chunk) => executor.insert(dataAccessEvents).values(chunk.map(eventRow)),
+    { concurrency: 1, discard: true },
+  ).pipe(
+    Effect.mapError(readEvidencePersistenceFailure),
+    Effect.timeoutOrElse({
+      duration: READ_EVIDENCE_PERSISTENCE_TIMEOUT,
+      orElse: () => Effect.fail(readEvidencePersistenceFailure('Read evidence persistence timed out')),
+    }),
+  );
+
 export const persistReadEvidence = (
   executor: CoreDbExecutor,
   input: PersistReadEvidenceInput,
-): Effect.Effect<void, ReadEvidencePersistenceError> =>
-  executor
-    .insert(dataAccessEvents)
-    .values({
-      accessKind: accessKind(input.accessKind),
-      authBindingId: input.scope.authBindingId,
-      authContextRef: input.scope.authContextRef,
-      authMethod: input.scope.authMethod,
-      evidenceCaptureMode: input.captureMode,
-      evidencePolicyKey: input.policyKey,
-      impersonatedByPrincipalId: input.scope.impersonatedByPrincipalId,
-      legalEntityId: input.scope.legalEntityId,
-      outcome: input.outcome,
-      outcomeCode: input.outcomeCode,
-      outcomeStage: input.outcomeStage,
-      principalId: input.scope.principalId,
-      queryHash: input.queryHash,
-      resultCount: input.resultCount,
-      resultFingerprintHash: input.resultFingerprintHash,
-      resultFingerprintSchema: input.resultFingerprintSchema,
-      servingModuleKey: input.servingModuleKey,
-      targetModuleKey: input.targetModuleKey,
-      targetResourceId: input.targetResourceId,
-      targetResourceType: input.targetResourceType,
-      tenantId: input.scope.tenantId,
-    })
-    .pipe(
-      Effect.mapError(readEvidencePersistenceFailure),
-      Effect.timeoutOrElse({
-        duration: READ_EVIDENCE_PERSISTENCE_TIMEOUT,
-        orElse: () => Effect.fail(readEvidencePersistenceFailure('Read evidence persistence timed out')),
-      }),
-      Effect.asVoid,
-    );
+): Effect.Effect<void, ReadEvidencePersistenceError> => persistReadEvidenceRows(executor, [input]);
 
 /**
  * Persists denial evidence written outside the governed read transaction. It installs the read's

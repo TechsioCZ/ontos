@@ -148,6 +148,62 @@ it.effect('governed client return contracts erase only types and retain every ex
   }),
 );
 
+it.live('accepts exported shared search contracts without admitting private implementation imports', () =>
+  Effect.gen(function* sharedSearchContractBoundary() {
+    const root = yield* makeFixture();
+    const file = 'verticals/inventory-stock/shared/search-contracts.ts';
+    yield* write(
+      root,
+      'packages/search-contracts/package.json',
+      JSON.stringify({
+        exports: {
+          './search/contracts': './src/search/contracts.ts',
+          './search/private': './src/handlers/private.ts',
+        },
+        name: '@app/search-contracts',
+      }),
+    );
+    yield* write(root, 'packages/search-contracts/src/search/contracts.ts', 'export const key = "public";');
+    yield* write(root, 'packages/search-contracts/src/handlers/private.ts', 'export const key = "private";');
+    const source = `export { key } from '@app/search-contracts/search/contracts';`;
+    yield* write(root, file, source);
+    yield* checkModuleEntrypointBoundaries(root);
+    yield* assertRejectedSources(
+      root,
+      file,
+      [
+        source.replace('/search/contracts', '/search/private'),
+        source.replace('/search/contracts', '/search/unexported'),
+        source.replace('@app/search-contracts/search/contracts', '@app/other-owner/src/search/private'),
+      ],
+      /cross-vertical private imports/u,
+    );
+  }),
+);
+
+it.live('recognizes hyphenated infrastructure readiness without admitting business endpoints', () =>
+  Effect.gen(function* infrastructureReadinessBoundary() {
+    const root = yield* makeFixture();
+    const file = 'verticals/inventory-stock/shared/api.ts';
+    const source = `import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
+export const inventoryStockApi = HttpApi.make('InventoryStockApi').add(
+  HttpApiGroup.make('foundation').add(HttpApiEndpoint.get('readiness', '/inventory-stock/readiness', { success: healthSchema })),
+);
+export const inventoryStockApiContract = { ownerId: 'inventory-stock' };`;
+    yield* write(root, file, source);
+    yield* checkModuleEntrypointBoundaries(root);
+    yield* assertRejectedSources(
+      root,
+      file,
+      [
+        source.replace("'readiness', '/inventory-stock/readiness'", "'search', '/inventory-stock/search'"),
+        source.replace('HttpApiEndpoint.get', 'HttpApiEndpoint.post'),
+      ],
+      /module APIs require an approved Codesmith generator/u,
+    );
+  }),
+);
+
 it.live('admits exact Federation package metadata while preserving executable and computed runtime boundaries', () =>
   Effect.gen(function* federationMetadataBoundary() {
     const root = yield* makeFixture();
@@ -158,6 +214,13 @@ const federationRuntimeVersion = (require('@module-federation/runtime/package.js
 export default { shared: { '@module-federation/runtime': { requiredVersion: federationRuntimeVersion, singleton: true } } };`;
     yield* write(root, config, metadataSource);
     yield* checkModuleEntrypointBoundaries(root);
+    for (const metadataImport of [
+      "import metadata from '@module-federation/runtime/package.json' with { type: 'json' };",
+      "import * as metadata from '@module-federation/runtime/package.json' with { type: 'json' };",
+    ]) {
+      yield* write(root, config, `${metadataImport}\nexport default { version: metadata.version };`);
+      yield* checkModuleEntrypointBoundaries(root);
+    }
     yield* assertRejectedSources(
       root,
       config,
@@ -167,7 +230,9 @@ export default { shared: { '@module-federation/runtime': { requiredVersion: fede
         "const runtime = import('@module-federation/runtime/package.json' + '/runtime');",
         "const runtime = require('@module-federation/runtime/package.json' + '/runtime');",
         "import * as runtime from '@module-federation/runtime';",
+        "import metadata from '@module-federation/runtime/package.json/runtime' with { type: 'json' };",
         "import { loadRemote as resolveRemote } from '@module-federation/runtime'; resolveRemote('inventory/Widget');",
+        "import metadata from '@module-federation/runtime/package.json' with { type: 'json' }; loadRemote('inventory/Widget');",
         "const metadata = require('@module-federation/runtime/package.json'); loadRemote('inventory/Widget');",
         "const metadata = require('@module-federation/runtime/package.json'); runtime.preloadRemote([]);",
         "const metadata = require('@module-federation/runtime/package.json'); runtime.registerRemotes([]);",
@@ -501,6 +566,7 @@ it.live('publishes the CCC recovery read from its package and rejects every owne
           `${owner}/api`,
           `${owner}/shared`,
           `${owner}/src`,
+          'packages/commerce-customer-context-contracts',
           'packages/customer-market-retirement-contracts',
           'packages/customer-payment-term-contracts',
           // the Portal Auth issuance source Read is published through its own contracts package

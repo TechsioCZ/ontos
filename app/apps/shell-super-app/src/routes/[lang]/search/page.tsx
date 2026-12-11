@@ -4,86 +4,54 @@ import { useLoaderData } from '@modern-js/plugin-tanstack/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Match } from 'effect';
 
-import type { ShellSearchResult } from '../../../../shared/browser-api.ts';
+import { hasSearchDestination } from '../../../../shared/search-destinations.ts';
+import type { OntosSearchResult } from '../../../../shared/browser-api.ts';
 import { ShellContentLayout } from '../../shell-content-layout.tsx';
 import { useShellControls } from '../../use-shell-controls.ts';
-import type { SearchPageModel } from './search-page-model.ts';
+import { groupSearchResults } from './search-page-model.ts';
+import type { SearchPageModel, SearchResultGroup } from './search-page-model.ts';
 
-const SearchResultItem = ({
-  currentTenantId,
-  result,
-}: {
-  readonly currentTenantId: string;
-  readonly result: ShellSearchResult;
-}) => {
+const SearchResultItem = ({ result }: { readonly result: OntosSearchResult }) => {
   const { t } = useModernI18n();
-  const party = Match.value(result).pipe(
-    Match.when({ kind: 'resource' }, () => null),
-    Match.when({ kind: 'party' }, (partyResult) => partyResult),
-    Match.when({ kind: 'counterparty' }, (counterparty) => counterparty.party),
-    Match.exhaustive,
-  );
-  const resultKindLabel = (): string => {
-    if (result.kind === 'resource') {
-      return result.ref.resourceType;
-    }
-    return result.kind === 'party' ? t('shell.search.party') : t('shell.search.counterparty');
-  };
   return (
-    <li className="grid gap-150" key={`${result.ref.moduleId}:${result.ref.resourceType}:${result.ref.resourceId}`}>
-      <LinkButton
-        as={LocalizedLink}
-        params={{
-          moduleId: result.ref.moduleId,
-          resourceId: result.ref.resourceId,
-          resourceType: result.ref.resourceType,
-        }}
-        severity="secondary"
-        to="/resources/$moduleId/$resourceType/$resourceId"
-      >
-        {result.title ?? t('shell.search.name_hidden')}
-      </LinkButton>
-      <div className="flex flex-wrap gap-150">
-        <Badge appearance="outline" severity="neutral" size="sm">
-          {resultKindLabel()}
-        </Badge>
-        {party?.archived === true ? (
-          <Badge severity="warning" size="sm">
-            {t('shell.search.archived')}
-          </Badge>
-        ) : null}
-        {party?.matchedViaAlias === true ? (
-          <Badge severity="info" size="sm">
-            {t('shell.search.alias_match')}
-          </Badge>
-        ) : null}
-        {result.kind === 'counterparty'
-          ? result.currentRoles.map((role) => (
-              <Badge key={role} severity="info" size="sm">
-                {t(`shell.search.roles.${role}`)}
-              </Badge>
-            ))
-          : null}
-        {result.kind === 'counterparty' && result.collision !== undefined ? (
-          <Badge severity="warning" size="sm">
-            {t('shell.search.reconciliation_required')}
-          </Badge>
-        ) : null}
-      </div>
-      <p className="text-sm">
-        {`${result.ref.tenantId ?? currentTenantId}:${result.ref.moduleId}:${result.ref.resourceType}:${result.ref.resourceId}`}
-      </p>
-      {result.kind === 'counterparty' ? (
-        <>
-          <p className="text-sm">
-            {`${t('shell.search.party')}: ${result.party.ref.tenantId}:${result.party.ref.moduleId}:${result.party.ref.resourceType}:${result.party.ref.resourceId}`}
-          </p>
-          <p className="text-sm">{`${t('shell.search.legal_entity')}: ${result.legalEntity.legalEntityId}`}</p>
-        </>
-      ) : null}
+    <li className="flex flex-wrap items-center gap-150">
+      {hasSearchDestination(result.ref) ? (
+        <LinkButton
+          as={LocalizedLink}
+          params={{
+            moduleId: result.ref.moduleId,
+            resourceId: result.ref.resourceId,
+            resourceType: result.ref.resourceType,
+          }}
+          severity="secondary"
+          to="/resources/$moduleId/$resourceType/$resourceId"
+        >
+          {result.title ?? t('shell.search.name_hidden')}
+        </LinkButton>
+      ) : (
+        <span>{result.title ?? t('shell.search.name_hidden')}</span>
+      )}
+      <Badge appearance="outline" severity="neutral" size="sm">
+        {result.ref.resourceType}
+      </Badge>
     </li>
+  );
+};
+
+const SearchModuleGroup = ({ group }: { readonly group: SearchResultGroup }) => {
+  const headingId = `search-module-${group.moduleId}`;
+  return (
+    <section aria-labelledby={headingId} className="grid gap-150">
+      <h3 className="text-xl" id={headingId}>
+        {group.label}
+      </h3>
+      <ul className="grid gap-150">
+        {group.results.map((result) => (
+          <SearchResultItem key={`${result.ref.resourceType}:${result.ref.resourceId}`} result={result} />
+        ))}
+      </ul>
+    </section>
   );
 };
 
@@ -109,7 +77,6 @@ const SearchPage = () => {
       </main>
     );
   }
-  const currentTenantId = model.shell.identity.tenantId;
   const content =
     model.state !== 'ready' ? (
       <StatusText aria-live="polite" showIcon status="error">
@@ -128,15 +95,14 @@ const SearchPage = () => {
         {model.response.results.length === 0 ? (
           <StatusText status="default">{t('shell.search.empty')}</StatusText>
         ) : (
-          <ul className="grid gap-150">
-            {model.response.results.map((result) => (
-              <SearchResultItem
-                currentTenantId={currentTenantId}
-                key={`${result.ref.moduleId}:${result.ref.resourceType}:${result.ref.resourceId}`}
-                result={result}
-              />
-            ))}
-          </ul>
+          groupSearchResults(model.response.results, model.shell.navigation.items).map((group) => (
+            <SearchModuleGroup group={group} key={group.moduleId} />
+          ))
+        )}
+        {model.nextPageHref === undefined ? null : (
+          <LinkButton href={model.nextPageHref} severity="secondary">
+            {t('shell.search.next_page')}
+          </LinkButton>
         )}
       </section>
     );

@@ -28,6 +28,7 @@ import type {
   productVariantRevisions,
 } from '../../src/database/schema.ts';
 import { products, productVariants, productVariantAxisEvents } from '../../src/database/schema.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productRef = {
@@ -186,15 +187,17 @@ describe('committed Variant-axis change event', () => {
         },
         variantId: '55555555-5555-4555-8555-555555555555',
       });
-      const created = yield* catalog.create({
-        actionInvocationId: '66666666-6666-4666-8666-666666666666',
-        description: sourceProduct.description,
-        name: sourceProduct.name,
-        principalId: scope.principalId,
-        reason: sourceProduct.reason,
-        tenantId,
-        variantId: sourceProduct.variantId,
-      });
+      const created = yield* catalog
+        .create({
+          actionInvocationId: '66666666-6666-4666-8666-666666666666',
+          description: sourceProduct.description,
+          name: sourceProduct.name,
+          principalId: scope.principalId,
+          reason: sourceProduct.reason,
+          tenantId,
+          variantId: sourceProduct.variantId,
+        })
+        .pipe(withUnrecordedStaffWrites);
       if (!('product' in created)) {
         return yield* Effect.die('The fresh Product creation must succeed');
       }

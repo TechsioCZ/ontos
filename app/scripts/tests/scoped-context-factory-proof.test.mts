@@ -3394,8 +3394,8 @@ it.effect.each([
     const clientSource =
       name === 'injected codec options'
         ? original.replace(
-            '...poolConfiguration, maxConnections:',
-            '...poolConfiguration, types: foreignRegistry, maxConnections:',
+            'PgClient.make(poolConfiguration)',
+            'PgClient.make({ ...poolConfiguration, types: foreignRegistry })',
           )
         : original;
     let poolSource = yield* Effect.tryPromise(() => readFile(poolFile, 'utf-8'));
@@ -3565,14 +3565,14 @@ it.effect.each([
       .replace("import { Layer } from 'effect';", "import {Effect,Layer} from 'effect';")
       .replace(
         "import {provider} from '../src/producer.ts';",
-        `import {CoreDatabaseLive,CoreDatabase} from '${relativeClient}';import {DatabaseConfig} from '${relativeClient.replace('client.ts', 'config.ts')}';const fixtureConfig=Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit',maxConnections:4});`,
+        `import {CoreDatabaseLive,CoreDatabase,CoreDatabasePool,DATABASE_POOLS} from '${relativeClient}';import {DatabaseConfig} from '${relativeClient.replace('client.ts', 'config.ts')}';const fixtureConfig=Layer.mergeAll(Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit'}),Layer.succeed(CoreDatabasePool,DATABASE_POOLS.ownerRequest));`,
       )
       .replace('Layer.provide(provider)', 'Layer.provide(CoreDatabaseLive.pipe(Layer.provide(fixtureConfig)))');
     snapshot.set(
       rootFile,
       variant === 'cycle'
         ? composed.replace(
-            "Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit',maxConnections:4})",
+            "Layer.succeed(DatabaseConfig,{connectionString:'postgres://unit:unit@localhost/unit'})",
             'Layer.effect(DatabaseConfig,Effect.gen(function*(){return yield* CoreDatabase}))',
           )
         : composed,

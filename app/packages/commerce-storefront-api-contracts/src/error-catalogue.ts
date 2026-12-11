@@ -370,6 +370,20 @@ export const storefrontProblemCatalogue = {
     retry: 'no',
     statuses: [422],
   }),
+  SEARCH_RESTART_REQUIRED: proposed({
+    csCZ: 'Výsledky hledání se mezitím změnily. Načtěte je prosím znovu od začátku.',
+    messageKey: 'storefront.search.restartRequired',
+    recovery: 'REFRESH_GOVERNED_READS',
+    retry: 'no',
+    statuses: [409],
+  }),
+  SEARCH_UNAVAILABLE: proposed({
+    csCZ: 'Vyhledávání teď není k dispozici. Zkuste to prosím později.',
+    messageKey: 'storefront.search.unavailable',
+    recovery: 'RETRY_READ',
+    retry: 'yes',
+    statuses: [503],
+  }),
   STOREFRONT_AUTHENTICATION_FAILED: problem({
     csCZ: 'E-shop se nyní nemůže připojit k obchodní službě.',
     messageKey: 'storefront.app.authenticationFailed',

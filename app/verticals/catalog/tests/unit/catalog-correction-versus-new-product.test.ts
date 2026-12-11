@@ -25,6 +25,7 @@ import type { createProductAction } from '../../src/actions/create-product.actio
 import { handleCreateProduct, recordCreateProductResultSnapshot } from '../../src/actions/create-product.action.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '44444444-4444-4444-8444-444444444444';
@@ -193,223 +194,176 @@ const ref = (type: string, id: string) => ({
 
 describe('Catalog Correction versus new Product realization (#415)', () => {
   it.effect('corrects a typo in place and keeps Product identity without Current revalidation', () =>
-    Effect.gen(function* typo() {
-      const state = yield* context(correctProductAction.descriptor.domainEvents, {
-        correct: () => Effect.succeed({ _tag: 'corrected', changed: true, product: product(2, 'Police Alfa') }),
-      });
-      const result = yield* handleCorrectProduct(
-        {
-          classification: {
-            affectsOpenSelection: false,
-            evidenceRefs: ['urn:evidence:spelling'],
-            kind: 'COSMETIC_CORRECTION',
+    withUnrecordedStaffWrites(
+      Effect.gen(function* typo() {
+        const state = yield* context(correctProductAction.descriptor.domainEvents, {
+          correct: () => Effect.succeed({ _tag: 'corrected', changed: true, product: product(2, 'Police Alfa') }),
+        });
+        const result = yield* handleCorrectProduct(
+          {
+            classification: {
+              affectsOpenSelection: false,
+              evidenceRefs: ['urn:evidence:spelling'],
+              kind: 'COSMETIC_CORRECTION',
+              productRef,
+              reason: 'Fix the recorded name typo',
+            },
+            expectedRevision: 1,
+            name: 'Police Alfa',
             productRef,
             reason: 'Fix the recorded name typo',
           },
-          expectedRevision: 1,
-          name: 'Police Alfa',
-          productRef,
-          reason: 'Fix the recorded name typo',
-        },
-        state.value,
-      );
-      expect(result.classification.kind).toBe('COSMETIC_CORRECTION');
-      expect(result.product.productRef).toEqual(productRef);
-      expect(result.product.revision).toBe(2);
-      expect(result.selectionRevalidation).toEqual({ kind: 'NOT_REQUIRED' });
-      expect(state.events.map(({ eventType }) => eventType)).toEqual(['commerce.catalog.product-corrected.v1']);
-      expect(state.audit).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+          state.value,
+        );
+        expect(result.classification.kind).toBe('COSMETIC_CORRECTION');
+        expect(result.product.productRef).toEqual(productRef);
+        expect(result.product.revision).toBe(2);
+        expect(result.selectionRevalidation).toEqual({ kind: 'NOT_REQUIRED' });
+        expect(state.events.map(({ eventType }) => eventType)).toEqual(['commerce.catalog.product-corrected.v1']);
+        expect(state.audit).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('preserves identity for a documented dimension correction and hands open selections to #479', () =>
-    Effect.gen(function* dimension() {
-      const reason = 'Recorded width was wrong; the item always measured 90 cm';
-      const state = yield* context(correctProductAction.descriptor.domainEvents, {
-        correct: () => Effect.succeed({ _tag: 'corrected', changed: true, product: product(2, 'Police 90 cm') }),
-      });
-      const result = yield* handleCorrectProduct(
-        {
-          classification: {
-            affectsOpenSelection: true,
-            evidenceRefs: ['urn:evidence:always-90'],
-            kind: 'COSMETIC_CORRECTION',
+    withUnrecordedStaffWrites(
+      Effect.gen(function* dimension() {
+        const reason = 'Recorded width was wrong; the item always measured 90 cm';
+        const state = yield* context(correctProductAction.descriptor.domainEvents, {
+          correct: () => Effect.succeed({ _tag: 'corrected', changed: true, product: product(2, 'Police 90 cm') }),
+        });
+        const result = yield* handleCorrectProduct(
+          {
+            classification: {
+              affectsOpenSelection: true,
+              evidenceRefs: ['urn:evidence:always-90'],
+              kind: 'COSMETIC_CORRECTION',
+              productRef,
+              reason,
+            },
+            description: 'Width 90 cm',
+            expectedRevision: 1,
             productRef,
             reason,
           },
-          description: 'Width 90 cm',
-          expectedRevision: 1,
+          state.value,
+        );
+        expect(result.product.revision).toBe(2);
+        expect(result.selectionRevalidation).toEqual({
+          evidenceRefs: ['urn:evidence:always-90'],
+          kind: 'REVALIDATION_REQUIRED',
           productRef,
           reason,
-        },
-        state.value,
-      );
-      expect(result.product.revision).toBe(2);
-      expect(result.selectionRevalidation).toEqual({
-        evidenceRefs: ['urn:evidence:always-90'],
-        kind: 'REVALIDATION_REQUIRED',
-        productRef,
-        reason,
-        sourceRevision: 2,
-      });
-      expect(state.events.map(({ eventType }) => eventType)).toEqual([
-        'commerce.catalog.product-corrected.v1',
-        'commerce.catalog.selection-revalidation-required.v1',
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+          sourceRevision: 2,
+        });
+        expect(state.events.map(({ eventType }) => eventType)).toEqual([
+          'commerce.catalog.product-corrected.v1',
+          'commerce.catalog.selection-revalidation-required.v1',
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('rejects a genuinely new atomic realization or Product from the correction path', () =>
-    Effect.gen(function* material() {
-      const reason = 'Manufacturer replaced the 80 cm realization with 90 cm';
-      const evidenceRefs = ['urn:evidence:manufacturer-change'];
-      const classifications = [
-        decodeClassification({
-          affectsOpenSelection: true,
-          evidenceRefs,
-          kind: 'NEW_REALIZATION',
-          newVariantRef: replacementVariantRef,
-          productRef,
-          reason,
-        }),
-        decodeClassification({
-          affectsOpenSelection: true,
-          evidenceRefs,
-          kind: 'SUCCESSOR_REALIZATION',
-          newVariantRef: replacementVariantRef,
-          previousVariantRef: variantRef,
-          productRef,
-          reason,
-        }),
-        decodeClassification({
-          affectsOpenSelection: true,
-          evidenceRefs,
-          kind: 'NEW_PRODUCT',
-          newProductRef: replacementProductRef,
-          previousProductRef: productRef,
-          reason,
-        }),
-      ];
-      for (const classification of classifications) {
-        const state = yield* context(correctProductAction.descriptor.domainEvents, {});
-        const error = yield* handleCorrectProduct(
-          { classification, expectedRevision: 1, name: 'Police 90 cm', productRef, reason },
-          state.value,
-        ).pipe(Effect.flip);
-        expect(Schema.is(ProductCorrectionRequired)(error)).toBe(true);
-        expect(error.reason).toContain('owning Variant or Product creation Action');
-        expect(state.events).toHaveLength(0);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* material() {
+        const reason = 'Manufacturer replaced the 80 cm realization with 90 cm';
+        const evidenceRefs = ['urn:evidence:manufacturer-change'];
+        const classifications = [
+          decodeClassification({
+            affectsOpenSelection: true,
+            evidenceRefs,
+            kind: 'NEW_REALIZATION',
+            newVariantRef: replacementVariantRef,
+            productRef,
+            reason,
+          }),
+          decodeClassification({
+            affectsOpenSelection: true,
+            evidenceRefs,
+            kind: 'SUCCESSOR_REALIZATION',
+            newVariantRef: replacementVariantRef,
+            previousVariantRef: variantRef,
+            productRef,
+            reason,
+          }),
+          decodeClassification({
+            affectsOpenSelection: true,
+            evidenceRefs,
+            kind: 'NEW_PRODUCT',
+            newProductRef: replacementProductRef,
+            previousProductRef: productRef,
+            reason,
+          }),
+        ];
+        for (const classification of classifications) {
+          const state = yield* context(correctProductAction.descriptor.domainEvents, {});
+          const error = yield* handleCorrectProduct(
+            { classification, expectedRevision: 1, name: 'Police 90 cm', productRef, reason },
+            state.value,
+          ).pipe(Effect.flip);
+          expect(Schema.is(ProductCorrectionRequired)(error)).toBe(true);
+          expect(error.reason).toContain('owning Variant or Product creation Action');
+          expect(state.events).toHaveLength(0);
+        }
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('creates and durably captures the evidenced successor under its new Product identity', () =>
-    Effect.gen(function* successor() {
-      const reason = 'A new common business identity replaces the previous Product';
-      const state = yield* createContext();
-      const result = yield* handleCreateProduct(
-        {
-          classification: {
-            affectsOpenSelection: true,
-            evidenceRefs: ['urn:evidence:successor-product'],
-            kind: 'NEW_PRODUCT',
-            previousProductRef: productRef,
+    withUnrecordedStaffWrites(
+      Effect.gen(function* successor() {
+        const reason = 'A new common business identity replaces the previous Product';
+        const state = yield* createContext();
+        const result = yield* handleCreateProduct(
+          {
+            classification: {
+              affectsOpenSelection: true,
+              evidenceRefs: ['urn:evidence:successor-product'],
+              kind: 'NEW_PRODUCT',
+              previousProductRef: productRef,
+              reason,
+            },
+            name: 'Police Beta',
             reason,
           },
-          name: 'Police Beta',
-          reason,
-        },
-        state.value,
-      );
-      expect(state.reads).toEqual([productRef.resourceId]);
-      expect(state.writes).toEqual(['create']);
-      expect(result.classification).toMatchObject({
-        kind: 'NEW_PRODUCT',
-        newProductRef: replacementProductRef,
-        previousProductRef: productRef,
-      });
-      expect(state.audit).toEqual([{ evidenceRefs: ['urn:evidence:successor-product'], reason }]);
-      expect(state.events[0]).toMatchObject({
-        eventType: 'commerce.catalog.product-created.v1',
-        payloadJson: { classification: { kind: 'NEW_PRODUCT', newProductRef: replacementProductRef } },
-      });
+          state.value,
+        );
+        expect(state.reads).toEqual([productRef.resourceId]);
+        expect(state.writes).toEqual(['create']);
+        expect(result.classification).toMatchObject({
+          kind: 'NEW_PRODUCT',
+          newProductRef: replacementProductRef,
+          previousProductRef: productRef,
+        });
+        expect(state.audit).toEqual([{ evidenceRefs: ['urn:evidence:successor-product'], reason }]);
+        expect(state.events[0]).toMatchObject({
+          eventType: 'commerce.catalog.product-created.v1',
+          payloadJson: { classification: { kind: 'NEW_PRODUCT', newProductRef: replacementProductRef } },
+        });
 
-      let captured: CreateProductResult | undefined;
-      yield* recordCreateProductResultSnapshot({
-        actionInvocationId: state.value.actionInvocationId,
-        result,
-        services: {
-          captureResult: (_actionInvocationId, persistedResult) =>
-            Effect.sync(() => {
-              captured = persistedResult;
-            }),
-        },
-      });
-      expect(captured?.classification).toEqual(result.classification);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+        let captured: CreateProductResult | undefined;
+        yield* recordCreateProductResultSnapshot({
+          actionInvocationId: state.value.actionInvocationId,
+          result,
+          services: {
+            captureResult: (_actionInvocationId, persistedResult) =>
+              Effect.sync(() => {
+                captured = persistedResult;
+              }),
+          },
+        });
+        expect(captured?.classification).toEqual(result.classification);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('refuses a same-Tenant missing predecessor before any creation or successful evidence', () =>
-    Effect.gen(function* missingPredecessor() {
-      const state = yield* createContext({ getCurrent: () => Effect.succeed(Option.none()) });
-      const reason = 'A distinct good succeeds an existing Product';
-      const outcome = yield* handleCreateProduct(
-        {
-          classification: {
-            affectsOpenSelection: true,
-            evidenceRefs: ['urn:evidence:successor-product'],
-            kind: 'NEW_PRODUCT',
-            previousProductRef: productRef,
-            reason,
-          },
-          reason,
-        },
-        state.value,
-      ).pipe(Effect.result);
-      expect(state.writes).toEqual([]);
-      expect(state.audit).toEqual([]);
-      expect(state.events).toEqual([]);
-      expect(outcome).toMatchObject({
-        failure: { code: 'product_correction_required', productRef },
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('preserves typed predecessor lookup uncertainty without creating a successor', () =>
-    Effect.gen(function* unavailablePredecessor() {
-      const unavailable = new CatalogPersistenceUnavailable({
-        code: 'catalog_persistence_unavailable',
-        reason: 'Owner lookup is unavailable',
-      });
-      const state = yield* createContext({ getCurrent: () => Effect.fail(unavailable) });
-      const reason = 'A distinct good succeeds an existing Product';
-      const outcome = yield* handleCreateProduct(
-        {
-          classification: {
-            affectsOpenSelection: true,
-            evidenceRefs: ['urn:evidence:successor-product'],
-            kind: 'NEW_PRODUCT',
-            previousProductRef: productRef,
-            reason,
-          },
-          reason,
-        },
-        state.value,
-      ).pipe(Effect.result);
-      expect(state.writes).toEqual([]);
-      expect(state.audit).toEqual([]);
-      expect(state.events).toEqual([]);
-      expect(outcome).toMatchObject({ failure: unavailable });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('accepts existing draft and retired predecessors without requiring Catalog readiness', () =>
-    Effect.gen(function* retainedPredecessorIdentity() {
-      for (const lifecycle of ['DRAFT', 'RETIRED'] as const) {
-        const existing = { ...product(1, 'Previous Product'), catalogReady: false, lifecycle };
-        const state = yield* createContext({ getCurrent: () => Effect.succeed(Option.some(existing)) });
+    withUnrecordedStaffWrites(
+      Effect.gen(function* missingPredecessor() {
+        const state = yield* createContext({ getCurrent: () => Effect.succeed(Option.none()) });
         const reason = 'A distinct good succeeds an existing Product';
-        const result = yield* handleCreateProduct(
+        const outcome = yield* handleCreateProduct(
           {
             classification: {
               affectsOpenSelection: true,
@@ -421,21 +375,84 @@ describe('Catalog Correction versus new Product realization (#415)', () => {
             reason,
           },
           state.value,
-        );
-        expect(result.classification).toMatchObject({ kind: 'NEW_PRODUCT', previousProductRef: productRef });
-        expect(state.writes).toEqual(['create']);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+        ).pipe(Effect.result);
+        expect(state.writes).toEqual([]);
+        expect(state.audit).toEqual([]);
+        expect(state.events).toEqual([]);
+        expect(outcome).toMatchObject({
+          failure: { code: 'product_correction_required', productRef },
+        });
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('preserves typed predecessor lookup uncertainty without creating a successor', () =>
+    withUnrecordedStaffWrites(
+      Effect.gen(function* unavailablePredecessor() {
+        const unavailable = new CatalogPersistenceUnavailable({
+          code: 'catalog_persistence_unavailable',
+          reason: 'Owner lookup is unavailable',
+        });
+        const state = yield* createContext({ getCurrent: () => Effect.fail(unavailable) });
+        const reason = 'A distinct good succeeds an existing Product';
+        const outcome = yield* handleCreateProduct(
+          {
+            classification: {
+              affectsOpenSelection: true,
+              evidenceRefs: ['urn:evidence:successor-product'],
+              kind: 'NEW_PRODUCT',
+              previousProductRef: productRef,
+              reason,
+            },
+            reason,
+          },
+          state.value,
+        ).pipe(Effect.result);
+        expect(state.writes).toEqual([]);
+        expect(state.audit).toEqual([]);
+        expect(state.events).toEqual([]);
+        expect(outcome).toMatchObject({ failure: unavailable });
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('accepts existing draft and retired predecessors without requiring Catalog readiness', () =>
+    withUnrecordedStaffWrites(
+      Effect.gen(function* retainedPredecessorIdentity() {
+        for (const lifecycle of ['DRAFT', 'RETIRED'] as const) {
+          const existing = { ...product(1, 'Previous Product'), catalogReady: false, lifecycle };
+          const state = yield* createContext({ getCurrent: () => Effect.succeed(Option.some(existing)) });
+          const reason = 'A distinct good succeeds an existing Product';
+          const result = yield* handleCreateProduct(
+            {
+              classification: {
+                affectsOpenSelection: true,
+                evidenceRefs: ['urn:evidence:successor-product'],
+                kind: 'NEW_PRODUCT',
+                previousProductRef: productRef,
+                reason,
+              },
+              reason,
+            },
+            state.value,
+          );
+          expect(result.classification).toMatchObject({ kind: 'NEW_PRODUCT', previousProductRef: productRef });
+          expect(state.writes).toEqual(['create']);
+        }
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('keeps independent creation free of predecessor lookup', () =>
-    Effect.gen(function* independentCreate() {
-      const state = yield* createContext({ getCurrent: unexpected });
-      const result = yield* handleCreateProduct({}, state.value);
-      expect(result.classification).toEqual({ kind: 'INDEPENDENT_PRODUCT' });
-      expect(state.writes).toEqual(['create']);
-      expect(state.reads).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    withUnrecordedStaffWrites(
+      Effect.gen(function* independentCreate() {
+        const state = yield* createContext({ getCurrent: unexpected });
+        const result = yield* handleCreateProduct({}, state.value);
+        expect(result.classification).toEqual({ kind: 'INDEPENDENT_PRODUCT' });
+        expect(state.writes).toEqual(['create']);
+        expect(state.reads).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it('requires a distinct, explicitly superseded Product identity for a new-Product decision', () => {
@@ -580,83 +597,87 @@ describe('Catalog Correction versus new Product realization (#415)', () => {
   );
 
   it.effect('revisions and explains a correction without rewriting accepted history', () =>
-    Effect.gen(function* afterAcceptance() {
-      const reason = 'Recorded width corrected after order acceptance';
-      const state = yield* context(correctProductAction.descriptor.domainEvents, {
-        correct: () => Effect.succeed({ _tag: 'corrected', changed: true, product: product(2, 'Police 90 cm') }),
-      });
-      const result = yield* handleCorrectProduct(
-        {
-          classification: {
-            affectsOpenSelection: true,
-            evidenceRefs: ['urn:evidence:always-90'],
-            kind: 'COSMETIC_CORRECTION',
+    withUnrecordedStaffWrites(
+      Effect.gen(function* afterAcceptance() {
+        const reason = 'Recorded width corrected after order acceptance';
+        const state = yield* context(correctProductAction.descriptor.domainEvents, {
+          correct: () => Effect.succeed({ _tag: 'corrected', changed: true, product: product(2, 'Police 90 cm') }),
+        });
+        const result = yield* handleCorrectProduct(
+          {
+            classification: {
+              affectsOpenSelection: true,
+              evidenceRefs: ['urn:evidence:always-90'],
+              kind: 'COSMETIC_CORRECTION',
+              productRef,
+              reason,
+            },
+            description: 'Width 90 cm',
+            expectedRevision: 1,
             productRef,
             reason,
           },
-          description: 'Width 90 cm',
-          expectedRevision: 1,
-          productRef,
-          reason,
-        },
-        state.value,
-      );
-      // Catalog returns and rewrites only Product facts; Order and Party stay with their owners.
-      expect(new Set(Object.keys(result))).toEqual(
-        new Set(['changed', 'classification', 'product', 'selectionRevalidation']),
-      );
-      expect(result.product.revision).toBe(2);
-      const corrected = state.events.find(({ eventType }) => eventType === 'commerce.catalog.product-corrected.v1');
-      expect(corrected?.payloadJson).toMatchObject({
-        changed: true,
-        classification: { evidenceRefs: ['urn:evidence:always-90'], reason },
-        product: { productRef, revision: 2 },
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+          state.value,
+        );
+        // Catalog returns and rewrites only Product facts; Order and Party stay with their owners.
+        expect(new Set(Object.keys(result))).toEqual(
+          new Set(['changed', 'classification', 'product', 'selectionRevalidation']),
+        );
+        expect(result.product.revision).toBe(2);
+        const corrected = state.events.find(({ eventType }) => eventType === 'commerce.catalog.product-corrected.v1');
+        expect(corrected?.payloadJson).toMatchObject({
+          changed: true,
+          classification: { evidenceRefs: ['urn:evidence:always-90'], reason },
+          product: { productRef, revision: 2 },
+        });
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('binds the correction decision to the exact Product scope and stated reason', () =>
-    Effect.gen(function* binding() {
-      const reason = 'Recorded width was wrong';
-      const state = yield* context(correctProductAction.descriptor.domainEvents, {});
-      const variantScoped = yield* handleCorrectProduct(
-        {
-          classification: {
-            affectsOpenSelection: true,
-            evidenceRefs: ['urn:evidence:1'],
-            kind: 'COSMETIC_CORRECTION',
+    withUnrecordedStaffWrites(
+      Effect.gen(function* binding() {
+        const reason = 'Recorded width was wrong';
+        const state = yield* context(correctProductAction.descriptor.domainEvents, {});
+        const variantScoped = yield* handleCorrectProduct(
+          {
+            classification: {
+              affectsOpenSelection: true,
+              evidenceRefs: ['urn:evidence:1'],
+              kind: 'COSMETIC_CORRECTION',
+              productRef,
+              reason,
+              variantRef,
+            },
+            description: 'Width 90 cm',
+            expectedRevision: 1,
             productRef,
             reason,
-            variantRef,
           },
-          description: 'Width 90 cm',
-          expectedRevision: 1,
-          productRef,
-          reason,
-        },
-        state.value,
-      ).pipe(Effect.flip);
-      expect(Schema.is(ProductCorrectionRequired)(variantScoped)).toBe(true);
-      expect(variantScoped.reason).toContain('cannot be scoped to one Variant');
+          state.value,
+        ).pipe(Effect.flip);
+        expect(Schema.is(ProductCorrectionRequired)(variantScoped)).toBe(true);
+        expect(variantScoped.reason).toContain('cannot be scoped to one Variant');
 
-      const mismatchedReason = yield* handleCorrectProduct(
-        {
-          classification: {
-            affectsOpenSelection: false,
-            evidenceRefs: ['urn:evidence:1'],
-            kind: 'COSMETIC_CORRECTION',
+        const mismatchedReason = yield* handleCorrectProduct(
+          {
+            classification: {
+              affectsOpenSelection: false,
+              evidenceRefs: ['urn:evidence:1'],
+              kind: 'COSMETIC_CORRECTION',
+              productRef,
+              reason: 'A different reason',
+            },
+            expectedRevision: 1,
+            name: 'Police Alfa',
             productRef,
-            reason: 'A different reason',
+            reason: 'Original reason',
           },
-          expectedRevision: 1,
-          name: 'Police Alfa',
-          productRef,
-          reason: 'Original reason',
-        },
-        state.value,
-      ).pipe(Effect.flip);
-      expect(mismatchedReason.reason).toContain('same Product and reason');
-      expect(state.events).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+          state.value,
+        ).pipe(Effect.flip);
+        expect(mismatchedReason.reason).toContain('same Product and reason');
+        expect(state.events).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeCrypto.layer)),
   );
 });

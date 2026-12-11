@@ -8,6 +8,7 @@ import {
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
@@ -341,6 +342,13 @@ it.live(
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${moduleKey},'active')`;
         }
         const { catalogCredential, person } = yield* enrolIdentities(admin, shell, tenantId);
+        // The modules are active, so the tenant's staff corpus is provisioned as an activation leaves it.
+        yield* provisionFixtureStaffSearch({
+          adminConnectionString: Redacted.make(database.connections.admin.connectionString),
+          principalId: person.principalId,
+          snapshot,
+          tenantId,
+        });
         yield* grantTestTenantRoleAccess({
           adminConnectionString: Redacted.make(database.connections.admin.connectionString),
           holders: [{ capabilityKeys, principalId: person.principalId }],

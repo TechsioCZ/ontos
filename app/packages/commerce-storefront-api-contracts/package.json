@@ -46,7 +46,8 @@
     "./product-content": "./src/product-content.ts",
     "./retail-consent-change": "./src/retail-consent-change.ts",
     "./retail-consents": "./src/retail-consents.ts",
-    "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts"
+    "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
+    "./search": "./src/search.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

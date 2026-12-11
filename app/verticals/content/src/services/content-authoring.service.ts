@@ -5,13 +5,15 @@ import { CONTENT_DOCUMENT_FORMAT_VERSION } from '@app/content-contracts/document
 import type { ContentScope } from '@app/content-contracts/scope';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import type { ProductSubject } from '@app/content-contracts/subject';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, count, eq, inArray } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { contentRevisions, contentVariants, contents } from '../database/schema.ts';
 import { scopeColumns, scopeOfColumns, variantScopeColumns } from '../database/scope-columns.ts';
+import { writeContentStaffEntry } from './content-staff-index.service.ts';
+import type { ContentStaffState } from './content-staff-index.service.ts';
 
 const decodedKind = Schema.decodeUnknownOption(ContentKindSchema);
 const decodeKind = (kind: string) =>
@@ -23,33 +25,67 @@ const decodeKind = (kind: string) =>
 const returned = <Row>([row]: readonly Row[]) =>
   row === undefined ? Effect.fail(contentPersistenceUnavailable()) : Effect.succeed(row);
 
-const makeService = (transaction: ScopedTransactionExecutor) => {
+/**
+ * The authoring services of one business transaction. Creating and renaming a Content also write its OntOS Search staff
+ * entry through the staff writer composition binds to this same transaction (`CoreSearchStaffWriters`), so the entry
+ * changes in the commit that changes the Content, or not at all.
+ */
+const makeService = (transaction: ScopedTransactionExecutor, operationalScope: OperationalScope) => {
   const { tenantId } = transaction.scope;
+  const indexContent = (state: ContentStaffState) => writeContentStaffEntry(transaction, state, operationalScope);
   const contentRow = (contentId: string) => and(eq(contents.tenantId, tenantId), eq(contents.id, contentId));
   const variantRow = (variantId: string) =>
     and(eq(contentVariants.tenantId, tenantId), eq(contentVariants.id, variantId));
 
+  /** The facts of a Content its staff entry is made of, as the statement that wrote them returns them. */
+  const staffFacts = {
+    contentId: contents.id,
+    internalName: contents.internalName,
+    kind: contents.kind,
+    version: contents.version,
+  } as const;
+  const insertContent = Effect.fn('ContentAuthoring.insertContent')(function* insertContent(input: {
+    readonly internalName: string;
+    readonly kind: ContentKind;
+    readonly principalId: string;
+    readonly subject: ProductSubject | undefined;
+  }) {
+    return yield* returned(
+      yield* transaction
+        .insert(contents)
+        .values({
+          createdByPrincipalId: input.principalId,
+          internalName: input.internalName,
+          kind: input.kind,
+          subject: input.subject === undefined ? null : { ...input.subject },
+          subjectKey: subjectKeyOf(input.subject),
+          tenantId,
+        })
+        .returning(staffFacts),
+    );
+  }, withContentPersistenceFailure);
+  const updateName = Effect.fn('ContentAuthoring.updateName')(function* updateName(
+    contentId: string,
+    internalName: string,
+    version: number,
+  ) {
+    return yield* returned(
+      yield* transaction
+        .update(contents)
+        .set({ internalName, version })
+        .where(contentRow(contentId))
+        .returning(staffFacts),
+    );
+  }, withContentPersistenceFailure);
+
   return {
-    createContent: Effect.fn('ContentAuthoring.createContent')(function* createContent(input: {
-      readonly internalName: string;
-      readonly kind: ContentKind;
-      readonly principalId: string;
-      readonly subject: ProductSubject | undefined;
-    }) {
-      return yield* returned(
-        yield* transaction
-          .insert(contents)
-          .values({
-            createdByPrincipalId: input.principalId,
-            internalName: input.internalName,
-            kind: input.kind,
-            subject: input.subject === undefined ? null : { ...input.subject },
-            subjectKey: subjectKeyOf(input.subject),
-            tenantId,
-          })
-          .returning({ contentId: contents.id, version: contents.version }),
-      );
-    }, withContentPersistenceFailure),
+    createContent: Effect.fn('ContentAuthoring.createContent')(function* createContent(
+      input: Parameters<typeof insertContent>[0],
+    ) {
+      const created = yield* insertContent(input);
+      yield* indexContent(created);
+      return { contentId: created.contentId, version: created.version };
+    }),
     /**
      * The Content under a row lock held to commit, so a version compared here is the version replaced. Referencing the
      * held row never waits, as for variants.
@@ -62,13 +98,14 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
         .for('no key update');
       return Option.fromNullishOr(row);
     }, withContentPersistenceFailure),
+    /** Renames the Content and rewrites its staff entry in the same transaction. */
     renameContent: Effect.fn('ContentAuthoring.renameContent')(function* renameContent(
       contentId: string,
       internalName: string,
       version: number,
     ) {
-      yield* transaction.update(contents).set({ internalName, version }).where(contentRow(contentId));
-    }, withContentPersistenceFailure),
+      yield* indexContent(yield* updateName(contentId, internalName, version));
+    }),
     variantCount: Effect.fn('ContentAuthoring.variantCount')(function* variantCount(contentId: string) {
       const { held } = yield* returned(
         yield* transaction
@@ -203,5 +240,5 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
   };
 };
 
-export const contentAuthoringService = (transaction: ScopedTransactionExecutor) =>
-  Effect.succeed(makeService(transaction));
+export const contentAuthoringService = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+  Effect.succeed(makeService(transaction, scope));

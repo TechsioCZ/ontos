@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Equal, Schema } from 'effect';
 
@@ -9,6 +10,7 @@ import type { VariantRef } from '@app/catalog-selection-contracts/resources/vari
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
 import { StoredCatalogLocaleSchema, CatalogLocaleSchema } from '../../shared/domain/product-descriptive-facts.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
+import { writeProductStaffEntry } from '../services/catalog-staff-index.service.ts';
 import {
   productLocalizedFactRevisions,
   productLocalizedFacts,
@@ -196,7 +198,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
   /* oxlint-disable eslint/complexity -- One transactional CAS includes owner lock, invocation replay, ACTIVE-name invariant and append-only evidence; one point over advisory threshold. expires: 2027-03-31. */
   const changeProduct = Effect.fn('LocalizedFacts.changeProduct')(function* changeProduct(
     input: ProductLocalizedChange,
-  ): Effect.fn.Return<LocalizedFactOutcome, LocalizedFactsPersistenceUnavailable> {
+  ): Effect.fn.Return<LocalizedFactOutcome, LocalizedFactsPersistenceUnavailable, CoreSearchStaffWriters> {
     if (!validProduct(input.productRef, tenantId) || !validChange(input)) {
       return { kind: 'INVALID' };
     }
@@ -307,6 +309,8 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         reason: input.reason,
       })
       .pipe(Effect.mapError(unavailable));
+    // The changed localized name or description reaches the Product's staff search entry in this same transaction.
+    yield* writeProductStaffEntry(transaction, scope, productId, unavailable);
     return { kind: 'CHANGED', revision };
   });
   /* oxlint-enable eslint/complexity */

@@ -1,5 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -11,6 +13,7 @@ import {
   products,
 } from '../../src/database/schema.ts';
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
+import { recordingStaffWriters } from '../support/recording-staff-writers.ts';
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, sonarjs/no-nested-functions -- The Drizzle transaction mock records heterogeneous table inserts and only implements Product creation's exercised query chains. expires: 2027-03-31. */
 
@@ -65,16 +68,23 @@ describe('Product create initial Variant history', () => {
           };
           // @ts-expect-error Only the Product create query chains are exercised.
           const persistence = yield* catalogPersistenceForScope(transaction, scope);
-          const outcome = yield* persistence.create({
-            actionInvocationId,
-            // oxlint-disable-next-line sonarjs/no-undefined-assignment -- Create input explicitly models the absent optional description.
-            description: undefined,
-            name: 'New product',
-            principalId,
-            reason,
-            tenantId,
-            variantId,
-          });
+          const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
+          const outcome = yield* persistence
+            .create({
+              actionInvocationId,
+              // oxlint-disable-next-line sonarjs/no-undefined-assignment -- Create input explicitly models the absent optional description.
+              description: undefined,
+              name: 'New product',
+              principalId,
+              reason,
+              tenantId,
+              variantId,
+            })
+            .pipe(Effect.provideService(CoreSearchStaffWriters, recordingStaffWriters(staffWrites)));
+          // The new Product's staff search entry is written in the same transaction, titled by its name.
+          expect(staffWrites).toMatchObject([
+            { kind: 'upsert', resourceId: writes[0]?.[1]['productId'], title: 'New product', version: '1' },
+          ]);
           expect(outcome).toHaveProperty('variantId', variantId);
           expect(writes.map(([table]) => table)).toEqual([
             products,

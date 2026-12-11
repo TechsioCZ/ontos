@@ -8,6 +8,7 @@ import {
   Effect,
   Exit,
   Function as Fn,
+  Layer,
   Logger,
   ManagedRuntime,
   Option,
@@ -17,7 +18,6 @@ import {
   Schema,
   Tracer,
 } from 'effect';
-import type { Layer } from 'effect';
 
 import {
   ActiveApplicationCompositionService,
@@ -36,7 +36,9 @@ import type {
 } from './health.ts';
 import { parseOutboxPollingConfig, runOutboxPollingLoop } from './poller.ts';
 import type { OutboxPollingConfig, RunOutboxPollingLoopInput } from './poller.ts';
+import { OutboxRuntimeLive } from './runtime.ts';
 import type { OutboxRuntime } from './runtime.ts';
+import { OutboxWakeLive } from './repository.ts';
 
 const sameSubscriptions = Schema.toEquivalence(Schema.Array(OntosOutboxSubscriptionContractSchema));
 const subscriptionOrder = Order.mapInput(Order.String, ({ workerKey }: { readonly workerKey: string }) => workerKey);
@@ -234,7 +236,8 @@ const waitForShutdownSignal = Effect.callback<ShutdownSignal>((resume) => {
 
 const healthPortConfig = Config.option(Config.Port('OUTBOX_WORKER_HEALTH_PORT'));
 
-export { OutboxRuntimeLive as OutboxWorkerInfrastructureLive } from './runtime.ts';
+/** The claim runtime and the wake primitive every Outbox Worker host provides to its workers. */
+export const OutboxWorkerInfrastructureLive = Layer.merge(OutboxRuntimeLive, OutboxWakeLive);
 
 const processTracer = Tracer.make({
   span: (options) => new Tracer.NativeSpan(options),

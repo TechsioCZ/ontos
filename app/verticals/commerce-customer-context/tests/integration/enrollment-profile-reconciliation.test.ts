@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
-import { ActionAuthorizationPreflightDatabaseLive, CorePersistenceLive, DatabaseConfigLive } from '@app/core-runtime';
+import {
+  ActionAuthorizationPreflightDatabaseLive,
+  CorePersistenceLive,
+  DatabaseConfigLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
+} from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -117,7 +123,9 @@ const registryLive = CommerceEnrollmentOwnerEffectRegistryLive.pipe(
       CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
         Layer.provide(
           ActionAuthorizationPreflightDatabaseLive.pipe(
-            Layer.provideMerge(CorePersistenceLive),
+            Layer.provideMerge(
+              CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+            ),
             Layer.provide(DatabaseConfigLive),
           ),
         ),

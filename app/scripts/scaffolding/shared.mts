@@ -315,11 +315,17 @@ export interface ResourceScaffoldConfig {
   readonly vertical: string;
 }
 
-export interface RetireContributionScaffoldConfig {
-  readonly kind: 'action' | 'api' | 'page';
+export const RETIRE_CONTRIBUTION_KINDS = ['action', 'api', 'page', 'worker', 'outbox-message', 'action-http'] as const;
+
+type RetireContributionKind = (typeof RETIRE_CONTRIBUTION_KINDS)[number];
+
+export type RetireContributionScaffoldConfig = {
   readonly name: string;
   readonly vertical: string;
-}
+} & (
+  | { readonly kind: 'outbox-message'; readonly topic: string }
+  | { readonly kind: Exclude<RetireContributionKind, 'outbox-message'> }
+);
 
 interface WriteMutation {
   readonly content: string;
@@ -371,7 +377,7 @@ export interface ResourceScaffoldResult {
 
 export interface RetireContributionScaffoldResult {
   readonly deletedPaths: readonly string[];
-  readonly kind: 'action' | 'api' | 'page';
+  readonly kind: RetireContributionKind;
   readonly name: string;
 }
 
@@ -991,21 +997,55 @@ export const renderAccessWorkload = (reason: string, workloads: readonly string[
 const isModuleReadImport = (candidate: string): boolean =>
   /^import \{ [a-z][A-Za-z0-9]*Read \} from '\.\/src\/api\/[a-z][a-z0-9-]*\.read\.ts';$/u.test(candidate);
 
+export const normalizeGeneratedSlotEntry = (entry: string): string =>
+  entry
+    .replaceAll(/,\s*(?<closing>[\]})])/gu, '$<closing>')
+    .replaceAll(/\s+/gu, ' ')
+    .replaceAll(/(?<opening>[[({])\s+/gu, '$<opening>')
+    .replaceAll(/ (?<closing>[}\])])/gu, '$<closing>')
+    .trim();
+
+export const generatedActionImport = (
+  entry: string,
+): { readonly key?: string; readonly slug: string; readonly symbol: string } | undefined => {
+  const match =
+    /^import \{(?<bindings>[a-zA-Z0-9, ]+)\} from (?<quote>['"])\.\/src\/actions\/(?<slug>[a-z][a-z0-9-]*)\.action\.ts\k<quote>;$/u.exec(
+      normalizeGeneratedSlotEntry(entry),
+    )?.groups;
+  const slug = match?.['slug'];
+  if (slug === undefined) {
+    return undefined;
+  }
+  const symbol = `${toCamelCase(slug)}Action`;
+  const names = match?.['bindings']?.split(',').map((binding) => binding.trim());
+  if (names?.includes(symbol) !== true) {
+    return undefined;
+  }
+  if (names.length === 1) {
+    return { slug, symbol };
+  }
+  const key = `${symbol}Key`;
+  return names.length === 2 && names.includes(key) ? { key, slug, symbol } : undefined;
+};
+
 export const isModuleRegistrationImport = (candidate: string): boolean =>
   isModuleReadImport(candidate) ||
-  /^import \{ [a-z][A-Za-z0-9]*Action \} from '\.\/src\/actions\/[a-z][a-z0-9-]*\.action\.ts';$/u.test(candidate) ||
+  generatedActionImport(candidate) !== undefined ||
   /^import \{ [a-z][A-Za-z0-9]*Worker \} from '\.\/src\/workers\/[a-z][a-z0-9-]*\.worker\.ts';$/u.test(candidate);
 
 const moduleManifestImportPatterns = [
-  /^import \{ [a-z][A-Za-z0-9]*Action \} from '\.\/src\/actions\/[a-z][a-z0-9-]*\.action\.ts';$/u,
   /^import \{ [A-Z][A-Za-z0-9]*Api \} from '(?:\.\/shared\/apis\/[a-z][a-z0-9-]*\.ts|@app\/[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)';$/u,
   /^import \{ [A-Z][A-Za-z0-9]*Page \} from '\.\/src\/routes\/.+\/page\.tsx';$/u,
   /^import \{ [A-Z][A-Za-z0-9]* \} from '\.\/src\/components\/[a-z][a-z0-9-]*\.tsx';$/u,
   /^import \{ [a-z][A-Za-z0-9]*ResourceDescriptor \} from '\.\/shared\/resources\/[a-z][a-z0-9-]*\.ts';$/u,
+  // The staff search registrations `pnpm scaffold:staff-index` generates and spreads into the manifest.
+  /^import \{ [a-z][A-Za-z0-9]*StaffSearchRegistrations \} from '\.\/src\/staff-search\.registrations\.ts';$/u,
 ] as const;
 
 export const isModuleManifestImport = (candidate: string): boolean =>
-  isModuleReadImport(candidate) || moduleManifestImportPatterns.some((pattern) => pattern.test(candidate));
+  isModuleReadImport(candidate) ||
+  generatedActionImport(candidate) !== undefined ||
+  moduleManifestImportPatterns.some((pattern) => pattern.test(candidate));
 
 export const readJsonEffect = (filePath: string, label: string) =>
   Effect.gen(function* readJsonProgram() {
@@ -1739,8 +1779,8 @@ export const validRuntimeDeclarationViews = (
       manifest,
       `${manifestName}.publicSurface`,
       ['components', 'events', 'reports', 'resourceTypes', 'search'],
-      // `mcp` is the module's agent tool classification; it stays on the full manifest view.
-      ['businessPermissions', 'mcp'],
+      // `mcp` (agent tool classification) and `staffSearch` (staff search registrations) stay on the full manifest view.
+      ['businessPermissions', 'mcp', 'staffSearch'],
     ),
     ownerObjectView(fullRegistration, registration, declarationName, ['entrypoints', 'manifest']),
     ownerReference(ownerProperty(fullRegistration, 'manifest'), registration, `${prefix}Manifest`),
@@ -2259,14 +2299,6 @@ const splitGeneratedSlotEntries = (slotBody: string): readonly string[] => {
   return entries;
 };
 
-export const normalizeGeneratedSlotEntry = (entry: string): string =>
-  entry
-    .replaceAll(/,\s*(?<closing>[\]})])/gu, '$<closing>')
-    .replaceAll(/\s+/gu, ' ')
-    .replaceAll(/(?<opening>[[({])\s+/gu, '$<opening>')
-    .replaceAll(/ (?<closing>[}\])])/gu, '$<closing>')
-    .trim();
-
 const generatedSlotSortKey = (entry: string): string => {
   const normalized = normalizeGeneratedSlotEntry(entry);
   return /^['"](?<key>[^'"]+)['"]\s*:/u.exec(normalized)?.groups?.['key'] ?? normalized;
@@ -2341,7 +2373,7 @@ export const stabilizeGovernedHttpApiAdditionSlot = (content: string): string =>
     : `import { identity } from 'effect';\n${withTerminator}`;
 };
 
-const renderGeneratedSlotEntries = (
+export const renderGeneratedSlotEntries = (
   content: string,
   startMarker: string,
   endMarker: string,

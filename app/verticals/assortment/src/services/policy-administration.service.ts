@@ -195,6 +195,37 @@ const mutation = <Value>(
     ),
   );
 
+const policySqlState = /^[0-9A-Z]{5}$/u;
+const PolicyCreateActionSchema = Schema.Literals(['create-rule', 'create-applicability-binding']);
+const PolicyCreateStageSchema = Schema.Literals([
+  'rule-replay',
+  'rule-revision-replay',
+  'rule-code',
+  'rule-insert',
+  'revision-insert',
+  'binding-replay',
+  'binding-rule-revision',
+  'binding-rule-lock',
+  'binding-rule-retirement',
+  'binding-insert',
+]);
+const postgresState = (failure: PersistenceUnavailable): string => {
+  const metadata = findPostgresFailure(failure, ({ code }) => policySqlState.test(code));
+  return Option.isSome(metadata) ? metadata.value.code : 'none';
+};
+
+const diagnosePolicyCreate =
+  (action: typeof PolicyCreateActionSchema.Type) =>
+  (stage: typeof PolicyCreateStageSchema.Type) =>
+  <Value>(operation: Effect.Effect<Value, PersistenceUnavailable>) =>
+    operation.pipe(
+      Effect.tapError((failure) =>
+        Effect.logWarning(
+          `assortment-policy-db-failure action=${action} stage=${stage} sqlstate=${postgresState(failure)}`,
+        ),
+      ),
+    );
+
 const selectorTargetAll = () => ({ id: null, ownerModuleId: null, type: null });
 const selectorTargetCategory = ({
   categoryRef,
@@ -529,6 +560,7 @@ export const assortmentPolicyPersistenceForScope = (
   const createRule: AssortmentPolicyPersistence['createRule'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.createRule',
   )(function* createRuleEffect(input) {
+    const diagnose = diagnosePolicyCreate('create-rule');
     if (!trustedTenant(scope, input.tenantId, [selectorTenant(input.selector)])) {
       return yield* unavailable();
     }
@@ -546,7 +578,7 @@ export const assortmentPolicyPersistenceForScope = (
         .from(stableRules)
         .where(and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.idempotencyKey, input.actionInvocationId)))
         .limit(1),
-    );
+    ).pipe(diagnose('rule-replay'));
     if (byInvocation[0] !== undefined) {
       const revision = yield* query(
         transaction
@@ -570,7 +602,7 @@ export const assortmentPolicyPersistenceForScope = (
             ),
           )
           .limit(1),
-      );
+      ).pipe(diagnose('rule-revision-replay'));
       const [existingRevision] = revision;
       if (existingRevision === undefined) {
         return yield* unavailable();
@@ -592,7 +624,7 @@ export const assortmentPolicyPersistenceForScope = (
         .from(stableRules)
         .where(and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.stableCode, input.stableCode)))
         .limit(1),
-    );
+    ).pipe(diagnose('rule-code'));
     const [duplicateRow] = duplicate;
     if (duplicateRow !== undefined) {
       return { conflict: 'BUSINESS_CODE' as const, kind: 'conflict' };
@@ -610,7 +642,7 @@ export const assortmentPolicyPersistenceForScope = (
           tenantId: input.tenantId,
         })
         .returning({ stableRuleId: stableRules.stableRuleId }),
-    );
+    ).pipe(diagnose('rule-insert'));
     if ('kind' in rows) {
       return rows;
     }
@@ -641,7 +673,7 @@ export const assortmentPolicyPersistenceForScope = (
           tenantId: input.tenantId,
         })
         .returning({ revisionNumber: ruleRevisions.revisionNumber, ruleRevisionId: ruleRevisions.ruleRevisionId }),
-    );
+    ).pipe(diagnose('revision-insert'));
     if ('kind' in revisions) {
       return revisions;
     }
@@ -872,6 +904,7 @@ export const assortmentPolicyPersistenceForScope = (
   const createBinding: AssortmentPolicyPersistence['createBinding'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.createBinding',
   )(function* createBindingEffect(input) {
+    const diagnose = diagnosePolicyCreate('create-applicability-binding');
     const bindingRefs = [
       input.ruleRevisionRef.sourceRef.tenantId,
       input.commercialScope.channelRef.tenantId,
@@ -899,7 +932,7 @@ export const assortmentPolicyPersistenceForScope = (
           ),
         )
         .limit(1),
-    );
+    ).pipe(diagnose('binding-replay'));
     if (byInvocation[0] !== undefined) {
       if (!matchesBindingReplay(byInvocation[0], input)) {
         return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
@@ -917,7 +950,7 @@ export const assortmentPolicyPersistenceForScope = (
           ),
         )
         .limit(1),
-    );
+    ).pipe(diagnose('binding-rule-revision'));
     if (revision[0] === undefined) {
       return { kind: 'not_found' as const };
     }
@@ -928,7 +961,7 @@ export const assortmentPolicyPersistenceForScope = (
         .where(and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.stableRuleId, revision[0].stableRuleId)))
         .for('update')
         .limit(1),
-    );
+    ).pipe(diagnose('binding-rule-lock'));
     if (stable[0] === undefined) {
       return { kind: 'not_found' as const };
     }
@@ -943,7 +976,7 @@ export const assortmentPolicyPersistenceForScope = (
           ),
         )
         .limit(1),
-    );
+    ).pipe(diagnose('binding-rule-retirement'));
     if (retirement[0] !== undefined) {
       return { conflict: 'LIFECYCLE' as const, kind: 'conflict' as const };
     }
@@ -967,7 +1000,7 @@ export const assortmentPolicyPersistenceForScope = (
           tenantId: input.tenantId,
         })
         .returning({ applicabilityBindingId: applicabilityBindings.applicabilityBindingId }),
-    );
+    ).pipe(diagnose('binding-insert'));
     if ('kind' in rows) {
       return rows;
     }

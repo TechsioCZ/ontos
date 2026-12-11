@@ -13,7 +13,7 @@ import {
 } from '@app/core-runtime/access/changes/commands';
 import type { AccessDecision } from '@app/core-runtime/access/decision/contract';
 import type { AccessDecisionService, GateInput } from '@app/core-runtime/access/enforcement';
-import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
+import { AccessDecisionGate, listManyOverList } from '@app/core-runtime/access/enforcement';
 import {
   AccessChangeDecisionIdSchema,
   AccessChangeItemIdSchema,
@@ -247,6 +247,9 @@ const decisionOf = (answer: Answer): AccessDecision => {
     : { evidence: [], outcome: 'ALLOWED', reasons: [{ code: 'allow.granted' }], selectors: [] };
 };
 
+/** Novinky reads no list predicate, so a list question is a fixture fault. */
+const noListRead: AccessDecisionService['list'] = () => Effect.die('Novinky reads no list predicate');
+
 /**
  * A gate that answers the keys the suite scripted for the scope it was asked in. As the live gate, it
  * refuses a `required` question without a company and denies a declaration the script does not name.
@@ -270,7 +273,8 @@ const gateOf = (script: Script) => {
       return Effect.succeed(decisionOf(answerFor(input)));
     },
     decideMany: () => Effect.die('this suite asks one declaration at a time'),
-    list: () => Effect.die('Novinky reads no list predicate'),
+    list: noListRead,
+    listMany: listManyOverList(noListRead),
     selectableLegalEntities: () => Effect.succeed([]),
   };
   return { asked, service };

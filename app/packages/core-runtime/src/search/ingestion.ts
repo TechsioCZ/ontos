@@ -1,9 +1,12 @@
 import { Context, Effect, Layer, Schema } from 'effect';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
+import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
 
 import {
+  CoreSearchModuleIdSchema,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionMutationSchema,
+  CoreSearchProjectionMutationIdentitySchema,
   CoreSearchProjectionStore,
   validateCoreSearchProjectionWorkerContext,
 } from './projection.ts';
@@ -12,7 +15,7 @@ import type { CoreSearchProjectionStoreService } from './projection.ts';
 const PARTY_REGISTRY_MODULE_KEY = 'party.registry' as const;
 const tenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId'));
 type UnparsedCoreSearchIngestionObservation = typeof Schema.Unknown.Type;
-type CoreSearchProjectionMutationSink = Pick<CoreSearchProjectionStoreService, 'apply'>;
+type CoreSearchProjectionMutationSink = Pick<CoreSearchProjectionStoreService, 'apply' | 'applyChange' | 'invalidate'>;
 
 export const CORE_SEARCH_PARTY_LIFECYCLE_TOPICS = [
   'party.registry.party-created.v1',
@@ -52,15 +55,29 @@ export const CORE_SEARCH_PARTY_PROJECTOR_WORKER_KEYS = [
 ] as const;
 export type CoreSearchPartyProjectorWorkerKey = (typeof CORE_SEARCH_PARTY_PROJECTOR_WORKER_KEYS)[number];
 
-const topicSchema = Schema.Literals(CORE_SEARCH_PARTY_LIFECYCLE_TOPICS);
-const workerKeySchema = Schema.Literals(CORE_SEARCH_PARTY_PROJECTOR_WORKER_KEYS);
+const registrationKeySchema = Schema.String.check(
+  Schema.isMinLength(3),
+  Schema.isMaxLength(200),
+  Schema.isPattern(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u),
+).pipe(Schema.brand('CoreSearchIngestionKey'));
+const topicSchema = registrationKeySchema;
+const workerKeySchema = registrationKeySchema.pipe(Schema.brand('CoreSearchWorkerKey'));
 const versionSchema = Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u));
 
 export const CoreSearchIngestionObservationSchema = Schema.Struct({
-  consumerModuleKey: Schema.Literal(PARTY_REGISTRY_MODULE_KEY),
+  consumerModuleKey: CoreSearchModuleIdSchema,
   mutation: CoreSearchProjectionMutationSchema,
-  producerModuleKey: Schema.Literal(PARTY_REGISTRY_MODULE_KEY),
+  producerModuleKey: CoreSearchModuleIdSchema,
   projectionVersion: versionSchema,
+  tenantId: tenantIdSchema,
+  topic: topicSchema,
+  workerKey: workerKeySchema,
+});
+const CoreSearchIngestionEnvelopeSchema = Schema.Struct({
+  consumerModuleKey: CoreSearchModuleIdSchema,
+  mutation: Schema.Unknown,
+  producerModuleKey: CoreSearchModuleIdSchema,
+  projectionVersion: Schema.Unknown,
   tenantId: tenantIdSchema,
   topic: topicSchema,
   workerKey: workerKeySchema,
@@ -68,10 +85,10 @@ export const CoreSearchIngestionObservationSchema = Schema.Struct({
 export type CoreSearchIngestionObservation = typeof CoreSearchIngestionObservationSchema.Type;
 
 export interface CoreSearchIngestionRegistration {
-  readonly consumerModuleKey: typeof PARTY_REGISTRY_MODULE_KEY;
-  readonly producerModuleKey: typeof PARTY_REGISTRY_MODULE_KEY;
-  readonly topic: CoreSearchPartyLifecycleTopic;
-  readonly workerKey: CoreSearchPartyProjectorWorkerKey;
+  readonly consumerModuleKey: string;
+  readonly producerModuleKey: string;
+  readonly topic: string;
+  readonly workerKey: string;
 }
 
 export const CORE_SEARCH_INGESTION_REGISTRATIONS: readonly CoreSearchIngestionRegistration[] = Object.freeze(
@@ -111,54 +128,81 @@ export interface CoreSearchIngestionService {
   ) => ReturnType<CoreSearchProjectionStoreService['apply']>;
 }
 
-/** Core-owned consumer seam for post-commit Party lifecycle observations. */
+/** Core-owned consumer seam for registered post-commit lifecycle observations. */
 export class CoreSearchIngestion extends Context.Service<CoreSearchIngestion, CoreSearchIngestionService>()(
   '@app/core-runtime/search/ingestion/CoreSearchIngestion',
 ) {}
 
-export const makeCoreSearchIngestion = (store: CoreSearchProjectionMutationSink): CoreSearchIngestionService => ({
+export const makeCoreSearchIngestion = (
+  store: CoreSearchProjectionMutationSink,
+  registrations: readonly CoreSearchIngestionRegistration[] = CORE_SEARCH_INGESTION_REGISTRATIONS,
+): CoreSearchIngestionService => ({
   ingest: Effect.fn('makeCoreSearchIngestion.ingest')(function* ingestVerifiedObservation(
     input: UnparsedCoreSearchIngestionObservation,
     context: OutboxWorkerHandlerContext,
   ) {
-    const observation = yield* Schema.decodeUnknownEffect(CoreSearchIngestionObservationSchema)(input).pipe(
-      Effect.mapError((cause) => invalid('Core Search ingestion observation is invalid', cause)),
-    );
-    yield* validateCoreSearchProjectionWorkerContext(context, {
-      moduleId: observation.producerModuleKey,
-      tenantId: observation.tenantId,
-    });
-    const registered = CORE_SEARCH_INGESTION_REGISTRATIONS.some(
+    const observation = yield* Schema.decodeUnknownEffect(CoreSearchIngestionEnvelopeSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search ingestion identity envelope is invalid', cause)));
+    const identity = yield* Schema.decodeUnknownEffect(CoreSearchProjectionMutationIdentitySchema)(
+      observation.mutation,
+    ).pipe(Effect.mapError((cause) => invalid('Core Search ingestion mutation identity is invalid', cause)));
+    if (identity.projection === undefined) {
+      yield* validateCoreSearchProjectionWorkerContext(context, {
+        moduleId: observation.producerModuleKey,
+        tenantId: observation.tenantId,
+      });
+    } else if (
+      !isVerifiedOutboxWorkerHandlerContext(context) ||
+      !/^[a-f0-9]{64}$/u.test(context.compositionRevision) ||
+      context.tenantId !== observation.tenantId ||
+      context.producerModuleKey !== observation.producerModuleKey
+    ) {
+      return yield* invalid('Core Search ingestion requires its verified registered source observation');
+    }
+    const registered = registrations.some(
       (registration) =>
         registration.consumerModuleKey === observation.consumerModuleKey &&
         registration.producerModuleKey === observation.producerModuleKey &&
         registration.topic === observation.topic &&
         registration.workerKey === observation.workerKey,
     );
-    const mutationTenantId =
-      observation.mutation.kind === 'upsert'
-        ? observation.mutation.document.ref.tenantId
-        : observation.mutation.ref.tenantId;
-    const mutationModuleId =
-      observation.mutation.kind === 'upsert'
-        ? observation.mutation.document.ref.moduleId
-        : observation.mutation.ref.moduleId;
-    const mutationVersion =
-      observation.mutation.kind === 'upsert'
-        ? observation.mutation.document.projectionVersion
-        : observation.mutation.projectionVersion;
+    const ref = identity.kind === 'upsert' ? identity.document.ref : identity.ref;
     if (
       !registered ||
-      mutationTenantId !== observation.tenantId ||
-      mutationModuleId !== observation.producerModuleKey ||
-      mutationVersion !== observation.projectionVersion ||
+      ref.tenantId !== observation.tenantId ||
+      (identity.projection === undefined
+        ? ref.moduleId !== observation.producerModuleKey
+        : identity.projection.writerModuleKey !== observation.consumerModuleKey) ||
       context.consumerModuleKey !== observation.consumerModuleKey ||
       context.topic !== observation.topic ||
       context.workerKey !== observation.workerKey
     ) {
       return yield* invalid('Core Search ingestion identity does not match its post-commit observation');
     }
-    return yield* store.apply(observation.mutation, context);
+    if (identity.projection !== undefined) {
+      // The store owns the only full mutation decode, after its durable authenticated fence.
+      yield* store.applyChange(
+        {
+          changeKey: context.domainEventId,
+          expectedProjectionVersion: observation.projectionVersion,
+          mutation: observation.mutation,
+        },
+        context,
+      );
+      return yield* Effect.void;
+    }
+    const complete = yield* Schema.decodeUnknownEffect(CoreSearchIngestionObservationSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search ingestion observation is invalid', cause)));
+    const mutationVersion =
+      complete.mutation.kind === 'upsert'
+        ? complete.mutation.document.projectionVersion
+        : complete.mutation.projectionVersion;
+    if (mutationVersion !== complete.projectionVersion) {
+      return yield* invalid('Core Search ingestion version does not match its post-commit observation');
+    }
+    return yield* store.apply(complete.mutation, context);
   }),
 });
 

@@ -1,4 +1,4 @@
-import { configureDatabasePool, GatewayAssertionReplayError, DatabaseConfig } from '@app/core-runtime';
+import { configureDatabasePool, GatewayAssertionReplayError, DatabaseConfig, DATABASE_POOLS } from '@app/core-runtime';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -29,7 +29,10 @@ it.live('atomically redeems real native Inventory ingress assertions and preserv
         purpose: 'implementation-1134-inventory-source-import-receipt',
       });
       const { connections } = isolated;
-      const pool = yield* configureDatabasePool(Redacted.make(connections.runtime.connectionString));
+      const pool = yield* configureDatabasePool(
+        Redacted.make(connections.runtime.connectionString),
+        DATABASE_POOLS.ownerRequest,
+      );
       const client = yield* PgClient.make(pool);
       const relations = defineRelations({ gatewayAssertionRedemptions });
       const executor = yield* makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
@@ -59,12 +62,9 @@ it.live('atomically redeems real native Inventory ingress assertions and preserv
         expect(Schema.is(GatewayAssertionReplayError)(result.failure)).toBe(true);
       }
       const freshClient = yield* PgClient.make(pool);
-      const freshExecutor = yield* makeWithDefaults({ relations }).pipe(
-        Effect.provideService(PgClient.PgClient, freshClient),
-      );
       expect(
         Schema.is(GatewayAssertionReplayError)(
-          yield* Effect.flip(makeGatewayAssertionRedemption(freshExecutor).consume(input)),
+          yield* Effect.flip(makeGatewayAssertionRedemption(freshClient).consume(input)),
         ),
       ).toBe(true);
       expect(

@@ -5,7 +5,24 @@ import { commerceMarketCatalogRegistration } from '../../vertical.registration.t
 import { commerceMarketCatalogApi } from '../../shared/api.ts';
 import { manageMarketRetirementAdmissionAction } from '../../src/actions/manage-market-retirement-admission.action.ts';
 
+import { guestProjectionMarketTupleRead } from '../../src/api/guest-projection-market-tuple.read.ts';
+
 describe('Market owner-authored dependency contracts', () => {
+  it('binds the inbound projection read to its workload carrier', () => {
+    const safe = extractVerticalRuntimeSafeDescriptors(commerceMarketCatalogRegistration);
+    expect(
+      safe.operationContracts.find(({ operationKey }) => operationKey === 'guestProjectionMarketTuple.execute'),
+    ).toMatchObject({
+      apiKey: 'commerce.market-catalog.guest-projection-market-tuple',
+      entrypoint: guestProjectionMarketTupleRead.descriptor.entrypoint,
+      schemaVersion: '1',
+      workloadCarrier: {
+        declarationKey: guestProjectionMarketTupleRead.descriptor.accessDeclaration?.key,
+        workloads: ['commerce.customer-context.discovery-build-facts'],
+      },
+    });
+  });
+
   it('advertises all eight mounted Actions while keeping owner-local admission management private', () => {
     const safe = extractVerticalRuntimeSafeDescriptors(commerceMarketCatalogRegistration);
     const claims = safe.operationContracts.filter(

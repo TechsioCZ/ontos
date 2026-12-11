@@ -3,7 +3,7 @@ import { Effect, Option, Redacted, Schema } from 'effect';
 
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../access/ids.ts';
 import { ActionInvocationIdSchema } from '../auth/external-identity-contracts.ts';
-import { makeCoreDatabase } from '../db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import { actionInvocations, principals, sourceExecutionFences } from '../db/schema.ts';
 import { requireOwnedNativeDatabaseFixture } from './isolated-native-database.ts';
 import type { OwnedNativeDatabaseFixture } from './isolated-native-database.ts';
@@ -56,7 +56,7 @@ export const cancelOwnedSyncAdmissionFenceNative = Effect.fn('SourceExecutionFen
     yield* requireOwnership;
     return yield* Effect.scoped(
       Effect.gen(function* cancelOwnedFence() {
-        const database = yield* makeCoreDatabase(connections.admin).pipe(
+        const database = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator).pipe(
           Effect.mapError((cause) => unavailable('Unable to open the owned Sync fault database', cause)),
         );
         yield* database.executor

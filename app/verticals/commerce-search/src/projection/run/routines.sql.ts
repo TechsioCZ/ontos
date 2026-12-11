@@ -1,0 +1,816 @@
+import type { ScopedRoutineParameter } from '@app/core-runtime';
+
+const scope = [
+  { source: 'tenantId', type: 'uuid' },
+  { source: 'legalEntityId', type: 'uuid' },
+] as const;
+
+const routine = <const Inputs extends readonly ScopedRoutineParameter[]>(
+  key: string,
+  inputs: Inputs,
+  result: string,
+  body: string,
+  lock = '',
+) => ({
+  body,
+  lock,
+  name: `commerce_search_${key}`,
+  parameters: [...scope, ...inputs] as const,
+  result,
+  routineKey: `projection.${key}`,
+});
+
+const uuid = { source: 'input', type: 'uuid' } as const;
+const text = { source: 'input', type: 'text' } as const;
+const integer = { source: 'input', type: 'integer' } as const;
+const json = { source: 'input', type: 'jsonb' } as const;
+const bigint = { source: 'input', type: 'bigint' } as const;
+const timestamp = { source: 'input', type: 'timestamptz' } as const;
+const uuids = { source: 'input', type: 'uuid[]' } as const;
+const applied = 'applied boolean';
+const sliceScope = 's.tenant_id = $1 AND s.selling_legal_entity_id = $2';
+const laneScope = `l.tenant_id = $1 AND EXISTS (
+  SELECT 1 FROM commerce_search.discovery_slices s
+  WHERE ${sliceScope} AND s.slice_id = l.slice_id
+)`;
+const runScope = `r.tenant_id = $1 AND EXISTS (
+  SELECT 1 FROM commerce_search.slice_lanes l
+  WHERE ${laneScope} AND l.lane_id = r.lane_id
+)`;
+
+// Check run ownership and expiry only after waiting for the scoped run row.
+const lockRun = `
+    PERFORM 1 FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.run_id = $3
+    FOR UPDATE OF r;
+    IF NOT FOUND THEN RETURN; END IF;`;
+
+const liveSlice = `${sliceScope} AND s.state <> 'RETIRED'`;
+const sliceById = 's.slice_id = $3';
+const sliceByLane = `EXISTS (
+      SELECT 1 FROM commerce_search.slice_lanes l
+      WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.lane_id = $3
+    )`;
+
+// A separate statement gives the mutation a fresh snapshot after waiting for the parent.
+const lockLiveSlice = (target: string) => `
+    PERFORM 1 FROM commerce_search.discovery_slices s
+    WHERE ${liveSlice} AND ${target}
+    FOR UPDATE OF s;
+    IF NOT FOUND THEN RETURN; END IF;`;
+
+// Membership and seller publication serialize with configuration assessment before touching slices.
+const lockConfigurationHead = `
+    INSERT INTO commerce_search.configuration_heads (tenant_id) VALUES ($1)
+    ON CONFLICT (tenant_id) DO NOTHING;
+    PERFORM 1 FROM commerce_search.configuration_heads h WHERE h.tenant_id = $1 FOR UPDATE OF h;
+    IF NOT FOUND THEN RETURN; END IF;`;
+const generationMatches = `
+    IF NOT EXISTS (
+      SELECT 1 FROM commerce_search.configuration_heads h WHERE h.tenant_id = $1 AND h.active_generation = $5
+    ) THEN RETURN; END IF;`;
+
+const runnerScope = 'runner.tenant_id = $1 AND runner.selling_legal_entity_id = $2';
+const lockRunner = (predicate = runnerScope) => `
+    PERFORM 1 FROM commerce_search.projection_runners runner
+    WHERE ${predicate}
+    FOR UPDATE OF runner;
+    IF NOT FOUND THEN RETURN; END IF;`;
+const sealLeaseOwner = `${runnerScope} AND runner.lease_owner = $13`;
+const successorLeaseOwner = `${runnerScope} AND runner.lease_owner = $6`;
+// The runner lease of the delivery named by $3, rechecked with the wall clock after waiting for the row.
+const runnerLease = `${runnerScope} AND runner.lease_owner = $3 AND runner.lease_expires_at > clock_timestamp()`;
+const requireRunnerLease = `
+    IF NOT EXISTS (
+      SELECT 1 FROM commerce_search.projection_runners runner WHERE ${runnerLease}
+    ) THEN RETURN; END IF;`;
+// A released runner lease; an action-created runner row starts released by the empty key.
+const releasedLease = "'-infinity'::timestamptz";
+const receiptKind = 'RECOVER_FENCE_RECEIPT';
+// Pending entries are {request, requestId}. A recovery receipt is the only entry with a top-level kind.
+const queueEntries = 'jsonb_array_elements(runner.requested) WITH ORDINALITY AS entry(item, ordinal)';
+const isPendingEntry = "entry.item->>'kind' IS NULL";
+const isNamedEntry = `(${isPendingEntry} AND EXISTS (
+        SELECT 1 FROM unnest($4::uuid[]) AS named(request_id) WHERE named.request_id::text = entry.item->>'requestId'
+      ))`;
+// Rewrites the locked queue in one statement; receipts and unnamed entries keep their relative order.
+const rewriteQueue = (selection: string, order: string) => `
+    UPDATE commerce_search.projection_runners runner
+    SET requested = coalesce((
+      SELECT jsonb_agg(entry.item ORDER BY ${order})
+      FROM ${queueEntries}
+      WHERE ${selection}
+    ), '[]'::jsonb)
+    WHERE ${runnerLease}
+    RETURNING true`;
+const leaseInput = `
+    IF $3 IS NULL OR $3 = '' THEN RETURN; END IF;`;
+const leasedQueue = `${leaseInput}
+    IF $4 IS NULL OR array_position($4, NULL) IS NOT NULL THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`;
+const lockRunningLaneRun = `
+    PERFORM 1 FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.lane_id = $3 AND r.status = 'RUNNING'
+    FOR UPDATE OF r;`;
+const laneRunEpoch = 'r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id AND r.recovery_epoch = runner.recovery_epoch';
+
+// Due times cross the routine boundary as exact epoch milliseconds; stored instants are truncated to them.
+const epochMs = (instant: string) => `floor(extract(epoch FROM ${instant}) * 1000)::bigint`;
+const instantOf = (millis: string) => `(timestamptz 'epoch' + ${millis} * interval '1 millisecond')`;
+const dueAt = 'runner.next_reconcile_at';
+const noticeGeneration = 'runner.notice_generation';
+// The serving evidence of a lane: any reseal, Core revision or generation change replaces it.
+const laneEvidenceKey =
+  "l.seal_revision::text || ':' || l.core_active_revision::text || ':' || l.core_invalidation_revision::text";
+const servingLane = `${liveSlice} AND l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
+      AND s.serving_lane_id = l.lane_id AND l.state = 'SERVING'`;
+// A deterministic version 5 layout UUID, so a repeated rebuild request for one lane snapshot is one entry.
+const rebuildRequestId = `(substr(h.digest, 1, 12) || '5' || substr(h.digest, 14, 3) || '8' || substr(h.digest, 18, 15))::uuid::text`;
+const runRecordSections = "('base', 'publication', 'patches', 'promotion', 'serving', 'retirement')";
+// Build records belong to the live claim; serving records to the activated run of this epoch; a
+// retirement record is cleanup of any run of the seller and needs only the seller lease.
+const runRecordFence = `CASE $5
+        WHEN 'retirement' THEN true
+        WHEN 'serving' THEN r.status = 'ACTIVATED' AND r.recovery_epoch = runner.recovery_epoch
+        ELSE r.status = 'RUNNING' AND r.recovery_epoch = runner.recovery_epoch
+          AND r.lease_owner = $3 AND r.lease_expires_at > clock_timestamp()
+      END`;
+
+const promoteLaneDefinition = (provenance = '', runnerLock = '', runLock = '') =>
+  routine(
+    'promote_lane',
+    [uuid, json, integer, text],
+    applied,
+    `
+    WITH target AS MATERIALIZED (
+      SELECT s.slice_id, s.serving_lane_id, l.lane_id
+      FROM commerce_search.discovery_slices s
+      JOIN commerce_search.slice_lanes l ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
+      WHERE ${liveSlice} AND l.lane_id = $3 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $4
+        AND l.profile_fingerprint = $6${provenance}
+    ), retired AS (
+      UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
+      FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.serving_lane_id
+    ), promoted AS (
+      UPDATE commerce_search.slice_lanes l SET state = 'SERVING'
+      FROM target t WHERE l.tenant_id = $1 AND l.slice_id = t.slice_id AND l.lane_id = t.lane_id
+      RETURNING l.slice_id, l.lane_id
+    )
+    UPDATE commerce_search.discovery_slices s SET serving_lane_id = p.lane_id, state = 'ACTIVE'
+    FROM promoted p WHERE ${liveSlice} AND s.slice_id = p.slice_id
+    RETURNING true`,
+    `
+    IF $4 IS NULL THEN RETURN; END IF;${runnerLock}${lockConfigurationHead}${generationMatches}${lockLiveSlice(sliceByLane)}${runLock}`,
+  );
+
+export const runRoutines = {
+  // Removes exactly the named pending entries under the live lease; receipts and other work stay in order.
+  acknowledgeRequests: routine(
+    'acknowledge_requests',
+    [text, uuids],
+    applied,
+    rewriteQueue(`NOT ${isNamedEntry}`, 'entry.ordinal'),
+    leasedQueue,
+  ),
+  // A released lease passes only to a newer runner key (keys order by the delivery's message sequence), so
+  // an older continuation that wakes after a newer delivery took the seller over completes instead of
+  // deferring again: one seller keeps one continuation. A lease that merely expired, because its delivery
+  // stopped before releasing, may be taken by any delivery of the seller.
+  claimRunnerLease: routine(
+    'claim_runner_lease',
+    [text, integer],
+    applied,
+    `
+    WITH claimed_at AS MATERIALIZED (SELECT clock_timestamp() AS instant)
+    UPDATE commerce_search.projection_runners runner
+    SET lease_owner = $3,
+        lease_expires_at = c.instant + $4 * interval '1 millisecond',
+        heartbeat_at = c.instant
+    FROM claimed_at c
+    WHERE ${runnerScope}
+      AND (runner.lease_owner = $3 OR (runner.lease_expires_at <= c.instant AND (
+        runner.lease_expires_at <> ${releasedLease} OR runner.lease_owner COLLATE "C" < $3 COLLATE "C"
+      )))
+    RETURNING true`,
+    // A competing insert can block even if it rolls back. Publish only after locking the row.
+    `
+    IF $4 IS NULL OR $4 <= 0 OR $3 IS NULL OR $3 = '' THEN RETURN; END IF;
+    INSERT INTO commerce_search.projection_runners
+      (tenant_id, selling_legal_entity_id, lease_owner, lease_expires_at, heartbeat_at)
+    VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 millisecond', clock_timestamp())
+    ON CONFLICT (tenant_id, selling_legal_entity_id) DO NOTHING;
+    PERFORM 1 FROM commerce_search.projection_runners runner
+    WHERE ${runnerScope}
+    FOR UPDATE OF runner;
+    IF NOT FOUND THEN RETURN; END IF;`,
+  ),
+  claimSliceRun: routine(
+    'claim_slice_run',
+    [uuid, uuid, uuid, bigint, text, integer],
+    '"runId" uuid',
+    `
+    INSERT INTO commerce_search.slice_runs AS r
+      (tenant_id, lane_id, run_id, generation_key, rebuild_version, status, lease_owner, lease_expires_at, recovery_epoch)
+    SELECT $1, l.lane_id, $4, $5, $6, 'RUNNING', $7,
+           clock_timestamp() + $8 * interval '1 millisecond', runner.recovery_epoch
+    FROM commerce_search.slice_lanes l
+    CROSS JOIN commerce_search.projection_runners runner
+    WHERE ${runnerScope} AND ${laneScope} AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING') AND $8 > 0
+    ON CONFLICT (tenant_id, lane_id) WHERE status = 'RUNNING' DO UPDATE
+    SET lease_owner = EXCLUDED.lease_owner, lease_expires_at = clock_timestamp() + $8 * interval '1 millisecond'
+    WHERE r.recovery_epoch = EXCLUDED.recovery_epoch
+      AND (r.lease_owner = EXCLUDED.lease_owner OR r.lease_expires_at <= clock_timestamp())
+    RETURNING r.run_id`,
+    // If the conflicting run finishes while we wait, the fresh insert must still get a full lease.
+    `${lockRunner()}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
+  ),
+  // The governed action's durable admission, in the action transaction and without a lease. A missing
+  // runner row starts with an already expired lease. A known request ID, pending or receipted, is kept as is.
+  enqueueRequest: routine(
+    'enqueue_request',
+    [uuid, json],
+    'queued boolean',
+    `
+    WITH appended AS (
+      UPDATE commerce_search.projection_runners runner
+      SET requested = runner.requested || jsonb_build_array(jsonb_build_object('request', $4, 'requestId', $3::text))
+      WHERE ${runnerScope} AND NOT EXISTS (
+        SELECT 1 FROM ${queueEntries} WHERE entry.item->>'requestId' = $3::text
+      )
+      RETURNING true
+    )
+    SELECT EXISTS (SELECT 1 FROM appended)`,
+    `
+    IF $3 IS NULL OR $4 IS NULL OR jsonb_typeof($4) <> 'object' OR ($4 ? 'kind') IS NOT TRUE THEN RETURN; END IF;
+    INSERT INTO commerce_search.projection_runners
+      (tenant_id, selling_legal_entity_id, lease_owner, lease_expires_at, heartbeat_at)
+    VALUES ($1, $2, '', ${releasedLease}, clock_timestamp())
+    ON CONFLICT (tenant_id, selling_legal_entity_id) DO NOTHING;${lockRunner()}`,
+  ),
+  finishRun: routine(
+    'finish_run',
+    [uuid, text, text],
+    applied,
+    `
+    UPDATE commerce_search.slice_runs r SET status = $5, updated_at = statement_timestamp()
+    WHERE ${runScope} AND r.run_id = $3 AND r.lease_owner = $4
+      AND r.lease_expires_at > clock_timestamp() AND r.status = 'RUNNING'
+      AND $5 IN ('ACTIVATED', 'ABANDONED')
+    RETURNING true`,
+    lockRun,
+  ),
+  nextSliceVersion: routine(
+    'next_slice_version',
+    [uuid],
+    'version text',
+    `
+    UPDATE commerce_search.discovery_slices s
+    SET version_counter = s.version_counter + 1
+    WHERE ${sliceScope} AND s.slice_id = $3
+    RETURNING s.version_counter::text`,
+  ),
+  // Notice intake: a hint counts one more notice generation and advances the seller's reconciliation due time,
+  // without a lease, a request or a runner row of its own. Owner stamps decide what changed when the pass runs;
+  // the generation tells a pass that already observed an overdue schedule that it must check again.
+  noteRunnerWake: routine(
+    'note_runner_wake',
+    [],
+    '"dueAtMs" text',
+    `
+    UPDATE commerce_search.projection_runners runner
+    SET next_reconcile_at = least(${dueAt}, date_trunc('milliseconds', clock_timestamp())),
+        notice_generation = ${noticeGeneration} + 1
+    WHERE ${runnerScope}
+    RETURNING ${epochMs(dueAt)}::text`,
+    lockRunner(),
+  ),
+  promoteLane: promoteLaneDefinition(
+    ` AND EXISTS (
+          SELECT 1 FROM commerce_search.projection_runners runner
+          JOIN commerce_search.slice_runs r ON ${laneRunEpoch}
+          WHERE ${runnerScope} AND r.status IN ('RUNNING', 'ACTIVATED')
+        )`,
+    lockRunner(),
+    lockRunningLaneRun,
+  ),
+  // Exact status of one claim of one lane, terminal claims included.
+  readClaimStatus: routine(
+    'read_claim_status',
+    [uuid, uuid],
+    '"claimStatus" text',
+    `
+    SELECT r.status FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.lane_id = $3 AND r.run_id = $4`,
+  ),
+  readLaneSlice: routine(
+    'read_lane_slice',
+    [uuid],
+    '"sliceId" uuid, "sliceState" text',
+    `
+    SELECT s.slice_id, s.state
+    FROM commerce_search.discovery_slices s
+    JOIN commerce_search.slice_lanes l ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
+    WHERE ${sliceScope} AND l.lane_id = $3`,
+  ),
+  // After a recovery fence no slice serves; a slice that serves again was published in the current epoch.
+  readPendingSlices: routine(
+    'read_pending_slices',
+    [],
+    '"sliceId" uuid',
+    `
+    SELECT s.slice_id FROM commerce_search.discovery_slices s
+    WHERE ${liveSlice} AND s.serving_lane_id IS NULL
+    ORDER BY s.slice_id`,
+  ),
+  // The serving lanes the reconciliation pass checks, read in the leased runner transaction.
+  readReconcileLanes: routine(
+    'read_reconcile_lanes',
+    [],
+    `"laneId" uuid, "catalogBasis" jsonb, "coverageSetId" uuid, "coverageDigest" text, "sliceBasisKey" text,
+      "validUntilMs" text, "releaseDeadlineMs" text, "evidenceKey" text, "languageTag" text, "marketId" text,
+      "storefrontAppId" text`,
+    `
+    SELECT l.lane_id, l.catalog_basis, l.coverage_set_id, l.coverage_digest, l.slice_basis_key,
+      ${epochMs('l.valid_until')}::text, ${epochMs('l.release_deadline')}::text, ${laneEvidenceKey},
+      s.language_tag, s.market_id, s.storefront_app_id
+    FROM commerce_search.discovery_slices s, commerce_search.slice_lanes l
+    WHERE ${servingLane}
+    ORDER BY l.lane_id`,
+  ),
+  // The seller's reconciliation checkpoint, its due time and the notice generation the pass observes, only
+  // while $3 holds the live lease.
+  readReconcileSchedule: routine(
+    'read_reconcile_schedule',
+    [text],
+    'pass jsonb, "dueAtMs" text, "noticeGeneration" text',
+    `
+    SELECT runner.reconcile_pass, ${epochMs(dueAt)}::text, ${noticeGeneration}::text
+    FROM commerce_search.projection_runners runner
+    WHERE ${runnerLease}`,
+    `${leaseInput}${lockRunner()}${requireRunnerLease}`,
+  ),
+  // One row with the pending entries in queue order, only while $3 holds the live lease; the row lock is kept.
+  readRequests: routine(
+    'read_requests',
+    [text],
+    'requested jsonb',
+    `
+    SELECT coalesce((
+      SELECT jsonb_agg(entry.item ORDER BY entry.ordinal) FROM ${queueEntries} WHERE ${isPendingEntry}
+    ), '[]'::jsonb)
+    FROM commerce_search.projection_runners runner
+    WHERE ${runnerLease}`,
+    `${leaseInput}${lockRunner()}${requireRunnerLease}`,
+  ),
+  readRunPages: routine(
+    'read_run_pages',
+    [uuid],
+    '"pageIndex" integer, "cursorAfter" jsonb, "pageFingerprint" text, "documentCount" integer',
+    `
+    SELECT p.page_index, p.cursor_after, p.fingerprint, p.document_count
+    FROM commerce_search.slice_run_pages p
+    WHERE p.tenant_id = $1 AND p.run_id = $3 AND EXISTS (
+      SELECT 1 FROM commerce_search.slice_runs r WHERE ${runScope} AND r.run_id = p.run_id
+    )
+    ORDER BY p.page_index`,
+  ),
+  // The write-ahead records of one exact run of the seller, with the epoch it was claimed in; terminal runs included.
+  readRunRecord: routine(
+    'read_run_record',
+    [uuid],
+    '"laneId" uuid, status text, "recoveryEpoch" text, current boolean, records jsonb',
+    `
+    SELECT r.lane_id, r.status, r.recovery_epoch::text, r.recovery_epoch = runner.recovery_epoch,
+      coalesce(r.owner_cursor, '{}'::jsonb)
+    FROM commerce_search.slice_runs r
+    JOIN commerce_search.projection_runners runner ON ${runnerScope}
+    WHERE ${runScope} AND r.run_id = $3`,
+  ),
+  // The lane work of the seller in one document: the Tenant's active search configuration (its generation and,
+  // after the first activation, the active revision's options section), every live slice with its non-retired
+  // lanes, their seal, and the RUNNING run of each lane at the seller's current recovery epoch.
+  readLaneWork: routine(
+    'read_lane_work',
+    [],
+    'work jsonb',
+    `
+    SELECT jsonb_build_object(
+      'activeGeneration', coalesce(h.active_generation, 0),
+      'configuration', (
+        SELECT jsonb_build_object(
+          'businessDefaultsVersion', rv.business_defaults_version, 'options', sec.body, 'revisionId', rv.revision_id
+        )
+        FROM commerce_search.configuration_activations a
+        JOIN commerce_search.configuration_revisions rv ON rv.tenant_id = a.tenant_id AND rv.revision_id = a.revision_id
+        JOIN commerce_search.configuration_sections sec
+          ON sec.tenant_id = rv.tenant_id AND sec.kind = rv.options_kind AND sec.fingerprint = rv.options_fingerprint
+        WHERE a.tenant_id = $1 AND a.generation = h.active_generation
+      ),
+      'slices', coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'languageTag', s.language_tag, 'marketId', s.market_id, 'servingLaneId', s.serving_lane_id,
+          'sliceId', s.slice_id, 'state', s.state, 'storefrontAppId', s.storefront_app_id,
+          'lanes', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+              'attributeRoleBindings', l.attribute_role_bindings, 'catalogBasis', l.catalog_basis,
+              'coreActiveRevision', l.core_active_revision::text,
+              'coreInvalidationRevision', l.core_invalidation_revision::text,
+              'coverageDigest', l.coverage_digest, 'coverageSetId', l.coverage_set_id, 'laneId', l.lane_id,
+              'profileFingerprint', l.profile_fingerprint, 'sealRevision', l.seal_revision::text,
+              'sliceBasisKey', l.slice_basis_key, 'state', l.state,
+              'validFromMs', ${epochMs('l.valid_from')}::text, 'validUntilMs', ${epochMs('l.valid_until')}::text,
+              'run', (
+                SELECT jsonb_build_object(
+                  'generationKey', r.generation_key, 'rebuildVersion', r.rebuild_version::text, 'runId', r.run_id
+                )
+                FROM commerce_search.slice_runs r
+                WHERE ${laneRunEpoch} AND r.status = 'RUNNING'
+              )
+            ) ORDER BY l.lane_id)
+            FROM commerce_search.slice_lanes l
+            WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
+          ), '[]'::jsonb)
+        ) ORDER BY s.slice_id)
+        FROM commerce_search.discovery_slices s
+        WHERE ${liveSlice}
+      ), '[]'::jsonb)
+    )
+    FROM commerce_search.projection_runners runner
+    LEFT JOIN commerce_search.configuration_heads h ON h.tenant_id = runner.tenant_id
+    WHERE ${runnerScope}`,
+  ),
+  // Stored slices of the seller for the planner; the owner basis key is the one recorded with the plan.
+  readSlices: routine(
+    'read_slices',
+    [],
+    '"sliceId" uuid, "basisKey" text, retired boolean, key jsonb',
+    `
+    SELECT s.slice_id, s.planned_from->>'basisKey', s.state = 'RETIRED', jsonb_build_object(
+      'channel', s.channel, 'languageTag', s.language_tag, 'marketId', s.market_id,
+      'sellingLegalEntityId', s.selling_legal_entity_id, 'storefrontAppId', s.storefront_app_id,
+      'subjectClass', s.subject_class, 'tenantId', s.tenant_id
+    )
+    FROM commerce_search.discovery_slices s
+    WHERE ${sliceScope}
+    ORDER BY s.slice_id`,
+  ),
+  recordRunPage: routine(
+    'record_run_page',
+    [uuid, integer, { ...json, nullable: true }, text, integer, text],
+    applied,
+    `
+    INSERT INTO commerce_search.slice_run_pages
+      (tenant_id, run_id, page_index, cursor_after, fingerprint, document_count)
+    SELECT $1, r.run_id, $4, $5, $6, $7
+    FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.run_id = $3 AND r.status = 'RUNNING' AND $4 >= 0 AND $7 >= 0
+      AND r.lease_owner = $8 AND r.lease_expires_at > clock_timestamp()
+    ON CONFLICT DO NOTHING
+    RETURNING true`,
+    lockRun,
+  ),
+  // Receipt replay needs only the seller lock. A new request also locks configuration,
+  // parents and children before rechecking the wall-clock lease in the fenced update.
+  recoverSeller: routine(
+    'recover_seller',
+    [text, uuid],
+    'recovery_epoch text',
+    `
+    WITH fenced AS (
+      UPDATE commerce_search.projection_runners runner
+      SET recovery_epoch = runner.recovery_epoch + 1,
+          requested = runner.requested || jsonb_build_array(jsonb_build_object(
+            'kind', '${receiptKind}', 'requestId', $4, 'recoveryEpoch', (runner.recovery_epoch + 1)::text
+          ))
+      WHERE ${runnerLease}
+      RETURNING runner.recovery_epoch
+    ), closed AS (
+      UPDATE commerce_search.discovery_slices s
+      SET serving_lane_id = NULL, state = CASE WHEN s.state = 'ACTIVE' THEN 'PLANNED' ELSE s.state END
+      FROM fenced WHERE ${sliceScope} AND s.state <> 'RETIRED' AND s.serving_lane_id IS NOT NULL
+    ), retired AS (
+      UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
+      FROM fenced WHERE ${laneScope} AND (
+        l.state IN ('SERVING', 'VERIFIED') OR (l.state = 'REQUESTED' AND EXISTS (
+          SELECT 1 FROM commerce_search.slice_runs r
+          WHERE r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id
+        ))
+      )
+    ), abandoned AS (
+      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp()
+      FROM fenced WHERE ${runScope} AND r.status = 'RUNNING'
+    )
+    SELECT fenced.recovery_epoch::text FROM fenced`,
+    `
+    IF $4 IS NULL THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}
+    RETURN QUERY
+    SELECT entry.receipt->>'recoveryEpoch'
+    FROM commerce_search.projection_runners runner
+    CROSS JOIN LATERAL jsonb_array_elements(runner.requested) AS entry(receipt)
+    WHERE ${runnerScope}
+      AND entry.receipt->>'kind' = '${receiptKind}' AND entry.receipt->>'requestId' = $4::text;
+    IF FOUND THEN RETURN; END IF;${lockConfigurationHead}
+    PERFORM 1 FROM commerce_search.discovery_slices s
+    WHERE ${sliceScope} ORDER BY s.slice_id FOR UPDATE OF s;
+    PERFORM 1 FROM commerce_search.slice_lanes l
+    WHERE ${laneScope} ORDER BY l.lane_id FOR UPDATE OF l;
+    PERFORM 1 FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.status = 'RUNNING' ORDER BY r.run_id FOR UPDATE OF r;`,
+  ),
+  // Seller-fenced release at the end of a delivery: only the lease owner releases, and it reads the
+  // queue and the latched due time under the same row lock, so no admission or notice before it is missed.
+  // The released marker keeps the owner as the seller's continuation until a newer runner key claims.
+  releaseRunnerLease: routine(
+    'release_runner_lease',
+    [text],
+    'pending boolean, "dueAtMs" text',
+    `
+    UPDATE commerce_search.projection_runners runner
+    SET lease_expires_at = ${releasedLease}
+    WHERE ${runnerScope} AND runner.lease_owner = $3
+    RETURNING EXISTS (SELECT 1 FROM ${queueEntries} WHERE ${isPendingEntry}), ${epochMs(dueAt)}::text`,
+    `${leaseInput}${lockRunner()}`,
+  ),
+  requestLane: routine(
+    'request_lane',
+    [uuid, uuid, text, json],
+    applied,
+    `
+    INSERT INTO commerce_search.slice_lanes (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
+    SELECT $1, s.slice_id, $4, $5, 'REQUESTED', $6
+    FROM commerce_search.discovery_slices s
+    WHERE ${liveSlice} AND ${sliceById}
+    ON CONFLICT DO NOTHING
+    RETURNING true`,
+    lockLiveSlice(sliceById),
+  ),
+  // Queue one REBUILD of the lane's slice under the live lease, only while the lane still serves with
+  // this exact evidence. The request ID is derived from the lane snapshot, so a repeat is one entry. Success
+  // is the append itself or the identical entry already pending under the same fence, never the lane alone.
+  requestLaneRebuild: routine(
+    'request_lane_rebuild',
+    [text, uuid, text],
+    'requested boolean',
+    `
+    WITH target AS MATERIALIZED (
+      SELECT jsonb_build_object(
+          'kind', 'REBUILD', 'languageTag', s.language_tag, 'marketId', s.market_id,
+          'storefrontAppId', s.storefront_app_id
+        ) AS request, ${rebuildRequestId} AS request_id
+      FROM commerce_search.discovery_slices s, commerce_search.slice_lanes l
+      CROSS JOIN LATERAL (SELECT md5(l.lane_id::text || ':' || $5) AS digest) h
+      WHERE ${servingLane} AND l.lane_id = $4 AND ${laneEvidenceKey} = $5
+    ), appended AS (
+      UPDATE commerce_search.projection_runners runner
+      SET requested = runner.requested || jsonb_build_array(jsonb_build_object('request', t.request, 'requestId', t.request_id))
+      FROM target t
+      WHERE ${runnerLease} AND NOT EXISTS (
+        SELECT 1 FROM ${queueEntries} WHERE entry.item->>'requestId' = t.request_id
+      )
+      RETURNING true
+    ), pending AS (
+      SELECT true FROM commerce_search.projection_runners runner, target t
+      WHERE ${runnerLease} AND EXISTS (
+        SELECT 1 FROM ${queueEntries}
+        WHERE ${isPendingEntry} AND entry.item = jsonb_build_object('request', t.request, 'requestId', t.request_id)
+      )
+    )
+    SELECT EXISTS (SELECT 1 FROM appended) OR EXISTS (SELECT 1 FROM pending)`,
+    `${leaseInput}
+    IF $4 IS NULL OR $5 IS NULL THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
+  ),
+  retireSlice: routine(
+    'retire_slice',
+    [uuid],
+    applied,
+    `
+    WITH retired_slice AS (
+      UPDATE commerce_search.discovery_slices s
+      SET state = 'RETIRED', retired_at = statement_timestamp(), updated_at = statement_timestamp(), serving_lane_id = NULL
+      WHERE ${liveSlice} AND ${sliceById}
+      RETURNING s.tenant_id, s.slice_id
+    ), retired_lanes AS (
+      UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
+      FROM retired_slice s
+      WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
+    )
+    SELECT true FROM retired_slice`,
+    `${lockConfigurationHead}${lockLiveSlice(sliceById)}`,
+  ),
+  // Moves the named pending entries to the tail in their relative order, so later work gets a turn.
+  rotateRequests: routine(
+    'rotate_requests',
+    [text, uuids],
+    applied,
+    rewriteQueue('true', `${isNamedEntry}, entry.ordinal`),
+    leasedQueue,
+  ),
+  sealLane: routine(
+    'seal_lane',
+    [
+      uuid,
+      json,
+      uuid,
+      text,
+      text,
+      text,
+      text,
+      timestamp,
+      timestamp,
+      text,
+      text,
+      bigint,
+      json,
+      bigint,
+      bigint,
+      { ...timestamp, nullable: true },
+    ],
+    applied,
+    `
+    UPDATE commerce_search.slice_lanes l
+    SET state = CASE WHEN l.state = 'SERVING' THEN l.state ELSE 'VERIFIED' END,
+        catalog_basis = $4, coverage_set_id = $5, coverage_digest = $6,
+        slice_basis_key = $7, policy_epoch = $8, classification_basis = $9,
+        valid_from = $10, valid_until = $11, analyzer_identity = $12,
+        core_active_revision = $16, core_invalidation_revision = $17,
+        release_deadline = $18, seal_revision = l.seal_revision + 1
+    WHERE ${laneScope} AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING') AND $10 < $11 AND l.attribute_role_bindings = $15
+      AND $16 IS NOT NULL AND $16 >= 0 AND $17 IS NOT NULL AND $17 >= 0
+      AND $14 >= 0 AND l.seal_revision = $14 AND EXISTS (
+        SELECT 1 FROM commerce_search.projection_runners runner
+        WHERE ${sealLeaseOwner} AND runner.lease_expires_at > clock_timestamp() AND EXISTS (
+          SELECT 1 FROM commerce_search.slice_runs r
+          WHERE ${laneRunEpoch} AND (
+            (r.status = 'RUNNING' AND r.lease_owner = $13 AND r.lease_expires_at > clock_timestamp())
+            OR (l.state = 'SERVING' AND r.status = 'ACTIVATED')
+          )
+        )
+      )
+    RETURNING true`,
+    `${lockRunner(sealLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
+  ),
+  // Stages the publication the runner seals next, under the same lease, run and seal-revision fence as seal_lane.
+  // $4 the successor, $5 the expected seal revision, $6 the runner lease owner.
+  stageLaneSuccessor: routine(
+    'stage_lane_successor',
+    [uuid, json, bigint, text],
+    applied,
+    `
+    UPDATE commerce_search.slice_lanes l
+    SET successor = $4
+    WHERE ${laneScope} AND l.lane_id = $3 AND l.state IN ('REQUESTED', 'SERVING')
+      AND jsonb_typeof($4) = 'object' AND $5 >= 0 AND l.seal_revision = $5 AND EXISTS (
+        SELECT 1 FROM commerce_search.projection_runners runner
+        WHERE ${successorLeaseOwner} AND runner.lease_expires_at > clock_timestamp() AND EXISTS (
+          SELECT 1 FROM commerce_search.slice_runs r
+          WHERE ${laneRunEpoch} AND (
+            (r.status = 'RUNNING' AND r.lease_owner = $6 AND r.lease_expires_at > clock_timestamp())
+            OR (l.state = 'SERVING' AND r.status = 'ACTIVATED')
+          )
+        )
+      )
+    RETURNING true`,
+    `${lockRunner(successorLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
+  ),
+  upsertSlicePlan: routine(
+    'upsert_slice_plan',
+    [uuid, text, text, text, json],
+    '"sliceId" uuid',
+    `
+    INSERT INTO commerce_search.discovery_slices AS s
+      (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class, state, planned_from)
+    VALUES ($1, $2, $3, $4, $5, $6, 'B2C', 'GUEST', 'PLANNED', $7)
+    ON CONFLICT (tenant_id, storefront_app_id, market_id, channel, selling_legal_entity_id, language_tag, subject_class)
+    DO UPDATE SET state = CASE WHEN s.state = 'RETIRED' THEN 'PLANNED' ELSE s.state END,
+        retired_at = NULL, planned_from = EXCLUDED.planned_from, updated_at = statement_timestamp()
+    WHERE ${sliceScope}
+    RETURNING s.slice_id`,
+    lockConfigurationHead,
+  ),
+  // Stores the whole reconciliation pass, stamped with the notice generation $6 it observed before its checks,
+  // under the live lease. Only while $6 is still the seller's generation may the due time move later; after a
+  // newer notice the stored pass names the older generation, so the next pass re-enrolls every lane at once.
+  writeReconcilePass: routine(
+    'write_reconcile_pass',
+    [text, json, bigint, bigint],
+    '"dueAtMs" text, "noticeGeneration" text',
+    `
+    UPDATE commerce_search.projection_runners runner
+    SET reconcile_pass = jsonb_set($4, '{noticeGeneration}', to_jsonb($6::text)),
+        next_reconcile_at = CASE
+          WHEN ${noticeGeneration} = $6 THEN ${instantOf('$5')}
+          ELSE least(${dueAt}, ${instantOf('$5')})
+        END
+    WHERE ${runnerLease} AND $6 <= ${noticeGeneration}
+    RETURNING ${epochMs(dueAt)}::text, ${noticeGeneration}::text`,
+    `${leaseInput}
+    IF $4 IS NULL OR jsonb_typeof($4) <> 'object' OR $5 IS NULL OR $6 IS NULL OR $6 < 0 THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
+  ),
+  // Typed write-ahead records of one run in slice_runs.owner_cursor: a compare-and-set of one section
+  // under the seller lease and the section's fence. Writing the stored value again is an exact replay.
+  writeRunRecord: routine(
+    'write_run_record',
+    [text, uuid, text, { ...json, nullable: true }, json],
+    applied,
+    `
+    UPDATE commerce_search.slice_runs r
+    SET owner_cursor = jsonb_set(coalesce(r.owner_cursor, '{}'::jsonb), ARRAY[$5], $7),
+        updated_at = statement_timestamp()
+    FROM commerce_search.projection_runners runner
+    WHERE ${runnerLease} AND ${runScope} AND r.run_id = $4 AND ${runRecordFence}
+      AND ((r.owner_cursor -> $5) IS NOT DISTINCT FROM $6 OR (r.owner_cursor -> $5) = $7)
+    RETURNING true`,
+    `${leaseInput}
+    IF $4 IS NULL OR $5 IS NULL OR $7 IS NULL OR $5 NOT IN ${runRecordSections} THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}
+    PERFORM 1 FROM commerce_search.slice_runs r
+    WHERE ${runScope} AND r.run_id = $4
+    FOR UPDATE OF r;
+    IF NOT FOUND THEN RETURN; END IF;`,
+  ),
+} as const;
+
+const replaceKeepAcl = 'replace-keep-acl';
+
+const renderRoutine = (
+  definition: (typeof runRoutines)[keyof typeof runRoutines],
+  mode: 'create' | 'replace' | typeof replaceKeepAcl = 'create',
+) => {
+  const types = definition.parameters.map(({ type }) => type).join(', ');
+  const signature = `commerce_search.${definition.name}(${types})`;
+  const definitionSql = `CREATE${mode === 'create' ? '' : ' OR REPLACE'} FUNCTION ${signature}
+RETURNS TABLE (${definition.result})
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $routine$
+BEGIN
+  IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid
+      AND $2 = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Commerce Search routine scope mismatch' USING ERRCODE = '42501';
+  END IF;${definition.lock}
+  RETURN QUERY${definition.body};
+END;
+$routine$;`;
+  if (mode === replaceKeepAcl) {
+    return definitionSql;
+  }
+  return `${definitionSql}
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`;
+};
+
+const statementBreakpoint = '\n--> statement-breakpoint\n';
+export const COMMERCE_SEARCH_ROUTINE_SQL = Object.values(runRoutines)
+  .map((definition) => renderRoutine(definition))
+  .join(statementBreakpoint);
+
+export const SEAL_LANE_TRANSITION_SQL = [
+  'DROP FUNCTION commerce_search.commerce_search_seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb);',
+  renderRoutine(runRoutines.sealLane),
+].join(statementBreakpoint);
+
+export const CLAIM_SLICE_RUN_REPLACEMENT_SQL = renderRoutine(runRoutines.claimSliceRun, replaceKeepAcl);
+export const PROMOTE_LANE_REPLACEMENT_SQL = renderRoutine(runRoutines.promoteLane, replaceKeepAcl);
+export const RECOVER_SELLER_SQL = renderRoutine(runRoutines.recoverSeller);
+
+/** Apply after the historical discovery projection routines migration, not in place of it. */
+export const SELLER_CONFIGURATION_FENCE_SQL = [
+  'DROP FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb);',
+  renderRoutine(promoteLaneDefinition()),
+  renderRoutine(runRoutines.retireSlice, 'replace'),
+  renderRoutine(runRoutines.upsertSlicePlan, 'replace'),
+].join(statementBreakpoint);
+
+/**
+ * The runner queue, seller reads, lease release, notice wake, reconciliation pass and run write-ahead
+ * records, created once after the lane core basis migration together with projection_runners.reconcile_pass
+ * and projection_runners.notice_generation,
+ * and the claim that hands a released lease only to a newer runner key, replacing the installed claim.
+ */
+export const RUNNER_WIRING_ROUTINE_SQL = [
+  ...[
+    runRoutines.acknowledgeRequests,
+    runRoutines.enqueueRequest,
+    runRoutines.noteRunnerWake,
+    runRoutines.readClaimStatus,
+    runRoutines.readLaneSlice,
+    runRoutines.readPendingSlices,
+    runRoutines.readReconcileLanes,
+    runRoutines.readReconcileSchedule,
+    runRoutines.readRequests,
+    runRoutines.readRunPages,
+    runRoutines.readRunRecord,
+    runRoutines.readSlices,
+    runRoutines.releaseRunnerLease,
+    runRoutines.requestLaneRebuild,
+    runRoutines.rotateRequests,
+    runRoutines.writeReconcilePass,
+    runRoutines.writeRunRecord,
+  ].map((definition) => renderRoutine(definition)),
+  renderRoutine(runRoutines.claimRunnerLease, replaceKeepAcl),
+].join(statementBreakpoint);
+
+/** The seller's lane work read of the lane-building runner, created once after the runner wiring. */
+export const LANE_BUILD_ROUTINE_SQL = renderRoutine(runRoutines.readLaneWork);
+
+/** The successor publication a runner stages before its Core commit, created once after the lane build. */
+export const LANE_SUCCESSOR_ROUTINE_SQL = renderRoutine(runRoutines.stageLaneSuccessor);

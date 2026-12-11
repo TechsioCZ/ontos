@@ -36,10 +36,16 @@ import {
   PrincipalResolverLive,
   runAction,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeGatewayScopeGrantRegistrar, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import {
+  makeGatewayScopeGrantRegistrar,
+  makeLiveOperationFixture,
+  provisionFixtureStaffSearch,
+} from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -799,7 +805,6 @@ it.live(
       observedContextAccessLayer,
       {
         resource: { detail: unavailableObservedProvider, timeline: unavailableObservedProvider },
-        search: { search: unavailableObservedProvider },
       },
       undefined,
       undefined,
@@ -2735,7 +2740,9 @@ const prepareTenantPartyCase = Effect.fn('TenantPartyGatewayTest.prepareCase')(f
   const authPersistence = yield* makeAuthDatabase(configuration);
   const resolverContext = yield* Layer.build(
     PrincipalResolverLive({ authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }).pipe(
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
     ),
   );
@@ -2764,6 +2771,14 @@ const prepareTenantPartyCase = Effect.fn('TenantPartyGatewayTest.prepareCase')(f
     }),
     (resource) => resource.close().pipe(Effect.orDie),
   );
+  // Party writes a staff entry for every Party it creates, so the tenant's staff corpus is provisioned for the
+  // published Composition as an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+    principalId: fixture.manager.principalId,
+    snapshot,
+    tenantId: fixture.tenantId,
+  });
   const permissionEnvironment = {
     ...fixture.permissionEnvironment,
     SPICEDB_PRESHARED_KEY: Redacted.value(fixture.permissionEnvironment.SPICEDB_PRESHARED_KEY),

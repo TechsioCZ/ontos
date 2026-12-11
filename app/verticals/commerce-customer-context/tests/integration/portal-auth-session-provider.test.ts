@@ -1,3 +1,4 @@
+import { DATABASE_POOLS } from '@app/core-runtime';
 import { applySetCookies, splitSetCookieHeader } from 'better-auth/cookies';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { eq, like, sql } from 'drizzle-orm';
@@ -593,10 +594,19 @@ it.live('admits exactly one concurrent public sign-in at the five-session cap', 
       const before = yield* readActiveRows(fixture.database, firstSession.value.userId);
       expect(before.length).toBe(4);
 
+      // The test holds the subject lock and counts its waiters over a pool of its own, so every
+      // connection of the provider's pool can carry one contending sign-in into PostgreSQL's lock queue.
+      const observer = yield* acquireOutlivingCleanup(
+        makeCommercePortalAuthDatabase({ connectionString: yield* DATABASE_URL }),
+      );
+      const contenders = Array.from(
+        { length: DATABASE_POOLS.portalAuth.maxConnections },
+        (_, index) => `${fixture.ipPrefix}${index + 6}`,
+      );
       const lockAcquired = yield* Deferred.make<null>();
       const releaseLock = yield* Deferred.make<null>();
       const subjectLock = yield* Effect.forkScoped(
-        fixture.database.executor.transaction((transaction) =>
+        observer.executor.transaction((transaction) =>
           Effect.gen(function* holdSubjectLock() {
             const locked = yield* transaction
               .select({ id: user.id })
@@ -616,14 +626,12 @@ it.live('admits exactly one concurrent public sign-in at the five-session cap', 
       );
       yield* Deferred.await(lockAcquired);
 
-      const concurrentFibers = yield* Effect.forEach(
-        [6, 7, 8, 9, 10],
-        (ipSuffix) => Effect.forkScoped(publicSignIn(fixture, `${fixture.ipPrefix}${ipSuffix}`)),
-        { concurrency: 'unbounded' },
-      );
+      const concurrentFibers = yield* Effect.forEach(contenders, (ip) => Effect.forkScoped(publicSignIn(fixture, ip)), {
+        concurrency: 'unbounded',
+      });
       const concurrent = yield* Effect.ensuring(
         Effect.gen(function* releaseSubjectLock() {
-          yield* awaitWaitingLocks(fixture.database, 5);
+          yield* awaitWaitingLocks(observer, contenders.length);
           yield* Deferred.succeed(releaseLock, null);
           return yield* Effect.forEach(concurrentFibers, Fiber.join, { concurrency: 'unbounded' });
         }),
@@ -632,9 +640,9 @@ it.live('admits exactly one concurrent public sign-in at the five-session cap', 
       yield* Fiber.join(subjectLock);
       const successful = concurrent.filter((response) => response.status === 200).length;
       const rejected = concurrent.filter((response) => response.status === 403).length;
-      expect(concurrent.length).toBe(5);
+      expect(concurrent.length).toBe(contenders.length);
       expect(successful).toBe(1);
-      expect(rejected).toBe(4);
+      expect(rejected).toBe(contenders.length - 1);
       for (const response of concurrent.filter((candidate) => candidate.status === 403)) {
         const body = yield* Effect.tryPromise({
           catch: (cause) => cause,
@@ -642,7 +650,7 @@ it.live('admits exactly one concurrent public sign-in at the five-session cap', 
         });
         // The device cap has its own published code: it is a policy refusal whose remedy is ending
         // another session, never a throttle window the caller can wait out. The five surviving rows
-        // below are the proof that the cap is what refused these four.
+        // below are the proof that the cap is what refused the others.
         expect(body).toMatchObject({ code: 'session_limit_reached', status: 403 });
       }
 

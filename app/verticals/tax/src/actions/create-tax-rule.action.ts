@@ -15,11 +15,8 @@ import {
   TaxGovernanceStaleBasis,
 } from '../../shared/domain/tax-governance-errors.ts';
 import type { TaxRuleGovernancePersistence } from '../services/tax-rule-governance.service.ts';
-import {
-  taxRuleRef,
-  taxRuleRevisionRef,
-  taxRuleGovernanceServiceFactory,
-} from '../services/tax-rule-governance.service.ts';
+import { taxRuleRef, taxRuleRevisionRef } from '../services/tax-rule-governance.service.ts';
+import { taxRuleStaffSearchedServiceFactory } from '../services/tax-rule-staff-index.service.ts';
 import { failGovernance, governedInvocation } from './tax-governance-support.ts';
 
 const domainEvents = {} as const;
@@ -91,7 +88,7 @@ export const createTaxRuleAction = defineAction(
     schemaVersion: '1',
   },
   handleCreateTaxRule,
-  taxRuleGovernanceServiceFactory,
+  taxRuleStaffSearchedServiceFactory,
 );
 
 // <generated-outbox-message-exports>

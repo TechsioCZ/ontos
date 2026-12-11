@@ -297,8 +297,8 @@ it.layer(NodeCrypto.layer)('a { run } read on the SDK kernel', (suite) => {
       });
       // No connection is held while the call is in flight.
       expect(openAtCall).toEqual([0]);
-      // The read's own row and one row for its call, written together after run.
-      expect(evidenceWrites).toBe(2);
+      // The read's own row and one row for its call, written together after run in one insert statement.
+      expect(evidenceWrites).toBe(1);
       // The module's transaction, the first one after the call, opens as main's read transaction does: a
       // plain BEGIN, with no access mode or isolation set.
       const [afterCall = -1] = statementsAtCall;
@@ -355,8 +355,9 @@ it.layer(NodeCrypto.layer)('a { run } read on the SDK kernel', (suite) => {
       const { routedCalls, statements } = harness.snapshot();
       expect(routedCalls.map((request) => request.encodedInput)).toEqual([{ subject: 'owner:customer' }]);
       expect(openAtCall).toEqual([0]);
-      // The owner check before run, then the module's two transactions, each with its own clock.
-      expect(timedTransactions(statements) - before).toBe(3);
+      // The owner check before run, the module's two transactions, each with its own clock, and the evidence
+      // transaction, which opens through the same governed opener.
+      expect(timedTransactions(statements) - before).toBe(4);
     }),
   );
 
@@ -437,7 +438,8 @@ it.layer(NodeCrypto.layer)('a { run } read on the SDK kernel', (suite) => {
           restriction: tag,
           state: 'UNAVAILABLE',
         });
-        expect(harness.snapshot().evidenceWrites).toBe(2);
+        // The read's row and its call's row, in one insert statement.
+        expect(harness.snapshot().evidenceWrites).toBe(1);
       }
     }),
   );
@@ -457,7 +459,7 @@ it.layer(NodeCrypto.layer)('a { run } read on the SDK kernel', (suite) => {
         restriction: 'NONE',
         state: 'CURRENT',
       });
-      expect(denied.snapshot().evidenceWrites).toBe(2);
+      expect(denied.snapshot().evidenceWrites).toBe(1);
       const evidenceAt = denied
         .snapshot()
         .statements.findIndex((statement) =>

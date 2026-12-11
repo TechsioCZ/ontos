@@ -1,16 +1,21 @@
 import { apiKey } from '@better-auth/api-key';
 import {
+  ASSORTMENT_REQUEST_IDENTITY,
   ActiveApplicationCompositionSnapshotSchema,
   DatabaseConfig,
   ONTOS_SHELL_CONTRIBUTION_ABI,
   PARTY_REGISTRY_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
   TRUST_ROUTINES,
   applicationCompositionContentRevision,
+  loadDatabaseConnectionPair,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
-import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
+import { makeGatewayScopeGrantRegistrar, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import {
@@ -50,7 +55,6 @@ import {
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
-import { explicitEntries, grantExplicitRole } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import {
   buildProductOwner,
   c14AppRoot,
@@ -58,6 +62,12 @@ import {
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { localStorefrontValues } from '../../../../scripts/local-environment-values.mts';
+import { manifestEntryForRole } from '../../../../scripts/postgres/database-role-manifest.mts';
+import {
+  explicitEntries,
+  grantExplicitRole,
+  grantTrustAuthority,
+} from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 import type { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import type { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
@@ -81,6 +91,7 @@ import {
   seedRetailProfile,
   sqlOf,
 } from '../support/commerce-storefront-customer.ts';
+import { openPgPool, replacedDatabase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { startNativeHttpServer } from '../support/native-http-server.ts';
@@ -241,6 +252,31 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     }
   }
   yield* grantCustomerRuntimePrivileges(accessCase);
+});
+
+/** The dedicated logins of the world's hosts: the Shell issuer's and the Assortment request login. */
+const dedicatedIdentities = [SHELL_GATEWAY_ISSUER_IDENTITY, ASSORTMENT_REQUEST_IDENTITY] as const;
+
+/**
+ * Grants the dedicated logins exactly what the deployment's role bootstrap grants them, over the migrated case
+ * database: their manifest grants, then the trust routines and the gateway audiences they are enrolled for. The
+ * shared runtime login keeps the grants the world gave it.
+ */
+const grantDedicatedIdentities = Effect.fn(function* grantDedicatedIdentities(accessCase: AccessAdminCase) {
+  yield* Effect.forEach(
+    dedicatedIdentities,
+    (identity) => {
+      const entry = manifestEntryForRole(identity.role);
+      return entry?.kind === 'explicit'
+        ? grantExplicitRole(accessCase.admin, entry).pipe(Effect.orDie)
+        : Effect.fail(new ComposedFixtureFailure({ reason: `No explicit grant manifest of ${identity.role}` }));
+    },
+    { concurrency: 1, discard: true },
+  );
+  yield* grantTrustAuthority(
+    accessCase.admin,
+    dedicatedIdentities.map(({ id }) => id),
+  ).pipe(Effect.orDie);
 });
 
 /** Availability and Inventory as real processes. */
@@ -606,6 +642,52 @@ interface StockOwners<Key> {
   readonly units: readonly Unit[];
 }
 
+/** The Shell's own read of a storefront client's binding while it mints; not a module call of an owner. */
+const SHELL_OWN_OWNER_READS: ReadonlySet<string> = new Set([
+  '/storefront-registry-api/reads/resolve-storefront-client-binding',
+]);
+
+/** The placement of one owner release: its module calls pass the suite's faults and interceptors, then the owner. */
+const ownerFront =
+  (
+    appId: string,
+    ownerPort: number,
+    shellFault: { readonly matches: (pathname: string) => boolean },
+    shellTraffic: ShellTraffic,
+  ) =>
+  async (request: Request): Promise<Response> => {
+    const url = new URL(request.url);
+    const forward = async () => {
+      // The front is the transport hop to the owner: its own framing headers stay here.
+      const headers = new Headers(request.headers);
+      for (const name of ['connection', 'content-length', 'host', 'keep-alive', 'transfer-encoding']) {
+        headers.delete(name);
+      }
+      return await fetch(`http://127.0.0.1:${String(ownerPort)}${url.pathname}${url.search}`, {
+        body: request.body === null ? null : await request.arrayBuffer(),
+        headers,
+        method: request.method,
+        redirect: 'manual',
+      });
+    };
+    if (SHELL_OWN_OWNER_READS.has(url.pathname)) {
+      return await forward();
+    }
+    const pathname = `/module-api/${appId}${url.pathname}`;
+    if (shellFault.matches(pathname)) {
+      return new Response(null, { status: 503 });
+    }
+    const { interceptor } = shellTraffic;
+    if (interceptor === null) {
+      return await forward();
+    }
+    const answer = interceptor(
+      { headers: request.headers, method: request.method, pathname },
+      Effect.promise(forward),
+    ).pipe(Effect.map(HttpServerResponse.fromWeb));
+    return await HttpEffect.toWebHandler(answer)(new Request(request.url));
+  };
+
 const makeCompositionFor = Effect.fn(function* makeComposition(
   ports: ReadonlyMap<string, number>,
   makeSnapshot: WorldComposition['makeCompositionSnapshot'],
@@ -655,7 +737,10 @@ const publish = Effect.fn(function* publishRelease(
   snapshot: ActiveApplicationCompositionSnapshot,
 ) {
   const context = yield* Layer.build(
-    CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin))),
+    CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+      Layer.provide(Layer.succeed(DatabaseConfig, accessCase.databases.admin)),
+    ),
   );
   yield* Context.get(context, CoreDatabase).executor.transaction(
     Effect.fn(function* publishInTransaction(transaction) {
@@ -663,6 +748,22 @@ const publish = Effect.fn(function* publishRelease(
       return yield* publishApplicationCompositionAuthority(transaction, snapshot);
     }),
   );
+});
+
+/** Both Tenants' modules are active, so their staff corpora are provisioned as an activation leaves them. */
+const provisionStaffSearch = Effect.fn(function* provisionStaffSearch(
+  accessCase: AccessAdminCase,
+  snapshot: ActiveApplicationCompositionSnapshot,
+  holders: readonly { readonly principalId: string; readonly tenantId: string }[],
+) {
+  for (const { principalId, tenantId } of holders) {
+    yield* provisionFixtureStaffSearch({
+      adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
+      principalId,
+      snapshot,
+      tenantId,
+    });
+  }
 });
 
 /** Real managed API keys, hashed and stored by the same provider the Shell verifies them with. */
@@ -882,6 +983,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
 ) {
   const sql = sqlOf(accessCase);
   yield* migrateOwners(accessCase);
+  yield* grantDedicatedIdentities(accessCase);
   const tenantA = accessCase.tenantId;
   const [foreign] = yield* accessCase.admin
     .unsafe<{ readonly legal_entity_id: string; readonly tenant_id: string }>(
@@ -986,12 +1088,28 @@ export const makeWorld = Effect.fn(function* makeWorld(
 
   const ports = new Map(yield* nativePorts([...delegation.installedApps, ...stock.installedApps]));
   const customerContextOrigin = `http://127.0.0.1:${ports.get(customerContext) ?? 0}`;
-  const { contracts, snapshot } = yield* makeCompositionFor(ports, composed.makeCompositionSnapshot, [
+  // A module caller calls the owner release the composition places, never through the Shell. Each owner's placement is
+  // a front that applies the faults and interceptors a suite installs to the module calls that reach the owner, named
+  // as the relay named them (`/module-api/<appId>/…`), so the suites see every owner call as before.
+  const shellFault = { matches: (_pathname: string) => false };
+  const shellTraffic: ShellTraffic = { interceptor: null };
+  const fronts = new Map(
+    yield* Effect.forEach(
+      [...delegation.installedApps, ...stock.installedApps],
+      (appId) =>
+        startNativeHttpServer(ownerFront(appId, ports.get(appId) ?? 0, shellFault, shellTraffic)).pipe(
+          Effect.map(({ origin }) => [appId, Number(new URL(origin).port)] as const),
+        ),
+      { concurrency: 1 },
+    ),
+  );
+  const { contracts, snapshot } = yield* makeCompositionFor(fronts, composed.makeCompositionSnapshot, [
     ...delegation.installedApps,
     ...stock.installedApps,
   ]);
   const verificationWorkloads = [...customerWorkloads, ...delegation.verifiers];
   yield* publish(accessCase, snapshot);
+  yield* provisionStaffSearch(accessCase, snapshot, [storefront, foreignStorefront]);
   const { revision } = snapshot.composition;
   const markerOf = (appId: string) =>
     snapshot.composition.modules.find((module) => module.deployment.appId === appId)?.deployment.buildMarker ?? '';
@@ -1039,6 +1157,14 @@ export const makeWorld = Effect.fn(function* makeWorld(
     ONTOS_GATEWAY_PRIVATE_JWK: JSON.stringify({ ...jwk, d: privateJwk.d }),
   });
   const clock = yield* Clock.Clock;
+  // The issuer's own login on the case database: it persists the scope grant of a gateway audience, as in production.
+  const issuerConnection = yield* loadDatabaseConnectionPair({ identity: SHELL_GATEWAY_ISSUER_IDENTITY }).pipe(
+    Effect.orDie,
+  );
+  const issuerClient = yield* openPgPool(
+    replacedDatabase(issuerConnection.runtime.connectionString, accessCase.databases.runtime.database),
+    2,
+  );
   const issuerLayer = composed
     .makeGatewayIssuerLayer({
       currentTimeSeconds: clock.currentTimeMillis.pipe(Effect.map((milliseconds) => Math.floor(milliseconds / 1000))),
@@ -1053,9 +1179,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       }),
       loadConfig: Effect.succeed(issuerConfiguration),
     })
-    // The scope grant the Shell registers for an assertion to a module with a request role of its own (Party
-    // Registry), on the case database; the deployed issuer registers it through its own `shell_gateway_issuer` pool.
-    .pipe(Layer.provide(scopeGrantRegistrarLayer(makeGatewayScopeGrantRegistrar(accessCase.admin))));
+    .pipe(Layer.provide(scopeGrantRegistrarLayer(makeGatewayScopeGrantRegistrar(issuerClient))));
   const installed = yield* composed.makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
   // The production Commerce external-identity deployment, asking the real Customer Context process about sessions.
@@ -1121,8 +1245,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
   );
   // The Shell has a scope of its own, so that a suite can take it down while the owners and the edge stay up.
   const shellScope = yield* Scope.fork(yield* Effect.scope);
-  const shellFault = { matches: (_pathname: string) => false };
-  const shellTraffic: ShellTraffic = { interceptor: null };
   const serveShell = async (request: Request) => {
     const url = new URL(request.url);
     if (url.pathname === '/composition') {
@@ -1136,6 +1258,10 @@ export const makeWorld = Effect.fn(function* makeWorld(
   };
   const shell = yield* startNativeHttpServer(async (request) => {
     const { pathname } = new URL(request.url);
+    // A call relayed through the Shell reaches the owner's front, which applies the suite's faults to it once.
+    if (pathname.startsWith(`${apiPrefix}/module-api/`)) {
+      return await serveShell(request);
+    }
     if (shellFault.matches(pathname)) {
       return new Response(null, { status: 503 });
     }

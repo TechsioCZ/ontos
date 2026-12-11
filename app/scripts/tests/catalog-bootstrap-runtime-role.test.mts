@@ -135,10 +135,11 @@ const makeCatalog = () => {
     if (sql.startsWith('select coalesce(pg_catalog.string_agg(setting')) {
       return [
         {
-          settings:
-            values[0] === 'shell_gateway_issuer' || values[0] === 'party_registry_runtime'
-              ? 'log_parameter_max_length=0,log_parameter_max_length_on_error=0'
-              : '',
+          settings: ['assortment_runtime', 'shell_gateway_issuer', 'party_registry_runtime'].some(
+            (role) => role === values[0],
+          )
+            ? 'log_parameter_max_length=0,log_parameter_max_length_on_error=0'
+            : '',
         },
       ];
     }

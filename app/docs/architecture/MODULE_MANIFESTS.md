@@ -77,7 +77,10 @@ mise exec -- pnpm scaffold:public-component -- --vertical property-registry --na
 mise exec -- pnpm scaffold:module-api -- --vertical property-registry --name resource-api --authorization protected [--access-risk routine|sensitive|critical]
 mise exec -- pnpm scaffold:search-provider -- --vertical property-registry --name unit-search --resource unit --authorization protected [--access-risk routine|sensitive|critical]
 mise exec -- pnpm scaffold:report -- --vertical property-registry --name unit-inventory --resource unit --authorization protected [--access-risk routine|sensitive|critical]
+mise exec -- pnpm scaffold:staff-index -- --vertical property-registry --name unit --resource unit --title name --legal-entity-scope required --exact-lookup true --field-grants-inexpressible false [--identifiers code] [--secondary kind] [--body description] [--repeated kind] [--list-access team,assigned] [--other-dimensions project-membership]
 ```
+
+`scaffold:staff-index` contributes one resource type of the MicroVertical to the unified OntOS Search staff corpus. It registers the unit in `publicSurface.staffSearch` and generates `src/search/<name>.staff-index.ts`, the typed entry of one record and the Core staff writer operations (upsert, tombstone, backfill, begin and flip of a rebuild epoch). Everything only the owner knows (how a row becomes an entry, which transaction writes it, how a rebuild reads the owner) lives outside `src/search/`, in the owner's persistence or services, and calls the generated operations. The boundary check refuses any `src/search/*.staff-index.ts` that lacks the generator header.
 
 An `--authorization protected` artifact carries an `accessDeclaration`; `--access-risk` (default `sensitive`) sets its risk tier and `--access-selectors` its record scopes. A search provider's manifest descriptor names the declaration key of its own governed search read in `accessKey`, so the Shell decides the provider through the same gate. The carrier contract is in [Granular Authorization](./AUTHORIZATION.md).
 

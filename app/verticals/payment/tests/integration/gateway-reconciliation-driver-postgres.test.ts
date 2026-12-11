@@ -7,6 +7,8 @@ import {
   DatabaseConfigLive,
   OntosModuleDeploymentContractSchema,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type { ActionRuntimeService, ActiveApplicationCompositionSnapshot, ReadRuntimeService } from '@app/core-runtime';
 import {
@@ -323,7 +325,9 @@ const ownedDueSource = Effect.fn('DriverNative.dueSource')(function* ownedDueSou
   const context = yield* Layer.build(
     GatewayReconciliationDueSourceLive.pipe(
       Layer.provide(ActionAuthorizationPreflightDatabaseLive),
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(DatabaseConfigLive),
     ),
   );

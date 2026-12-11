@@ -23,7 +23,14 @@ import {
   followedCorrelationId,
   logsOf,
 } from '../support/commerce-storefront-evidence.ts';
-import { expectProblem, instantAhead, makeWorld, signIn, uuid } from '../support/commerce-storefront-world.ts';
+import {
+  expectProblem,
+  instantAhead,
+  makeWorld,
+  signIn,
+  storefrontCorrelationId,
+  uuid,
+} from '../support/commerce-storefront-world.ts';
 import type { World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
@@ -78,8 +85,13 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
   };
   // what an invitation link carries; no invitation has this secret
   const acceptance = { claimProof: 'refused-claim-proof-0000', proofReference: 'refused-proof-reference' };
+  // A Search question (ADR-0037, decision 8, proposed) is the whole question as its body.
+  const question = { locale: 'cs-CZ', query: 'refused question' };
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
+    ['search.full', question],
+    ['search.list', question],
+    ['search.suggestions', question],
     ['counterparty-invitation.create', invitation],
     [
       'customer-enrollments.start',
@@ -92,7 +104,10 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
 };
 
 const isSigned = (route: Route) => route.signed;
-const isChange = (route: Route) => route.method !== 'GET';
+/** A public read is never a change: a Search question is a `POST` that changes nothing and takes no key. */
+const isChange = (route: Route) => route.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED');
+/** A question's correlation id is always the edge's own, never the one the request sends. */
+const isQuestion = (route: Route) => route.method === 'POST' && !route.signed && !isChange(route);
 /** A change of a versioned resource states the revision it applies to in `If-Match`. */
 const isVersioned = (route: Route) => route.errorCodes.includes('ACTION_REVISION_REQUIRED');
 /** A request body is what the definition declares, not what the method allows: a new delivery is a `POST` of none. */
@@ -204,18 +219,27 @@ const refused = Effect.fn(function* refused(
     call.body = body;
   }
   expect(route.errorCodes, `${route.routeKey} declares ${expected.code}`).toContain(expected.code);
-  yield* expectProblem(world, yield* world.storefrontCall(call), expected.status, expected.code, attempt.correlationId);
+  const answer = yield* world.storefrontCall(call);
+  const correlationId = isQuestion(route) ? (answer.headers.get('x-correlation-id') ?? '') : attempt.correlationId;
+  if (isQuestion(route)) {
+    expect(correlationId, route.routeKey).not.toBe(call.correlationId ?? storefrontCorrelationId);
+  }
+  yield* expectProblem(world, answer, expected.status, expected.code, correlationId);
 });
 
 /** A public route takes no customer session: what it answers to a presented one is what it answers to none. */
 const ignoresThePresentedSession = Effect.fn(function* ignoresThePresentedSession(caller: Caller, route: Route) {
   const { bearer, cookie, targets, world } = caller;
-  const call = { bearer, path: pathOf(route, targets) };
+  const body = bodyOf(route.routeKey, targets, caller.invitationLapse);
+  const call = { bearer, body, method: route.method, path: pathOf(route, targets) };
   const alone = yield* world.storefrontCall(call);
   const presented = yield* world.storefrontCall({ ...call, cookie });
-  expect({ status: presented.status, text: presented.text }, route.routeKey).toStrictEqual({
+  // A question's answer states its own generated correlation id, so two answers differ in it alone.
+  const comparable = (text: string) =>
+    isQuestion(route) ? text.replaceAll(/"correlationId":"[^"]*"/gu, '"correlationId":""') : text;
+  expect({ status: presented.status, text: comparable(presented.text) }, route.routeKey).toStrictEqual({
     status: alone.status,
-    text: alone.text,
+    text: comparable(alone.text),
   });
   expect(presented.text).not.toContain('CUSTOMER_SESSION');
 });
@@ -376,8 +400,8 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
   // context, Markets, me, Product list, detail, price and availability, five Content reads, the Retail price, and a
-  // visitor's enrollment start and read.
-  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 15);
+  // visitor's enrollment start and read, and three Search questions.
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 18);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {

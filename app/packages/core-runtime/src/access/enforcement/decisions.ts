@@ -3,6 +3,12 @@ import type { Array as Arr } from 'effect';
 import type { AccessDecision } from '../decision/contract.ts';
 import type { DecisionReason } from '../model.ts';
 
+/**
+ * The reason of an identity admission (D5, D6): a delegated call admitted for the subject it acts
+ * for, decided by the carrier's `identity` subject rather than by a v2 grant.
+ */
+export const ALLOW_ACTOR_IDENTITY = 'allow.actor_identity';
+
 /** A seam denial: the request is refused before (or instead of) an engine answer, with no evidence. */
 export const seamDenial = (first: DecisionReason, ...rest: readonly DecisionReason[]): AccessDecision => {
   const reasons: Arr.NonEmptyReadonlyArray<DecisionReason> = [first, ...rest];

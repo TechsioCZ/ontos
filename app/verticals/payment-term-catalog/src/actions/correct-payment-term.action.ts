@@ -18,10 +18,10 @@ import {
 } from '../../shared/domain/payment-term-errors.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
 import type { PaymentTermCatalogPersistence } from '../persistence/payment-term-catalog-persistence.ts';
+import { paymentTermStaffSearchedPersistenceForScope } from '../services/payment-term-staff-index.service.ts';
 import {
   PaymentTermCatalogPersistenceConflict,
   PaymentTermCatalogPersistenceUnavailable,
-  paymentTermCatalogPersistenceForScope,
 } from '../persistence/payment-term-catalog-persistence.ts';
 import { createCorrectPaymentTermPaymentTermCatalogPaymentTermMetadataCorrectedV1OutboxMessage } from './correct-payment-term.payment-term-catalog-payment-term-metadata-corrected-v1.outbox-message.ts';
 
@@ -204,5 +204,5 @@ export const correctPaymentTermAction = defineAction(
     schemaVersion: '1',
   },
   handleCorrectPaymentTerm,
-  paymentTermCatalogPersistenceForScope,
+  paymentTermStaffSearchedPersistenceForScope,
 );

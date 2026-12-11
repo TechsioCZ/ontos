@@ -5,6 +5,7 @@ import {
 } from '@app/core-runtime/install/stage-context-bootstrap';
 import type {
   InstallationRuntime,
+  StageContextBootstrapOptions,
   StageContextBootstrapResult,
 } from '@app/core-runtime/install/stage-context-bootstrap';
 import { betterAuth } from 'better-auth';
@@ -256,6 +257,8 @@ const toAccountResult = (
 });
 
 export interface StageAccountsBootstrapOptions {
+  /** The running composition's deployment contracts: each stage tenant's OntOS Search corpus is reconciled with them. */
+  readonly composition: StageContextBootstrapOptions['composition'];
   /**
    * The declarations of every module the running composition serves (O69). A stage tenant's release is
    * compiled from them, so the operator's run is handed the catalog scan's modules, never a smaller set.
@@ -311,7 +314,11 @@ export const bootstrapStageAccounts = Effect.fn('StageAccountsBootstrap.bootstra
   );
   const results = yield* reconcileStageContextBootstraps(
     { retiredTenants: accountsFile.retiredTenants, tenants },
-    { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, modules: options.modules },
+    {
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      composition: options.composition,
+      modules: options.modules,
+    },
   ).pipe(
     Effect.mapError(
       (error) =>
@@ -343,13 +350,13 @@ export const bootstrapStageAccounts = Effect.fn('StageAccountsBootstrap.bootstra
 export const bootstrapStageAccountsFromEnvironment = Effect.fn('StageAccountsBootstrap.bootstrapFromEnvironment')(
   function* bootstrapFromEnvironment(
     readAccountsFile: StageAccountsFileReader,
-    input: { readonly modules: readonly AccessCatalogModule[] },
+    input: StageAccountsBootstrapOptions,
   ): Effect.fn.Return<
     StageAccountsBootstrapResult,
     StageAccountsBootstrapError,
     AuthDatabase | SecureRandom.SecureRandom | InstallationRuntime
   > {
     const configuration = yield* loadStageAccountsConfiguration(readAccountsFile);
-    return yield* bootstrapStageAccounts(configuration, { modules: input.modules });
+    return yield* bootstrapStageAccounts(configuration, input);
   },
 );

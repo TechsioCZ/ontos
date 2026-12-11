@@ -43,6 +43,10 @@ it('exports exactly the Core table inventory in PostgreSQL schema core', () => {
 
   expect(qualifiedNames).toEqual(expectedQualifiedNames);
   expect(new Set(qualifiedNames).size).toBe(CORE_TABLE_INVENTORY.length);
+  expect(Object.values(schemaExports.coreDatabaseSchema).map(getTableName).toSorted()).toEqual(
+    CORE_TABLE_INVENTORY.toSorted(),
+  );
+  expect(schemaExports.CORE_TABLES.map(getTableName).toSorted()).toEqual(CORE_TABLE_INVENTORY.toSorted());
   expect(qualifiedNames.some((name) => name.startsWith('public.'))).toBe(false);
   expect(qualifiedNames.some((name) => /^(?:auth|ticketing|properties|property|accounting)\./u.test(name))).toBe(false);
 });
@@ -54,7 +58,12 @@ it('keeps publication authority singleton state admin-owned with one read-only r
   const [policy] = config.policies;
   expect(policy?.name).toBe('core_application_composition_authority_select');
   expect(policy?.for).toBe('select');
-  expect(policy?.to).toEqual(['ontos_runtime', 'party_registry_runtime', 'party_registry_worker']);
+  expect(policy?.to).toEqual([
+    'ontos_runtime',
+    'party_registry_runtime',
+    'party_registry_worker',
+    'assortment_runtime',
+  ]);
   expect(policy?.withCheck).toBeUndefined();
   for (const name of [
     'authority_key',

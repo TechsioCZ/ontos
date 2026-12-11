@@ -43,6 +43,7 @@ import {
   makeMarketRetirementImpactAuthority,
   makeMarketRetirementImpactAuthorityFromPublishedClient,
 } from '../../src/integrations/market-retirement-impact.ts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketId = '22222222-2222-4222-8222-222222222222';
@@ -518,7 +519,7 @@ const makeWorkflowFixture = Effect.fn('MarketRetirementTest.makeWorkflowFixture'
 // These pure controls use generated HTTP clients with a scripted receiver. Modeled keys/receipts/outcomes
 // are not Core idempotency, permissions, admission, immutable-effect verification, or native DB evidence.
 describe('Market pure owner settlement and scripted transport (not Core authorization)', () => {
-  it.effect('uses current transport R while retaining modeled original R and the original result', () =>
+  it.live('uses current transport R while retaining modeled original R and the original result', () =>
     Effect.gen(function* freshTransport() {
       const transport = scripted(() => found('COMMITTED'));
       yield* authority()
@@ -546,7 +547,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
     }),
   );
 
-  it.effect('rejects another original actor before any settlement mutation', () =>
+  it.live('rejects another original actor before any settlement mutation', () =>
     Effect.gen(function* rejectOtherActor() {
       const transport = scripted(() => found('RESERVED', releaseProof));
       const failure = yield* authority()
@@ -561,7 +562,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
     }),
   );
 
-  it.effect(
+  it.live(
     'keeps NOT_FOUND pending after ABORT and cleans a late original reservation with the same source correlation',
     () =>
       Effect.gen(function* lateReservation() {
@@ -608,7 +609,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
       }),
   );
 
-  it.effect('retains the fence when the receiver denies RELEASE and recovery remains RESERVED', () =>
+  it.live('retains the fence when the receiver denies RELEASE and recovery remains RESERVED', () =>
     Effect.gen(function* deniedReceiver() {
       const transport = scripted(
         () => found('RESERVED'),
@@ -628,7 +629,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
     }),
   );
 
-  it.effect('propagates a modeled management denial without subsequent owner or provider effects', () =>
+  it.live('propagates a modeled management denial without subsequent owner or provider effects', () =>
     Effect.gen(function* modeledManagementDenied() {
       const denied = new ActionPermissionDenied({
         code: 'action_permission_denied',
@@ -672,7 +673,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
     }),
   );
 
-  it.effect('recovers outage and unknown effects with the same original key while retaining the PENDING fence', () =>
+  it.live('recovers outage and unknown effects with the same original key while retaining the PENDING fence', () =>
     Effect.gen(function* originalRetry() {
       const fixture = yield* makeWorkflowFixture();
       const outage = yield* fixture.run().pipe(Effect.flip, Effect.provideService(SecureRandom.SecureRandom, crypto));
@@ -708,7 +709,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
     'RESERVATION_STATE_CONFLICT',
     'RETIREMENT_RESERVATION_CONFLICT',
   ] as const) {
-    it.effect(`preserves definite ${code} after NOT_FOUND and fences ABORT with pending cleanup`, () =>
+    it.live(`preserves definite ${code} after NOT_FOUND and fences ABORT with pending cleanup`, () =>
       Effect.gen(function* definiteReservationRejection() {
         const fixture = yield* makeWorkflowFixture();
         const refusal = ReserveMarketRetirementConflictProblemSchema.make({
@@ -783,7 +784,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
       type: 'https://ontos.dev/problems/retirement-request-hash-conflict',
     }),
   ]) {
-    it.effect(`keeps ${refusal.code} nonterminal after exact NOT_FOUND`, () =>
+    it.live(`keeps ${refusal.code} nonterminal after exact NOT_FOUND`, () =>
       Effect.gen(function* ambiguousReservationRefusal() {
         const fixture = yield* makeWorkflowFixture();
         fixture.refuse(refusal);
@@ -804,7 +805,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
     );
   }
 
-  it.effect('keeps a mismatched NOT_FOUND nonterminal after a declared reservation rejection', () =>
+  it.live('keeps a mismatched NOT_FOUND nonterminal after a declared reservation rejection', () =>
     Effect.gen(function* wrongNegativeIdentity() {
       const fixture = yield* makeWorkflowFixture();
       fixture.refuse(
@@ -834,7 +835,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
     }),
   );
 
-  it.effect('never reopens or creates a new command for an irrevocably ABORTED original admission', () =>
+  it.live('never reopens or creates a new command for an irrevocably ABORTED original admission', () =>
     Effect.gen(function* abortedOriginal() {
       const fixture = yield* makeWorkflowFixture('ABORTED');
       const failure = yield* fixture.run().pipe(Effect.flip, Effect.provideService(SecureRandom.SecureRandom, crypto));
@@ -849,7 +850,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
   );
 
   for (const boundary of ['payload', 'idempotency'] as const) {
-    it.effect(`preserves wrapper ${boundary} failure with a modeled runtime and no subsequent effects`, () =>
+    it.live(`preserves wrapper ${boundary} failure with a modeled runtime and no subsequent effects`, () =>
       Effect.gen(function* coreBoundary() {
         let managementCalls = 0;
         let continuationEffects = 0;
@@ -912,6 +913,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
                 return modeledSettlementUnavailable();
               },
             }),
+            withUnrecordedStaffWrites,
           );
         expect(
           Predicate.isTagged(

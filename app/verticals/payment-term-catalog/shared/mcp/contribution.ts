@@ -57,6 +57,12 @@ export const paymentTermCatalogMcpContribution = defineOntosMcpContribution({
         en: 'Current payment terms',
       },
     },
+    'list-payment-terms': {
+      title: {
+        cs: 'Seznam platebních podmínek',
+        en: 'Payment terms',
+      },
+    },
     'payment-term-history': {
       title: {
         cs: 'Historie platební podmínky',

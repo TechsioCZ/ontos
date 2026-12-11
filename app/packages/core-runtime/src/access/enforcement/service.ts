@@ -19,7 +19,13 @@ import { legalEntityObjectId, objectTypeOf } from '../compiler/object-id.ts';
 import { AccessIntent } from '../decision/authority.ts';
 import type { ActorContextInput } from '../decision/authority.ts';
 import type { AccessDecision, AccessDecisionRequest, DecisionCapabilityPolicy } from '../decision/contract.ts';
-import { DecisionCheck, decideAccess, decideAccessMany, resolveListAccess } from '../decision/engine.ts';
+import {
+  DecisionCheck,
+  decideAccess,
+  decideAccessMany,
+  resolveListAccess,
+  resolveListAccessMany,
+} from '../decision/engine.ts';
 import type { ListAccessResolution } from '../decision/engine.ts';
 import type { ListAccessPredicate } from '../decision/list-access.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
@@ -47,10 +53,13 @@ import type {
 } from './contract.ts';
 import { AccessDecisionGate } from './contract.ts';
 import { AccessWorkloadBindingSource } from './workload-port.ts';
-import { seamAdmission, seamDenial, seamRefusal, seamUnavailable } from './decisions.ts';
-import type { AccessDecisionDelegation } from './decision-log.ts';
+import { ALLOW_ACTOR_IDENTITY, seamAdmission, seamDenial, seamRefusal, seamUnavailable } from './decisions.ts';
+import type { AccessDecisionDelegation, AccessDecisionLogEntry } from './decision-log.ts';
 import { AccessDecisionLog, shouldRecordDecision, shouldRecordDelegatedDecision } from './decision-log.ts';
 import { LegalEntityCandidates } from './legal-entities.ts';
+import { unitListAccessOf } from './list-many.ts';
+import type { ListManyInput, UnitListAccess } from './list-many.ts';
+import { openSharedCheckSnapshot } from './shared-check-snapshot.ts';
 import type { AccessWorkloadBindings } from './workload-port.ts';
 
 export type { AccessDecisionPorts } from './contract.ts';
@@ -69,7 +78,6 @@ const AGENT_FORBIDDEN = 'deny.agent_forbidden';
 const ACTOR_FORBIDDEN = 'deny.actor_forbidden';
 const ACTOR_UNBOUND = 'deny.actor_unbound';
 const ACTOR_SUBJECT_INVALID = 'deny.actor_subject_invalid';
-const ALLOW_ACTOR_IDENTITY = 'allow.actor_identity';
 
 /**
  * The evidence capability of an `identity` admission whose carrier declares no `accessDeclaration`
@@ -131,6 +139,23 @@ const ALLOW_WORKLOAD = 'allow.workload';
 
 /** The subject an evidence row names: a refused subject may have no kind, so only its principal is carried. */
 type EvidenceSubject = Pick<GateActor, 'principalId'>;
+
+/** Everything one decision's evidence row is built from. */
+interface EvidenceParams {
+  readonly actor: EvidenceSubject;
+  readonly capability: DecisionCapabilityPolicy;
+  readonly decision: AccessDecision;
+  /** The calling module of a delegated request; its evidence is always recorded (D6). */
+  readonly delegation?: AccessDecisionDelegation | undefined;
+  readonly entry: {
+    readonly mode: AccessDecisionRequest['mode'];
+    readonly onBehalfOfPrincipalId?: PrincipalId;
+    readonly scope: OperationalScope;
+    readonly scopeId: AccessScopeId;
+    readonly target?: GateInput['target'];
+  };
+  readonly now: Date;
+}
 
 /** The human actor of a request; v2 has exactly one actor kind in this wave (O46, O67-Q5). */
 const actorContextOf = (actor: EvidenceSubject): ActorContext => ({
@@ -252,13 +277,65 @@ interface GatePreamble {
  */
 const ALL_IN_SCOPE: ListAccessPredicate = Object.freeze({ groups: Object.freeze([]) });
 
+/** The evidence row a decision must leave behind, or none when the decision is not evidence. */
+const evidenceEntryOf = (params: EvidenceParams): AccessDecisionLogEntry | undefined => {
+  const { actor, capability, decision, delegation, entry, now } = params;
+  const evidence =
+    delegation === undefined ? shouldRecordDecision(decision, capability) : shouldRecordDelegatedDecision(decision);
+  if (!evidence) {
+    return undefined;
+  }
+  return withOptional(
+    withOptional(
+      withOptional(
+        withOptional(
+          {
+            actor: actorContextOf(actor),
+            capability,
+            decidedAt: now,
+            mode: entry.mode,
+            outcome: decision.outcome,
+            reasons: decision.reasons,
+            scope: entry.scope,
+            scopeId: entry.scopeId,
+          },
+          'admissionDeadline',
+          decision.admissionDeadline,
+        ),
+        'delegation',
+        delegation,
+      ),
+      'onBehalfOfPrincipalId',
+      entry.onBehalfOfPrincipalId,
+    ),
+    'target',
+    entry.target?.recordKey,
+  );
+};
+
+/** The gate question of one list unit: a list names no mode, target, amount or asker of its own. */
+const listGateOf = (unit: ListGateInput): GateInput => ({
+  carrier: unit.carrier,
+  legalEntityScope: unit.legalEntityScope,
+  now: unit.now,
+  scope: unit.scope,
+});
+
+/**
+ * A seam answer as `list` returns it: an admission the seam took (a bound workload, an identity
+ * admission) lists the whole scope, every other seam answer lists nothing (O25, O73, D6).
+ */
+const seamListingOf = (decision: AccessDecision): ListAccessResolution =>
+  decision.outcome === 'ALLOWED' ? { decision, predicate: ALL_IN_SCOPE } : { decision };
+
 /**
  * The identity of one trusted request scope for batching. The intent port and the row-level scope
  * are properties of the scope itself (O66), so one batch never mixes two of them in one read; the
  * per-call correlation and trace ids are not part of it, because they do not reach the intent.
  */
-const scopeKeyOf = (scope: OperationalScope): string =>
-  [
+const scopeKeyOf = (scope: OperationalScope): string => {
+  const calledBy = readVerifiedGatewayActor(scope);
+  return [
     scope.tenantId,
     scope.principalId,
     scope.legalEntityId ?? '',
@@ -268,9 +345,12 @@ const scopeKeyOf = (scope: OperationalScope): string =>
     scope.impersonatedByPrincipalId ?? '',
     scope.authenticationNamespaceId ?? '',
     scope.trustedStorefrontId ?? '',
-    // A batch never mixes two calling modules: each one is admitted by its own carriers (D6).
-    readVerifiedGatewayActor(scope)?.appId ?? '',
+    // A batch never mixes two calling modules: each one is admitted by its own carriers (D6), and
+    // each evidence row names the service principal that actually called.
+    calledBy?.appId ?? '',
+    calledBy?.principalId ?? '',
   ].join('\u0000');
+};
 
 /** One batched request that reached the engine, with everything its evidence row needs afterwards. */
 interface BatchedGate {
@@ -767,58 +847,50 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
    * Records the evidence this decision must leave behind. A decision that cannot be recorded is not
    * taken: the caller gets a retryable UNAVAILABLE instead of an unrecorded sensitive act.
    */
-  const recordDecision = Effect.fn('AccessDecisionGate.recordDecision')(function* recordDecisionEffect(params: {
-    readonly actor: EvidenceSubject;
-    readonly capability: ReturnType<typeof capabilityPolicyOf>;
-    readonly decision: AccessDecision;
-    /** The calling module of a delegated request; its evidence is always recorded (D6). */
-    readonly delegation?: AccessDecisionDelegation | undefined;
-    readonly entry: {
-      readonly mode: AccessDecisionRequest['mode'];
-      readonly onBehalfOfPrincipalId?: PrincipalId;
-      readonly scope: OperationalScope;
-      readonly scopeId: AccessScopeId;
-      readonly target?: GateInput['target'];
-    };
-    readonly now: Date;
-  }) {
-    const { actor, capability, decision, delegation, entry, now } = params;
-    const evidence =
-      delegation === undefined ? shouldRecordDecision(decision, capability) : shouldRecordDelegatedDecision(decision);
-    if (!evidence) {
-      return decision;
+  const recordDecision = Effect.fn('AccessDecisionGate.recordDecision')(function* recordDecisionEffect(
+    params: EvidenceParams,
+  ) {
+    const entry = evidenceEntryOf(params);
+    if (entry === undefined) {
+      return params.decision;
     }
-    const recorded = yield* Effect.option(
-      ports.decisionLog.record(
-        withOptional(
-          withOptional(
-            withOptional(
-              withOptional(
-                {
-                  actor: actorContextOf(actor),
-                  capability,
-                  decidedAt: now,
-                  mode: entry.mode,
-                  outcome: decision.outcome,
-                  reasons: decision.reasons,
-                  scope: entry.scope,
-                  scopeId: entry.scopeId,
-                },
-                'admissionDeadline',
-                decision.admissionDeadline,
-              ),
-              'delegation',
-              delegation,
-            ),
-            'onBehalfOfPrincipalId',
-            entry.onBehalfOfPrincipalId,
-          ),
-          'target',
-          entry.target?.recordKey,
+    const recorded = yield* Effect.option(ports.decisionLog.record(entry));
+    return Option.isNone(recorded) ? seamUnavailable(EVIDENCE_UNAVAILABLE) : params.decision;
+  });
+
+  /**
+   * The evidence of many decisions, each row exactly as `recordDecision` writes it, written together: one
+   * `recordAll` per request scope object, so a batch leaves one scope installation and one multi-row insert per
+   * scope instead of one transaction per row. A decision whose rows were not kept is UNAVAILABLE, as one row's
+   * would be; a decision that leaves no row is answered as it is.
+   */
+  const recordDecisions = Effect.fn('AccessDecisionGate.recordDecisions')(function* recordDecisionsEffect(
+    decided: readonly { readonly decision: AccessDecision; readonly evidence?: EvidenceParams | undefined }[],
+  ) {
+    const byScope = new Map<OperationalScope, { readonly at: number[]; readonly entries: AccessDecisionLogEntry[] }>();
+    for (const [index, { evidence }] of decided.entries()) {
+      const entry = evidence === undefined ? undefined : evidenceEntryOf(evidence);
+      if (entry !== undefined) {
+        const group = byScope.get(entry.scope) ?? { at: [], entries: [] };
+        group.at.push(index);
+        group.entries.push(entry);
+        byScope.set(entry.scope, group);
+      }
+    }
+    // One write per request scope, one after another: a joined writer shares the caller's one connection.
+    const written = yield* Effect.forEach(
+      [...byScope.values()],
+      ({ at, entries }) =>
+        ports.decisionLog.recordAll(entries).pipe(
+          Effect.option,
+          Effect.map((recorded) => (Option.isNone(recorded) ? at : [])),
         ),
-      ),
+      { concurrency: 1 },
     );
-    return Option.isNone(recorded) ? seamUnavailable(EVIDENCE_UNAVAILABLE) : decision;
+    const unrecorded = new Set(written.flat());
+    return decided.map(({ decision }, index) =>
+      unrecorded.has(index) ? seamUnavailable(EVIDENCE_UNAVAILABLE) : decision,
+    );
   });
 
   /**
@@ -1149,11 +1221,9 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
   /** The companies whose context this actor may select, proved in one engine snapshot (O28). */
   const selectableLegalEntities = Effect.fn('AccessDecisionGate.selectableLegalEntities')(
     function* selectableLegalEntitiesGate(input: SelectableLegalEntitiesInput) {
-      const actorResolution = yield* resolveGateActor(ports.principalKinds, input.scope, {
-        // A workload selects a company only as the subject of a verified module call (D6); on its own request it
-        // keeps no company at all (O29).
-        admitWorkloads: readVerifiedGatewayActor(input.scope) !== undefined,
-      });
+      // A workload selects a company through its registered binding, on its own request or as the subject of a
+      // verified module call (D6); an unbound workload selects none (O73).
+      const actorResolution = yield* resolveGateActor(ports.principalKinds, input.scope, { admitWorkloads: true });
       if (actorResolution.unavailable === true) {
         return yield* accessDecisionUnavailable('The acting principal could not be read');
       }
@@ -1163,8 +1233,8 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
         return [];
       }
       if (actorResolution.workload === true) {
-        // A workload holds no v2 tuple. Its registered binding is tenant-wide, so the subject of a module call may
-        // act in every company of the tenant it is bound in, and in none while it holds no active binding (O73).
+        // A workload holds no v2 tuple. Its registered binding is tenant-wide, so it may act in every company of the
+        // tenant it is bound in, and in none while it holds no active binding (O73).
         const bound = yield* Effect.option(
           (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readActiveWorkloadKeys(workloadQueryOf(input.scope, actor)),
         );
@@ -1503,10 +1573,121 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
       });
     });
   };
+  /**
+   * Many list units of ordinary request scopes. The seam half is the batched one `decideMany` uses
+   * (one actor read per scope, one scope read per company context); the engine half answers every unit
+   * of one request scope in one `resolveListAccessMany` (one cell read and one engine call, over one
+   * engine snapshot shared by every scope); and the evidence rows follow in input order, written in one
+   * `recordAll` per request scope, under the batch-seam rule: a delegated subject that is an agent or has
+   * no kind (`deny.actor_subject_invalid`) and a company-required unit without a selected company
+   * (`deny.scope_mismatch`) leave no row where `list` writes one in the tenant scope; every other answer
+   * is evidenced exactly as `list` evidences it, and an unrecordable one is UNAVAILABLE.
+   */
+  const listManyBatch = Effect.fn('AccessDecisionGate.listMany')(function* listManyGate(input: readonly GateInput[]) {
+    const groups = gateGroupsOf(input);
+    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input }), { concurrency: 4 });
+    const batches = prepared.flatMap(({ batch }) => (batch === undefined ? [] : [batch]));
+    // The shared snapshot is taken once every scope has asked or finished, so all scopes run at once on purpose:
+    // a bound below the scope count would hold the snapshot forever.
+    const snapshot = yield* openSharedCheckSnapshot(ports.check, batches.length);
+    const resolved = yield* Effect.forEach(
+      batches,
+      ({ entries, scope }, participant) =>
+        resolveListAccessMany(
+          ports.authorityFor(scope),
+          snapshot.portOf(participant),
+          entries.map(({ actor, capability, gate, legalEntityId }) => ({
+            actor: actorInputOf(scope, legalEntityId, actor),
+            capability,
+            mode: DEFAULT_MODE,
+            now: gate.now,
+          })),
+        ).pipe(Effect.ensuring(snapshot.finish(participant))),
+      { concurrency: Math.max(batches.length, 1) },
+    );
+    const listings = new Map<number, ListAccessResolution>(
+      prepared.flatMap(({ decisions }) =>
+        [...decisions.entries()].map(([index, decision]) => [index, seamListingOf(decision)] as const),
+      ),
+    );
+    for (const [batchIndex, { entries }] of batches.entries()) {
+      for (const [entryIndex, entry] of entries.entries()) {
+        const listing = resolved[batchIndex]?.[entryIndex];
+        if (listing !== undefined) {
+          listings.set(entry.index, listing);
+        }
+      }
+    }
+    const reached = new Map<number, BatchedGate>([
+      ...batches.flatMap(({ entries }) => entries.map((entry) => [entry.index, entry] as const)),
+      ...prepared.flatMap(({ evidence }) => evidence.map((entry) => [entry.index, entry] as const)),
+    ]);
+    const listed = input.map(
+      (_unit, index): ListAccessResolution =>
+        listings.get(index) ?? { decision: seamUnavailable(IDENTITY_UNAVAILABLE) },
+    );
+    const recorded = yield* recordDecisions(
+      listed.map(({ decision }, index) => {
+        const entry = reached.get(index);
+        const unit = input[index];
+        return entry === undefined || unit === undefined
+          ? { decision }
+          : {
+              decision,
+              evidence: {
+                actor: entry.actor,
+                capability: entry.capability,
+                decision,
+                delegation: entry.delegation,
+                entry: { mode: DEFAULT_MODE, scope: unit.scope, scopeId: entry.scopeId },
+                now: unit.now,
+              },
+            };
+      }),
+    );
+    return listed.map((listing, index): ListAccessResolution => {
+      const decision = recorded[index] ?? seamUnavailable(IDENTITY_UNAVAILABLE);
+      return decision === listing.decision ? listing : { decision };
+    });
+  });
+
+  /**
+   * Many list units, one answer each in input order. A unit of a finite gateway read or dispatch scope
+   * is answered by `list` itself, as `decideMany` answers it by `decide`; every other unit joins the
+   * batch. Each answer is then classified against the dimensions its unit projects.
+   */
+  const listMany = Effect.fn('AccessDecisionGate.listManyUnits')(function* listManyUnits(
+    input: readonly ListManyInput[],
+  ) {
+    const gates = input.map(listGateOf);
+    const finite = gates.map((gate) => hasFiniteGatewayReadOrDispatch(gate.scope));
+    const ordinary = gates.filter((_gate, index) => finite[index] !== true);
+    const [ordinaryListings, finiteListings] = yield* Effect.all(
+      [
+        ordinary.length === 0 ? Effect.succeed([]) : listManyBatch(ordinary),
+        Effect.forEach(
+          gates.filter((_gate, index) => finite[index] === true),
+          (gate) => list(gate),
+          { concurrency: 4 },
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    const ordinaryQueue = [...ordinaryListings];
+    const finiteQueue = [...finiteListings];
+    return input.map((unit, index): UnitListAccess => {
+      const listing = (finite[index] === true ? finiteQueue : ordinaryQueue).shift() ?? {
+        decision: seamUnavailable(IDENTITY_UNAVAILABLE),
+      };
+      return unitListAccessOf(listing, unit.projectedDimensions);
+    });
+  });
+
   return {
     decide,
     decideMany,
     list,
+    listMany,
     // The same seam over other ports (O75): a transaction-aware binding rebinds the gate to ports
     // that join the caller's transaction instead of opening a second connection.
     rebind: (nextPorts: AccessDecisionPorts) => makeAccessDecisionService(nextPorts),

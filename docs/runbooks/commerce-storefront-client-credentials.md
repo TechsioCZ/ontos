@@ -17,7 +17,9 @@ The binding of a client Principal to its Tenant, Storefront application and Sell
 **Storefront Registry record**, not deployment configuration: adding or removing an e-shop is the command below, and
 needs no deployment. One Principal has one binding, an application has at most one active client, and a revoked
 binding is final, so a client that is ended is replaced by a **new** Principal, never bound again. Shell reads the
-record on every token request and every exchange. If Registry cannot answer, the token endpoint and every exchange
+record on every token request and every exchange; read-only storefront searches share one read per calling credential
+and client for up to five seconds ([ADR-0034](../adr/0034-commerce-storefront-api-edge.md), amended 11 December
+2026), so a revoked binding may keep serving searches that long. If Registry cannot answer, the token endpoint and every exchange
 answer 503; a Principal Registry does not bind is refused as `unauthorized_client`. So is one that lacks an
 active storefront-client workload. A Principal that **does** hold that workload while Registry refuses its binding
 Read (the lookup workload, a Registry grant or the Registry release is missing or misconfigured) is a deployment
@@ -37,6 +39,7 @@ limits are **per instance**: N instances together admit N times a limit that say
 | `ONTOS_STOREFRONT_ROUTE_LIMITS` | Commerce Storefront API edge | JSON, not secret | Read at start; a missing, invalid or too small entry answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` for that route only. Raise it before or with a release that adds routes. | `deadlineMillis`, `maxBodyBytes` and `maxOwnerAttempts` hold for one request; none is shared across instances. |
 | `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` | Edge | optional number, default 32 | Read at start; `0` or an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Requests in flight per Storefront Client **on one instance**. |
 | `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` | Edge | optional JSON, default 300 per 5 s | Read at start; an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | Request rate per Storefront Client **to one instance**. |
+| `ONTOS_STOREFRONT_CLIENT_LIMITS` | Edge | optional JSON, default none | Read at start; an unusable value answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`. | In-flight limit and request rate of named Storefront Clients **on one instance**, replacing the two defaults above for those clients only. |
 | `ONTOS_STOREFRONT_CURSOR_KEY` | Edge | **secret**, 32 random bytes in base64 | Replacing it invalidates only the Product list cursors already issued (at most 30 minutes old). Every instance needs the same value. Without a usable value the Product list answers 503. | none |
 | `ONTOS_PURCHASING_CONTEXT_KEY` | Commerce Customer Context (and its worker, and the outbox worker host) | **secret**, 32 random bytes in base64 | See [ADR-0036](../adr/0036-display-price-before-a-cart.md); there is no default and no unsealed context. | none |
 | `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` | Commerce Customer Context | JSON grants, not secret | Absent or unreadable grants nobody, so customer routes fail closed. Removing a grant stops that workload from verifying sessions after a restart. | none |
@@ -108,6 +111,10 @@ limits are **per instance**: N instances together admit N times a limit that say
   `retail-payment-term-preference.set` (at least 3), `counterparty-invitation.create` and
   `counterparty-invitation.deliver` (2 each).
 
+  The Search release (#1599) adds `search.list`, `search.full` and `search.suggestions` (at least 2 each:
+  Storefront Registry, then Commerce Search). Their `maxBodyBytes` bounds the question, which is the JSON
+  body of a `POST`.
+
 - `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
   requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
   flight **on one instance** of the edge. N instances admit up to N times as many together. A request
@@ -129,6 +136,15 @@ limits are **per instance**: N instances together admit N times a limit that say
   default until the variable is set on the edge service. The default is not measured.
   All visitors of a storefront share its allowance, and a revoked but unexpired token still spends it.
   Requests without a valid token are not counted; limit those at the ingress.
+
+- `ONTOS_STOREFRONT_CLIENT_LIMITS`: optional JSON array
+  `[{ "tenantId", "storefrontAppId", "inFlight", "requestRate": { "requests", "windowSeconds" } }]`: the
+  in-flight limit and request rate of each named Storefront Client (the Tenant and application of its
+  verified token), in place of `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` and
+  `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` for that client only; every other client keeps those. The
+  Search capacity job runs its dedicated client through such an entry, so the defaults of real shops are
+  never raised for a measurement (`scripts/bench/search-foundation/seed.mts` prints the entry). An absent
+  value names no client; an unusable one answers every route 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`.
 
 - `ONTOS_STOREFRONT_CURSOR_KEY`: secret, 32 random bytes in base64 (`openssl rand -base64 32`), no
   default. It seals the anonymous Product list cursor. Set it before or with the release; without a

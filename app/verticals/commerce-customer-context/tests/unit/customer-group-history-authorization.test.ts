@@ -41,9 +41,6 @@ const makeHarness = Effect.fn(function* makeCustomerGroupHistoryAuthorizationHar
   let dataAccessEvidence = 0;
   let groupRoutineCalls = 0;
   const query = (text: string) => {
-    if (text.includes('transaction_timestamp')) {
-      return Effect.succeed([{ operation_at: new Date('2026-09-21T10:00:00.000Z') }]);
-    }
     if (text.includes('data_access_events')) {
       dataAccessEvidence += 1;
       return Effect.succeed([]);
@@ -52,6 +49,8 @@ const makeHarness = Effect.fn(function* makeCustomerGroupHistoryAuthorizationHar
       return Effect.succeed([
         {
           legal_entity_id: legalEntityId,
+          // The governed opener's scope read-back also carries the trusted operation time.
+          operation_at: new Date('2026-09-21T10:00:00.000Z'),
           role: 'ontos_runtime',
           tenant_id: tenantId,
         },

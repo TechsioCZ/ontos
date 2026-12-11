@@ -194,7 +194,8 @@ const scopeFor = (tenantId: string, principalId: string) =>
 
 const decisionAt = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00:00:00Z'));
 
-const INSTALLATION_OPTIONS = { authenticationNamespaceId: 'staff', modules } as const;
+/** These modules register no staff search, so the tenant's corpus reconciliation provisions nothing. */
+const INSTALLATION_OPTIONS = { authenticationNamespaceId: 'staff', composition: { contracts: [] }, modules } as const;
 
 /** A failure travels as text: a bootstrap or a reconcile reports a phase plus the reason it recorded. */
 class StageFailure extends Schema.TaggedError<StageFailure>()('StageFailure', { reason: Schema.String }) {}

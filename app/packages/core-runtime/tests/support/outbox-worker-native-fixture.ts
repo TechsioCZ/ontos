@@ -57,7 +57,12 @@ export const makeNativeOutboxWorkerFixture = (
     // The decoded contract's `mcp` is the generated tool catalog, not an authored
     // `OntosMcpContributionInput` (the catalog has no `reads`). A synthetic Core-owned worker module
     // contributes no MCP tools, so the authored surface names none.
-    const { mcp: _serializedMcp, ...serializedSurface } = contract.manifest.publicSurface;
+    // Its staff search registrations are the projected deployment form, not authored list read bindings.
+    const {
+      mcp: _serializedMcp,
+      staffSearch: _serializedStaffSearch,
+      ...serializedSurface
+    } = contract.manifest.publicSurface;
     // Its `systemWorkloads` are the published keys, not authored registrations; a synthetic worker module has none.
     const { systemWorkloads: _serializedSystemWorkloads, ...serializedManifest } = contract.manifest;
     const manifest = defineOntosModuleManifest({

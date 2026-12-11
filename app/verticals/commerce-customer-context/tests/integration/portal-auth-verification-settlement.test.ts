@@ -1,5 +1,5 @@
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
-import { configureDatabasePool } from '@app/core-runtime';
+import { configureDatabasePool, DATABASE_POOLS } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -80,7 +80,7 @@ const makeFixture = Effect.fn('VerificationSettlementIntegration.makeFixture')(f
   const clean = yield* makeCommercePortalAuthDatabase(configuration);
   const transport = verificationSettlementTransport(new URL(Redacted.value(connectionString)));
   yield* Effect.addFinalizer(() => Effect.sync(() => transport.close()));
-  const poolConfiguration = yield* configureDatabasePool(connectionString);
+  const poolConfiguration = yield* configureDatabasePool(connectionString, DATABASE_POOLS.ownerRequest);
   const reactivity = yield* Reactivity.make;
   const faultClient = yield* PgClient.make({ ...poolConfiguration, prepare: false, stream: transport.stream }).pipe(
     Effect.provideService(Reactivity.Reactivity, reactivity),

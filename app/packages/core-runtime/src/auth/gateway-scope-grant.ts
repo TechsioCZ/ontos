@@ -1,11 +1,12 @@
-import { PgClient } from '@effect/sql-pg';
+import type { PgClient } from '@effect/sql-pg';
 import { Context, Duration, Effect, Layer, Option, Redacted } from 'effect';
+import type { Reactivity } from 'effect/reactivity';
 
 import { loadDatabaseConfig } from '../db/config.ts';
 import type { DatabaseConfigError } from '../db/config-error.ts';
-import { DatabaseConnectionError } from '../db/connection-error.ts';
+import type { DatabaseConnectionError } from '../db/connection-error.ts';
 import { gatewayScopeGrantRoleForAudience, SHELL_GATEWAY_ISSUER_IDENTITY } from '../db/database-identities.ts';
-import { configureDatabasePool } from '../db/pool-configuration.ts';
+import { DATABASE_POOLS, openDatabasePool } from '../db/pool-configuration.ts';
 import { GatewayScopeGrantUnavailableError } from './gateway-scope-grant-unavailable-error.ts';
 
 export { GatewayScopeGrantUnavailableError } from './gateway-scope-grant-unavailable-error.ts';
@@ -31,7 +32,6 @@ export class GatewayScopeGrantRegistrar extends Context.Service<
 >()('@app/core-runtime/auth/gateway-scope-grant/GatewayScopeGrantRegistrar') {}
 
 const REGISTRATION_TIMEOUT = Duration.seconds(5);
-const REGISTRAR_MAX_CONNECTIONS = 2;
 
 const unavailableError = (cause?: unknown): GatewayScopeGrantUnavailableError => {
   const error = new GatewayScopeGrantUnavailableError({
@@ -69,27 +69,19 @@ export const makeGatewayScopeGrantRegistrar = (client: PgClient.PgClient): Gatew
   }),
 });
 
-const connectionFailure = (cause: unknown): DatabaseConnectionError =>
-  new DatabaseConnectionError({
-    cause,
-    reason: 'Unable to initialize the gateway scope grant issuer connection pool',
-  });
-
 /**
- * The issuer's own small pool on the `shell_gateway_issuer` login. It never reads `DatabaseConfig` or
- * `CoreDatabase`, so it cannot collide with the host's shared-runtime database.
+ * The issuer's own `gatewayIssuer` pool on the `shell_gateway_issuer` login. It never reads
+ * `DatabaseConfig` or `CoreDatabase`, so it cannot collide with the host's shared-runtime database.
  */
 export const GatewayScopeGrantRegistrarLive: Layer.Layer<
   GatewayScopeGrantRegistrar,
-  DatabaseConfigError | DatabaseConnectionError
+  DatabaseConfigError | DatabaseConnectionError,
+  Reactivity.Reactivity
 > = Layer.effect(
   GatewayScopeGrantRegistrar,
   Effect.gen(function* makeGatewayScopeGrantRegistrarService() {
     const configuration = yield* loadDatabaseConfig({ identity: SHELL_GATEWAY_ISSUER_IDENTITY });
-    const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString));
-    const services = yield* Layer.build(
-      PgClient.layer({ ...poolConfiguration, maxConnections: REGISTRAR_MAX_CONNECTIONS }),
-    ).pipe(Effect.mapError(connectionFailure));
-    return makeGatewayScopeGrantRegistrar(Context.get(services, PgClient.PgClient));
+    const client = yield* openDatabasePool(Redacted.make(configuration.connectionString), DATABASE_POOLS.gatewayIssuer);
+    return makeGatewayScopeGrantRegistrar(client);
   }),
 );

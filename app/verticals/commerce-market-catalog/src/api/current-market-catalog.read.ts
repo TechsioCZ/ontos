@@ -41,8 +41,8 @@ export const handleCurrentMarketCatalog = Effect.fn('CurrentMarketCatalogRead.ha
 export const currentMarketCatalogRead = defineRead(
   {
     accessActor: {
-      callers: ['pricing'],
-      reason: "Pricing reads the current Market catalog while it evaluates a verified requester's prices.",
+      callers: ['pricing', 'assortment'],
+      reason: 'Pricing and Assortment read Current Markets on behalf of the verified requester.',
       subject: 'identity',
       subjectWorkloads: ['commerce.market-catalog.source-read'],
     },

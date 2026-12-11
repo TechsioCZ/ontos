@@ -9,7 +9,7 @@ import {
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
-import type { OntosModuleManifestInput } from '@app/core-runtime';
+import type { OntosModuleManifestInput, OntosResourceType } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { acceptanceBundleResourceDescriptor } from './shared/resources/acceptance-bundle.ts';
@@ -33,6 +33,57 @@ import { recordPrecommitFailureAction } from './src/actions/record-precommit-fai
 import { revalidateOrderCommitmentAction } from './src/actions/revalidate-order-commitment.action.ts';
 import { VerifyOrderCommitmentBindingApi } from '@app/commerce-order-contracts/verify-order-commitment-binding';
 // </generated-module-manifest-imports>
+
+type StaffSearchRegistration = NonNullable<OntosModuleManifestInput['publicSurface']['staffSearch']>[number];
+
+/** The staff search unit of one resource type of this module, written by this module. */
+const staffSearchUnit = (resource: OntosResourceType): StaffSearchRegistration['unit'] => ({
+  moduleId: resource.owningModuleId,
+  resourceType: resource.key,
+  writerModuleKey: resource.owningModuleId,
+});
+
+/*
+ * Staff search (F-3/F-4/F-8). Every Order read is scoped to the selling Legal Entity
+ * (legalEntityScope 'required') and the module has no LIST read, so every unit's company scope is
+ * 'required'.
+ *
+ * The Order is blocked, with exactLookup false and no staff index writer. The staff-facing Order
+ * commitment state read is Legal Entity scoped without row selectors and the owner answers it only
+ * for the Order's buyer principal, reporting every other Order as not found. That buyer-subject rule
+ * is not a dimension Core Access evaluates, so an indexed entry would show every Order to the whole
+ * Legal Entity. The reads that reach an Order without the buyer are not staff lookups: the
+ * finalization worker's CONSUME work read finds an Order by its identifier only for the Order
+ * module's own worker, and the committed approval evidence read admits Customer Context under its
+ * own authority.
+ */
+const orderStaffSearch: StaffSearchRegistration = {
+  declaration: {
+    dimensions: ['buyer-subject', 'legal-entity', 'record-key'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required',
+    searchable: true,
+  },
+  fields: { body: [], identifiers: ['order-id'], secondary: ['storefront'], title: 'counterparty' },
+  unit: staffSearchUnit(orderResourceDescriptor),
+};
+
+/**
+ * The acceptance bundle, commitment attempt, finalization intent and proof request are parts of the
+ * work of one Order under the same buyer rule and carry no text of their own: nothing to search.
+ */
+const orderWorkPart = (resource: OntosResourceType, title: string): StaffSearchRegistration => ({
+  declaration: {
+    dimensions: ['legal-entity', 'record-key'],
+    exactLookup: false,
+    fieldGrantsInexpressible: false,
+    legalEntityScope: 'required',
+    searchable: false,
+  },
+  fields: { body: [], identifiers: [], secondary: [], title },
+  unit: staffSearchUnit(resource),
+});
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -61,7 +112,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
   module: {
     description: 'Commerce Order business capability.',
     displayName: 'Commerce Order',
-    id: 'commerce.order',
+    id: orderResourceDescriptor.owningModuleId,
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
@@ -147,5 +198,12 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       ],
       timelines: [],
     },
+    staffSearch: [
+      orderStaffSearch,
+      orderWorkPart(acceptanceBundleResourceDescriptor, 'bundle-id'),
+      orderWorkPart(commitmentAttemptResourceDescriptor, 'attempt-id'),
+      orderWorkPart(finalizationIntentResourceDescriptor, 'intent-id'),
+      orderWorkPart(proofRequestResourceDescriptor, 'proof-request-id'),
+    ],
   },
 });

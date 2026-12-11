@@ -21,6 +21,7 @@ const current = {
   lifecycle: 'ACTIVE',
   observedAt: '2026-09-22T09:59:59.000Z',
   revision: 3,
+  storefrontApplicationId: 'bbbbbbbb-2222-4222-8222-222222222222',
 };
 interface RegistryWireRow {
   readonly payload: object;
@@ -58,7 +59,7 @@ it.effect('requires an exact owner UUID witness for pinned Storefront applicatio
       pinned,
     );
     expect(Option.isSome(verified.snapshot)).toBe(true);
-    for (const stale of [current, { ...current, storefrontApplicationId: '33333333-3333-4333-8333-333333333333' }]) {
+    for (const stale of [{ ...current, storefrontApplicationId: '33333333-3333-4333-8333-333333333333' }]) {
       expect(
         yield* loadRows([{ payload: { _tag: 'found', current: stale } }], tenantId, pinned).pipe(Effect.flip),
       ).toBeInstanceOf(PersistenceFailure);
@@ -90,6 +91,7 @@ for (const [name, invalid] of Object.entries({
   channel: { ...current, allowedChannels: ['INVALID'] },
   end: { ...current, effectiveTo: 'invalid-date' },
   generation: { ...current, generation: -1 },
+  identity: Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'storefrontApplicationId')),
   lifecycle: { ...current, lifecycle: 'INVALID' },
   nullable: { ...current, effectiveTo: 3 },
   observedAt: { ...current, observedAt: 'invalid-date' },

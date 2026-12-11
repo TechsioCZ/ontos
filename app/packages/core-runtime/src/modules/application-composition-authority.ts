@@ -7,7 +7,16 @@ import {
   outboxDeliveries,
   outboxMessages,
 } from '../db/schema.ts';
+import { installGovernedOperationalScope, requireConnectedDatabaseRole } from '../db/scoped-transaction.ts';
+import type {
+  ConnectedRoleRow,
+  OperationalScopeRawTransaction,
+  ScopedTransactionExecutor,
+} from '../db/scoped-transaction.ts';
 import type { CoreTransaction } from '../db/types.ts';
+import type { OperationalScope } from '../operations/context.ts';
+import { OperationContextUnavailable } from '../operations/errors.ts';
+import { TrustedOperationTimeSchema, trustedStatementTimeColumn } from '../operations/transaction-time.ts';
 import { validateOutboxWorkerSubscriptions } from '../outbox/definition.ts';
 import type { OutboxWorkerSubscription } from '../outbox/definition.ts';
 import type { ActiveApplicationCompositionSnapshot } from './active-application-composition.ts';
@@ -26,61 +35,79 @@ export class ApplicationCompositionAuthorityError extends Schema.TaggedError<App
 const unavailable = (reason: string, cause?: unknown) =>
   new ApplicationCompositionAuthorityError({ cause, code: 'application_composition_authority_unavailable', reason });
 
+const READ_COMMITTED = 'read committed';
+
+/** The isolation a statement reported: only READ COMMITTED takes a fresh snapshot for every statement. */
+const requireReadCommittedIsolation = (isolation: string | undefined) =>
+  isolation === READ_COMMITTED
+    ? Effect.void
+    : Effect.fail(unavailable('Application Composition admission requires READ COMMITTED transaction isolation'));
+
 const requireReadCommitted = Effect.fn('ApplicationCompositionAuthority.requireReadCommitted')(
   function* requireReadCommittedEffect(transaction: CoreTransaction) {
     const [isolation] = yield* transaction.execute<{ readonly isolation: string }>(
       sql`select current_setting('transaction_isolation') as isolation`,
       'objects',
     );
-    if (isolation?.isolation !== 'read committed') {
-      return yield* unavailable('Application Composition admission requires READ COMMITTED transaction isolation');
-    }
-    return yield* Effect.void;
+    return yield* requireReadCommittedIsolation(isolation?.isolation);
   },
 );
 
+/** The one advisory key publication takes exclusively and every admitted transaction takes shared. */
+const compositionFenceKey = sql`hashtextextended('ontos.application-composition-authority', 0)`;
+
 /**
- * The same transaction-scoped PostgreSQL lock fences publication, matching, and owner writes.
- * Runtimes cannot modify the authority row: its RLS policy permits reads only.
+ * The operations a composition fence admits. `read` and `write` need the active phase; `worker` and
+ * `match` keep old-release work live while the release drains. Only `match` reads the Outbox
+ * subscription authority.
  */
-export const lockApplicationCompositionAuthority = Effect.fn('ApplicationCompositionAuthority.lock')(
-  function* lockApplicationCompositionAuthorityEffect(
-    transaction: CoreTransaction,
-    expectedRevision: string,
-    operation: 'match' | 'read' | 'worker' | 'write',
-  ) {
-    yield* requireReadCommitted(transaction);
-    yield* transaction.execute(
-      sql`select pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0))`,
-      'objects',
-    );
-    const [authority] = yield* transaction
-      .select({
-        phase: applicationCompositionAuthority.phase,
-        revision: applicationCompositionAuthority.revision,
-        subscriptionsJson: applicationCompositionAuthority.subscriptionsJson,
-        unexpired: sql<boolean>`${applicationCompositionAuthority.validUntil} > clock_timestamp()`,
-      })
-      .from(applicationCompositionAuthority)
-      .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-    if (authority === undefined || !authority.unexpired || authority.revision !== expectedRevision) {
-      return yield* unavailable('The requested Application Composition is missing, expired, or no longer active');
-    }
-    if (authority.phase === 'sealed' || authority.phase === 'migrated') {
-      return yield* unavailable('Application Composition is sealed for schema migration and replacement');
-    }
-    if ((operation === 'write' || operation === 'read') && authority.phase !== 'active') {
-      return yield* unavailable('Application Composition promotion is draining outstanding work');
-    }
+export const CompositionFenceOperationSchema = Schema.Literals(['match', 'read', 'worker', 'write']);
+export type CompositionFenceOperation = typeof CompositionFenceOperationSchema.Type;
+
+/** The governed transaction kinds: every fenced operation except Outbox matching. */
+export const GovernedTransactionKindSchema = Schema.Literals(['read', 'worker', 'write']);
+export type GovernedTransactionKind = typeof GovernedTransactionKindSchema.Type;
+
+const CompositionPhaseSchema = Schema.Literals(['active', 'draining', 'sealed', 'migrated']);
+
+/** The authority row as one statement observed it, after the fence lock was granted. */
+interface CompositionAuthoritySnapshot {
+  readonly phase: typeof CompositionPhaseSchema.Type;
+  readonly revision: string;
+  readonly unexpired: boolean;
+}
+
+/** The admission rule of every transaction fenced to `expectedRevision`, decided on a post-lock snapshot. */
+const admitCompositionAuthority = <Authority extends CompositionAuthoritySnapshot>(
+  authority: Authority | undefined,
+  expectedRevision: string,
+  operation: CompositionFenceOperation,
+): Effect.Effect<Authority, ApplicationCompositionAuthorityError> => {
+  if (authority === undefined || !authority.unexpired || authority.revision !== expectedRevision) {
+    return Effect.fail(unavailable('The requested Application Composition is missing, expired, or no longer active'));
+  }
+  if (authority.phase === 'sealed' || authority.phase === 'migrated') {
+    return Effect.fail(unavailable('Application Composition is sealed for schema migration and replacement'));
+  }
+  if ((operation === 'write' || operation === 'read') && authority.phase !== 'active') {
+    return Effect.fail(unavailable('Application Composition promotion is draining outstanding work'));
+  }
+  return Effect.succeed(authority);
+};
+
+interface AuthorityRow extends CompositionAuthoritySnapshot, Record<string, unknown> {}
+
+const decodeSubscriptionAuthority = Effect.fn('ApplicationCompositionAuthority.decodeSubscriptions')(
+  function* decodeSubscriptionAuthorityEffect(subscriptionsJson: readonly OutboxWorkerSubscription[]) {
     const decodedSubscriptions = yield* Schema.decodeUnknownEffect(
       Schema.Array(OntosOutboxSubscriptionContractSchema),
       { onExcessProperty: 'error' },
-    )(authority.subscriptionsJson).pipe(
+    )(subscriptionsJson).pipe(
       Effect.mapError((cause) => unavailable('The approved Outbox subscription authority is invalid', cause)),
     );
     return yield* Effect.try({
       catch: (cause) => unavailable('The approved Outbox subscription authority is invalid', cause),
-      try: () =>
+      try: (): readonly OutboxWorkerSubscription[] =>
         validateOutboxWorkerSubscriptions(
           decodedSubscriptions.map((subscription) =>
             Object.freeze({
@@ -93,6 +120,227 @@ export const lockApplicationCompositionAuthority = Effect.fn('ApplicationComposi
           ),
         ),
     });
+  },
+);
+
+const noSubscriptions: readonly OutboxWorkerSubscription[] = Object.freeze([]);
+
+const takeSharedCompositionFence = Effect.fn('ApplicationCompositionAuthority.takeSharedFence')(
+  function* takeSharedCompositionFenceEffect(transaction: CoreTransaction) {
+    yield* requireReadCommitted(transaction);
+    yield* transaction.execute(sql`select pg_advisory_xact_lock_shared(${compositionFenceKey})`, 'objects');
+  },
+);
+
+/**
+ * Phase, revision and expiry of the active authority row, read by one statement of its own. Issued after
+ * the composition fence was granted, its READ COMMITTED snapshot is a post-lock one. A missing (or
+ * RLS-hidden) row reads as `undefined` and is refused by `admitCompositionAuthority`.
+ */
+const readActiveCompositionAuthority = (transaction: Pick<CoreTransaction, 'execute'>) =>
+  transaction
+    .execute<AuthorityRow>(
+      sql`select ${applicationCompositionAuthority.phase} as phase, ${applicationCompositionAuthority.revision} as revision, ${applicationCompositionAuthority.validUntil} > clock_timestamp() as unexpired from ${applicationCompositionAuthority} where ${applicationCompositionAuthority.authorityKey} = 'active'`,
+      'objects',
+    )
+    .pipe(Effect.map(([authority]) => authority));
+
+/** The Outbox matcher's post-lock authority, with the approved subscription authority it matches against. */
+const lockForMatching = Effect.fn('ApplicationCompositionAuthority.lockForMatching')(function* lockForMatching(
+  transaction: CoreTransaction,
+  expectedRevision: string,
+) {
+  yield* takeSharedCompositionFence(transaction);
+  const [authority] = yield* transaction
+    .select({
+      phase: applicationCompositionAuthority.phase,
+      revision: applicationCompositionAuthority.revision,
+      subscriptionsJson: applicationCompositionAuthority.subscriptionsJson,
+      unexpired: sql<boolean>`${applicationCompositionAuthority.validUntil} > clock_timestamp()`,
+    })
+    .from(applicationCompositionAuthority)
+    .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+  const admitted = yield* admitCompositionAuthority(authority, expectedRevision, 'match');
+  return yield* decodeSubscriptionAuthority(admitted.subscriptionsJson);
+});
+
+/**
+ * The same transaction-scoped PostgreSQL lock fences publication, matching, and owner writes.
+ * Runtimes cannot modify the authority row: its RLS policy permits reads only. The authority row is
+ * read in a statement that starts after the lock was granted. Only `match` reads, decodes and returns the
+ * approved Outbox subscription authority; every other operation reads phase, revision and expiry alone
+ * and answers no subscriptions.
+ */
+export const lockApplicationCompositionAuthority = Effect.fn('ApplicationCompositionAuthority.lock')(
+  function* lockApplicationCompositionAuthorityEffect(
+    transaction: CoreTransaction,
+    expectedRevision: string,
+    operation: CompositionFenceOperation,
+  ) {
+    if (operation === 'match') {
+      return yield* lockForMatching(transaction, expectedRevision);
+    }
+    yield* takeSharedCompositionFence(transaction);
+    yield* admitCompositionAuthority(yield* readActiveCompositionAuthority(transaction), expectedRevision, operation);
+    return noSubscriptions;
+  },
+);
+
+/** The fence of one governed transaction; absent for an execution that carries no admitted revision. */
+export interface GovernedTransactionFence {
+  readonly expectedRevision: string;
+  readonly kind: GovernedTransactionKind;
+}
+
+/** What the governed opener established, in this order: fence, post-lock authority, scope and trusted time. */
+export interface GovernedTransactionOpening {
+  /** The scoped executor whose tenant and legal entity the database read back. */
+  readonly executor: ScopedTransactionExecutor;
+  /** `statement_timestamp()` of the scope read-back, a statement after the fence wait and the scope install. */
+  readonly operationAt: DateTime.Utc;
+}
+
+/** The scope read-back of every governed opener also carries the trusted statement time, and nothing else. */
+const trustedTimeReadBack = {
+  columns: sql`, ${trustedStatementTimeColumn}`,
+  schema: Schema.Struct({ operation_at: TrustedOperationTimeSchema }),
+};
+
+interface FenceEntryRow extends ConnectedRoleRow {
+  readonly isolation?: string;
+}
+
+/** A governed opening that cannot be established. */
+const openerFailure = (reason: string) =>
+  new OperationContextUnavailable({ code: 'operation_context_unavailable', reason });
+
+/** An opener statement the database refused; the driver failure stays the `cause`. */
+const openerUnavailable = (cause: unknown) => {
+  const failure = openerFailure('The governed transaction could not be opened');
+  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
+  return failure;
+};
+
+/** The scope install and read-back with the trusted time, for the role the opener's first statement reported. */
+const openWithConnectedRole = (
+  transaction: OperationalScopeRawTransaction,
+  scope: OperationalScope,
+  role: string,
+): Effect.Effect<GovernedTransactionOpening, OperationContextUnavailable> =>
+  installGovernedOperationalScope(transaction, scope, role, trustedTimeReadBack).pipe(
+    Effect.map((opened) => Object.freeze({ executor: opened.executor, operationAt: opened.observed.operation_at })),
+  );
+
+/**
+ * The admitted fence of one governed transaction, live only while the `use` of `enterGovernedTransaction`
+ * that received it runs. `open` completes that transaction's opening with the scope resolved after
+ * admission: the install through the role the fence statement reported, and the read-back with the trusted
+ * time. It opens once; a second `open` fails `OperationContextUnavailable` without a statement. An `open`
+ * after `use` ended (an entry that escaped its transaction, opened outside any transaction or in a later
+ * one) fails the same way, without a statement: the fence it carries ended with its transaction.
+ */
+export interface GovernedTransactionEntry {
+  readonly open: (scope: OperationalScope) => Effect.Effect<GovernedTransactionOpening, OperationContextUnavailable>;
+}
+
+/**
+ * The first two statements of a fenced governed transaction, in this order, then `use` with the entry:
+ *
+ * 1. Fence: the shared composition lock, the isolation and the connected role in one statement. The
+ *    isolation must be READ COMMITTED, so every later statement takes its snapshot after the lock was
+ *    granted (any publisher that held the key has committed by then).
+ * 2. Authority: phase, revision and expiry of the active authority row, admitted for `fence.kind`. A
+ *    composition this post-lock snapshot does not admit fails `ApplicationCompositionAuthorityError`, and
+ *    `use` never runs then, so no scope statement can follow.
+ *
+ * The authority is not read in the fence statement: that statement's snapshot is taken before the lock
+ * wait, so it would admit a release a queued publisher replaced. A caller that resolves its scope only after
+ * admission (a classic read admits in the enclosing transaction first) completes the opening inside `use`
+ * with the entry: no second role, isolation or time statement.
+ *
+ * The entry is bound to this transaction's lifetime, not to the driver transaction object: Drizzle's Effect
+ * transaction runs each statement on whatever transaction the executing fiber's context holds, so a value
+ * that outlived its transaction would install scope in another one under this one's admission. `use` runs
+ * inside the transaction that took the fence, and the entry is revoked when `use` ends, before that
+ * transaction can commit; it cannot be opened later.
+ */
+export const enterGovernedTransaction = Effect.fn('ApplicationCompositionAuthority.enterGovernedTransaction')(
+  function* enterGovernedTransactionEffect<A, E, R>(
+    transaction: OperationalScopeRawTransaction,
+    fence: GovernedTransactionFence,
+    use: (entry: GovernedTransactionEntry) => Effect.Effect<A, E, R>,
+  ): Effect.fn.Return<A, E | ApplicationCompositionAuthorityError | OperationContextUnavailable, R> {
+    const entered = yield* transaction
+      .execute<FenceEntryRow>(
+        sql`select current_setting('transaction_isolation') as isolation, current_user::text as role from pg_advisory_xact_lock_shared(${compositionFenceKey}) as composition_fence`,
+        'objects',
+      )
+      .pipe(Effect.mapError(openerUnavailable));
+    yield* requireReadCommittedIsolation(entered[0]?.isolation);
+    const role = yield* requireConnectedDatabaseRole(entered);
+    const authority = yield* readActiveCompositionAuthority(transaction).pipe(Effect.mapError(openerUnavailable));
+    yield* admitCompositionAuthority(authority, fence.expectedRevision, fence.kind);
+    // Set once `use` ended (the entry outlived its transaction), and once the entry opened.
+    let ended = false;
+    let opened = false;
+    const entry: GovernedTransactionEntry = Object.freeze({
+      open: (scope: OperationalScope) =>
+        Effect.suspend(() => {
+          if (ended) {
+            return Effect.fail(
+              openerFailure('A governed transaction entry opens only inside the transaction it entered'),
+            );
+          }
+          if (opened) {
+            return Effect.fail(openerFailure('A governed transaction entry opens one scope, once'));
+          }
+          opened = true;
+          return openWithConnectedRole(transaction, scope, role);
+        }),
+    });
+    return yield* Effect.suspend(() => use(entry)).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          ended = true;
+        }),
+      ),
+    );
+  },
+);
+
+/**
+ * The opener of a governed transaction. With a composition fence it is four statements after BEGIN, in
+ * this order: the fence and the post-lock authority (`enterGovernedTransaction`), then:
+ *
+ * 3. Scope install for the role the fence statement reported (session settings, or the gateway grant of
+ *    the role's audience).
+ * 4. Read-back: the installed scope under the role's own authority and `statement_timestamp()`. It starts
+ *    after the lock wait and after the install, so `operationAt` is a trusted post-wait instant.
+ *
+ * The authority is not read after the install: admission decides first, so a replaced, expired, sealed or
+ * draining composition is refused as a composition change even when the install itself would fail (an
+ * expired gateway grant), and no scope is installed for a composition that is not admitted. Install and
+ * read-back stay two statements: combining them needs a real-role proof per scope authority.
+ *
+ * Without a fence (an execution without an admitted revision) the opener is the role, the install and the
+ * same read-back with the trusted time: three statements. A scope or clock that cannot be established, or
+ * an opener statement the database refuses, fails `OperationContextUnavailable`. No Outbox subscription
+ * authority is read. The caller decides the owner rule on the returned executor at `operationAt`, in this
+ * transaction.
+ */
+export const openGovernedTransaction = Effect.fn('ApplicationCompositionAuthority.openGovernedTransaction')(
+  function* openGovernedTransactionEffect(
+    transaction: OperationalScopeRawTransaction,
+    scope: OperationalScope,
+    fence?: GovernedTransactionFence,
+  ): Effect.fn.Return<GovernedTransactionOpening, ApplicationCompositionAuthorityError | OperationContextUnavailable> {
+    if (fence !== undefined) {
+      return yield* enterGovernedTransaction(transaction, fence, (entry) => entry.open(scope));
+    }
+    const entry = yield* transaction
+      .execute<ConnectedRoleRow>(sql`select current_user::text as role`, 'objects')
+      .pipe(Effect.mapError(openerUnavailable));
+    return yield* openWithConnectedRole(transaction, scope, yield* requireConnectedDatabaseRole(entry));
   },
 );
 
@@ -224,11 +472,18 @@ export const drainApplicationCompositionAuthority = Effect.fn('ApplicationCompos
   },
 );
 
+/**
+ * Outbox work the old release still owes: unmatched messages and deliveries that are in progress, dead, or due.
+ * A pending delivery scheduled for later, such as a periodic reconcile wake, is not owed yet; it stays pending
+ * and the next release's worker claims it when it falls due.
+ */
+const outstandingOutboxWork = sql`exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or exists(select 1 from ${outboxDeliveries} where ${outboxDeliveries.status} in ('processing', 'dead') or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.availableAt} <= clock_timestamp()))`;
+
 const requireDrainedWork = Effect.fn('ApplicationCompositionAuthority.requireDrainedWork')(
   function* requireDrainedWorkEffect(transaction: CoreTransaction) {
     yield* requireNoPendingDurableWork(transaction);
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or exists(select 1 from ${outboxDeliveries} where ${outboxDeliveries.status} not in ('done', 'released')) as blocked`,
+      sql`select ${outstandingOutboxWork} as blocked`,
       'objects',
     );
     if (work?.blocked !== false) {
@@ -250,7 +505,7 @@ export const isApplicationCompositionWorkDrained = Effect.fn('ApplicationComposi
       return yield* unavailable('Only the exact draining or sealed Application Composition can report drain progress');
     }
     const [work] = yield* transaction.execute<{ readonly blocked: boolean }>(
-      sql`select exists(select 1 from ${applicationCompositionDurableWork}) or exists(select 1 from ${outboxMessages} where ${outboxMessages.matchedAt} is null) or exists(select 1 from ${outboxDeliveries} where ${outboxDeliveries.status} not in ('done', 'released')) as blocked`,
+      sql`select exists(select 1 from ${applicationCompositionDurableWork}) or ${outstandingOutboxWork} as blocked`,
       'objects',
     );
     if (work === undefined) {

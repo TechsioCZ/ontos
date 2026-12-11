@@ -369,6 +369,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   // workload in THIS Tenant and nothing else anywhere
   const authority = {
     readCells: () => Effect.die('the workload path read grant cells'),
+    readCellsMany: () => Effect.die('the workload path read grant cells'),
     readConnection: () => Effect.die('the workload path read a connection'),
     readScope: () => Effect.die('the workload path read a scope'),
     readTeamIds: () => Effect.die('the workload path read teams'),
@@ -376,7 +377,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   const ports = {
     candidates: { listCandidateIds: () => Effect.succeed([]) },
     check: { checkBulk: () => Effect.die('the workload path asked the grant engine') },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => authority },
     principalKinds: { readKind: () => Effect.succeed(Option.some('system')) },
     workloadBindings: {

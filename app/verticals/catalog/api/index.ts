@@ -1,10 +1,16 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
+import { CatalogStaffFirstBuildLive } from '../src/services/catalog-staff-index.service.ts';
+import { catalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   ContextAccessLive,
+  CoreDatabasePool,
+  DATABASE_POOLS,
   CorePersistenceLive,
   DatabaseConfigLive,
   makeReadRuntimeLive,
@@ -28,7 +34,9 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 import { microVerticalOperationAttributes } from '@app/shared-contracts';
 import { catalogImportAcceptanceServiceFactoryLive } from '../src/persistence/catalog-import-acceptance-service.ts';
@@ -39,8 +47,9 @@ import { cartOpenSelectionPopulationLive } from './cart-open-selection-populatio
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
-  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
   GatewayAssertionRedemptionDatabaseLive,
+  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
@@ -61,6 +70,7 @@ import { assignSkuActionApiLive } from './assign-sku-action-server.ts';
 import { assignSkuRecoveryReadApiLive } from './assign-sku-recovery-read-server.ts';
 import { assortmentProductClassificationBatchV1ReadApiLive } from './assortment-product-classification-batch-v1-read-server.ts';
 import { assortmentProductClassificationV1ReadApiLive } from './assortment-product-classification-v1-read-server.ts';
+import { assortmentProductCurrentReadApiLive } from './assortment-product-current-read-server.ts';
 import { assortmentSelectionAssessmentV1ReadApiLive } from './assortment-selection-assessment-v1-read-server.ts';
 import { assortmentSetCompositionV1ReadApiLive } from './assortment-set-composition-v1-read-server.ts';
 import { bindInitialVariantSourceActionApiLive } from './bind-initial-variant-source-action-server.ts';
@@ -69,6 +79,9 @@ import { brandCurrentReadApiLive } from './brand-current-read-server.ts';
 import { brandHistoryReadApiLive } from './brand-history-read-server.ts';
 import { catalogDocumentCurrentReadApiLive } from './catalog-document-current-read-server.ts';
 import { catalogMediaCurrentReadApiLive } from './catalog-media-current-read-server.ts';
+import { catalogProductInventoryReadApiLive } from './catalog-product-inventory-read-server.ts';
+import { catalogSearchCurrentnessReadApiLive } from './catalog-search-currentness-read-server.ts';
+import { catalogSearchSourceReadApiLive } from './catalog-search-source-read-server.ts';
 import { catalogSourceProductPageReadApiLive } from './catalog-source-product-page-read-server.ts';
 import { catalogSourceProductsReadApiLive } from './catalog-source-products-read-server.ts';
 import { catalogSourceResolutionReadApiLive } from './catalog-source-resolution-read-server.ts';
@@ -120,8 +133,11 @@ import { customerProductDetailReadApiLive } from './customer-product-detail-read
 import { customerProductPageReadApiLive } from './customer-product-page-read-server.ts';
 import { decideProductTypeUnnecessaryActionApiLive } from './decide-product-type-unnecessary-action-server.ts';
 import { decideProductTypeUnnecessaryRecoveryReadApiLive } from './decide-product-type-unnecessary-recovery-read-server.ts';
+import { discoveryClassificationsReadApiLive } from './discovery-classifications-read-server.ts';
 import { effectiveAttributeValuesCurrentReadApiLive } from './effective-attribute-values-current-read-server.ts';
 import { externalTargetResolutionReadApiLive } from './external-target-resolution-read-server.ts';
+import { governDiscoveryAuthorityActionApiLive } from './govern-discovery-authority-action-server.ts';
+import { governDiscoveryAuthorityRecoveryReadApiLive } from './govern-discovery-authority-recovery-read-server.ts';
 import { governProductAttributeApplicabilityActionApiLive } from './govern-product-attribute-applicability-action-server.ts';
 import { governProductAttributeApplicabilityRecoveryReadApiLive } from './govern-product-attribute-applicability-recovery-read-server.ts';
 import { governVariantAllowedValuesActionApiLive } from './govern-variant-allowed-values-action-server.ts';
@@ -130,8 +146,11 @@ import { governVariantAxesActionApiLive } from './govern-variant-axes-action-ser
 import { governVariantAxesRecoveryReadApiLive } from './govern-variant-axes-recovery-read-server.ts';
 import { gtinCurrentReadApiLive } from './gtin-current-read-server.ts';
 import { gtinHistoryReadApiLive } from './gtin-history-read-server.ts';
+import { guestProductClassificationReadApiLive } from './guest-product-classification-read-server.ts';
 import { importSourceAssertionActionApiLive } from './import-source-assertion-action-server.ts';
 import { importSourceAssertionRecoveryReadApiLive } from './import-source-assertion-recovery-read-server.ts';
+import { listProductCategoriesReadApiLive } from './list-product-categories-read-server.ts';
+import { listProductsReadApiLive } from './list-products-read-server.ts';
 import { listRecordedVariantsReadApiLive } from './list-recorded-variants-read-server.ts';
 import { manufacturerRelationCurrentReadApiLive } from './manufacturer-relation-current-read-server.ts';
 import { manufacturerRelationHistoryReadApiLive } from './manufacturer-relation-history-read-server.ts';
@@ -154,6 +173,7 @@ import { productSizeCurrentReadApiLive } from './product-size-current-read-serve
 import { productVariantSnapshotReadApiLive } from './product-variant-snapshot-read-server.ts';
 import { promotePackageDefinitionActionApiLive } from './promote-package-definition-action-server.ts';
 import { promotePackageDefinitionRecoveryReadApiLive } from './promote-package-definition-recovery-read-server.ts';
+import { publicCategorySearchReadApiLive } from './public-category-search-read-server.ts';
 import { publishProductConfigurationActionApiLive } from './publish-product-configuration-action-server.ts';
 import { publishProductConfigurationRecoveryReadApiLive } from './publish-product-configuration-recovery-read-server.ts';
 import { quantityBasisCompatibilityReadApiLive } from './quantity-basis-compatibility-read-server.ts';
@@ -264,6 +284,11 @@ import {
   resolveCatalogShellOrigin,
 } from './runtime-support.ts';
 
+/** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
+const corePersistenceLive = CorePersistenceLive.pipe(
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+);
+
 const catalogReadinessLayer = HttpApiBuilder.group(catalogApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
     // The typed build marker is still decoded against the published readiness schema.
@@ -306,18 +331,18 @@ const runtimeObservabilityLayers = [
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 ] as const;
 const runtimeObservabilityLive = Layer.mergeAll(...runtimeObservabilityLayers);
-const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
   Layer.provideMerge(AccessEnforcementPortsLive),
   Layer.provide(TenantIntentLoaderLive),
-  Layer.provide(CorePersistenceLive),
+  Layer.provide(corePersistenceLive),
   Layer.provide(DatabaseConfigLive),
   Layer.provide(nodeCryptoLayer),
 );
 const operationalScopeResolverLive = Layer.provide(
   OperationalScopeResolverLive,
-  Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive),
+  Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
 const catalogSourceActionPersistenceLive = catalogSourceActionPersistenceFactoryLive.pipe(
@@ -339,7 +364,7 @@ const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.
 const catalogReadRuntime = makeReadRuntimeLive(ultramodernDeliveryUnit, catalogBackendRegistration).pipe(
   Layer.provide(Layer.mergeAll(catalogExternalCorrelationResolverLive, accessEnforcementLive)),
   Layer.provide(
-    Layer.mergeAll(CorePersistenceLive, ContextAccessLive, moduleEntrypointGatewayLive, operationalScopeResolverLive),
+    Layer.mergeAll(corePersistenceLive, ContextAccessLive, moduleEntrypointGatewayLive, operationalScopeResolverLive),
   ),
   // Scoped owner factories execute after receiving; their Crypto requirement must stay visible in the runtime context.
   Layer.provideMerge(nodeCryptoLayer),
@@ -355,7 +380,7 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
   Layer.provide(Layer.mergeAll(catalogSourceActionPersistenceLive, accessEnforcementLive)),
   Layer.provide(
     Layer.mergeAll(
-      CorePersistenceLive,
+      corePersistenceLive,
       activeApplicationCompositionLive,
       ActionRepositoryLive,
       ActionPermissionLive,
@@ -370,9 +395,25 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
   Layer.provide(DatabaseConfigLive),
 );
 
+/**
+ * Catalog's OntOS Search staff writers: its Actions write the Product and Product Category entries in their own
+ * transactions, and the first build fills the units Core provisioned, each as Catalog's own writer only.
+ */
+const catalogStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: catalogStaffSearchDeployment,
+  writerModuleKey: productStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Catalog staff units for every Tenant Core provisioned them in. */
+const catalogStaffFirstBuildLive = CatalogStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, catalogStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
+);
+
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-  Layer.provide(DatabaseConfigLive),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
 type CatalogApiRuntimeArguments = readonly [
@@ -382,6 +423,8 @@ type CatalogApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The first build of the Catalog staff units; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof catalogStaffFirstBuildLive>>,
 ];
 
 type CatalogApiGroups = (typeof catalogApi.groups)[keyof typeof catalogApi.groups];
@@ -389,7 +432,7 @@ type CatalogApiGroups = (typeof catalogApi.groups)[keyof typeof catalogApi.group
 export const makeCatalogApiRuntime = (
   ...args: CatalogApiRuntimeArguments
 ): EffectBffDefinition<typeof catalogApi> & EffectBffRuntime<typeof catalogApi> => {
-  const [governedReadRuntimeLive, actionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [governedReadRuntimeLive, actionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild] = args;
   const governedActionRuntimeLive = Layer.mergeAll(actionRuntimeLive, governedReadRuntimeLive);
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
@@ -413,6 +456,7 @@ export const makeCatalogApiRuntime = (
     assignSkuRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentProductClassificationBatchV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentProductClassificationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    assortmentProductCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentSelectionAssessmentV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentSetCompositionV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     bindInitialVariantSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -421,6 +465,9 @@ export const makeCatalogApiRuntime = (
     brandHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogDocumentCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogMediaCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogProductInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogSearchCurrentnessReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogSearchSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -475,8 +522,11 @@ export const makeCatalogApiRuntime = (
     customerProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     decideProductTypeUnnecessaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     decideProductTypeUnnecessaryRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    discoveryClassificationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     effectiveAttributeValuesCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     externalTargetResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    governDiscoveryAuthorityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    governDiscoveryAuthorityRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     governProductAttributeApplicabilityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     governProductAttributeApplicabilityRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     governVariantAllowedValuesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -485,8 +535,11 @@ export const makeCatalogApiRuntime = (
     governVariantAxesRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     gtinCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     gtinHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    guestProductClassificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     importSourceAssertionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     importSourceAssertionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listProductCategoriesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    listProductsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     listRecordedVariantsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     manufacturerRelationCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     manufacturerRelationHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -509,6 +562,7 @@ export const makeCatalogApiRuntime = (
     productVariantSnapshotReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     promotePackageDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     promotePackageDefinitionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    publicCategorySearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     publishProductConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     publishProductConfigurationRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     quantityBasisCompatibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -614,6 +668,9 @@ export const makeCatalogApiRuntime = (
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(catalogCartPopulationLive),
+    Layer.provide(catalogStaffWritersLive),
+    // The first build of the staff units runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
     Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
     Layer.provide(nativeCompositionSourceLive),
   );
@@ -648,6 +705,7 @@ const apiRuntime: EffectBffDefinition<typeof catalogApi> & EffectBffRuntime<type
   catalogReadRuntime,
   catalogActionRuntime,
   productionGatewayAssertionRedemptionLive,
+  catalogStaffFirstBuildLive,
 );
 
 export default apiRuntime;

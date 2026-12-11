@@ -87,15 +87,20 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Assortment decision explanation',
       },
     },
+    'discovery-disclosure': OntosMcpHidden,
     purchase: {
       title: {
         cs: 'Posouzení možnosti nákupu sortimentu',
         en: 'Assortment purchase assessment',
       },
     },
+    // System-workload build read of Search's discovery projection worker; never an agent tool.
+    'seal-guest-discovery-coverage': OntosMcpHidden,
     // Owner-to-owner reads of the storefront channel; they answer only a verified storefront, never an agent.
     'storefront-product-listing': OntosMcpHidden,
     'storefront-product-visibility': OntosMcpHidden,
+    // Storefront Guest verification of a sealed discovery coverage set; never an agent tool.
+    'verify-guest-discovery-coverage': OntosMcpHidden,
     visibility: {
       title: {
         cs: 'Posouzení viditelnosti sortimentu',
