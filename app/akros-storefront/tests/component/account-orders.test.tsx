@@ -121,4 +121,40 @@ describe("account orders from OntOS", () => {
     expect(screen.getAllByText("12,10 Kč").length).toBeGreaterThan(0);
     expect(screen.getAllByText("242,00 Kč").length).toBeGreaterThan(0);
   });
+
+  it("shows the saved cut dimensions and gross line price in both order layouts", () => {
+    const savedOrder: CustomerOrder = {
+      ...orders[0],
+      lines: [
+        {
+          ...orders[0].lines[0],
+          cut: {
+            bars: 1,
+            cutCount: 2,
+            cutLengthMm: 2000,
+            cuttingGrossMinor: 4840,
+            cuttingVatMinor: 840,
+            kerfMm: 0,
+            materialNetMinor: 31_794,
+            pieceCount: 3,
+            productionLengthMm: 6000,
+          },
+          quantity: 6,
+          unitPriceMinor: 6412,
+        },
+      ],
+      pricesIncludeVat: true,
+      totalMinor: 43_311,
+      totalVatMinor: 7517,
+    };
+    render(
+      <CartProvider storage={null}>
+        <AccountOrderDetail order={savedOrder} repeatable={false} />
+      </CartProvider>,
+    );
+    const lines = within(screen.getByRole("region", { name: "Objednané položky" }));
+    expect(lines.getAllByText("3 × 2 000 mm")).toHaveLength(2);
+    expect(lines.getAllByText("433,11 Kč")).toHaveLength(2);
+    expect(lines.queryByText("64,12 Kč")).toBeNull();
+  });
 });

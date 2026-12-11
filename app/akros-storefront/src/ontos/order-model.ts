@@ -1,4 +1,4 @@
-import type { OrderCutRequestSchema } from "@app/merchandise/domain/merchandise-model";
+import type { OrderCutSnapshotSchema } from "@app/merchandise/domain/merchandise-model";
 import { CZK_MONEY, isStoreCurrency } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 
@@ -30,7 +30,7 @@ export interface CustomerOrder {
   history?: { after?: string; at: string; before?: string; kind: string; reason?: string }[];
   id: string;
   lines: {
-    cut?: typeof OrderCutRequestSchema.Type;
+    cut?: typeof OrderCutSnapshotSchema.Type;
     productId: string;
     productName: string;
     quantity: number;
