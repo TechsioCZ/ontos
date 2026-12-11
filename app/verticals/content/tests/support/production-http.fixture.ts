@@ -4,7 +4,7 @@ import {
   loadDatabaseConnectionPair,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import {
   DELEGATED_GATEWAY_ASSERTION_VERSION,
@@ -120,7 +120,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     (value) => value.close().pipe(Effect.orDie),
   );
   const fixture = yield* newTenant;
-  const core = yield* makeCoreDatabase(connections.admin);
+  const core = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
   const administrator = Context.get(
     yield* Layer.build(
       PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(Layer.provide(Reactivity.layer)),

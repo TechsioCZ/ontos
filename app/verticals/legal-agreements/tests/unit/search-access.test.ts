@@ -269,6 +269,7 @@ it.effect('matches canonical AND-of-OR predicates and passes their exact interse
           // An adversarial index may return unauthorized rows anyway. Postquery checks must match.
           return Effect.succeed(documents.filter(({ ref }) => ref.resourceType === resource('document')));
         },
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
     );
     expect(observations).toBe(1);
@@ -289,6 +290,7 @@ it.effect('independent parent targets cannot be replaced by an allowed document 
       Effect.provideService(AccessDecisionGate, gateAnswer('ALLOWED', recordKeys(uid(11)))),
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(documents.filter(({ ref }) => ref.resourceType === resource('document'))),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
     );
     expect(result.map(({ ref }) => ref.resourceId)).toEqual([uid(21)]);
@@ -321,6 +323,7 @@ it.effect('unrelated linked parents do not block a matching independent document
       ),
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(documents.filter(({ ref }) => ref.resourceType === resource('document'))),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
     );
     expect(result.map(({ ref }) => ref.resourceId)).toEqual([uid(22)]);
@@ -389,6 +392,7 @@ it.effect(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: (input, requester, authorization) =>
             runtime.search(input, requester, authorization).pipe(Effect.tap(observeAuthorizedCandidates)),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
       );
       expect(result.map(({ ref }) => ref.resourceId)).toEqual([uid(21)]);
@@ -409,7 +413,10 @@ it.effect('rejects duplicate or malformed index evidence instead of fabricating 
         searchAuthorization,
       ).pipe(
         Effect.provideService(AccessDecisionGate, gateAnswer()),
-        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(hits) }),
+        Effect.provideService(CoreSearchQueryRuntime, {
+          search: () => Effect.succeed(hits),
+          searchPage: () => Effect.die('This search double reads no search pages'),
+        }),
         Effect.flip,
       );
       expect(Schema.is(SearchProjectionUnavailable)(error)).toBe(true);
@@ -483,6 +490,7 @@ const registeredSearch = (scenario: RegisteredCase) =>
               expect(authorization?.listAccess).toBeDefined();
               return Effect.succeed(documents.filter(({ ref }) => ref.resourceType === resource(scenario.kind)));
             },
+            searchPage: () => Effect.die('This search double reads no search pages'),
           }),
         ),
       );

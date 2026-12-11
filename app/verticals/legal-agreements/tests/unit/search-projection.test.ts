@@ -178,6 +178,7 @@ it.effect('query honors caller archive filter and rejects other readable compani
           expect(input).toMatchObject({ includeArchived: true, selectedLegalEntityId: legalEntityId, tenantId });
           return Effect.succeed([hit]);
         },
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
     );
     expect(result).toHaveLength(1);
@@ -187,6 +188,7 @@ it.effect('query honors caller archive filter and rejects other readable compani
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, selectedLegalEntityId: otherCompany },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
       Effect.flip,
     );
@@ -197,6 +199,7 @@ it.effect('query honors caller archive filter and rejects other readable compani
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, ref: { ...hit.ref, tenantId: otherCompany } },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
       Effect.flip,
     );
@@ -301,6 +304,7 @@ it.effect('default search excludes ended contracts while includeArchived finds t
     const unexpectedArchive = yield* loadSearchHits(scope, 'legal.agreements.contract', { query: 'pronajem' }).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(documents),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
       Effect.flip,
     );
@@ -434,7 +438,16 @@ it.effect('full replacements converge on update and deletion after the snapshot 
       }),
       Effect.provideService(CoreSearchProjectionStore, {
         apply: () => Effect.void,
+        applyChange: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        checkpoint: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        invalidate: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         queryCandidates: () => Effect.succeed([]),
+        queryPage: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        readGeneration: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        readGenerationForWorker: () =>
+          Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        rebuildGeneration: () =>
+          Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         replace: (replacement) => {
           expect(snapshotClosed).toBe(true);
           replacements.push(replacement);

@@ -185,7 +185,7 @@ it.effect('refuses a stage run with no tenant, no declaration set or no owner ac
     if (tenant === undefined) {
       return yield* Effect.die(new Error('the fixture must declare one tenant'));
     }
-    const options = { authenticationNamespaceId: 'namespace', modules };
+    const options = { authenticationNamespaceId: 'namespace', composition: { contracts: [] }, modules };
     const run = { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants };
     expect(stageBootstrapRefusal({ ...run, tenants: [] }, options)?.reason).toMatch(/At least one/u);
     // A file that only attaches or retires logins reconciles no tenant and is still a run.
@@ -242,7 +242,7 @@ it.effect('uses explicit operator module intent and refuses a module absent from
     expect(
       stageBootstrapRefusal(
         { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants },
-        { authenticationNamespaceId: 'namespace', modules: absent },
+        { authenticationNamespaceId: 'namespace', composition: { contracts: [] }, modules: absent },
       )?.reason,
     ).toMatch(/base module/u);
   }),

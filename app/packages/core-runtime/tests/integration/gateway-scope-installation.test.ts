@@ -482,7 +482,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('gateway scope install
         {
           executor: yield* makeTestDatabaseFromClient(worker, coreRelations),
         },
-        FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+        { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
       );
       yield* workerStore.apply(
         { document: partyDocument(tenantId, partyId, 'Acme gateway'), kind: 'upsert' },
@@ -497,7 +497,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('gateway scope install
       const search = yield* createCoreSearchQueryRuntime.pipe(
         Effect.provideService(
           CoreSearchProjectionStore,
-          makePostgresCoreSearchProjectionStore({ executor: partyDatabase }, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+          makePostgresCoreSearchProjectionStore(
+            { executor: partyDatabase },
+            { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT },
+          ),
         ),
       );
       const scope = yield* grantScope(issuer, principalId, tenantId);

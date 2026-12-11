@@ -6,7 +6,7 @@ import { currentPricingDecisionRead } from '../../src/api/current-pricing-decisi
 import { sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { isSqlError } from 'effect/sql/SqlError';
-import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabasePool, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { CurrentPricingDecisionSubjectAuthority } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
 import {
@@ -801,7 +801,10 @@ const productionReadRuntime = (
   deployment: { readonly appId: string; readonly buildMarker: string },
 ) => {
   const database = Layer.effect(DatabaseConfig, parseDatabaseConfig({ DATABASE_URL: runtimeConnectionString }));
-  const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(database),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+  );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));
   const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -2521,7 +2524,11 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     const withAdmin = <Success, Failure, Requirements>(
       use: (executor: AdminExecutor) => Effect.Effect<Success, Failure, Requirements>,
     ) =>
-      Effect.scoped(makeCoreDatabase(isolated.connections.admin).pipe(Effect.flatMap(({ executor }) => use(executor))));
+      Effect.scoped(
+        makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator).pipe(
+          Effect.flatMap(({ executor }) => use(executor)),
+        ),
+      );
     const FLOOR_FAULT_NAME = 'test_1277_fail_zero_floor_proof_receipt_write';
     const CommittedReceiptRowsSchema = Schema.Array(
       Schema.Struct({

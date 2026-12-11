@@ -42,10 +42,12 @@ it.effect('logs one structured warning for a SpiceDB timeout mapped to unavailab
     const entries: string[] = [];
     const timeout = new Cause.TimeoutError('secret deadline detail');
     const access = timeout.pipe(failingClient, makeContextAccess);
-    const decisions = yield* access
-      .legalEntities({ legalEntityIds: [legalEntityId], principalId, tenantId })
-      // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-      .pipe(Effect.provide(captured(entries)));
+    const decisions = yield* (
+      access
+        .legalEntities({ legalEntityIds: [legalEntityId], principalId, tenantId })
+        // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
+        .pipe(Effect.provide(captured(entries)))
+    );
     expect(decisions).toEqual([{ decision: 'unavailable', key: legalEntityId }]);
     const mapped = entries.filter((entry) => entry.includes(MAPPING_EVENT));
     expect(mapped).toHaveLength(1);

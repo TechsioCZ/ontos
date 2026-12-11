@@ -28,10 +28,14 @@ import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { DATABASE_POOLS } from '@app/core-runtime/db/client';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
+  // The fixture tenant has no provisioned OntOS Search staff corpus; staff writes are accepted unrecorded.
+  Layer.provideMerge(UnrecordedPartyStaffWritersLive),
 );
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const email = 'atomic-retail@example.test';
@@ -88,7 +92,7 @@ const makeAtomicityFixture = Effect.fn('RetailEnrollmentAtomicity.fixture')(func
     ),
   );
   const core = yield* testCoreDatabase.pipe(Effect.provideContext(adminContext));
-  const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin);
+  const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
 
   const subjectId = yield* nextId;
