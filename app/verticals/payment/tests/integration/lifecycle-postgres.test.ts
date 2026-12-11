@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { makePaymentStaffCorpus, paymentStaffReader } from '../support/payment-staff-corpus.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 import { NodeCrypto } from '@effect/platform-node';
 import {
   defineDatabaseIdentityEnrollment,
   makeActiveApplicationCompositionService,
+  TrustedPrincipalContextSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
@@ -107,13 +111,18 @@ type TrackedComposition = Effect.Success<ReturnType<typeof installPaymentTestCom
  * gateway COLLECT is completion-bound executor work of the admitting revision (#1158).
  */
 const runTracked = <A, E>(
-  body: (composition: TrackedComposition) => Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>,
+  body: (
+    composition: TrackedComposition,
+  ) => Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope | CoreSearchStaffWriters>,
 ) =>
   Effect.scoped(installPaymentTestCompositionAuthority(COMPOSITION_R1).pipe(Effect.flatMap(body))).pipe(
+    // A new Payment writes its staff search entry; these cases prove the Payment, not the corpus.
+    Effect.provide(UnrecordedStaffWritersLive),
     Effect.provide(NodeCrypto.layer),
   );
-const runNative = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  runTracked(() => effect);
+const runNative = <A, E>(
+  effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope | CoreSearchStaffWriters>,
+) => runTracked(() => effect);
 
 const PAYMENT_CREATED = 'payment.core.payment-created.v1';
 const OPERATION_REQUESTED = 'payment.core.operation-requested.v1';
@@ -448,6 +457,42 @@ it.live(
         expect(event).toMatchObject({ payableAmount: { amountMinor: 33_200, currency: 'CZK' } });
       }),
     ),
+);
+
+it.live('#1599 a new Payment is found through staff search by its references from its own commit', () =>
+  runNative(
+    Effect.gen(function* paymentStaffSearch() {
+      const scenario = yield* lifecycleScenario();
+      const tenantSession = {
+        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          authContextRef: 'job:payment-staff-search:run:1',
+          authMethod: 'system',
+          principalId: scenario.scope.principalId,
+          tenantId: scenario.scope.tenantId,
+        }),
+        correlationId: 'payment-staff-search',
+      };
+      const company = { ...tenantSession, legalEntityId: scenario.scope.legalEntityId };
+      const staff = yield* makePaymentStaffCorpus(tenantSession);
+      const purchaseCorrelationId = `kvx2025-${randomUUID()}`;
+      const created = yield* scenario
+        .create(scenario.intent({ purchaseCorrelationId }))
+        .pipe(Effect.provideService(CoreSearchStaffWriters, staff.writers));
+      const { paymentId } = created.payment;
+      const granted = paymentStaffReader([scenario.scope.legalEntityId]);
+      // Found right after the creating commit by its purchase correlation (text and typed prefix) and its id (code).
+      expect(yield* staff.search(purchaseCorrelationId, granted, company)).toStrictEqual({
+        ids: [paymentId],
+        total: 1,
+      });
+      expect((yield* staff.search('kvx2025', granted, company)).ids).toStrictEqual([paymentId]);
+      expect((yield* staff.search(paymentId, granted, company)).ids).toStrictEqual([paymentId]);
+      // Another company's staff and a caller without the current-payment read find nothing and learn no count.
+      for (const reader of [paymentStaffReader([randomUUID()]), paymentStaffReader([])]) {
+        expect(yield* staff.search(purchaseCorrelationId, reader, company)).toStrictEqual({ ids: [], total: 0 });
+      }
+    }),
+  ),
 );
 
 it.live('#1148 Same amount belongs to two purchases: two 1000 CZK purchases get distinct Payment identities', () =>
@@ -857,7 +902,7 @@ const awaitBothBlockedBehind = (adminClient: LifecycleNativeDatabase['adminClien
 const raceBehindPaymentLocks = Effect.fn('LifecycleConcurrencyTest.raceBehindPaymentLocks')(function* race<A, E>(
   scenario: Scenario,
   paymentIds: readonly string[],
-  racers: readonly [Effect.Effect<A, E>, Effect.Effect<A, E>],
+  racers: readonly [Effect.Effect<A, E, CoreSearchStaffWriters>, Effect.Effect<A, E, CoreSearchStaffWriters>],
 ) {
   const { adminClient } = scenario.native;
   const locked = yield* Deferred.make<number>();
@@ -897,7 +942,7 @@ class HolderRolledBack extends Schema.TaggedError<HolderRolledBack>()('HolderRol
 const raceOnNewIntentKey = Effect.fn('LifecycleConcurrencyTest.raceOnNewIntentKey')(function* race<A, E>(
   scenario: Scenario,
   intentKey: string,
-  racers: readonly [Effect.Effect<A, E>, Effect.Effect<A, E>],
+  racers: readonly [Effect.Effect<A, E, CoreSearchStaffWriters>, Effect.Effect<A, E, CoreSearchStaffWriters>],
 ) {
   const locked = yield* Deferred.make<number>();
   const release = yield* Deferred.make<boolean>();

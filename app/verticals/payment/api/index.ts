@@ -6,6 +6,10 @@ import {
 import type { OwnerActionApprovals } from '@app/core-runtime/access/approvals/owner-runtime';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { PaymentStaffFirstBuildLive } from '../src/persistence/payment-staff-entry.ts';
+import { paymentStaffIndexUnit } from '../src/search/payment.staff-index.ts';
+import { paymentStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { paymentRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import {
@@ -167,6 +171,18 @@ const operationalScopeResolverLive = Layer.provide(
   Layer.mergeAll(corePersistenceLive, ContextAccessLive, accessEnforcementLive),
 );
 const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
+/**
+ * Payment's OntOS Search staff writers: the create-payment Action writes the Payment entry in its own transaction, and
+ * the first build fills the unit Core provisioned, as Payment's own writer only.
+ */
+const paymentStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: paymentStaffSearchDeployment,
+  writerModuleKey: paymentStaffIndexUnit.writerModuleKey,
+});
+const paymentStaffFirstBuildLive = PaymentStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, paymentStaffWritersLive, databaseIdentitiesLive)),
+  Layer.provide(DatabaseConfigLive),
+);
 const paymentReadRuntime = makeReadRuntimeLive(ultramodernDeliveryUnit, paymentRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -257,12 +273,14 @@ type PaymentApiRuntimeArguments = readonly [
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
   >,
+  /** The first build of the Payment staff unit; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof paymentStaffFirstBuildLive>>,
 ];
 
 export const makePaymentApiRuntime = (
   ...args: PaymentApiRuntimeArguments
 ): EffectBffDefinition<typeof paymentApi> & EffectBffRuntime<typeof paymentApi> => {
-  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption] = args;
+  const [governedReadRuntimeLive, governedActionRuntimeLive, gatewayAssertionRedemption, staffFirstBuild] = args;
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
   );
@@ -303,7 +321,12 @@ export const makePaymentApiRuntime = (
     rotateProviderCredentialActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     startPaymentCollectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // </generated-governed-http-handler-layers>
-  ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));
+  ).pipe(
+    Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
+    Layer.provide(paymentStaffWritersLive),
+    // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
+  );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
       Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, compositionSourceLive, databaseIdentitiesLive),
@@ -328,6 +351,7 @@ const apiRuntime = makePaymentApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
+  paymentStaffFirstBuildLive,
 );
 
 export default apiRuntime;

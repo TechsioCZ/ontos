@@ -7,6 +7,9 @@ import type {
   OperationalScope,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { writePaymentStaffEntry } from '../persistence/payment-staff-entry.ts';
+import type { PaymentStaffFacts } from '../persistence/payment-staff-entry.ts';
 import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -59,6 +62,10 @@ const domainEvents = { [PAYMENT_CREATED]: PaymentCreatedPayloadSchema } as const
 /** Lifecycle persistence plus gateway binding evidence, all bound to this one Action transaction. */
 interface CreatePaymentServices extends PaymentLifecycleServices {
   readonly gateways: PaymentGatewayBindingEvidence;
+  /** Writes the staff search entry of the Payment this transaction created. */
+  readonly indexPayment: (
+    payment: PaymentStaffFacts,
+  ) => Effect.Effect<void, PaymentUnavailable, CoreSearchStaffWriters>;
 }
 
 type CreatePaymentContext = ActionHandlerContext<typeof domainEvents, CreatePaymentServices>;
@@ -217,6 +224,16 @@ export const handleCreatePayment = Effect.fn('CreatePaymentAction.handle')(funct
     yield* recordPaymentAggregateReads(context, [payment.paymentId]);
     return { payment, replayed: true } satisfies CreatePaymentResult;
   }
+  // The new Payment is found through staff search from this same transaction.
+  yield* services.indexPayment({
+    amountMinor: payment.amount.amountMinor,
+    currency: payment.amount.currency,
+    intentKey: payment.intentKey,
+    legalEntityId: inserted.record.legalEntityId,
+    method: payment.method,
+    paymentId: payment.paymentId,
+    purchaseCorrelationId: payment.purchaseCorrelationId,
+  });
   const createdBase = {
     coverageRevision: payment.coverageRevision,
     createdAt: DateTime.formatIso(payment.createdAt),
@@ -256,7 +273,7 @@ export const handleCreatePayment = Effect.fn('CreatePaymentAction.handle')(funct
  */
 const lifecycleServices: ActionServiceFactory<
   CreatePaymentServices,
-  GatewayBindingPort | PaymentMethodApplicabilityRequirements
+  GatewayBindingPort | PaymentMethodApplicabilityRequirements | CoreSearchStaffWriters
 > = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   scope.legalEntityId === undefined
     ? Effect.fail(
@@ -270,6 +287,7 @@ const lifecycleServices: ActionServiceFactory<
           aggregate: paymentAggregatePersistenceForTransaction(transaction),
           applicability: paymentApplicabilityPersistenceForTransaction(transaction),
           gateways: gatewayBindingFor(transaction, scope),
+          indexPayment: (payment) => writePaymentStaffEntry(transaction, scope, payment),
           lifecycle: paymentLifecyclePersistenceForTransaction(transaction),
           refunds: paymentRefundPersistenceForTransaction(transaction),
         })),
