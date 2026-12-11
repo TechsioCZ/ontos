@@ -1,10 +1,12 @@
 import { Clock, DateTime, Effect, Match, Option } from 'effect';
 import type { HttpClient } from 'effect/http';
 
+import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { CreateProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-category.ts';
 import { CreateProductPayloadSchema } from '../../verticals/catalog/shared/actions/create-product.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
 import { RenameProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/rename-product-category.ts';
+import { executeAddProductCategoryAssignmentWithAuthorization } from '../../verticals/catalog/src/api/add-product-category-assignment-action-client.ts';
 import { executeCreateProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/create-product-category-action-client.ts';
 import { executeRenameProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/rename-product-category-action-client.ts';
 import { executeCreateProductWithAuthorization } from '../../verticals/catalog/src/api/create-product-action-client.ts';
@@ -90,7 +92,7 @@ export interface SeedResult {
   readonly archiveProject: Option.Option<OwnerEffect<unknown>>;
   readonly product: Option.Option<SeededProduct>;
   readonly records: readonly ProofRecord[];
-  /** Renames the run Category: a shared Catalog change, which no Product-local catch-up can serve. */
+  /** Renames the run Category, which the run Product is assigned to: a shared Catalog change. */
   readonly renameCategory: Option.Option<(marker: string) => OwnerEffect<unknown>>;
   /** Renames the Party so its title carries the new word instead. */
   readonly renameParty: Option.Option<(marker: string) => OwnerEffect<unknown>>;
@@ -255,6 +257,7 @@ const seedCategory = (context: SeedContext, marker: string) =>
     Effect.map((created) =>
       created.pipe(
         Option.map(({ category }) => ({
+          categoryRef: category.categoryRef,
           record: {
             kind: 'category',
             marker,
@@ -335,6 +338,7 @@ const seedProduct = (context: SeedContext, marker: string) =>
           revision: created.product.revision,
           variantId: created.variantId,
         } satisfies SeededProduct,
+        productRef,
         record: {
           kind: 'product',
           marker,
@@ -398,6 +402,28 @@ export const seedRun = (context: SeedContext) =>
     const party = yield* seedParty(context, marker(ORDINAL.party));
     const category = yield* seedCategory(context, marker(ORDINAL.category));
     const product = yield* seedProduct(context, marker(ORDINAL.product));
+    if (Option.isSome(category) && Option.isSome(product)) {
+      // The Product hangs under the run Category, so the Category rename is a shared change that reaches it.
+      yield* ownerStep(
+        PHASE,
+        `assign product "${product.value.product.marker}" to category "${category.value.record.marker}"`,
+        governedAction({
+          audience: CATALOG,
+          candidate: {
+            categoryRef: category.value.categoryRef,
+            productRef: product.value.productRef,
+            reason: reason(context),
+          },
+          execute: executeAddProductCategoryAssignmentWithAuthorization,
+          idempotencyKey: idempotencyKey(context, 'category assignment'),
+          phase: PHASE,
+          schema: AddProductCategoryAssignmentPayloadSchema,
+          session: context.session,
+          step: 'category assignment',
+        }),
+        (assigned) => ({ assignmentRevision: assigned.assignmentRevision }),
+      );
+    }
     const project = yield* seedProject(context, marker(ORDINAL.project));
     return {
       archiveProject: project.pipe(Option.map(({ archive }) => archive)),

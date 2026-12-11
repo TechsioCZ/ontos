@@ -385,7 +385,7 @@ export interface StorefrontProofInput {
   readonly config: DevProofConfig;
   readonly freshnessTimeout: Duration.Duration;
   readonly product: Option.Option<SeededProduct>;
-  /** Renames the run Category, a shared Catalog change; its outage is measured after the Product rename. */
+  /** Renames the run Category the Product is assigned to, a shared Catalog change, after the Product rename. */
   readonly renameCategory: Option.Option<
     (marker: string) => Effect.Effect<unknown, HarnessStepError, HttpClient.HttpClient>
   >;
@@ -547,8 +547,9 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       oldGone,
     );
     if (Option.isSome(input.renameCategory)) {
-      // A shared change (a Category rename) cannot be caught up Product by Product: the lane is unavailable
-      // until the runner rebuilds and re-seals it. Measure that outage, searched every second.
+      // A shared change (a rename of the Category the Product hangs under): while the runner rebuilds the lane, the
+      // listing keeps answering 200 and drops the affected Product; the rebuilt, re-sealed lane serves it again with
+      // the new Category. Searched every second until it does.
       const categoryRenamed = recordMarker(input.token, product.ordinal + 10, true);
       const sharedDone = yield* ownerStep(
         PHASE,
@@ -559,10 +560,10 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       if (Option.isSome(sharedDone)) {
         const afterShared = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
         yield* recordPoll(
-          `after a shared change the listing serves "${renamed}" again (outage measured)`,
-          `${product.productId} among the items once the lane is re-sealed`,
+          `after the category rename the re-sealed lane serves "${renamed}" again`,
+          `${product.productId} among the items, every answer meanwhile HTTP 200`,
           renamed,
-          afterShared,
+          { ...afterShared, passes: afterShared.passes && afterShared.non200 === 0 },
         );
       }
     }
