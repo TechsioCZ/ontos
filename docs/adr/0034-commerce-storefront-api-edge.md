@@ -202,6 +202,13 @@ other route, every write and staff search keep the decisions above unchanged.
   would cost the edge a scoped transaction per request that Search's fence statement already pays.
 - **Revocation lag.** A revoked credential or client binding may keep serving storefront searches for up to five
   seconds. Nothing else lags.
+- **Guest admission and release in Commerce Search.** Commerce Search keeps each slice's Guest admission per process
+  while the Storefront Registry, Market Catalog and Customer Context generations it was made under are unchanged,
+  before the owner's applicability boundary and for at most 60 seconds, and releases a page with one fence statement
+  over the owners' published SQL read functions instead of the coverage hop (search `OVERVIEW.md`, "Release
+  protocol"). An owner write that moves a generation is seen by the next request: there is no lag.
+- **No read evidence rows.** The three reads declare evidence `none`: Commerce Search writes no `data_access_events`
+  row for them, neither its own nor one per owner call. The edge's request record stays their record.
 
 ## Owner capabilities added by the rework
 
