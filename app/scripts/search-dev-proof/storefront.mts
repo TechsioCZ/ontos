@@ -18,6 +18,7 @@ import { executeCreateRuleWithAuthorization } from '../../verticals/assortment/s
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import { describeFailure, ownerRefused } from '../search-local/outcomes.mts';
+import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
 import { ownerCallContext } from '../search-local/session.mts';
@@ -384,7 +385,13 @@ export interface StorefrontProofInput {
   readonly config: DevProofConfig;
   readonly freshnessTimeout: Duration.Duration;
   readonly product: Option.Option<SeededProduct>;
+  /** Renames the run Category, a shared Catalog change; its outage is measured after the Product rename. */
+  readonly renameCategory: Option.Option<
+    (marker: string) => Effect.Effect<unknown, HarnessStepError, HttpClient.HttpClient>
+  >;
   readonly runId: string;
+  /** How long the served lane is left alone before the rename, so its seal is older than the catch-up bound. */
+  readonly sealAge: Duration.Duration;
   readonly token: string;
 }
 
@@ -485,6 +492,11 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       suggested,
     );
 
+    // The catch-up window runs from the unapplied change, not from the seal: let the seal age past it first.
+    if (Duration.isGreaterThan(input.sealAge, Duration.zero)) {
+      yield* Effect.logInfo(`waiting ${Duration.format(input.sealAge)} so the served lane's seal is old`);
+      yield* Effect.sleep(input.sealAge);
+    }
     // A Catalog rename of the storefront name reaches the lane that already serves the Product.
     const renamed = recordMarker(input.token, product.ordinal, true);
     const renameDone = yield* ownerStep(
@@ -534,5 +546,25 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       product.marker,
       oldGone,
     );
+    if (Option.isSome(input.renameCategory)) {
+      // A shared change (a Category rename) cannot be caught up Product by Product: the lane is unavailable
+      // until the runner rebuilds and re-seals it. Measure that outage, searched every second.
+      const categoryRenamed = recordMarker(input.token, product.ordinal + 10, true);
+      const sharedDone = yield* ownerStep(
+        PHASE,
+        `catalog renames the run category (shared change) → "${categoryRenamed}"`,
+        input.renameCategory.value(categoryRenamed),
+        () => ({ shared: true }),
+      );
+      if (Option.isSome(sharedDone)) {
+        const afterShared = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
+        yield* recordPoll(
+          `after a shared change the listing serves "${renamed}" again (outage measured)`,
+          `${product.productId} among the items once the lane is re-sealed`,
+          renamed,
+          afterShared,
+        );
+      }
+    }
     return Option.some<StorefrontProofResult>({ client, query: renamed });
   });

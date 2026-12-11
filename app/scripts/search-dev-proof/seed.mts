@@ -4,7 +4,9 @@ import type { HttpClient } from 'effect/http';
 import { CreateProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-category.ts';
 import { CreateProductPayloadSchema } from '../../verticals/catalog/shared/actions/create-product.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
+import { RenameProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/rename-product-category.ts';
 import { executeCreateProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/create-product-category-action-client.ts';
+import { executeRenameProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/rename-product-category-action-client.ts';
 import { executeCreateProductWithAuthorization } from '../../verticals/catalog/src/api/create-product-action-client.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import {
@@ -88,6 +90,8 @@ export interface SeedResult {
   readonly archiveProject: Option.Option<OwnerEffect<unknown>>;
   readonly product: Option.Option<SeededProduct>;
   readonly records: readonly ProofRecord[];
+  /** Renames the run Category: a shared Catalog change, which no Product-local catch-up can serve. */
+  readonly renameCategory: Option.Option<(marker: string) => OwnerEffect<unknown>>;
   /** Renames the Party so its title carries the new word instead. */
   readonly renameParty: Option.Option<(marker: string) => OwnerEffect<unknown>>;
 }
@@ -250,11 +254,29 @@ const seedCategory = (context: SeedContext, marker: string) =>
   ).pipe(
     Effect.map((created) =>
       created.pipe(
-        Option.map(({ category }): ProofRecord => ({
-          kind: 'category',
-          marker,
-          resourceId: category.categoryRef.resourceId,
-          resourceType: category.categoryRef.resourceType,
+        Option.map(({ category }) => ({
+          record: {
+            kind: 'category',
+            marker,
+            resourceId: category.categoryRef.resourceId,
+            resourceType: category.categoryRef.resourceType,
+          } satisfies ProofRecord,
+          rename: (renamed: string) =>
+            governedAction({
+              audience: CATALOG,
+              candidate: {
+                categoryRef: category.categoryRef,
+                expectedRevision: category.revision,
+                name: `${CATEGORY_NAME} ${renamed}`,
+                reason: reason(context),
+              },
+              execute: executeRenameProductCategoryWithAuthorization,
+              idempotencyKey: idempotencyKey(context, 'category rename'),
+              phase: PHASE,
+              schema: RenameProductCategoryPayloadSchema,
+              session: context.session,
+              step: 'category rename',
+            }),
         })),
       ),
     ),
@@ -380,7 +402,8 @@ export const seedRun = (context: SeedContext) =>
     return {
       archiveProject: project.pipe(Option.map(({ archive }) => archive)),
       product: product.pipe(Option.map((created) => created.product)),
-      records: [...recordOf(party), ...Option.toArray(category), ...recordOf(product), ...recordOf(project)],
+      records: [...recordOf(party), ...recordOf(category), ...recordOf(product), ...recordOf(project)],
+      renameCategory: category.pipe(Option.map(({ rename }) => rename)),
       renameParty: party.pipe(Option.map(({ rename }) => rename)),
     } satisfies SeedResult;
   });
