@@ -16,6 +16,7 @@ import {
   CoreSearchResourceRefSchema,
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
+  ReadPermissionDenied,
 } from '@app/core-runtime';
 import type { CoreSearchProjectionRegistration } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -644,7 +645,10 @@ const fixture = Effect.fnUntraced(function* fixture({
   const generationNumber = Number(effectivePatch !== undefined);
   /** The fence statements of the fast path, with the Catalog arguments each named. */
   const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
+  /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
   const ownerGenerations = { guest: '1', markets: '1', registry: '1' };
+  /** What Customer Context answers the next Guest admission: a suspended Storefront is denied. */
+  const guestAnswer = { denied: false };
   const laneEntry = () =>
     Option.some({
       configurationGeneration: generationNumber,
@@ -744,7 +748,14 @@ const fixture = Effect.fnUntraced(function* fixture({
           } as const),
         ),
       guest: () =>
-        ownerCall('guest', Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const)),
+        ownerCall(
+          'guest',
+          Effect.sync(() =>
+            guestAnswer.denied
+              ? ({ _tag: 'Ok', value: { outcome: 'DENIED' } } as const)
+              : ({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const),
+          ),
+        ),
     },
     operationAt: now,
     services: () => ({
@@ -775,7 +786,7 @@ const fixture = Effect.fnUntraced(function* fixture({
         generations: () =>
           Effect.sync(() => {
             events.push('generations');
-            return Option.some(ownerGenerations);
+            return Option.some({ ...ownerGenerations });
           }),
         observe: (_key, _laneId, catalog) =>
           Effect.sync(() => {
@@ -791,7 +802,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                 sourceEpoch: catchUp === undefined ? catalogBasis.sourceEpoch : '3',
               },
               entry: laneEntry(),
-              generations: Option.some(ownerGenerations),
+              generations: Option.some({ ...ownerGenerations }),
               policyEpoch: Option.some(policyEpoch),
             };
           }),
@@ -844,9 +855,11 @@ const fixture = Effect.fnUntraced(function* fixture({
     events,
     facetValues,
     fenceStatements,
+    guestAnswer,
     listingOptions,
     localLaneReads,
     options,
+    ownerGenerations,
     profile,
     provide,
     requests,
@@ -2552,5 +2565,22 @@ describe('storefront fast path', () => {
         'lane',
       ]);
     }).pipe(Effect.provide(keyring)),
+  );
+  it.effect(
+    'stops a suspended Storefront at the next request: a moved Registry generation admits the Guest again',
+    () =>
+      Effect.gen(function* checkSuspension() {
+        const selected = yield* fixture();
+        const memo = yield* makeMemo;
+        expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
+        expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
+        // Warm: one admission so far. Storefront Registry suspends the application: its generation moves and Customer
+        // Context now denies the Guest. The very next request sees the move in its fence and admits again.
+        selected.ownerGenerations.registry = '2';
+        selected.guestAnswer.denied = true;
+        const suspended = yield* answer(selected, operations.listing, memo);
+        expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(suspended)))).toBe(true);
+        expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
+      }).pipe(Effect.provide(keyring)),
   );
 });

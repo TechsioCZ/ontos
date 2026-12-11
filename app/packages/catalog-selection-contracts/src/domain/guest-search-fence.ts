@@ -1,6 +1,6 @@
 import { DateTime, Option, Schema } from 'effect';
 
-import { GuestFenceProductIdsSchema } from '../apis/guest-product-classification.ts';
+import { ProductRefSchema } from '../resources/product.ts';
 import { CatalogSearchBasisSchema, sameCatalogSearchBasis } from './catalog-search-basis.ts';
 import type { CatalogSearchBasis } from './catalog-search-basis.ts';
 import {
@@ -18,6 +18,11 @@ import {
  * with `guestSearchFenceVerdict`, so both give the same verdict, the same catch-up drop list and the same bounds.
  */
 export const CATALOG_GUEST_SEARCH_FENCE_FUNCTION = '"catalog"."guest_search_fence"';
+
+/** The Products one Guest fence observation names: at most 30, the size of a verified page. */
+export const GuestFenceProductIdsSchema = Schema.Array(ProductRefSchema.fields.resourceId).check(
+  Schema.isMaxLength(30),
+);
 
 const PendingImpactsSchema = Schema.Struct({
   oldestImpactAt: Schema.Int,

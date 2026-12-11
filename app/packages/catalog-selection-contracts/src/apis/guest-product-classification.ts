@@ -4,8 +4,8 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { ProductRefSchema } from '../resources/product.ts';
 import { CatalogSearchBasisSchema } from '../domain/catalog-search-basis.ts';
+import { GuestFenceProductIdsSchema } from '../domain/guest-search-fence.ts';
 import {
   DiscoveryClassificationBasisSchema,
   strictClassificationCodec,
@@ -19,10 +19,6 @@ const storefrontId = Schema.NonEmptyString.check(Schema.isMaxLength(300));
 const StorefrontScopeIdSchema = storefrontId.pipe(
   Schema.brand('CatalogStorefrontScopeId'),
   Schema.decodeTo(storefrontId),
-);
-
-export const GuestFenceProductIdsSchema = Schema.Array(ProductRefSchema.fields.resourceId).check(
-  Schema.isMaxLength(30),
 );
 
 /**
