@@ -154,4 +154,17 @@ for (const route of ['product-searches', 'searches', 'search-suggestions']) {
   };
   print(medianRequest.top, 0);
   for (const hop of medianRequest.hops) if (!printed.has(hop)) print(hop, 1);
+  // Every statement, in order, of the first hop of each kind HOP_DETAIL names: what one hop or one mint sends.
+  const detail = new RegExp(process.env.HOP_DETAIL ?? 'verify-guest-discovery-coverage|delegated/gateway-context|guest-storefront-discovery-context|storefront/v1/');
+  const detailed = new Set();
+  for (const hop of medianRequest.hops.toSorted((a, b) => a.s - b.s)) {
+    const kind = `${hop.pid} ${label(hop)}`;
+    if (!detail.test(kind) || detailed.has(kind)) continue;
+    detailed.add(kind);
+    const { sql } = medianRequest.info.get(hop);
+    console.log(`--- statements of ${kind} (${sql.length}, in order; ms from the hop's start, round trip ms)`);
+    for (const q of sql.toSorted((a, b) => a.s - b.s)) {
+      console.log(`  ${fmt(q.s - hop.s)} ${fmt(q.e - q.s)}  ${q.q.replace(/\s+/gu, ' ').slice(0, 150)}`);
+    }
+  }
 }

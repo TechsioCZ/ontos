@@ -8,6 +8,13 @@ on:
       - demo/sales-crm
     paths:
       - ops/zerops-dev/diagnose-search.request
+  # The same read-only diagnosis of whatever DEV runs now, without a push and so without a new delivery.
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Request line, as the last line of ops/zerops-dev/diagnose-search.request would be (empty = that line)
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -80,6 +87,17 @@ jobs:
           export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
           sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
             "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+      - name: Use the dispatched request line
+        if: github.event_name == 'workflow_dispatch' && inputs.request != ''
+        env:
+          REQUEST_LINE: ${{ inputs.request }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUEST_LINE" =~ ^[a-z][a-z\ ]*$ ]]; then
+            echo '::error::A request line is lowercase words, such as `storefront hops`.'
+            exit 1
+          fi
+          printf '%s\n' "$REQUEST_LINE" >>ops/zerops-dev/diagnose-search.request
       - name: Diagnose search latency
         env:
           STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
