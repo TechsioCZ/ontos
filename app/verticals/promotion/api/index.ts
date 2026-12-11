@@ -35,6 +35,10 @@ import {
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { PromotionExternalFactSourceLive } from '../src/services/evaluation.service.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { promotionStaffIndexUnit } from '../src/search/promotion.staff-index.ts';
+import { PromotionStaffFirstBuildLive } from '../src/services/promotion-staff-first-build.ts';
+import { promotionStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { Reactivity } from 'effect/reactivity';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { PgClient } from '@effect/sql-pg';
@@ -60,6 +64,7 @@ import { disableVoucherActionApiLive } from './disable-voucher-action-server.ts'
 import { editPromotionDraftActionApiLive } from './edit-promotion-draft-action-server.ts';
 import { endPromotionActionApiLive } from './end-promotion-action-server.ts';
 import { previewPromotionsReadApiLive } from './preview-promotions-read-server.ts';
+import { promotionDetailReadApiLive } from './promotion-detail-read-server.ts';
 import { provisionVoucherActionApiLive } from './provision-voucher-action-server.ts';
 import { publishPromotionActionApiLive } from './publish-promotion-action-server.ts';
 import { readPromotionPoliciesReadApiLive } from './read-promotion-policies-read-server.ts';
@@ -69,6 +74,7 @@ import { retirePromotionActionApiLive } from './retire-promotion-action-server.t
 import { setBasisPolicyActionApiLive } from './set-basis-policy-action-server.ts';
 import { setCartRankingActionApiLive } from './set-cart-ranking-action-server.ts';
 import { setShippingRankingActionApiLive } from './set-shipping-ranking-action-server.ts';
+import { voucherDetailReadApiLive } from './voucher-detail-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
@@ -152,6 +158,19 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
   GovernedReadLayer.provide(governedActionRuntimeDependenciesLive),
 );
 
+/**
+ * Promotion's OntOS Search staff writers: its Actions write the Promotion and Voucher entries in their own
+ * transactions, and the first build fills the units Core provisioned, each as Promotion's own writer only.
+ */
+const promotionStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: promotionStaffSearchDeployment,
+  writerModuleKey: promotionStaffIndexUnit.writerModuleKey,
+});
+const promotionStaffFirstBuildLive = PromotionStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, promotionStaffWritersLive)),
+  GovernedReadLayer.provide(GovernedDatabaseConfigLive),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(promotionApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -169,6 +188,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   editPromotionDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   endPromotionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   previewPromotionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  promotionDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   provisionVoucherActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   publishPromotionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   readPromotionPoliciesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -178,9 +198,13 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   setBasisPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setCartRankingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setShippingRankingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  voucherDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
+  ),
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -189,6 +213,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // </generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(governedAccessEnforcementLive),
+  GovernedReadLayer.provide(promotionStaffWritersLive),
+  // The first build of the staff units runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(promotionStaffFirstBuildLive),
 );
 
 const runtimeObservabilityLive = Layer.mergeAll(

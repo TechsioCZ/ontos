@@ -16,6 +16,7 @@ import { DisableVoucherActionApi } from './apis/disable-voucher-action.ts';
 import { EditPromotionDraftActionApi } from './apis/edit-promotion-draft-action.ts';
 import { EndPromotionActionApi } from './apis/end-promotion-action.ts';
 import { PreviewPromotionsApi } from './apis/preview-promotions.ts';
+import { PromotionDetailApi } from './apis/promotion-detail.ts';
 import { ProvisionVoucherActionApi } from './apis/provision-voucher-action.ts';
 import { PublishPromotionActionApi } from './apis/publish-promotion-action.ts';
 import { ReadPromotionPoliciesApi } from './apis/read-promotion-policies.ts';
@@ -25,6 +26,7 @@ import { RetirePromotionActionApi } from './apis/retire-promotion-action.ts';
 import { SetBasisPolicyActionApi } from './apis/set-basis-policy-action.ts';
 import { SetCartRankingActionApi } from './apis/set-cart-ranking-action.ts';
 import { SetShippingRankingActionApi } from './apis/set-shipping-ranking-action.ts';
+import { VoucherDetailApi } from './apis/voucher-detail.ts';
 // </generated-governed-http-api-imports>
 
 export type OperationContext = MicroVerticalOperationContext;
@@ -55,6 +57,7 @@ export const promotionApi = HttpApi.make('PromotionApi')
   .addHttpApi(EditPromotionDraftActionApi)
   .addHttpApi(EndPromotionActionApi)
   .addHttpApi(PreviewPromotionsApi)
+  .addHttpApi(PromotionDetailApi)
   .addHttpApi(ProvisionVoucherActionApi)
   .addHttpApi(PublishPromotionActionApi)
   .addHttpApi(ReadPromotionPoliciesApi)
@@ -64,6 +67,7 @@ export const promotionApi = HttpApi.make('PromotionApi')
   .addHttpApi(SetBasisPolicyActionApi)
   .addHttpApi(SetCartRankingActionApi)
   .addHttpApi(SetShippingRankingActionApi)
+  .addHttpApi(VoucherDetailApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

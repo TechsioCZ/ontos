@@ -16546,6 +16546,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.promotion.promotion.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "read-promotions",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.promotion.api.promotion-detail",
+            "moduleKey": "commerce.promotion",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.promotion.promotion.retire",
             "kind": "action",
             "modes": [
@@ -16731,6 +16757,32 @@
             "entrypointKey": "commerce.promotion.provision-voucher",
             "moduleKey": "commerce.promotion",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.promotion.voucher.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "read-vouchers",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.promotion.api.voucher-detail",
+            "moduleKey": "commerce.promotion",
+            "role": "api",
             "scope": "tenant"
           }
         }
