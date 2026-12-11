@@ -174,10 +174,6 @@ const notIndexed = {
   'commerce-search': {},
   'commerce-storefront-api': {},
   communications: {},
-  payment: {
-    'payment.core.payment': nothingToSearch,
-    'payment.core.payment-root': nothingToSearch,
-  },
   pricing: {
     'commerce.pricing.commercial-fee': nothingToSearch,
     'commerce.pricing.price': nothingToSearch,
