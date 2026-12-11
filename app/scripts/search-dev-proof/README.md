@@ -45,7 +45,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
    account, the full word (search page) and the word's prefix (as-you-type suggestions; staff search has one discovery
    read). A person with LIST access (for a Party: the required visibility) finds it; a person without it, demo-norole and the other tenant get no hit, no count
    and no suggestion (or a 401/403 refusal). The Party is renamed (new word found, old word gone) and the Project
-   archived (gone) through their owners; the very next search must show it, without polling.
+   archived (gone) through their owners; the very next search must show it, without polling. A run Market
+   (`market.mts`, no storefront association) is created and its retirement scheduled for tomorrow: staff search must
+   still find it today.
 5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
    `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
    then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name
