@@ -1,4 +1,4 @@
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
 
 import { ExplainAccessResponseSchema } from '../../apps/shell-super-app/shared/access-admin-api.ts';
@@ -23,6 +23,7 @@ import {
   statusField,
 } from './http.mts';
 import type { Exchange, ShellBrowser } from './http.mts';
+import { seedRetiringMarket } from './market.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields, ProofRecorder } from './report.mts';
 import { LIST_ACCESS, ownerStep, seedRun } from './seed.mts';
@@ -613,6 +614,37 @@ export const runStaffProof = (input: StaffProofInput) =>
           false,
         );
       }
+    }
+    // Scheduled retirement: a Market retiring tomorrow is still current today, so staff search keeps finding it.
+    const market = yield* seedRetiringMarket({
+      legalEntityId: input.config.demoTenant.legalEntityId,
+      runId: input.runId,
+      session: actor.value,
+      token: input.token,
+    });
+    if (Option.isNone(market)) {
+      yield* record(
+        check(SEARCH, 'market retiring tomorrow is found today', 'BLOCKED', { expected: 'the run Market' }),
+      );
+    } else {
+      yield* searchCheck(
+        owner,
+        revision,
+        `market retiring ${DateTime.formatIso(market.value.retiresAt)} found today by "${market.value.marker}" (full search)`,
+        market.value.marker,
+        market.value.resourceId,
+        VISIBLE,
+        false,
+      );
+      yield* searchCheck(
+        owner,
+        revision,
+        `market retiring ${DateTime.formatIso(market.value.retiresAt)} found today by "${typedPrefix(market.value.marker)}" (suggestions)`,
+        typedPrefix(market.value.marker),
+        market.value.resourceId,
+        VISIBLE,
+        false,
+      );
     }
     const timedRecord = Option.orElse(
       Option.fromUndefinedOr(seeded.records.find(({ kind }) => kind === 'product')),
