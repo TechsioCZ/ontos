@@ -191,6 +191,10 @@ describe('Catalog owner-authored dependency contracts', () => {
         'public-category-search',
         'list-product-categories',
         'list-products',
+        'attribute-definition-detail',
+        'controlled-attribute-value-detail',
+        'product-type-detail',
+        'product-unit-detail',
       ]
         .map((apiKey) => `commerce.catalog.${apiKey}`)
         .toSorted(),
