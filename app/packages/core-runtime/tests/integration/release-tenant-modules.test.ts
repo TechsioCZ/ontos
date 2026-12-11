@@ -240,6 +240,8 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
         expect(first.reconciles).toHaveLength(1);
         expect(first.reconciles[0]).toMatchObject({ tenantId });
         expect(first.reconciles[0]).not.toHaveProperty('failure');
+        // The Tenant's staff search units follow the released composition in the same step (none registered here).
+        expect(first.staffSearch).toContainEqual({ tenantId, unbuilt: 0 });
         // Recorded exactly as a module-state change, but by the platform: no person, no Action invocation.
         expect(yield* historyOf(admin, tenantId)).toEqual([
           {
