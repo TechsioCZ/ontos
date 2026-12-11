@@ -27,7 +27,7 @@ import { seedRetiringMarket } from './market.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields, ProofRecorder } from './report.mts';
 import { LIST_ACCESS, ownerStep, seedRun } from './seed.mts';
-import type { ListAccess, ProofRecord, SeededProduct } from './seed.mts';
+import type { ListAccess, ProofRecord, SeededProduct, SeedResult } from './seed.mts';
 
 /*
  * OntOS Search on DEV, exactly as the Shell's own browser asks it: each service account signs in through the Shell
@@ -479,6 +479,7 @@ export interface StaffProofResult {
   readonly owner: StaffBrowser;
   readonly ownerRevision: string;
   readonly product: Option.Option<SeededProduct>;
+  readonly renameCategory: SeedResult['renameCategory'];
   /** The record the timings search for (the run's Product, else any run record). */
   readonly timedRecord: Option.Option<ProofRecord>;
 }
@@ -655,6 +656,7 @@ export const runStaffProof = (input: StaffProofInput) =>
       owner,
       ownerRevision: revision,
       product: seeded.product,
+      renameCategory: seeded.renameCategory,
       timedRecord,
     });
   });
