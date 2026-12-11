@@ -1719,7 +1719,8 @@ describe('commerce discovery groups', () => {
       };
       expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
       expect(seen).toEqual(['category', 'content']);
-      expect(events).toEqual(['lane', 'call:guest']);
+      // The failed read observes its unchanged publication once and is not run again.
+      expect(events).toEqual(['lane', 'lane', 'call:guest']);
     }),
   );
 

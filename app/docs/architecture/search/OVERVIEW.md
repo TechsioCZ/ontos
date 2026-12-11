@@ -253,7 +253,8 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
 - **Freshness**: an owner commit wakes the runner through a Core outbox primitive. Freshness is measured from the
   owner commit to the last affected serving lane. For up to five minutes from the seal's start, a Catalog-only
   change with a complete Product-local impact suffix can serve unaffected hits while the runner catches up, without
-  publishing stale totals, facets, or complete-set evidence. Shared impacts, freshness gaps, or changed admission,
+  publishing stale totals, facets, or complete-set evidence. A catch-up commits Core and re-seals the lane while
+  storefront reads are in flight; a read refused because its publication moved runs again against the new one. Shared impacts, freshness gaps, or changed admission,
   classification, or policy evidence still require a fresh seal. Bulk changes above 1,000 Products use the rebuild until an
   owner-certified bulk protocol exists.
 

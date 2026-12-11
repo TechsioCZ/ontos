@@ -7,6 +7,7 @@ import {
   readVerifiedDiscoveryPage,
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
+  withPublicationRestart,
   withBoundOptionalGroupRelease,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
@@ -155,5 +156,7 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       }
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, suggestions);
+    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+      withPublicationRestart(runContext, suggestions),
+    );
   });
