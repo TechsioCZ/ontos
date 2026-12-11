@@ -400,3 +400,35 @@ it.effect('takes no rule from configuration: the old bindings variable has no ef
     expect(bindings).toEqual([]);
   }),
 );
+
+it.effect('derives a release once per enrolment and derives anew for another enrolment or release', () =>
+  Effect.gen(function* derivedOnce() {
+    const release = {
+      composition: { revision },
+      contracts: [{ deployment: { appId: 'commerce-order', buildMarker: 'order-build' } }],
+    };
+    const first = yield* deriveGatewayModuleBindings([orderCredential], release);
+    // The same release and the same enrolment, read again by the next mint, reuse the derivation.
+    expect(yield* deriveGatewayModuleBindings([{ ...orderCredential }], release)).toBe(first);
+    // A key re-attested for another build is another enrolment: it no longer binds.
+    expect(
+      yield* deriveGatewayModuleBindings(
+        [{ ...orderCredential, attestation: attested('commerce-order', 'order-build-2', revision) }],
+        release,
+      ),
+    ).toEqual([]);
+    // A revoked key is simply absent from the enrolment read on the next request.
+    expect(yield* deriveGatewayModuleBindings([], release)).toEqual([]);
+    // A new release is a new installed catalog and is derived from its own contracts.
+    const next = {
+      composition: { revision: otherRevision },
+      contracts: [{ deployment: { appId: 'commerce-order', buildMarker: 'order-build' } }],
+    };
+    expect(
+      yield* deriveGatewayModuleBindings(
+        [{ ...orderCredential, attestation: attested('commerce-order', 'order-build', otherRevision) }],
+        next,
+      ),
+    ).toEqual([{ ...binding, compositionRevision: otherRevision }]);
+  }),
+);
