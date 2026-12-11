@@ -1,5 +1,6 @@
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
@@ -192,7 +193,7 @@ describe('Brand governed Actions', () => {
       );
       expect(captured).toHaveLength(5);
       expect(harness.snapshot().committed).toHaveLength(0);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
   it('requires explicit permission, tenant scope, and idempotency', () => {
     for (const action of [
@@ -246,7 +247,7 @@ describe('Brand governed Actions', () => {
         handleSetProductBrand(assign, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
       ]);
       expect(errors.map((error) => error.code)).toEqual(Array.from({ length: 5 }, () => 'brand_unavailable'));
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('emits the committed Brand rename and linked outbox once after persistence succeeds', () =>
@@ -284,7 +285,7 @@ describe('Brand governed Actions', () => {
           topic: 'commerce.catalog.brand-descriptive-changed.v1',
         },
       });
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('emits nothing when the Brand rename is rejected as stale', () =>
@@ -310,7 +311,7 @@ describe('Brand governed Actions', () => {
       const error = yield* handleRenameBrand(rename, actionContext).pipe(Effect.flip);
       expect(error.code).toBe('brand_stale');
       expect(emitted).toHaveLength(0);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('rejects foreign Tenant references before persistence', () =>
@@ -337,6 +338,6 @@ describe('Brand governed Actions', () => {
         ).pipe(Effect.flip),
       ]);
       expect(errors.map((error) => error.code)).toEqual(['brand_invalid', 'brand_invalid']);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });

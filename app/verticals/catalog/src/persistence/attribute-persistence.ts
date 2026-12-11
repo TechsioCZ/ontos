@@ -1,4 +1,9 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import {
+  attributeDefinitionStaffUnit,
+  controlledAttributeValueStaffUnit,
+  writeCatalogRecordStaffEntry,
+} from '../services/catalog-record-staff-index.service.ts';
 import { findPostgresFailure } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
@@ -784,6 +789,13 @@ export const attributePersistenceForScope = (
         revision: 1,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      attributeDefinitionStaffUnit,
+      transaction,
+      scope,
+      { id: attributeDefinitionId, record: { meaning: input.meaning, name: input.name, revision: 1 } },
+      mapAttributeWriteError,
+    );
     return {
       attributeDefinitionRef: {
         moduleId: CATALOG_MODULE_ID,
@@ -863,6 +875,13 @@ export const attributePersistenceForScope = (
         valueKind: current.valueKind,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      attributeDefinitionStaffUnit,
+      transaction,
+      scope,
+      { id, record: { meaning: current.meaning, name: input.name, revision } },
+      mapAttributeWriteError,
+    );
     return { attributeDefinitionRef: input.attributeDefinitionRef, changed: true, revision };
   });
 
@@ -1057,6 +1076,13 @@ export const attributePersistenceForScope = (
         valueKind: current.valueKind,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      attributeDefinitionStaffUnit,
+      transaction,
+      scope,
+      { id, record: { meaning: current.meaning, name: current.name, revision } },
+      mapAttributeWriteError,
+    );
     return { attributeDefinitionRef: input.attributeDefinitionRef, changed: true, revision };
   });
 
@@ -1135,6 +1161,16 @@ export const attributePersistenceForScope = (
         revision: 1,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      controlledAttributeValueStaffUnit,
+      transaction,
+      scope,
+      {
+        id: controlledAttributeValueId,
+        record: { lifecycleState: 'ACTIVE', meaning: snapshot.meaning, name: snapshot.name, revision: 1 },
+      },
+      mapAttributeWriteError,
+    );
     return {
       controlledValueRef: {
         moduleId: CATALOG_MODULE_ID,
@@ -1226,6 +1262,13 @@ export const attributePersistenceForScope = (
         tenantId,
       })
       .pipe(Effect.mapError(mapAttributeWriteError));
+    yield* writeCatalogRecordStaffEntry(
+      controlledAttributeValueStaffUnit,
+      transaction,
+      scope,
+      { id, record: { lifecycleState, meaning: current.meaning, name, revision } },
+      mapAttributeWriteError,
+    );
     return { changed: true, controlledValueRef: input.controlledValueRef, lifecycle: lifecycleState, revision };
   });
 

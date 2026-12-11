@@ -2,6 +2,7 @@ import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-cal
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
 import { CatalogStaffFirstBuildLive } from '../src/services/catalog-staff-index.service.ts';
+import { CatalogRecordStaffFirstBuildLive } from '../src/services/catalog-record-staff-index.service.ts';
 import { catalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -73,6 +74,7 @@ import { assortmentProductClassificationV1ReadApiLive } from './assortment-produ
 import { assortmentProductCurrentReadApiLive } from './assortment-product-current-read-server.ts';
 import { assortmentSelectionAssessmentV1ReadApiLive } from './assortment-selection-assessment-v1-read-server.ts';
 import { assortmentSetCompositionV1ReadApiLive } from './assortment-set-composition-v1-read-server.ts';
+import { attributeDefinitionDetailReadApiLive } from './attribute-definition-detail-read-server.ts';
 import { bindInitialVariantSourceActionApiLive } from './bind-initial-variant-source-action-server.ts';
 import { bindInitialVariantSourceRecoveryReadApiLive } from './bind-initial-variant-source-recovery-read-server.ts';
 import { brandCurrentReadApiLive } from './brand-current-read-server.ts';
@@ -99,6 +101,7 @@ import { confirmGtinActionApiLive } from './confirm-gtin-action-server.ts';
 import { confirmGtinRecoveryReadApiLive } from './confirm-gtin-recovery-read-server.ts';
 import { confirmVariantCombinationActionApiLive } from './confirm-variant-combination-action-server.ts';
 import { confirmVariantCombinationRecoveryReadApiLive } from './confirm-variant-combination-recovery-read-server.ts';
+import { controlledAttributeValueDetailReadApiLive } from './controlled-attribute-value-detail-read-server.ts';
 import { correctGtinActionApiLive } from './correct-gtin-action-server.ts';
 import { correctGtinRecoveryReadApiLive } from './correct-gtin-recovery-read-server.ts';
 import { correctProductActionApiLive } from './correct-product-action-server.ts';
@@ -170,6 +173,8 @@ import { productHistoryReadApiLive } from './product-history-read-server.ts';
 import { productRelationshipCurrentReadApiLive } from './product-relationship-current-read-server.ts';
 import { productRelationshipHistoryReadApiLive } from './product-relationship-history-read-server.ts';
 import { productSizeCurrentReadApiLive } from './product-size-current-read-server.ts';
+import { productTypeDetailReadApiLive } from './product-type-detail-read-server.ts';
+import { productUnitDetailReadApiLive } from './product-unit-detail-read-server.ts';
 import { productVariantSnapshotReadApiLive } from './product-variant-snapshot-read-server.ts';
 import { promotePackageDefinitionActionApiLive } from './promote-package-definition-action-server.ts';
 import { promotePackageDefinitionRecoveryReadApiLive } from './promote-package-definition-recovery-read-server.ts';
@@ -405,7 +410,7 @@ const catalogStaffWritersLive = CoreSearchStaffWritersLive({
 });
 
 /** The first build of the Catalog staff units for every Tenant Core provisioned them in. */
-const catalogStaffFirstBuildLive = CatalogStaffFirstBuildLive.pipe(
+const catalogStaffFirstBuildLive = Layer.mergeAll(CatalogStaffFirstBuildLive, CatalogRecordStaffFirstBuildLive).pipe(
   Layer.provide(Layer.mergeAll(corePersistenceLive, catalogStaffWritersLive)),
   Layer.provide(DatabaseConfigLive),
 );
@@ -459,6 +464,7 @@ export const makeCatalogApiRuntime = (
     assortmentProductCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentSelectionAssessmentV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assortmentSetCompositionV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    attributeDefinitionDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     bindInitialVariantSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     bindInitialVariantSourceRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     brandCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -485,6 +491,7 @@ export const makeCatalogApiRuntime = (
     confirmGtinRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     confirmVariantCombinationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     confirmVariantCombinationRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    controlledAttributeValueDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     correctGtinActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     correctGtinRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     correctProductActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -559,6 +566,8 @@ export const makeCatalogApiRuntime = (
     productRelationshipCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productRelationshipHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productSizeCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    productTypeDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    productUnitDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productVariantSnapshotReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     promotePackageDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     promotePackageDefinitionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
