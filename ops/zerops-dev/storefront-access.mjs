@@ -19,11 +19,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
+import { loadCatalog, makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import {
   REMOTE_PREAMBLE,
-  loadCatalog,
   modulesScript,
   parseBootstrapBundle,
   runRemote,
