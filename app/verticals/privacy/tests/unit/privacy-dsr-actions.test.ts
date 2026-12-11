@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
+import { unrecordedPrivacyStaffEntries } from '../support/privacy-staff-entries.ts';
 import { Array as EffectArray, Effect, Option, Schema } from 'effect';
 
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
@@ -237,7 +238,8 @@ const deadlineContext = (services: RecordDsrDeadlineServices) => {
   };
 };
 
-const createCaseContext = (services: CreateDsrCaseServices) => {
+const createCaseContext = (caseServices: Omit<CreateDsrCaseServices, 'staff'>) => {
+  const services: CreateDsrCaseServices = { ...caseServices, staff: unrecordedPrivacyStaffEntries };
   const collector = createActionCollector(
     createDsrCaseAction.descriptor.domainEvents,
     'privacy.core',

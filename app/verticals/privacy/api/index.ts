@@ -1,4 +1,8 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { PrivacyStaffFirstBuildLive } from '../src/persistence/privacy-staff-entries.ts';
+import { dsrCaseStaffIndexUnit } from '../src/search/dsr-case.staff-index.ts';
+import { privacyStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { privacyBackendRegistration as privacyRegistration } from '../vertical.runtime-declaration.ts';
 import { PrivacySubjectPartyCredentialsLive } from '../src/persistence/privacy-subject-party-credentials.ts';
 import { PrivacySubjectPartyOwnerLive } from '../src/persistence/privacy-subject-party-owner.ts';
@@ -270,6 +274,18 @@ const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
   privacySubjectPartyOwnerLive,
 );
 
+/**
+ * Privacy's OntOS Search staff writers: its Actions write the Case, Purpose and Notice Version entries in their own
+ * transactions, and the first build fills the units Core provisioned, each as Privacy's own writer only.
+ */
+const privacyStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: privacyStaffSearchDeployment,
+  writerModuleKey: dsrCaseStaffIndexUnit.writerModuleKey,
+});
+const privacyStaffFirstBuildLive = PrivacyStaffFirstBuildLive.pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, privacyStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
+);
 const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, privacyRegistration).pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -287,6 +303,10 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
   ),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
   Layer.provideMerge(privacyActionAuthorityUnavailableLive),
+  // The Actions write their OntOS Search staff entries in their own transactions with Core's staff writers, and the
+  // first build of the staff units runs for the lifetime of the runtime.
+  Layer.provideMerge(privacyStaffWritersLive),
+  Layer.merge(privacyStaffFirstBuildLive),
 );
 
 const redemptionDatabaseLive = GatewayAssertionRedemptionDatabaseLive.pipe(
