@@ -2,6 +2,7 @@ import { tenantLegalEntityRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -891,11 +892,14 @@ export const dsrCases = privacySchema.table.withRLS(
     caseRecord: jsonb('case_record').notNull(),
     caseStatus: text('case_status').notNull(),
     originalReceivedAt: timestamp('original_received_at', { withTimezone: true }).notNull(),
+    /** The revision of the Case's OntOS Search staff entry: one more with every write of it. */
+    staffEntryRevision: bigint('staff_entry_revision', { mode: 'bigint' }).default(1n).notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique('privacy_dsr_cases_scope_id_uk').on(table.tenantId, table.legalEntityId, table.caseRef),
     index('privacy_dsr_cases_status_idx').on(table.tenantId, table.legalEntityId, table.caseStatus),
+    check('privacy_dsr_cases_staff_entry_revision_ck', sql`${table.staffEntryRevision} > 0`),
     ...tenantLegalEntityRlsPolicies('privacy_dsr_cases_scope', table.tenantId, table.legalEntityId),
   ],
 );

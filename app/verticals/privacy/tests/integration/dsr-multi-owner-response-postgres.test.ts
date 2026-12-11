@@ -1,4 +1,5 @@
 import { privacyRegistration } from '../../vertical.registration.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 import {
@@ -758,7 +759,7 @@ it.live(
         assert(retainedTasksCase !== undefined);
         expect(retainedTasksCase.tasks).toEqual(retained.items[0].tasks);
       }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   120_000,
 );
 
@@ -820,7 +821,7 @@ it.live(
         assert(deniedCase !== undefined);
         expect(deniedCase.responses).toEqual([interim]);
       }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   120_000,
 );
 
@@ -842,7 +843,7 @@ it.live(
         expect(retained.items[0].tasks).toHaveLength(2);
         expect(retained.items[0].decisions).toHaveLength(1);
       }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   120_000,
 );
 
@@ -872,7 +873,7 @@ it.live(
         expect(retained.items[0].decisions).toHaveLength(2);
         expect(retained.items[0].responses).toEqual([firstResponse, nextResponse]);
       }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   120_000,
 );
 
