@@ -49,6 +49,7 @@
     "./product-detail": "./src/apis/product-detail.ts",
     "./product-detail/client": "./src/api/product-detail-client.ts",
     "./public-category-search": "./src/apis/public-category-search.ts",
+    "./public-category-search-routine": "./src/domain/public-category-search-routine.ts",
     "./public-category-search/client": "./src/api/public-category-search-client.ts",
     "./quantity-basis-compatibility": "./src/domain/quantity-basis-compatibility.ts",
     "./resources/brand": "./src/resources/brand.ts",

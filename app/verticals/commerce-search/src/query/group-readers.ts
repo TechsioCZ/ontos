@@ -1,9 +1,21 @@
-import { PUBLIC_CATEGORY_SEARCH_LIMIT } from '@app/catalog-selection-contracts/public-category-search';
+import {
+  PUBLIC_CATEGORY_SEARCH_LIMIT,
+  PublicCategorySearchRequestSchema,
+} from '@app/catalog-selection-contracts/public-category-search';
 import type { PublicCategorySearchResponse } from '@app/catalog-selection-contracts/public-category-search';
+import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
 import { CommerceSearchContentHitSchema } from '@app/commerce-search-contracts/domain/identity';
 import type { CommerceSearchCategoryHit } from '@app/commerce-search-contracts/domain/identity';
-import { PUBLISHED_CONTENT_SEARCH_LIMIT } from '@app/content-contracts/published-content-search';
+import {
+  PUBLISHED_CONTENT_SEARCH_LIMIT,
+  PublishedContentSearchRequestSchema,
+} from '@app/content-contracts/published-content-search';
 import type { PublishedContentSearchResponse } from '@app/content-contracts/published-content-search';
+import {
+  publishedContentSearchArguments,
+  publishedContentSearchRoutine,
+} from '@app/content-contracts/published-content-search-routine';
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect, Match, Schema } from 'effect';
@@ -79,3 +91,76 @@ export const storefrontGroupReaders = (
           .pipe(Effect.flatMap(answered), Effect.flatMap(contentHits))
       : Effect.succeed([]),
 });
+
+const decodeCategoryRequest = Schema.decodeUnknownEffect(PublicCategorySearchRequestSchema);
+const decodeContentRequest = Schema.decodeUnknownEffect(PublishedContentSearchRequestSchema);
+
+/**
+ * The same two groups read through the owners' published SQL reads (`catalog.public_category_search`,
+ * `content.published_content_search`) inside the caller's own scoped transaction: no owner call. Each request is
+ * decoded with its owner's request schema, so the routine answers exactly what the owner read would.
+ */
+export const storefrontGroupRoutineReaders = (
+  transaction: ScopedTransactionExecutor,
+): OptionalGroupReaders<ReturnType<typeof unavailableCoreQuery>, never> => {
+  const { tenantId } = transaction.scope;
+  return {
+    categories: (intent, binding, limit) =>
+      titleMatched(binding, 'CATEGORY_TITLE')
+        ? decodeCategoryRequest({
+            limit: Math.min(limit, PUBLIC_CATEGORY_SEARCH_LIMIT),
+            locale: binding.discovery.guest.languageTag,
+            query: intent.query,
+            wordPrefix: binding.configuration.options.wordPrefixEnabled,
+          }).pipe(
+            Effect.flatMap(({ limit: max, locale, query, wordPrefix }) =>
+              transaction.invoke(publicCategorySearchRoutine, [locale, query, wordPrefix, max]),
+            ),
+            Effect.mapError(unavailableCoreQuery),
+            Effect.map((rows) =>
+              categoryHits({
+                hits: rows.map(({ categoryId, title }) => ({
+                  categoryRef: {
+                    moduleId: 'commerce.catalog',
+                    resourceId: categoryId,
+                    resourceType: 'commerce.catalog.product-category',
+                    tenantId,
+                  },
+                  title,
+                })),
+              }),
+            ),
+          )
+        : Effect.succeed([]),
+    content: (intent, binding, limit) =>
+      titleMatched(binding, 'CONTENT_TITLE')
+        ? decodeContentRequest({
+            language: binding.discovery.guest.languageTag,
+            limit: Math.min(limit, PUBLISHED_CONTENT_SEARCH_LIMIT),
+            query: intent.query,
+            wordPrefix: binding.configuration.options.wordPrefixEnabled,
+          }).pipe(
+            Effect.flatMap((request) =>
+              transaction
+                .invoke(publishedContentSearchRoutine, publishedContentSearchArguments(request))
+                .pipe(Effect.map((rows) => ({ language: request.language, rows }))),
+            ),
+            Effect.mapError(unavailableCoreQuery),
+            Effect.flatMap(({ language, rows }) =>
+              contentHits({
+                hits: rows.map(({ contentId, ...hit }) => ({
+                  ...hit,
+                  contentRef: {
+                    moduleId: 'commerce.content',
+                    resourceId: contentId,
+                    resourceType: 'commerce.content.content',
+                    tenantId,
+                  },
+                  language,
+                })),
+              }),
+            ),
+          )
+        : Effect.succeed([]),
+  };
+};
