@@ -109,6 +109,7 @@ it.effect('queries only trusted company and rejects wrong company/tenant hits', 
           expect(actualScope).toBe(scope);
           return Effect.succeed([hit]);
         },
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
     );
     expect(hits).toHaveLength(1);
@@ -118,6 +119,7 @@ it.effect('queries only trusted company and rejects wrong company/tenant hits', 
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, selectedLegalEntityId: otherCompany },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
       Effect.flip,
     );
@@ -128,6 +130,7 @@ it.effect('queries only trusted company and rejects wrong company/tenant hits', 
           Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))([
             { ...hit, ref: { ...hit.ref, tenantId: otherCompany } },
           ]).pipe(Effect.orDie),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
       Effect.flip,
     );
@@ -203,7 +206,16 @@ it.effect('full replacement updates titles and prunes deletion only after the sn
       }),
       Effect.provideService(CoreSearchProjectionStore, {
         apply: () => Effect.void,
+        applyChange: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        checkpoint: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        invalidate: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         queryCandidates: () => Effect.succeed([]),
+        queryPage: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        readGeneration: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        readGenerationForWorker: () =>
+          Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        rebuildGeneration: () =>
+          Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         replace: (replacement) => {
           expect(snapshotClosed).toBe(true);
           replacements.push(replacement);
@@ -236,7 +248,16 @@ it.effect('full replacement updates titles and prunes deletion only after the sn
       }),
       Effect.provideService(CoreSearchProjectionStore, {
         apply: () => Effect.void,
+        applyChange: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        checkpoint: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        invalidate: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         queryCandidates: () => Effect.succeed([]),
+        queryPage: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        readGeneration: () => Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        readGenerationForWorker: () =>
+          Effect.die('This projection store double serves only apply, queryCandidates and replace'),
+        rebuildGeneration: () =>
+          Effect.die('This projection store double serves only apply, queryCandidates and replace'),
         replace: () => Effect.die('cross-tenant replace'),
       }),
     );

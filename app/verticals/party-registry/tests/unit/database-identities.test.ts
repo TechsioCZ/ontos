@@ -18,7 +18,6 @@ import {
 import {
   PARTY_REGISTRY_REQUEST_DATABASE_GRANTS,
   PARTY_REGISTRY_WORKER_DATABASE_GRANTS,
-  PRUNE_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
 } from '../../src/db/database-grants.ts';
 
 it('publishes the complete Party identity contract without changing its roles or authority', () => {
@@ -96,7 +95,7 @@ it('grants only request-scope trust routines and grants none to the worker', () 
     'trust.current_legal_entity_id()',
     'trust.auth_binding_issuing_legal_entity(uuid,uuid)',
     'trust.lock_access_scope_fence(uuid,uuid)',
-    PRUNE_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
+    'contacts.sweep_expired_gateway_assertion_redemptions(double precision,integer)',
     'party.issue_ico_correlation_witness(uuid)',
     'party.observe_ico_correlation_coverage(uuid[],jsonb)',
   ]);

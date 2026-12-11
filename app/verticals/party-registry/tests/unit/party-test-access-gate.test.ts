@@ -97,6 +97,8 @@ it.layer(control.layer)('the Party test gate through the production prepare path
         decide: gate.decide,
         decideMany: gate.decideMany,
         list: gate.list,
+        listMany: gate.listMany,
+        listResolutions: gate.listResolutions,
         selectableLegalEntities: gate.selectableLegalEntities,
       };
       const outcome = yield* Effect.result(prepareOf(bindAccessGate(bare, ports)));

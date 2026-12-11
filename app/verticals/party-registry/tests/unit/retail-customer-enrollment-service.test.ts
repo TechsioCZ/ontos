@@ -27,6 +27,7 @@ import { evaluatePartySubjectEvidence } from '../../src/policies/create-party-wi
 import { tenantIdentityWriteLockKey } from '../../src/services/party-identifier-claim.service.ts';
 import { retailCustomerEnrollmentService } from '../../src/services/retail-customer-enrollment.service.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const TENANT = '10000000-0000-4000-8000-000000000001';
 const COMPANY = '20000000-0000-4000-8000-000000000001';
@@ -309,7 +310,7 @@ it.effect('recovers only the exact committed Create idempotency result without r
     expect(fixture.queries).toHaveLength(queries);
     expect(fixture.queries.some((query) => query.table === 'identity_write_lock')).toBe(false);
     expect(fixture.harness.snapshot().committed).toHaveLength(1);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('fences mutating proof with the native tenant identity key before reading the Party decision', () =>
@@ -321,7 +322,7 @@ it.effect('fences mutating proof with the native tenant identity key before read
       { params: [TENANT, fixture.invocationId, 1], table: 'party_match_decisions' },
     ]);
     expect(fixture.queries.filter((query) => query.table === 'identity_write_lock')).toHaveLength(1);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('proves a committed owned Create and derives its retained canonical PERSON reference', () =>
@@ -330,7 +331,7 @@ it.effect('proves a committed owned Create and derives its retained canonical PE
     expect(yield* fixture.service.prove(payloadOf(fixture.invocationId))).toEqual(partyRef);
     expect(fixture.queries.some((query) => query.table === 'party_aliases')).toBe(true);
     expect(fixture.queries.some((query) => query.table === 'parties')).toBe(true);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 const foreignOwnershipCases: readonly (readonly [string, ScopeOverrides])[] = [
@@ -359,7 +360,7 @@ for (const [label, overrides] of foreignOwnershipCases) {
       ).toBe(true);
       expect(yield* service.lookup(lookupOf({ evidence: matchingEvidence }))).toMatchObject({ state: 'NOT_STARTED' });
       expect(fixture.queries).toEqual([]);
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
   );
 }
 
@@ -385,7 +386,7 @@ it.effect('rejects mismatched evidence scope before native resolution or owner l
       ).toBe(true);
     }
     expect(fixture.queries).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('rejects an absent required company before owner lookup', () =>
@@ -402,7 +403,7 @@ it.effect('rejects an absent required company before owner lookup', () =>
       ),
     ).toBe(true);
     expect(fixture.queries).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('refuses an unknown original invocation before reading owner data', () =>
@@ -412,7 +413,7 @@ it.effect('refuses an unknown original invocation before reading owner data', ()
       Predicate.isTagged(yield* fixture.service.prove(payloadOf(OTHER)).pipe(Effect.flip), 'PartyEvidenceInsufficient'),
     ).toBe(true);
     expect(fixture.queries).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('returns native REJECTED lookup and refuses proof for a permission-rejected Create', () =>
@@ -430,7 +431,7 @@ it.effect('returns native REJECTED lookup and refuses proof for a permission-rej
       ),
     ).toBe(true);
     expect(store.queries).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect(
@@ -486,7 +487,7 @@ it.effect(
         ),
       ).toBe(true);
       expect(store.queries).toEqual([]);
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('returns native RUNNING without reading owner results until the Create commits', () =>
@@ -531,7 +532,7 @@ it.effect('returns native RUNNING without reading owner results until the Create
     expect(store.queries).toEqual([]);
     yield* Deferred.succeed(release, true);
     yield* Fiber.join(fiber);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('allows unresolved AMBIGUOUS recovery but refuses to derive a customer Party', () =>
@@ -548,7 +549,7 @@ it.effect('allows unresolved AMBIGUOUS recovery but refuses to derive a customer
       ),
     ).toBe(true);
     expect(fixture.queries.some((query) => query.table === 'parties')).toBe(false);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 const invalidRetainedCases: readonly (readonly [string, OwnerStoreOptions])[] = [
@@ -580,7 +581,7 @@ for (const [label, input] of [
         ),
       ).toBe(true);
       expect(fixture.harness.snapshot().committed).toHaveLength(1);
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
   );
 }
 
@@ -594,7 +595,7 @@ for (const [label, input] of invalidRetainedCases) {
           'PartyEvidenceInsufficient',
         ),
       ).toBe(true);
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
   );
 }
 
@@ -632,6 +633,6 @@ for (const [label, overrides] of invalidProofCases) {
         ),
       ).toBe(true);
       expect(fixture.queries.map((query) => query.table)).toEqual(['identity_write_lock', 'party_match_decisions']);
-    }),
+    }).pipe(withStubbedPersistenceStaffWriters),
   );
 }
