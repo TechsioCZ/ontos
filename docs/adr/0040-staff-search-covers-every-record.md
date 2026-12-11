@@ -41,11 +41,16 @@ staff member could open such a record but never find it.
   (the reservation create worker writes the entry in the finalizer's transaction), Stock Locations and Source
   Conflicts; Customer Context Saved Addresses (owner-checked) and Customer Groups; Catalog Brands (current-state read,
   `unrecorded-legal-entity`), Product Units, Attribute Definitions, Controlled Attribute Values and Product Types (each
-  under a new tenant detail read); Content revisions (preview read, variant as record key).
+  under a new tenant detail read); Content revisions (preview read, variant as record key); Assortment Rules and Rule
+  Revisions (Tenant records, `unrecorded-legal-entity`; a Rule's entry expires when its retirement takes effect) and
+  Applicability Bindings and Closed Assortment Boundaries (owner-checked by `assortment.staff_search_visible_*`, current
+  from their effective start until their end), each under a new staff detail read `commerce.assortment.<record>.read`,
+  with a Tenant-wide rebuild Action for records written before; Symmy jobs and synchronous admissions (new staff detail
+  reads `integration.symmy.import-job.read` and `integration.symmy.sync-admission.read`; every execution transition and
+  retention purge rewrites the entry).
 - Not yet indexed, with the reason: the Customer Context profiles (no text of their own; their name is the Party's,
   which is indexed), Commerce Order (no staff read: only the buyer opens an Order), Tax finalization (its read is the
-  Order's actor read), Assortment rules, bindings, boundaries and revisions (dated and foreign-owner currentness),
-  Symmy jobs and admissions (only the integration principal opens them).
+  Order's actor read).
 - An owner visibility read is a governed read with its own declaration; roles that search owner-checked units need
   its grant.
 - Latency of a page with owner-checked hits includes one owner round trip per owning module per Core page.

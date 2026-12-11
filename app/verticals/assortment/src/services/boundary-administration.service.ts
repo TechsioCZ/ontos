@@ -21,6 +21,8 @@ import {
 } from '../actions/boundary-administration-support.ts';
 import type { BoundaryAdmissionEvidence } from '../actions/boundary-administration-support.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
+import { assortmentStaffEntryWriter } from './assortment-staff-index.service.ts';
+import type { AssortmentStaffEntryWriter } from './assortment-staff-index.service.ts';
 
 type Failure = InstanceType<typeof AssortmentPolicyPersistenceUnavailable>;
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -788,5 +790,31 @@ export const boundaryAdministrationPersistenceForScope = (
   );
   return { create, end, replace };
 };
+/**
+ * The boundary administration whose writes also rewrite the staff search entries of the Boundaries they created or
+ * ended, in the same transaction (`assortmentStaffEntryWriter`).
+ */
+export const assortmentStaffSearchedBoundaryAdministration = (
+  administration: ReturnType<typeof boundaryAdministrationPersistenceForScope>,
+  write: AssortmentStaffEntryWriter,
+): BoundaryAdministrationService => ({
+  create: (input) =>
+    Effect.tap(administration.create(input), (result) =>
+      'boundaryId' in result ? write({ boundaries: [result.boundaryId] }) : Effect.void,
+    ),
+  end: (input) =>
+    Effect.tap(administration.end(input), (result) =>
+      'ended' in result ? write({ boundaries: [input.boundaryRef.resourceId] }) : Effect.void,
+    ),
+  replace: (input) =>
+    Effect.tap(administration.replace(input), (result) =>
+      'createdBoundaryId' in result
+        ? write({ boundaries: [input.existingBoundaryRef.resourceId, result.createdBoundaryId] })
+        : Effect.void,
+    ),
+});
+
 export const boundaryAdministrationService = (tx: ScopedTransaction, scope: OperationalScope) =>
-  Effect.succeed(boundaryAdministrationPersistenceForScope(tx, scope));
+  Effect.map(assortmentStaffEntryWriter(tx, scope), (write) =>
+    assortmentStaffSearchedBoundaryAdministration(boundaryAdministrationPersistenceForScope(tx, scope), write),
+  );
