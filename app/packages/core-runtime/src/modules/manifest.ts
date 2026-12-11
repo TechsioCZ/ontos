@@ -41,7 +41,7 @@ import {
   shellSearchPresentationPageIssue,
   validateShellContributions,
 } from './shell-contribution.ts';
-import { CoreSearchStaffUnitSchema } from '../search/foundation/contracts.ts';
+import { CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN, CoreSearchStaffUnitSchema } from '../search/foundation/contracts.ts';
 import type { OntosShellContributions } from './shell-contribution.ts';
 import {
   OntosModuleIdSchema,
@@ -330,17 +330,19 @@ export const OntosStaffSearchRegistrationSchema = Schema.Struct({
     }),
   ),
   /**
-   * The owner's batched staff visibility read of an owner-checked unit: its read key and its path under
-   * the owner's API base. Core's candidates of the unit leave the server only as this read admits them.
+   * The owner's published staff visibility function of an owner-checked unit (`<schema>.<name>`, in the
+   * module's own schema): Core's page statement admits an entry of the unit only when it names the record.
    */
   ownerVisibility: Schema.optionalKey(
     Schema.Struct({
-      path: Schema.String.check(Schema.isPattern(/^\/reads\/[a-z\d]+(?:-[a-z\d]+)*$/u)),
-      readKey: OntosReadKeySchema,
+      sqlFunction: Schema.String.check(Schema.isPattern(CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN)),
     }),
   ),
   unit: CoreSearchStaffUnitSchema,
 });
+
+/** The database schema of a module's own tables and functions: its id with `.` and `-` as `_`. */
+const moduleSchemaOf = (moduleId: string): string => moduleId.replaceAll(/[.-]/gu, '_');
 
 /** The staff visibility dimension that names the company of an entry. */
 const STAFF_LEGAL_ENTITY_DIMENSION = 'legal-entity';
@@ -484,7 +486,7 @@ const staffSearchRegistrationsIssue = (
     readonly listRead?: Parameters<typeof staffSearchListReadIssue>[0] & {
       readonly legalEntityScope?: (typeof LEGAL_ENTITY_SCOPES)[number];
     };
-    readonly ownerVisibility?: { readonly readKey: string };
+    readonly ownerVisibility?: { readonly sqlFunction: string };
     readonly unit: typeof CoreSearchStaffUnitSchema.Encoded;
   }[],
   moduleId: string,
@@ -520,8 +522,8 @@ const staffSearchRegistrationsIssue = (
     if (readScopeIssue !== undefined) {
       return readScopeIssue;
     }
-    if (ownerVisibility !== undefined && !ownerVisibility.readKey.startsWith(`${moduleId}.`)) {
-      return `staff search unit ${unit.resourceType} binds visibility read ${ownerVisibility.readKey}, which is not a read of module ${moduleId}`;
+    if (ownerVisibility !== undefined && !ownerVisibility.sqlFunction.startsWith(`${moduleSchemaOf(moduleId)}.`)) {
+      return `staff search unit ${unit.resourceType} binds visibility function ${ownerVisibility.sqlFunction}, which is not a function of module ${moduleId}`;
     }
   }
   return undefined;
@@ -675,11 +677,10 @@ export interface OntosStaffSearchListReadInput {
   readonly read: AnyReadRegistration;
 }
 
-/** The owner's batched staff visibility read of an owner-checked unit, as the owner writes it. */
+/** The owner's published staff visibility function of an owner-checked unit, as the owner writes it. */
 export interface OntosStaffSearchOwnerVisibilityInput {
-  /** The read's path under the owner's API base (`/reads/<name>`). */
-  readonly path: string;
-  readonly read: AnyReadRegistration;
+  /** `<module schema>.<function>` (`CoreSearchStaffOwnerVisibility`). */
+  readonly sqlFunction: string;
 }
 
 /** A staff search registration as the owner writes it. */
@@ -1237,33 +1238,6 @@ const resolveStaffSearchListRead = (
 };
 
 /**
- * Resolves an owner's batched staff visibility read against its registered descriptor: a genuine read
- * registration of this module, governed by its own declaration. Its path is the owner's API path of it.
- */
-const resolveStaffSearchOwnerVisibility = (
-  ownerVisibility: OntosStaffSearchOwnerVisibilityInput,
-  resourceType: string,
-  moduleId: string,
-): NonNullable<(typeof OntosStaffSearchRegistrationSchema.Encoded)['ownerVisibility']> => {
-  assertExactKeys(ownerVisibility, ['path', 'read'], 'staff search owner visibility read');
-  const { path, read } = ownerVisibility;
-  const label = `staff search unit ${resourceType}`;
-  if (!isReadRegistration(read)) {
-    throw invalidManifest(`${label} must bind a real visibility Read registration created by defineRead`);
-  }
-  const descriptor: {
-    readonly accessDeclaration?: AccessDeclaration | undefined;
-    readonly owningModuleKey: string;
-    readonly readKey: string;
-  } = governedReadRegistration(read).descriptor;
-  assertOwner(descriptor.owningModuleKey, moduleId, `${label} visibility read`);
-  if (descriptor.accessDeclaration === undefined) {
-    throw invalidManifest(`${label} binds visibility read ${descriptor.readKey}, which declares no governed access`);
-  }
-  return { path, readKey: descriptor.readKey };
-};
-
-/**
  * The deployment form of staff search registrations of module `moduleId`, each unit a resource type of `resourceTypes`:
  * each owner registration with its list read resolved against the read's registered descriptor, decoded strictly and
  * checked for ownership, uniqueness, company scope and field gate coverage.
@@ -1287,9 +1261,7 @@ const projectStaffSearch = (
           unbound,
           listRead === undefined ? undefined : resolveStaffSearchListRead(listRead, registration, moduleId),
         ),
-        ownerVisibility === undefined
-          ? undefined
-          : resolveStaffSearchOwnerVisibility(ownerVisibility, registration.unit.resourceType, moduleId),
+        ownerVisibility === undefined ? undefined : { sqlFunction: ownerVisibility.sqlFunction },
       ),
     );
   });
@@ -1571,9 +1543,7 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
                       read: listRead.read,
                     }),
               ),
-              ownerVisibility === undefined
-                ? undefined
-                : Object.freeze({ path: ownerVisibility.path, read: ownerVisibility.read }),
+              ownerVisibility === undefined ? undefined : Object.freeze({ sqlFunction: ownerVisibility.sqlFunction }),
             ),
           ),
         ),

@@ -49,13 +49,12 @@ describe('Commerce Customer Context staff search registration', () => {
     expect(group?.ownerVisibility).toBeUndefined();
   });
 
-  it('indexes the Saved Address as owner-checked under its detail read and its batched visibility read', () => {
+  it('indexes the Saved Address as owner-checked under its detail read and its published visibility function', () => {
     expect(adoptionOf(SAVED_ADDRESS)).toStrictEqual([{ kind: 'indexed' }]);
     const savedAddress = registrations.find(({ unit }) => unit.resourceType === SAVED_ADDRESS);
     expect(savedAddress?.listRead?.readKey).toBe('commerce.customer-context.api.saved-address-detail');
     expect(savedAddress?.ownerVisibility).toStrictEqual({
-      path: '/reads/staff-search-visibility',
-      readKey: 'commerce.customer-context.api.staff-search-visibility',
+      sqlFunction: 'commerce_customer_context.staff_search_visible_saved_addresses',
     });
     // Both indexed texts are personal data: a caller denied the detail read's personal field group sees neither.
     expect(savedAddress?.listRead?.fieldGates.map(({ gates }) => gates)).toStrictEqual([

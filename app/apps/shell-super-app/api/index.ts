@@ -274,7 +274,6 @@ import { EmailRequestDatabaseLive } from './email/request-database.ts';
 import { EmailDeliveryRequests, ShellEmailReceiptHandlersLive } from './email/transport.ts';
 import type { EmailDeliveryQuery } from './email/transport.ts';
 import { DocumentHomeCorrelationId, resolveDocumentHome } from './modules/shell-document-home.ts';
-import { OntosSearchOwnerGatewayLive } from './modules/owner-visibility-gateway.ts';
 import {
   admitSymmyCaller,
   SymmyHostMount,
@@ -5486,13 +5485,12 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   );
-  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; it asks an owner
-  // only the batched visibility of its owner-checked candidates, as the caller.
+  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; an owner-checked
+  // unit's owner visibility function runs inside Core's page statement, so no owner is called.
   const ontosSearchFactoryLayer = OntosSearchFactoryLive.pipe(
     Layer.provide(
       OntosSearchCorpusLive.pipe(Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, databaseIdentitiesLive))),
     ),
-    Layer.provide(OntosSearchOwnerGatewayLive.pipe(Layer.provide(shellReadAuthorityLayer))),
   );
   const shellGovernedReadsLayer = Layer.unwrap(
     GatewayIssuer.pipe(

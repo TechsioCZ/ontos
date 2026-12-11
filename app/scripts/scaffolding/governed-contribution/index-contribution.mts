@@ -129,13 +129,11 @@ export interface StaffIndexListReadConfig {
 }
 
 /**
- * The owner's batched staff visibility read of an owner-checked unit: the owner module exporting the
- * Read registration, its export and its API path (`/reads/<name>`).
+ * The owner's published staff visibility function of an owner-checked unit (`<module schema>.<name>`,
+ * DATABASE_TRUST_BOUNDARIES "Owner-published read functions").
  */
 export interface StaffIndexOwnerVisibilityConfig {
-  readonly module: string;
-  readonly path: string;
-  readonly read: string;
+  readonly sqlFunction: string;
 }
 
 export interface IndexContributionScaffoldConfig {
@@ -243,18 +241,13 @@ const LIST_READ_MODULE = /^\.\/(?:[a-z0-9][a-z0-9.-]*\/)*[a-z0-9][a-z0-9.-]*\.ts
 const LIST_READ_EXPORT = /^[A-Za-z_$][\w$]*$/u;
 const ACCESS_KEY = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
 
-const OWNER_VISIBILITY_PATH = /^\/reads\/[a-z\d]+(?:-[a-z\d]+)*$/u;
+const OWNER_VISIBILITY_FUNCTION = /^[a-z][a-z\d_]{0,62}\.[a-z][a-z\d_]{0,62}$/u;
 
-/** The owner visibility read, refused unless it names a module of the owner, an exported value and a read path. */
+/** The owner visibility function, refused unless it is one schema-qualified lowercase function name. */
 const validOwnerVisibility = (ownerVisibility: StaffIndexOwnerVisibilityConfig): StaffIndexOwnerVisibilityConfig =>
-  LIST_READ_MODULE.test(ownerVisibility.module) &&
-  !ownerVisibility.module.includes('..') &&
-  LIST_READ_EXPORT.test(ownerVisibility.read) &&
-  OWNER_VISIBILITY_PATH.test(ownerVisibility.path)
-    ? { module: ownerVisibility.module, path: ownerVisibility.path, read: ownerVisibility.read }
-    : raiseScaffoldFailure(
-        'the owner visibility read must be <./module.ts>#<export>@/reads/<name> of the owner module',
-      );
+  OWNER_VISIBILITY_FUNCTION.test(ownerVisibility.sqlFunction)
+    ? { sqlFunction: ownerVisibility.sqlFunction }
+    : raiseScaffoldFailure('the owner visibility function must be <schema>.<function> of the owner module');
 
 /** The bound list read, refused unless it names a module of the owner, an exported value and well-formed gates. */
 const validListRead = (listRead: StaffIndexListReadConfig): StaffIndexListReadConfig => {
@@ -443,11 +436,9 @@ const renderListRead = (listRead: StaffIndexListReadConfig | undefined): string 
         .map(({ field, gates }) => `{ field: '${field}', gates: [${quoted(gates)}] }`)
         .join(', ')}], read: ${listRead.read} },`;
 
-/** The owner visibility read as the registration names it: its path and the imported Read registration. */
+/** The owner visibility function as the registration names it. */
 const renderOwnerVisibility = (ownerVisibility: StaffIndexOwnerVisibilityConfig | undefined): string =>
-  ownerVisibility === undefined
-    ? ''
-    : ` ownerVisibility: { path: '${ownerVisibility.path}', read: ${ownerVisibility.read} },`;
+  ownerVisibility === undefined ? '' : ` ownerVisibility: { sqlFunction: '${ownerVisibility.sqlFunction}' },`;
 
 /** The constant of the registrations module that names `dimension`. */
 const dimensionConstant = (dimension: string): string => `${toCamelCase(dimension)}Dimension`;
@@ -1315,10 +1306,7 @@ const decideAdoption = Effect.fn('IndexContributionScaffold.decideAdoption')(fun
   const registration: OntosStaffSearchRegistrationInput =
     ownerVisibility === undefined
       ? listed
-      : {
-          ...listed,
-          ownerVisibility: { path: ownerVisibility.path, read: yield* loadListRead(vertical, ownerVisibility) },
-        };
+      : { ...listed, ownerVisibility: { sqlFunction: ownerVisibility.sqlFunction } };
   const [serialized] = yield* tryScaffold(
     'the staff search registration violates the module manifest rules',
     () =>
@@ -1366,14 +1354,11 @@ export const planIndexContributionScaffold = Effect.fn('IndexContributionScaffol
     }
     const registered = yield* tryScaffold('failed to register the staff search unit', () =>
       importListRead(
-        importListRead(
-          syncDimensionConstants(
-            patchStaffSearchRegistration(current, renderStaffIndexRegistration(plan), alreadyRegistered),
-            plan.declaration.dimensions,
-          ),
-          plan.listRead,
+        syncDimensionConstants(
+          patchStaffSearchRegistration(current, renderStaffIndexRegistration(plan), alreadyRegistered),
+          plan.declaration.dimensions,
         ),
-        plan.ownerVisibility,
+        plan.listRead,
       ),
     );
     const wired = yield* tryScaffold('failed to wire the staff search registrations into the manifest', () =>
