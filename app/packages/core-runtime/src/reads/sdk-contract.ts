@@ -7,7 +7,11 @@ import type { Effect, Schema } from 'effect';
 import type { AccessDecision, ParentReadRequirement } from '../access/decision/contract.ts';
 import type { ListAccessPredicate } from '../access/decision/list-access.ts';
 import type { GateCarrier } from '../access/enforcement/contract.ts';
-import type { OwnerAuthorizationInput, OwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
+import type {
+  OwnerAuthorizationDecision,
+  OwnerAuthorizationInput,
+  OwnerAuthorizationOverlay,
+} from '../access/enforcement/owner-overlay.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import type { CoreTransaction } from '../db/types.ts';
 import type { OwnerTransactionOpening } from '../execution/contract.ts';
@@ -100,6 +104,12 @@ export interface RunFormReadInput {
   readonly facts: ExecutionFacts<RequestExecution>;
   readonly lease: ExecutionLease;
   readonly listAccess?: ListAccessPredicate;
+  /**
+   * The owner rule's answer the admission transaction gave, when the read was admitted in a governed transaction:
+   * decided there under the same fence, scope install, seal and trusted time, before any module code. The session
+   * then skips its opening check (`KernelSessionOpenOptions.ownerDecided`); absent, the session decides it.
+   */
+  readonly ownerDecidedAtAdmission?: OwnerAuthorizationDecision;
   /** The owner rule's question, completed with each transaction's `operationAt`. */
   readonly ownerQuestion: Omit<OwnerAuthorizationInput, 'operationAt'>;
   readonly permissionTargetMetadata: ActionPolicyTarget;

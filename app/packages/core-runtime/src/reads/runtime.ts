@@ -77,7 +77,11 @@ import {
 } from '../permissions/context-access.ts';
 import { LEGAL_ENTITY_PERMISSION_KEYS } from '../permissions/context-permissions.ts';
 import { OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
-import type { OwnerAccessFacts, OwnerAuthorizationTarget } from '../access/enforcement/owner-overlay.ts';
+import type {
+  OwnerAccessFacts,
+  OwnerAuthorizationDecision,
+  OwnerAuthorizationTarget,
+} from '../access/enforcement/owner-overlay.ts';
 import { validateReadEvidenceMetadata } from './context.ts';
 import type {
   AtomicResolvedReadPermissionTarget,
@@ -1791,6 +1795,7 @@ const readRuntimeFromDependencies = <
       readonly admittedCompositionRevision: string | undefined;
       readonly executionRevision: string;
       readonly gateAuthorization: ReadGateAuthorization;
+      readonly ownerDecidedAtAdmission: OwnerAuthorizationDecision | undefined;
       readonly ownerQuestion: ReturnType<typeof ownerQuestionOf>;
       readonly permissionTargetMetadata: ActionPolicyTarget;
       readonly scope: OperationalScope;
@@ -1803,44 +1808,48 @@ const readRuntimeFromDependencies = <
               withOptional(
                 withOptional(
                   withOptional(
-                    {
-                      access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
-                      decodedInput,
-                      deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
-                      facts: {
-                        compositionRevision: admitted.admittedCompositionRevision,
-                        identity: requestExecutionOf(principal),
-                        operationKey: descriptor.readKey,
-                        owningModuleKey: descriptor.owningModuleKey,
-                      },
-                      lease: (effect) =>
-                        withReadExecution(
-                          {
-                            loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
-                            ownerRegistration: options.ownerRegistration,
-                            phase: 'execution',
-                            registration: input.registration,
-                            revision: admitted.executionRevision,
-                            scope: admitted.scope,
-                          },
-                          effect,
+                    withOptional(
+                      {
+                        access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
+                        decodedInput,
+                        deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
+                        facts: {
+                          compositionRevision: admitted.admittedCompositionRevision,
+                          identity: requestExecutionOf(principal),
+                          operationKey: descriptor.readKey,
+                          owningModuleKey: descriptor.owningModuleKey,
+                        },
+                        lease: (effect) =>
+                          withReadExecution(
+                            {
+                              loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
+                              ownerRegistration: options.ownerRegistration,
+                              phase: 'execution',
+                              registration: input.registration,
+                              revision: admitted.executionRevision,
+                              scope: admitted.scope,
+                            },
+                            effect,
+                          ),
+                        ownerQuestion: admitted.ownerQuestion,
+                        permissionTargetMetadata: admitted.permissionTargetMetadata,
+                        queryHash,
+                        scope: admitted.scope,
+                        usesAccessGate,
+                        workloadAdmission: withOptional(
+                          { carrier: accessCarrier },
+                          'decision',
+                          admitted.gateAuthorization.mainAccessDecision,
                         ),
-                      ownerQuestion: admitted.ownerQuestion,
-                      permissionTargetMetadata: admitted.permissionTargetMetadata,
-                      queryHash,
-                      scope: admitted.scope,
-                      usesAccessGate,
-                      workloadAdmission: withOptional(
-                        { carrier: accessCarrier },
-                        'decision',
-                        admitted.gateAuthorization.mainAccessDecision,
-                      ),
-                    },
-                    'listAccess',
-                    admitted.gateAuthorization.listAccess,
+                      },
+                      'listAccess',
+                      admitted.gateAuthorization.listAccess,
+                    ),
+                    'audience',
+                    input.audience,
                   ),
-                  'audience',
-                  input.audience,
+                  'ownerDecidedAtAdmission',
+                  admitted.ownerDecidedAtAdmission,
                 ),
                 'shellAccess',
                 isBoundShellSystemRead(input.registration, shellSystemReads) && accessDecision !== undefined
@@ -1852,6 +1861,24 @@ const readRuntimeFromDependencies = <
           ),
         ),
       );
+
+    /** The owner rule of a `{ run }` read, decided in its governed admission transaction (`ownerDecidedAtAdmission`). */
+    const decideOwnerAtAdmission = Effect.fn('ReadRuntime.decideOwnerAtAdmission')(function* decideOwnerAtAdmission(
+      governedEntry: GovernedTransactionEntry,
+      scope: OperationalScope,
+      ownerQuestion: ReturnType<typeof ownerQuestionOf>,
+      mainAccessDecision: ReadGateAuthorization['mainAccessDecision'],
+    ) {
+      const opening = yield* governedEntry.open(scope);
+      const sealed = bindScopedWorkloadAdmission(
+        opening.executor,
+        { carrier: accessCarrier, scope },
+        mainAccessDecision,
+      );
+      return yield* ownerAuthorizationOverlay
+        .authorize(sealed.transaction, Object.freeze({ ...ownerQuestion, operationAt: opening.operationAt }))
+        .pipe(Effect.ensuring(Effect.sync(sealed.close)));
+    });
 
     const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
       executor: CoreDbExecutor,
@@ -2048,6 +2075,14 @@ const readRuntimeFromDependencies = <
       const accessAnswers = yield* answerReadAccessQuestions(gateAuthorization, scope, ownedTransaction);
       const ownerQuestion = ownerQuestionOf(scope, ownerAuthorizationTargets, accessTarget, accessOwnerFacts);
       if (getReadRun(input.registration) !== undefined) {
+        // In a governed admission transaction the owner rule is decided here (PF-SETTLE), before any module code:
+        // the scope install, workload seal and trusted time this transaction completes are what the session's
+        // opening check would open again in a transaction of its own only to roll it back. Every transaction the
+        // read opens later still decides the rule again.
+        const ownerDecidedAtAdmission =
+          governedEntry === undefined
+            ? undefined
+            : yield* decideOwnerAtAdmission(governedEntry, scope, ownerQuestion, gateAuthorization.mainAccessDecision);
         // Admitted: the caller runs it after the admission transaction ended (see below).
         return {
           _tag: 'AdmittedRun' as const,
@@ -2056,6 +2091,7 @@ const readRuntimeFromDependencies = <
             admittedCompositionRevision,
             executionRevision,
             gateAuthorization,
+            ownerDecidedAtAdmission,
             ownerQuestion,
             permissionTargetMetadata,
             scope,
