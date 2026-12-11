@@ -251,7 +251,8 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
     service and abandons its running runs in one transaction. A run of an older epoch cannot seal or promote.
     Recovery then rebuilds every tuple of that seller from the root. Other sellers are untouched.
 - **Freshness**: an owner commit wakes the runner through a Core outbox primitive. Freshness is measured from the
-  owner commit to the last affected serving lane. For up to five minutes from the seal's start, a Catalog-only
+  owner commit to the last affected serving lane. For up to five minutes after the oldest Catalog change the lane has
+  not applied (Catalog dates each impact in its ledger, so the age of the seal does not matter), a Catalog-only
   change with a complete Product-local impact suffix can serve unaffected hits while the runner catches up, without
   publishing stale totals, facets, or complete-set evidence. A catch-up commits Core and re-seals the lane while
   storefront reads are in flight; a read refused because its publication moved runs again against the new one. Shared impacts, freshness gaps, or changed admission,
