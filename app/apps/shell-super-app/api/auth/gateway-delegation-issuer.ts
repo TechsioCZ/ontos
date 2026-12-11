@@ -21,7 +21,12 @@ import {
 } from '@app/core-runtime';
 import type { OperationContextError, TenantModuleState } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import type { GatewayActorClaim, GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
+import type {
+  GatewayActorClaim,
+  GatewayContextResponse,
+  GatewayDelegatedContextRequestSchema,
+} from '@app/shared-contracts';
+import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import {
   GATEWAY_ASSERTION_TTL_SECONDS,
   GatewayActorClaimSchema,
@@ -898,6 +903,28 @@ const issueWithin = Effect.fn('GatewayDelegation.issueWithin')(function* issueWi
 });
 
 /**
+ * A delegated context answers a module caller, which calls the approved owner release at its own backend, not through
+ * the Shell's module-API relay (documents keep the relay). A delegation to the Shell keeps the Shell's own path. The
+ * receiving owner checks the signed revision and its own build on every assertion, as the relay checked them.
+ */
+const addressedToOwnerRelease = Effect.fn('GatewayDelegation.addressedToOwnerRelease')(
+  function* addressedToOwnerRelease(response: GatewayContextResponse) {
+    const installed = yield* (yield* ShellInstalledModuleCatalog).load.pipe(
+      Effect.mapError(delegationUnavailable('installed_release_unavailable')),
+    );
+    if (installed.composition.revision !== response.compositionRevision) {
+      return yield* delegationUnavailable('release_changed')();
+    }
+    const owner = installed.composition.modules.find(
+      ({ deployment }) => response.apiBaseUrl === moduleReleaseApiBaseUrl(deployment.appId, deployment.buildMarker),
+    );
+    return owner === undefined
+      ? response
+      : { ...response, apiBaseUrl: new URL(`/${owner.deployment.appId}-api`, owner.backend.baseUrl).toString() };
+  },
+);
+
+/**
  * Module-to-module capability issuance. Every refusal writes one warning with the step that refused it and what the
  * issuer knew by then: the calling module once its key bound one, the subject's tenant once the subject was admitted.
  */
@@ -906,6 +933,7 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
     const learned = yield* Ref.make<RefusalContext>({});
     const { audience } = input.payload;
     return yield* issueWithin(input, learned).pipe(
+      Effect.flatMap(addressedToOwnerRelease),
       Effect.tapErrorTag('GatewayDelegationError', (refusal) =>
         Ref.get(learned).pipe(
           Effect.flatMap((context) =>
