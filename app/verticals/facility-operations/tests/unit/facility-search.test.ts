@@ -170,17 +170,18 @@ it.effect('publishes the whole snapshot when a valid device has no serial, inclu
   }),
 );
 
-it.effect('returns verified Core relevance v1 for exact, prefix and identifier facility matches', () =>
+it.effect('returns exact, prefix and identifier facility matches without inventing legacy candidate relevance', () =>
   Effect.gen(function* relevance() {
     const store = makeInMemoryCoreSearchProjectionStore();
     const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
     yield* publishFacilitySearch(workerContext('rebuild'), snapshot).pipe(
       Effect.provideService(CoreSearchProjectionStore, store),
     );
-    expect((yield* searchFacilityAsset(runtime, 'Čerpadlo'))[0]?.relevance).toEqual({ score: 900, version: '1' });
-    expect((yield* searchFacilityAsset(runtime, 'čerp'))[0]?.relevance).toEqual({ score: 800, version: '1' });
-    expect((yield* searchFacilityAsset(runtime, 'erpad'))[0]?.relevance).toEqual({ score: 700, version: '1' });
-    expect((yield* searchFacilityAsset(runtime, 'INV-01'))[0]?.relevance).toEqual({ score: 100, version: '1' });
+    for (const query of ['Čerpadlo', 'čerp', 'erpad', 'INV-01']) {
+      const hits = yield* searchFacilityAsset(runtime, query);
+      expect(hits.map(({ ref }) => ref.resourceId)).toEqual([`${company}.asset-1`]);
+      expect(hits[0]?.relevance).toBeUndefined();
+    }
   }),
 );
 
@@ -201,8 +202,8 @@ it.effect('finds allowed asset and current-file evidence only inside its company
       const hits = yield* searchFacilityAsset(runtime, query);
       expect(hits.map((hit) => hit.ref.resourceId)).toEqual([`${company}.asset-1`]);
       const hitKeys = Object.keys(hits[0] ?? {});
-      expect(hitKeys.length).toBe(4);
-      for (const key of ['ref', 'relevance', 'selectedLegalEntityId', 'title']) {
+      expect(hitKeys.length).toBe(3);
+      for (const key of ['ref', 'selectedLegalEntityId', 'title']) {
         expect(hitKeys).toContain(key);
       }
     }
