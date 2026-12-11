@@ -322,8 +322,7 @@ const withAccessCarriers = <Contract extends object>(
   return { ...contract, ...declared };
 };
 
-/** Build-tool seam. Returns copied, frozen data and never returns a handler or Schema value. */
-export const extractVerticalRuntimeSafeDescriptors = (
+const copyVerticalRuntimeSafeDescriptors = (
   registration: VerticalRuntimeRegistration,
 ): VerticalRuntimeSafeDescriptors => {
   const runtime = requirePrivateRuntime(registration);
@@ -372,4 +371,24 @@ export const extractVerticalRuntimeSafeDescriptors = (
     Object.assign(descriptors, { requirements: runtime.requirements });
   }
   return Object.freeze(descriptors);
+};
+
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by the immutable registration: its frozen descriptors live exactly as long as it does.
+const safeDescriptorsOf = new WeakMap<VerticalRuntimeRegistration, VerticalRuntimeSafeDescriptors>();
+
+/**
+ * Build-tool seam. Returns copied, frozen data and never returns a handler or Schema value. A registration never
+ * changes, so its descriptors are copied once and the same frozen value is returned for every later call (every owner
+ * call of a request reads them).
+ */
+export const extractVerticalRuntimeSafeDescriptors = (
+  registration: VerticalRuntimeRegistration,
+): VerticalRuntimeSafeDescriptors => {
+  const known = safeDescriptorsOf.get(registration);
+  if (known !== undefined) {
+    return known;
+  }
+  const extracted = copyVerticalRuntimeSafeDescriptors(registration);
+  safeDescriptorsOf.set(registration, extracted);
+  return extracted;
 };
