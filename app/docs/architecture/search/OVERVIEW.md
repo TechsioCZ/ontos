@@ -95,20 +95,32 @@ There are four kinds:
 A missing declaration is never an allow. `scripts/tests/ontos-search-adoption-registry.test.mts` checks every
 vertical.
 
-A unit is indexed only when all of the following hold:
+Staff search covers every record a staff member may open ([ADR-0040](../../../../docs/adr/0040-staff-search-covers-every-record.md)).
+A searchable unit is indexed when:
 
-- its complete staff visibility is expressible in the dimensions Core Access evaluates: `legal-entity`,
-  `record-key`, `amount`, `assigned`, `entrusted`, `team`;
-- the caller-dependent field grants can be expressed as hiding the title and whole weight classes;
-- it binds the governed LIST read its records are listed under (`listRead`): the owner's own read, its access
-  declaration, and the field read gates of every mapped field;
+- it binds the governed staff read its visibility is decided under (`listRead`): the owner's LIST read, or, for a
+  unit the owner lists nowhere, its governed **detail** read; with its access declaration and the field read gates of
+  every mapped field (a mapped field the read does not return as a path must be gated by every field read group);
 - the owner has a real writer in every business transaction that changes an indexed field or the record's
-  visibility.
+  visibility (writers come from business writes, never from list reads);
+- its visibility is expressible in the dimensions Core Access evaluates (`legal-entity`, `record-key`, `amount`,
+  `assigned`, `entrusted`, `team`, `unrecorded-legal-entity`), **or** it binds the owner's batched staff visibility
+  read (`ownerVisibility`) and is **owner-checked**.
 
-If any of these is false, the unit is `exact-lookup-only` when the owner serves a governed exact lookup. Otherwise
-it is `blocked`. Either way it carries the reason, and it is never indexed as visible to everyone. The one admission
-decision is `admitCoreSearchStaffRegistration`. Provisioning and the Shell's adoption registry
-(`ontos-search/adoption.ts`) both use it.
+`unrecorded-legal-entity` names a unit whose read is decided in the selected company while its records name none
+(Inventory Reservations): its entries are `forbidden`-scoped and the read's company question admits them.
+
+An owner-checked unit is prefiltered by Core like any other (tenant, module state, the governed read's grant, the
+legal entity where recorded, row predicate, hidden field classes). Core's page is then a candidate set: the Shell asks
+each owning module's visibility read once per page, as the caller, which of its candidates the caller may see, and
+drops the rest before the answer is built. The page reads at most three Core pages to fill itself, answers no `total`
+for a population with an owner-checked unit, and keeps Core's continuation when it is short. An owner that cannot
+answer makes the discovery unavailable.
+
+A unit that meets none of these is `exact-lookup-only` when the owner serves a governed exact lookup, otherwise
+`blocked`, with the reason; it is never indexed as visible to everyone. The one admission decision is
+`admitCoreSearchStaffRegistration`. Provisioning and the Shell's adoption registry (`ontos-search/adoption.ts`) both
+use it.
 
 ### Company scope (F-8)
 

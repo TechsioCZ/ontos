@@ -96,6 +96,7 @@ import {
   ShellInstalledModuleCatalog,
 } from '../../api/modules/installed-module-catalog.ts';
 import { ShellCompositionFactoryLive } from '../../api/modules/shell-composition.ts';
+import { OntosSearchOwnerGateway } from '../../api/ontos-search/owner-gateway.ts';
 import { OntosSearchCorpusLive, OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
 import {
   ShellGovernedReads,
@@ -1128,6 +1129,10 @@ it.live(
           OntosSearchFactoryLive.pipe(
             Layer.provide(OntosSearchCorpusLive),
             Layer.provide(Layer.succeed(CoreDatabase, runtimeDatabase)),
+            // No unit of this catalog is owner-checked: an owner is never asked.
+            Layer.provide(
+              Layer.succeed(OntosSearchOwnerGateway, { visible: () => Effect.die('no owner-checked unit') }),
+            ),
           ),
         ),
       ),

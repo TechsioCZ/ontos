@@ -1473,6 +1473,32 @@ describe('staff index scaffold command', () => {
 
 const STAFF_WRITER_SUFFIX = '.staff-index.ts';
 const isListAccessColumn = Schema.is(Schema.Literals(STAFF_INDEX_LIST_ACCESS_COLUMNS));
+/** The owner visibility read of an owner-checked unit, as its registration slot entry names it. */
+const ownerVisibilityOf = (
+  slotEntry: string | undefined,
+  registrations: string,
+): IndexContributionScaffoldConfig['ownerVisibility'] => {
+  const owned =
+    slotEntry === undefined
+      ? undefined
+      : /\bownerVisibility: \{\s*path: '(?<path>[^']+)',\s*read: (?<read>[\w$]+)\s*\}/u.exec(
+          normalizeGeneratedSlotEntry(slotEntry),
+        )?.groups;
+  const read = owned?.['read'];
+  const readPath = owned?.['path'];
+  const specifier =
+    read === undefined
+      ? undefined
+      : new RegExp(`^import \\{ ${read} \\} from '(?<module>[^']+)';$`, 'mu').exec(registrations)?.groups?.['module'];
+  return read === undefined || readPath === undefined || specifier === undefined
+    ? undefined
+    : {
+        module: `./${path.posix.join(path.posix.dirname(STAFF_SEARCH_REGISTRATIONS_FILE), specifier)}`,
+        path: readPath,
+        read,
+      };
+};
+
 const DERIVED_DIMENSIONS: ReadonlySet<string> = new Set([
   LEGAL_ENTITY_DIMENSION,
   RECORD_KEY_DIMENSION,
@@ -1568,7 +1594,8 @@ const ownerConfig = (owner: string, name: string) =>
       ...resolved,
       listRead: { fieldGates: listRead.fieldGates, module, read },
     };
-    return bound;
+    const ownerVisibility = ownerVisibilityOf(slotEntry, registrations);
+    return ownerVisibility === undefined ? bound : { ...bound, ownerVisibility };
   });
 
 describe('committed staff writers', () => {

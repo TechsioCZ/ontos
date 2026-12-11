@@ -25,8 +25,13 @@ import {
   ontosSearchReadResult,
   ontosSearchSuggestionsReadResult,
 } from '../../api/ontos-search/contracts.ts';
+import { coreSearchStaffVisibilityKey } from '@app/core-runtime/search/foundation/staff-visibility';
 import { NARROWER_FIELD_REASON, ontosSearchRelease } from '../../api/ontos-search/discovery.ts';
-import type { OntosSearchAdmissionDependencies, OntosSearchOperation } from '../../api/ontos-search/discovery.ts';
+import type {
+  OntosSearchAdmissionDependencies,
+  OntosSearchOperation,
+  OntosSearchOwnerVisibility,
+} from '../../api/ontos-search/discovery.ts';
 import { runOntosSearch } from '../../api/ontos-search/module.ts';
 import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-contracts.ts';
 import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
@@ -415,6 +420,8 @@ interface WorldOptions {
   readonly access?: Pick<AccessDecisionService, 'listMany'>;
   readonly catalog?: OntosSearchAdmissionDependencies['catalog'];
   readonly moduleStates?: ModuleStates;
+  /** The owners' batched visibility reads; absent: no owner-checked unit is installed, so no owner is asked. */
+  readonly owners?: OntosSearchOwnerVisibility;
   readonly queryPage?: CoreSearchStaffCorpusService['queryPage'];
 }
 
@@ -458,7 +465,10 @@ const recordingWorld = (
     },
     release: ontosSearchRelease,
   });
-  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(corpus) });
+  const pages = makeOntosSearchPages(
+    { forTenant: () => Effect.succeed(corpus) },
+    options.owners ?? { visible: () => Effect.die('no owner-checked unit is installed') },
+  );
   const search = {
     search: (operation: OntosSearchOperation, request: OntosSearchRequest) =>
       admission
@@ -1276,5 +1286,96 @@ it.effect('the governed typeahead read admits like discovery and answers a blank
     const blank = yield* read({ compositionRevision: revision, purpose: 'suggestions', query: ' ' }, context);
     expect(blank.result).toEqual({ suggestions: [] });
     expect(state.pages).toBe(1);
+  }),
+);
+
+/*
+ * An owner-checked unit (`ownerVisibility`): Core cannot evaluate the owner's own grants of the record, so
+ * Core's page is a candidate set and the owner's batched visibility read admits each candidate before release.
+ */
+const ADDRESS_MODULE = 'commerce.customer-context';
+const ADDRESS_TYPE = 'commerce.customer-context.saved-address';
+const ADDRESS_LIST = 'commerce.customer-context.saved-address.read';
+const addressUnit = unitOf(ADDRESS_MODULE, ADDRESS_TYPE);
+const addressRegistration: CoreSearchStaffUnitRegistration = {
+  ...registrationOf(addressUnit, ADDRESS_LIST, {
+    ...INDEXED_DECLARATION,
+    dimensions: ['legal-entity', 'owner-access-facts', 'record-key'],
+  }),
+  ownerVisibility: { path: '/reads/staff-search-visibility', readKey: 'commerce.customer-context.api.visibility' },
+};
+const addressSlots: Slots = new Map([...registrations, [ADDRESS_MODULE, [addressRegistration]]]);
+const addressCatalog = installedCatalogOf(
+  [...installedModules, { moduleId: ADDRESS_MODULE, resourceType: ADDRESS_TYPE }],
+  addressSlots,
+);
+const addressEntries: readonly EntrySpec[] = [
+  { resourceId: 'address-granted', title: 'Kancelář Brno', unit: addressUnit },
+  { resourceId: 'address-foreign', title: 'Kancelář Ostrava', unit: addressUnit },
+];
+
+/** An owner that admits exactly `granted` and records every question it is asked. */
+const recordingOwner = (granted: ReadonlySet<string>) => {
+  const asked: { readonly appId: string; readonly path: string; readonly resourceIds: readonly string[] }[] = [];
+  const owners: OntosSearchOwnerVisibility = {
+    visible: ({ appId, path, refs }) =>
+      Effect.sync(() => {
+        asked.push({ appId, path, resourceIds: refs.map(({ resourceId }) => resourceId).toSorted() });
+        return new Set(refs.flatMap((ref) => (granted.has(ref.resourceId) ? [coreSearchStaffVisibilityKey(ref)] : [])));
+      }),
+  };
+  return { asked, owners };
+};
+
+it.effect('an owner-checked unit releases only the candidates its owner admits, without a total', () =>
+  Effect.gen(function* ownerCheckedUnit() {
+    const store = yield* corpusOf(addressSlots, [partyUnit, productUnit, addressUnit], [...entries, ...addressEntries]);
+    const { asked, owners } = recordingOwner(new Set(['address-granted']));
+    const world = recordingWorld(
+      store,
+      { ...allowedLists, [ADDRESS_LIST]: { outcome: 'ALLOWED' } },
+      { catalog: addressCatalog, owners },
+    );
+    const response = yield* discover(world, scope, QUERY);
+
+    expect(hitIds(response.results)).toEqual(['address-granted', 'party-mine', 'product-visible']);
+    // Core counts the owner's candidates; only the owner knows how many the caller may see.
+    expect('total' in response).toBe(false);
+    // One question to the owner, naming only that owner's candidates of the page.
+    expect(asked).toEqual([
+      {
+        appId: 'commerce-customer-context',
+        path: '/reads/staff-search-visibility',
+        resourceIds: ['address-foreign', 'address-granted'],
+      },
+    ]);
+    const suggestions = yield* world.search.suggest({ now, scope }, 'kanc');
+    expect(hitIds(suggestions.suggestions)).toEqual(['address-granted', 'party-mine', 'product-visible']);
+
+    // An owner that admits nothing leaves no trace of its candidates.
+    const denied = recordingWorld(
+      store,
+      { ...allowedLists, [ADDRESS_LIST]: { outcome: 'ALLOWED' } },
+      { catalog: addressCatalog, owners: recordingOwner(new Set()).owners },
+    );
+    const hidden = yield* discover(denied, scope, 'Ostrava');
+    expect(hidden.results).toEqual([]);
+    expect('total' in hidden).toBe(false);
+  }),
+);
+
+it.effect('an owner that cannot answer makes the discovery unavailable, never a wider page', () =>
+  Effect.gen(function* ownerUnavailable() {
+    const store = yield* corpusOf(addressSlots, [addressUnit], addressEntries);
+    const world = recordingWorld(
+      store,
+      { [ADDRESS_LIST]: { outcome: 'ALLOWED' } },
+      {
+        catalog: addressCatalog,
+        owners: { visible: () => Effect.fail(new ShellProviderUnavailableError({ cause: { kind: 'owner' } })) },
+      },
+    );
+    const failure = yield* Effect.flip(discover(world, scope, QUERY));
+    expect(refusalCode(failure)).toBe('not-refused');
   }),
 );

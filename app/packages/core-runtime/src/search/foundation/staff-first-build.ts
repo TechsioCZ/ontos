@@ -1,10 +1,10 @@
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { Context, Duration, Effect, Layer, Schedule, Schema } from 'effect';
 import type { SqlError } from 'effect/sql/SqlError';
 
 import { TrustedPrincipalContextSchema } from '../../actions/principal-context.ts';
 import { CoreDatabase } from '../../db/client.ts';
-import { tenantModuleStates } from '../../db/schema.ts';
+import { legalEntities, tenantModuleStates } from '../../db/schema.ts';
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
 import { moduleStateAllowsAccess } from '../../modules/module-state-access.ts';
@@ -146,6 +146,12 @@ export interface StaffOwnerFirstBuild<Entry, ReadFailure, WriteFailure> {
     rebuildEpoch: string,
     scope: OperationalScope,
   ) => Effect.Effect<unknown, WriteFailure, CoreSearchStaffWriter>;
+  /**
+   * The owner keeps its records per company and lets a session see only the selected company's records
+   * (`required` units): each company's pages are read in that company's session and written into the
+   * rebuild epoch from the tenant-wide session, which alone may backfill. Absent: one tenant-wide read.
+   */
+  readonly companyScoped?: boolean;
   readonly pageSize: number;
   /** The system principal the build runs as; it names no person. */
   readonly principalId: string;
@@ -183,6 +189,84 @@ const backfillPage = <Entry, ReadFailure, WriteFailure>(
           concurrency: 1,
           discard: true,
         }),
+      ),
+    ),
+  );
+
+/**
+ * Reads one page of one company's records after `afterResourceId` in that company's session, then writes it into the
+ * rebuild epoch from the tenant-wide session: two short transactions, as only the tenant-wide session backfills.
+ */
+const backfillCompanyPage = <Entry, ReadFailure, WriteFailure>(
+  run: StaffOwnerFirstBuildRun<Entry, ReadFailure, WriteFailure>,
+  rebuildEpoch: string,
+  companyScope: OperationalScope,
+  afterResourceId: string | undefined,
+) =>
+  staffFirstBuildTransaction(companyScope, (transaction) =>
+    run.build.readPage(transaction, afterResourceId, run.build.pageSize),
+  ).pipe(
+    Effect.tap((page) =>
+      page.length === 0
+        ? Effect.void
+        : firstBuildStep(run, () =>
+            Effect.forEach(page, (entry) => run.build.backfill(entry, rebuildEpoch, run.scope), {
+              concurrency: 1,
+              discard: true,
+            }),
+          ),
+    ),
+  );
+
+/** Backfills every record of one company from `afterResourceId` on, one page at a time. */
+const backfillCompanyFrom = Effect.fn('CoreSearchStaffFirstBuild.backfillCompany')(function* backfillCompanyFrom<
+  Entry,
+  ReadFailure,
+  WriteFailure,
+>(
+  run: StaffOwnerFirstBuildRun<Entry, ReadFailure, WriteFailure>,
+  rebuildEpoch: string,
+  companyScope: OperationalScope,
+  afterResourceId?: string,
+): Effect.fn.Return<
+  void,
+  | ReadFailure
+  | WriteFailure
+  | CoreSearchProjectionUnavailableError
+  | CoreSearchStaffNotProvisioned
+  | StaffFirstBuildTransactionError,
+  CoreDatabase | CoreSearchStaffWriters
+> {
+  const page = yield* backfillCompanyPage(run, rebuildEpoch, companyScope, afterResourceId);
+  const last = page.at(-1);
+  if (page.length === run.build.pageSize && last !== undefined) {
+    yield* backfillCompanyFrom(run, rebuildEpoch, companyScope, run.build.resourceId(last));
+  }
+});
+
+/** The tenant's legal entities, in id order, read in the tenant-wide session of the build. */
+const tenantCompanies = <Entry, ReadFailure, WriteFailure>(
+  run: StaffOwnerFirstBuildRun<Entry, ReadFailure, WriteFailure>,
+) =>
+  staffFirstBuildTransaction(run.scope, (transaction) =>
+    transaction
+      .select({ legalEntityId: legalEntities.legalEntityId })
+      .from(legalEntities)
+      .where(eq(legalEntities.tenantId, run.scope.tenantId))
+      .orderBy(asc(legalEntities.legalEntityId)),
+  );
+
+/** Backfills every company's records into the rebuild epoch, company by company. */
+const backfillCompanies = <Entry, ReadFailure, WriteFailure>(
+  run: StaffOwnerFirstBuildRun<Entry, ReadFailure, WriteFailure>,
+  rebuildEpoch: string,
+) =>
+  tenantCompanies(run).pipe(
+    Effect.flatMap((companies) =>
+      Effect.forEach(
+        companies,
+        ({ legalEntityId }) => backfillCompanyFrom(run, rebuildEpoch, { ...run.scope, legalEntityId }),
+        { concurrency: 1, discard: true },
       ),
     ),
   );
@@ -233,7 +317,7 @@ export const staffOwnerFirstBuild = Effect.fn('CoreSearchStaffFirstBuild.owner')
   if (buildingEpoch === undefined) {
     return opened;
   }
-  yield* backfillFrom(run, buildingEpoch);
+  yield* build.companyScoped === true ? backfillCompanies(run, buildingEpoch) : backfillFrom(run, buildingEpoch);
   return yield* firstBuildStep(run, () =>
     CoreSearchStaffWriter.pipe(
       Effect.flatMap((writer) =>

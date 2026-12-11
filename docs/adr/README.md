@@ -44,6 +44,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md) | The Storefront API is standard REST defined by Effect HttpApi | Accepted |
 | [0038](0038-storefront-applications-own-public-addresses.md) | Storefront Applications own their public addresses | Accepted |
 | [0039](0039-storefront-access-is-allowlisted-by-registry-registration.md) | Storefront access is allowlisted by Registry registration | Proposed |
+| [0040](0040-staff-search-covers-every-record.md) | Staff search covers every record a staff member may open | Accepted |
 
 ## Status meanings
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { Effect, Option, Ref, Result, Schema } from 'effect';
@@ -306,6 +307,7 @@ describe('Inventory stock setup Actions', () => {
             created.push(location);
             return location;
           }),
+        newStockLocationId: Effect.succeed(randomUUID()),
       });
       const { stockLocation } = yield* handleCreateStockLocation(payload, context);
       expect(stockLocation).toMatchObject({
@@ -339,6 +341,7 @@ describe('Inventory stock setup Actions', () => {
       });
       const { collector, context } = handlerContext(createStockLocationAction, {
         create: (location: StockLocation) => Effect.succeed(location),
+        newStockLocationId: Effect.succeed(randomUUID()),
       });
       const { stockLocation } = yield* handleCreateStockLocation(payload, context);
       expect(stockLocation.operationalScope.physicalSiteKeys).toEqual(physicalSiteKeys);

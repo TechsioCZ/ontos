@@ -45,6 +45,7 @@ import { SelectInventoryBackendActionApi } from './apis/select-inventory-backend
 import { SourceStockItemProvisioningReceiptApi } from './apis/source-stock-item-provisioning-receipt.ts';
 import { SourceStockPositionResolutionApi } from './apis/source-stock-position-resolution.ts';
 import { StockIssueActionApi } from './apis/stock-issue-action.ts';
+import { StockLocationDetailApi } from './apis/stock-location-detail.ts';
 import { StockReceiptActionApi } from './apis/stock-receipt-action.ts';
 import { StockSharingEligibilityResolutionApi } from './apis/stock-sharing-eligibility-resolution.ts';
 // </generated-governed-http-api-imports>
@@ -110,6 +111,7 @@ type InventoryApiGroups = GroupsOf<
   | typeof SourceStockItemProvisioningReceiptApi
   | typeof SourceStockPositionResolutionApi
   | typeof StockIssueActionApi
+  | typeof StockLocationDetailApi
   | typeof StockReceiptActionApi
   | typeof StockSharingEligibilityResolutionApi
 >;
@@ -156,6 +158,7 @@ export const inventoryApi: InventoryApi = HttpApi.make('InventoryApi')
   .addHttpApi(SourceStockItemProvisioningReceiptApi)
   .addHttpApi(SourceStockPositionResolutionApi)
   .addHttpApi(StockIssueActionApi)
+  .addHttpApi(StockLocationDetailApi)
   .addHttpApi(StockReceiptActionApi)
   .addHttpApi(StockSharingEligibilityResolutionApi)
   // </generated-governed-http-api-additions>

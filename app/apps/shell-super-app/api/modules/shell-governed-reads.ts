@@ -258,7 +258,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
       ),
     serviceFactory,
   );
-  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages);
+  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages(assertionIssuer));
   // Opening a resource runs the owner's transport only after the admission's transaction ended.
   const resourceOpener = resourceServicesFactory.createResourceOpener(assertionIssuer, gateways.resource);
 

@@ -1148,7 +1148,11 @@ export const coreSearchStaffAuthorizationDigest = (authorization: CoreSearchStaf
       .toSorted(compareCoreSearchText),
   );
 
-/** The visibility dimensions Core Access evaluates for a staff entry. */
+/**
+ * The visibility dimensions Core Access evaluates for a staff entry. `unrecorded-legal-entity`: the
+ * unit's governed read is decided in the selected company, but its records record no company, so
+ * its entries name none and the company question admits them (`CoreSearchStaffListRead.legalEntityScope`).
+ */
 export const CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS = [
   'amount',
   'assigned',
@@ -1156,6 +1160,7 @@ export const CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS = [
   'legal-entity',
   'record-key',
   'team',
+  'unrecorded-legal-entity',
 ] as const;
 
 /** How a unit takes part in staff search. A missing declaration is never an allow. */
@@ -1227,28 +1232,50 @@ export interface CoreSearchStaffFieldGate {
 }
 
 /**
- * The governed LIST read of a unit. `readKey` names the owner's LIST-equivalent read; its access
- * declaration (with its company scope) and its field read groups are those of that read's
- * registered descriptor, which the governed path resolves and checks before a registration reaches
- * Core. `fieldGates` names the gates of every mapped field exactly once.
+ * The governed staff read of a unit: the owner's LIST read, or, for a unit the owner lists nowhere,
+ * its governed detail read. `readKey` names it; its access declaration and its field read groups
+ * are those of that read's registered descriptor, which the governed path resolves and checks
+ * before a registration reaches Core. `fieldGates` names the gates of every mapped field exactly
+ * once. `legalEntityScope` is present only when the read is decided in another company context
+ * than the unit's entries record (`unrecorded-legal-entity`: a `required` read over entries that
+ * name no company).
  */
 export interface CoreSearchStaffListRead {
   readonly accessDeclaration: AccessDeclaration;
   readonly accessFieldGroups: readonly AccessFieldGroup[];
   readonly fieldGates: readonly CoreSearchStaffFieldGate[];
+  readonly legalEntityScope?: CoreSearchStaffLegalEntityScope;
   readonly readKey: string;
 }
 
 /**
- * One unit offered to a staff corpus: its identity, what its owner declares, the field mapping and
- * the governed LIST read the unit's records are listed under (absent: none, so never indexed).
+ * The owner's batched staff visibility read of a unit whose record visibility Core Access cannot
+ * evaluate alone: given record ids of the unit, it answers which of them the caller may see, by the
+ * same rules as the owner's detail read. Its presence makes the unit owner-checked: Core's page is a
+ * candidate set, and no candidate leaves the server before this read admitted it.
+ */
+export interface CoreSearchStaffOwnerVisibility {
+  /** The read's path under the owner's API base (`/reads/<name>`). */
+  readonly path: string;
+  readonly readKey: string;
+}
+
+/**
+ * One unit offered to a staff corpus: its identity, what its owner declares, the field mapping, the
+ * governed staff read its visibility is decided under (absent: none, so never indexed) and, for an
+ * owner-checked unit, the owner's batched visibility read.
  */
 export interface CoreSearchStaffUnitRegistration {
   readonly declaration: CoreSearchStaffUnitDeclaration;
   readonly fields: CoreSearchStaffFieldMapping;
   readonly listRead?: CoreSearchStaffListRead;
+  readonly ownerVisibility?: CoreSearchStaffOwnerVisibility;
   readonly unit: CoreSearchStaffUnitInput;
 }
+
+/** Whether Core's candidates of the unit pass the owner's batched visibility read before release. */
+export const isCoreSearchStaffOwnerChecked = (registration: Pick<CoreSearchStaffUnitRegistration, 'ownerVisibility'>) =>
+  registration.ownerVisibility !== undefined;
 
 const FIELD_READ = 'field_read';
 
@@ -1321,16 +1348,21 @@ const EXACT_READ_ONLY = 'the unit is not searchable, only read exactly by refere
  * (`admitCoreSearchStaffUnit`) and the LIST read the registration binds. A unit without records to
  * search is exact-lookup only when its owner serves an exact lookup and nothing to search otherwise.
  * A registration without a LIST read, or with field gates the corpus cannot represent, is
- * exact-lookup only (when the owner serves an exact lookup) or blocked, with the reason. Only an
- * `indexed` registration is provisioned and searched; Shell adoption reports exactly this decision.
+ * exact-lookup only (when the owner serves an exact lookup) or blocked, with the reason. An
+ * owner-checked registration (`ownerVisibility`) is indexed although Core Access cannot evaluate its
+ * visibility alone: the owner's batched visibility read decides every candidate before release. Only
+ * an `indexed` registration is provisioned and searched; Shell adoption reports exactly this decision.
  */
 export const admitCoreSearchStaffRegistration = (
   registration: CoreSearchStaffUnitRegistration,
 ): CoreSearchStaffAdoption => {
-  const admission = admitCoreSearchStaffUnit(registration.declaration);
-  if (admission.kind === 'nothing-to-search') {
-    return registration.declaration.exactLookup ? exactOrBlocked(true, EXACT_READ_ONLY) : admission;
+  const declared = admitCoreSearchStaffUnit(registration.declaration);
+  if (declared.kind === 'nothing-to-search') {
+    return registration.declaration.exactLookup ? exactOrBlocked(true, EXACT_READ_ONLY) : declared;
   }
+  const admission: CoreSearchStaffAdoption = isCoreSearchStaffOwnerChecked(registration)
+    ? { kind: 'indexed' }
+    : declared;
   const reason = admission.kind === 'indexed' ? listReadIssue(registration) : undefined;
   if (reason === undefined) {
     return admission;
@@ -1363,10 +1395,11 @@ const canonicalAccessFieldGroup = ({ fields, modes, selectors, ...rest }: Access
  * keep their order, as it lays out their positions. An identical registration has the identical
  * fingerprint, so a reconciliation keeps its unit and epochs; any change of mapping, company scope
  * or authority is another fingerprint, a new incarnation of the unit that serves nothing until it
- * is rebuilt.
+ * is rebuilt. The read's own company context and the owner visibility read take part only when
+ * present, so a registration without them keeps the fingerprint it had before they existed.
  */
 export const coreSearchStaffRegistrationFingerprint = (
-  { declaration, fields, listRead, unit }: CoreSearchStaffUnitRegistration,
+  { declaration, fields, listRead, ownerVisibility, unit }: CoreSearchStaffUnitRegistration,
   profileFingerprint: string,
 ): string =>
   coreSearchStableDigest([
@@ -1391,7 +1424,9 @@ export const coreSearchStaffRegistrationFingerprint = (
           listRead.fieldGates
             .map(({ field, gates }) => [field, sortedTexts(gates)] as const)
             .toSorted(([left], [right]) => compareCoreSearchText(left, right)),
+          ...(listRead.legalEntityScope === undefined ? [] : [listRead.legalEntityScope]),
         ],
+    ...(ownerVisibility === undefined ? [] : [[ownerVisibility.readKey, ownerVisibility.path]]),
   ]);
 
 /**

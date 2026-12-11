@@ -102,6 +102,7 @@ export type StaffIndexListAccessColumn = typeof StaffIndexListAccessColumnSchema
 
 const LEGAL_ENTITY_DIMENSION = 'legal-entity';
 const RECORD_KEY_DIMENSION = 'record-key';
+const UNRECORDED_LEGAL_ENTITY_DIMENSION = 'unrecorded-legal-entity';
 const STAFF_SEARCH_PROPERTY = 'staffSearch';
 /** The Core bounds of what the generated writer emits: the unit, a field's fact key and a code kind. */
 const isStaffUnit = Schema.is(CoreSearchStaffUnitSchema);
@@ -127,6 +128,16 @@ export interface StaffIndexListReadConfig {
   readonly read: string;
 }
 
+/**
+ * The owner's batched staff visibility read of an owner-checked unit: the owner module exporting the
+ * Read registration, its export and its API path (`/reads/<name>`).
+ */
+export interface StaffIndexOwnerVisibilityConfig {
+  readonly module: string;
+  readonly path: string;
+  readonly read: string;
+}
+
 export interface IndexContributionScaffoldConfig {
   /** Field keys whose text is body (weight class C). */
   readonly body: readonly string[];
@@ -145,6 +156,11 @@ export interface IndexContributionScaffoldConfig {
   readonly name: string;
   /** Further visibility dimensions of the unit that Core Access does not evaluate. */
   readonly otherDimensions: readonly string[];
+  /**
+   * The owner's batched visibility read: the unit is owner-checked, so it is indexed although Core
+   * Access does not evaluate its other dimensions, and every candidate passes this read before release.
+   */
+  readonly ownerVisibility?: StaffIndexOwnerVisibilityConfig | undefined;
   /**
    * Text field keys (title, secondary or body) a record lists several values of: each value is its
    * own occurrence with its own revision and owner identity, never joined with another.
@@ -184,6 +200,7 @@ interface StaffIndexPlan {
   readonly listAccess: readonly StaffIndexListAccessColumn[];
   readonly listRead: StaffIndexListReadConfig | undefined;
   readonly name: string;
+  readonly ownerVisibility: StaffIndexOwnerVisibilityConfig | undefined;
   readonly resource: string;
   readonly resourceType: string;
 }
@@ -225,6 +242,19 @@ const repeatedFields = (repeated: readonly string[], textKeys: readonly string[]
 const LIST_READ_MODULE = /^\.\/(?:[a-z0-9][a-z0-9.-]*\/)*[a-z0-9][a-z0-9.-]*\.ts$/u;
 const LIST_READ_EXPORT = /^[A-Za-z_$][\w$]*$/u;
 const ACCESS_KEY = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
+
+const OWNER_VISIBILITY_PATH = /^\/reads\/[a-z\d]+(?:-[a-z\d]+)*$/u;
+
+/** The owner visibility read, refused unless it names a module of the owner, an exported value and a read path. */
+const validOwnerVisibility = (ownerVisibility: StaffIndexOwnerVisibilityConfig): StaffIndexOwnerVisibilityConfig =>
+  LIST_READ_MODULE.test(ownerVisibility.module) &&
+  !ownerVisibility.module.includes('..') &&
+  LIST_READ_EXPORT.test(ownerVisibility.read) &&
+  OWNER_VISIBILITY_PATH.test(ownerVisibility.path)
+    ? { module: ownerVisibility.module, path: ownerVisibility.path, read: ownerVisibility.read }
+    : raiseScaffoldFailure(
+        'the owner visibility read must be <./module.ts>#<export>@/reads/<name> of the owner module',
+      );
 
 /** The bound list read, refused unless it names a module of the owner, an exported value and well-formed gates. */
 const validListRead = (listRead: StaffIndexListReadConfig): StaffIndexListReadConfig => {
@@ -292,7 +322,10 @@ const planStaffIndex = (
   if (!isLegalEntityScope(scope)) {
     return raiseScaffoldFailure('the company scope must be required, optional or forbidden');
   }
-  const evaluated: ReadonlySet<string> = new Set(CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS);
+  // `unrecorded-legal-entity` has no column and no company scope of its own: it is declared as itself.
+  const evaluated: ReadonlySet<string> = new Set(
+    CORE_SEARCH_STAFF_VISIBILITY_DIMENSIONS.filter((dimension) => dimension !== UNRECORDED_LEGAL_ENTITY_DIMENSION),
+  );
   const otherDimensions = config.otherDimensions.map((dimension) => requireCanonicalSlug(dimension, 'dimension'));
   if (otherDimensions.some((dimension) => evaluated.has(dimension))) {
     return raiseScaffoldFailure(
@@ -317,6 +350,7 @@ const planStaffIndex = (
     listAccess,
     listRead: config.listRead === undefined ? undefined : validListRead(config.listRead),
     name,
+    ownerVisibility: config.ownerVisibility === undefined ? undefined : validOwnerVisibility(config.ownerVisibility),
     resource,
     resourceType,
   };
@@ -409,6 +443,12 @@ const renderListRead = (listRead: StaffIndexListReadConfig | undefined): string 
         .map(({ field, gates }) => `{ field: '${field}', gates: [${quoted(gates)}] }`)
         .join(', ')}], read: ${listRead.read} },`;
 
+/** The owner visibility read as the registration names it: its path and the imported Read registration. */
+const renderOwnerVisibility = (ownerVisibility: StaffIndexOwnerVisibilityConfig | undefined): string =>
+  ownerVisibility === undefined
+    ? ''
+    : ` ownerVisibility: { path: '${ownerVisibility.path}', read: ${ownerVisibility.read} },`;
+
 /** The constant of the registrations module that names `dimension`. */
 const dimensionConstant = (dimension: string): string => `${toCamelCase(dimension)}Dimension`;
 
@@ -418,7 +458,7 @@ const dimensionConstant = (dimension: string): string => `${toCamelCase(dimensio
  */
 const renderStaffIndexRegistration = (plan: StaffIndexPlan): string => {
   const { declaration, fields } = plan;
-  return `{ declaration: { dimensions: [${declaration.dimensions.map(dimensionConstant).join(', ')}], exactLookup: ${String(declaration.exactLookup)}, fieldGrantsInexpressible: ${String(declaration.fieldGrantsInexpressible)}, legalEntityScope: '${declaration.legalEntityScope}', searchable: true }, fields: { body: [${quoted(fields.body)}], identifiers: [${quoted(fields.identifiers)}], secondary: [${quoted(fields.secondary)}], title: '${fields.title}' },${renderListRead(plan.listRead)} unit: { moduleId, resourceType: '${plan.resourceType}', writerModuleKey: moduleId } },`;
+  return `{ declaration: { dimensions: [${declaration.dimensions.map(dimensionConstant).join(', ')}], exactLookup: ${String(declaration.exactLookup)}, fieldGrantsInexpressible: ${String(declaration.fieldGrantsInexpressible)}, legalEntityScope: '${declaration.legalEntityScope}', searchable: true }, fields: { body: [${quoted(fields.body)}], identifiers: [${quoted(fields.identifiers)}], secondary: [${quoted(fields.secondary)}], title: '${fields.title}' },${renderListRead(plan.listRead)}${renderOwnerVisibility(plan.ownerVisibility)} unit: { moduleId, resourceType: '${plan.resourceType}', writerModuleKey: moduleId } },`;
 };
 
 const fieldDoc = {
@@ -1203,8 +1243,11 @@ const listReadSpecifier = (module: string): string => {
   return relative.startsWith('../') ? relative : `./${relative}`;
 };
 
-/** The registrations module with the import of the bound Read registration, unless it already imports that value. */
-const importListRead = (source: string, listRead: StaffIndexListReadConfig | undefined): string => {
+/** The registrations module with the import of a bound Read registration, unless it already imports that value. */
+const importListRead = (
+  source: string,
+  listRead: Pick<StaffIndexListReadConfig, 'module' | 'read'> | undefined,
+): string => {
   if (listRead === undefined) {
     return source;
   }
@@ -1241,10 +1284,10 @@ const evaluatedModule = (workspaceRoot: string, vertical: OntosVerticalMetadata)
 const LoadedModuleSchema = Schema.Record(Schema.String, Schema.Unknown);
 const isLoadedModule = Schema.is(LoadedModuleSchema);
 
-/** The Read registration the bound list read names, imported from the owner module. */
+/** The Read registration a bound read names, imported from the owner module. */
 const loadListRead = Effect.fn('IndexContributionScaffold.loadListRead')(function* loadListRead(
   vertical: OntosVerticalMetadata,
-  listRead: StaffIndexListReadConfig,
+  listRead: Pick<StaffIndexListReadConfig, 'module' | 'read'>,
 ) {
   const modulePath = yield* tryScaffold("the list read module is not the owner's", () =>
     resolveContainedPath(vertical.directory, listRead.module),
@@ -1272,7 +1315,7 @@ const decideAdoption = Effect.fn('IndexContributionScaffold.decideAdoption')(fun
   plan: StaffIndexPlan,
   resourceTypes: readonly OntosResourceType[],
 ) {
-  const { declaration, fields, listRead } = plan;
+  const { declaration, fields, listRead, ownerVisibility } = plan;
   const unit = { moduleId: vertical.moduleId, resourceType: plan.resourceType, writerModuleKey: vertical.moduleId };
   const roles = {
     body: fields.body,
@@ -1281,10 +1324,17 @@ const decideAdoption = Effect.fn('IndexContributionScaffold.decideAdoption')(fun
     title: fields.title,
   };
   const base = { declaration: { ...declaration, dimensions: [...declaration.dimensions] }, fields: roles, unit };
-  const registration: OntosStaffSearchRegistrationInput =
+  const listed: OntosStaffSearchRegistrationInput =
     listRead === undefined
       ? base
       : { ...base, listRead: { fieldGates: listRead.fieldGates, read: yield* loadListRead(vertical, listRead) } };
+  const registration: OntosStaffSearchRegistrationInput =
+    ownerVisibility === undefined
+      ? listed
+      : {
+          ...listed,
+          ownerVisibility: { path: ownerVisibility.path, read: yield* loadListRead(vertical, ownerVisibility) },
+        };
   const [serialized] = yield* tryScaffold(
     'the staff search registration violates the module manifest rules',
     () =>
@@ -1332,11 +1382,14 @@ export const planIndexContributionScaffold = Effect.fn('IndexContributionScaffol
     }
     const registered = yield* tryScaffold('failed to register the staff search unit', () =>
       importListRead(
-        syncDimensionConstants(
-          patchStaffSearchRegistration(current, renderStaffIndexRegistration(plan), alreadyRegistered),
-          plan.declaration.dimensions,
+        importListRead(
+          syncDimensionConstants(
+            patchStaffSearchRegistration(current, renderStaffIndexRegistration(plan), alreadyRegistered),
+            plan.declaration.dimensions,
+          ),
+          plan.listRead,
         ),
-        plan.listRead,
+        plan.ownerVisibility,
       ),
     );
     const wired = yield* tryScaffold('failed to wire the staff search registrations into the manifest', () =>
