@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 
-import { Effect, FileSystem, Path, Schema } from 'effect';
+import { Effect, FileSystem, Path, Predicate, Schema } from 'effect';
 import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import type { PlatformError } from 'effect/PlatformError';
 import { parseSync, Visitor, visitorKeys } from 'oxc-parser';
@@ -1325,18 +1325,16 @@ const playwrightWebServerEvidence = (
 };
 
 // Children come only from the successfully parsed tree and the parser's own child-key table.
-// Plain guards, not Schema.is: this runs once per AST child of every audited file.
-const isSubprocessPlainRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-const isParsedSubprocessChild = (value: unknown): value is Node =>
-  isSubprocessPlainRecord(value) &&
-  typeof value['end'] === 'number' &&
-  typeof value['start'] === 'number' &&
-  typeof value['type'] === 'string' &&
+// Predicate guards, not Schema.is: this runs once per AST child of every audited file.
+const isParsedSubprocessChild: Predicate.Refinement<unknown, Node> = (value): value is Node =>
+  Predicate.isObject(value) &&
+  Predicate.isNumber(value['end']) &&
+  Predicate.isNumber(value['start']) &&
+  Predicate.isString(value['type']) &&
   Object.hasOwn(visitorKeys, value['type']);
 const nativeSubprocessChildren = (node: Node): Node[] => {
   const record: unknown = node;
-  if (!isSubprocessPlainRecord(record)) {
+  if (!Predicate.isObject(record)) {
     return [];
   }
   const children: Node[] = [];
@@ -1344,7 +1342,9 @@ const nativeSubprocessChildren = (node: Node): Node[] => {
     const value = record[key];
     if (Array.isArray(value)) {
       for (const child of value) {
-        if (isParsedSubprocessChild(child)) children.push(child);
+        if (isParsedSubprocessChild(child)) {
+          children.push(child);
+        }
       }
     } else if (isParsedSubprocessChild(value)) {
       children.push(value);
@@ -1355,7 +1355,9 @@ const nativeSubprocessChildren = (node: Node): Node[] => {
 const subprocessParentsCache = new WeakMap<Program, ReadonlyMap<Node, Node>>();
 const nativeSubprocessParents = (program: Program): ReadonlyMap<Node, Node> => {
   const cached = subprocessParentsCache.get(program);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    return cached;
+  }
   const parents = new Map<Node, Node>();
   const visit = (node: Node) => {
     for (const child of nativeSubprocessChildren(node)) {
@@ -1572,6 +1574,13 @@ const subprocessFactory = (capability: SubprocessCapability | undefined): boolea
   capability?.kind === 'callable' &&
   ((capability.family === 'child_process' && capability.slot === 'spawn') ||
     (capability.family === subprocessEffectFamily && capability.slot === 'make'));
+const subprocessFactoryImport = (statement: Program['body'][number]): boolean => {
+  if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') {
+    return false;
+  }
+  const family = subprocessModuleFamily(statement.source.value);
+  return family === 'child_process' || family === subprocessEffectFamily;
+};
 const subprocessUnwrap = (node: Node | undefined): Node | undefined => {
   if (
     node?.type === 'TSAsExpression' ||
@@ -1793,7 +1802,9 @@ const subprocessScope = (facts: SourceFacts, offset: number): ReadonlyMap<string
     subprocessScopeCache.set(facts.program, byOffset);
   }
   const cached = byOffset.get(offset);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    return cached;
+  }
   const resolved = subprocessScopeAt(facts, offset);
   byOffset.set(offset, resolved);
   return resolved;
@@ -2190,8 +2201,8 @@ const nativeSubprocessEvidence = (
   appRoot: string,
   path: Path.Path,
 ): KnipModelEvidence[] => {
-  // Factory capabilities originate only from a child_process or effect/process import specifier in this file.
-  if (!facts.source.includes('child_process') && !facts.source.includes('effect/process')) {
+  // Factory capabilities originate only from a child_process or effect/process value import in this file.
+  if (!facts.program.body.some(subprocessFactoryImport)) {
     return [];
   }
   const mutable = new Set<string>();

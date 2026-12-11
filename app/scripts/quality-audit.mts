@@ -1,7 +1,20 @@
 #!/usr/bin/env node
 import nodePath from 'node:path';
 
-import { Array as EffectArray, Clock, Console, Effect, FileSystem, Order, Path, Result, Schema, Stream } from 'effect';
+import {
+  Array as EffectArray,
+  Clock,
+  Console,
+  Effect,
+  Fiber,
+  FileSystem,
+  Order,
+  Path,
+  Result,
+  Schema,
+  Semaphore,
+  Stream,
+} from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
@@ -582,7 +595,6 @@ const snapshotConfiguration = Effect.fn('qualityAudit.snapshotConfiguration')(fu
   root: string,
   directory: string,
   tool: AuditTool,
-  consumerPath: string | undefined,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -599,21 +611,7 @@ const snapshotConfiguration = Effect.fn('qualityAudit.snapshotConfiguration')(fu
     { concurrency: 'unbounded' },
   );
   if (selected.includes('knip')) {
-    const target = path.join(directory, 'configs/knip.json');
-    yield* fs.copyFile(target, path.join(directory, 'configs/knip-base.json'));
-    const source = yield* fs.readFileString(target);
-    const config = yield* decodeReport(KnipConfigSchema, source, target);
-    const model = yield* buildKnipModel(root, config, consumerPath);
-    yield* Effect.forEach(
-      model.consumerFiles,
-      (file) =>
-        fs
-          .writeFileString(file.path, file.source)
-          .pipe(Effect.andThen(fs.copyFile(file.path, path.join(directory, path.basename(file.path))))),
-      { concurrency: 'unbounded' },
-    );
-    yield* writeJson(target, model.config);
-    yield* writeJson(path.join(directory, 'knip-model.json'), model.evidence);
+    yield* fs.copyFile(path.join(directory, 'configs/knip.json'), path.join(directory, 'configs/knip-base.json'));
   }
   if (selected.includes('fallow')) {
     const target = path.join(directory, 'configs/fallow.json');
@@ -629,6 +627,29 @@ const snapshotConfiguration = Effect.fn('qualityAudit.snapshotConfiguration')(fu
     });
   }
   return configs;
+});
+
+const writeKnipModel = Effect.fn('qualityAudit.writeKnipModel')(function* writeKnipModelEffect(
+  root: string,
+  directory: string,
+  consumerPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const target = path.join(directory, 'configs/knip.json');
+  const source = yield* fs.readFileString(target);
+  const config = yield* decodeReport(KnipConfigSchema, source, target);
+  const model = yield* buildKnipModel(root, config, consumerPath);
+  yield* Effect.forEach(
+    model.consumerFiles,
+    (file) =>
+      fs
+        .writeFileString(file.path, file.source)
+        .pipe(Effect.andThen(fs.copyFile(file.path, path.join(directory, path.basename(file.path))))),
+    { concurrency: 'unbounded' },
+  );
+  yield* writeJson(target, model.config);
+  yield* writeJson(path.join(directory, 'knip-model.json'), model.evidence);
 });
 
 const verifyFallowCounts = (results: readonly AuditResult[]) => {
@@ -832,6 +853,9 @@ const executeStep = Effect.fn('qualityAudit.executeStep')(function* executeStepE
   };
 });
 
+// The knip model build holds this process's thread; two analyzer slots (single-threaded jscpd, fallow at
+// `--threads 2`) fill the rest of a 4-vCPU CI runner. jscpd outlasts every other analyzer, so more slots would
+// not shorten the run and would only add peak memory under `pnpm check`.
 const AUDIT_STEP_CONCURRENCY = 2;
 
 export const auditSteps = (root: string, runDirectory: string, tool: AuditTool): readonly AuditStep[] => {
@@ -1125,7 +1149,12 @@ export const runQualityAudit = Effect.fn('qualityAudit.runQualityAudit')(functio
       root,
     });
     const consumerPath = tool === 'all' || tool === 'knip' ? yield* createConsumerPath(root) : undefined;
-    const configs = yield* snapshotConfiguration(root, runDirectory, tool, consumerPath);
+    const configs = yield* snapshotConfiguration(root, runDirectory, tool);
+    // Only Knip reads the model, so the build overlaps the other analyzers instead of delaying them.
+    const knipModel =
+      consumerPath === undefined
+        ? undefined
+        : yield* Effect.forkChild(writeKnipModel(root, runDirectory, consumerPath));
     yield* writeJson(path.join(runDirectory, 'provenance.json'), {
       ...provenance,
       configs: configs.map((name) => `configs/${name}`),
@@ -1144,11 +1173,17 @@ export const runQualityAudit = Effect.fn('qualityAudit.runQualityAudit')(functio
       });
     }
     // Analyzers read the source tree and write only into their own step directory, so they can run side by side.
-    // Two at a time keeps peak memory modest under `pnpm check`; results keep step order either way.
+    // Knip waits for its model without holding an analyzer slot; results keep step order either way.
+    const analyzerSlots = yield* Semaphore.make(AUDIT_STEP_CONCURRENCY);
     const stepResults = yield* Effect.forEach(
       auditSteps(root, runDirectory, tool),
-      (step) => executeStep(root, path.join(runDirectory, step.name), step),
-      { concurrency: AUDIT_STEP_CONCURRENCY },
+      (step) => {
+        const execute = analyzerSlots.withPermit(executeStep(root, path.join(runDirectory, step.name), step));
+        return step.name === 'knip' && knipModel !== undefined
+          ? Fiber.join(knipModel).pipe(Effect.andThen(execute))
+          : execute;
+      },
+      { concurrency: 'unbounded' },
     );
     return yield* reconcileCoverage(root, runDirectory, files, stepResults).pipe(
       Effect.match({
