@@ -10,6 +10,7 @@ import {
   Exit,
   Fiber,
   Option,
+  Result,
   Schema,
   Predicate,
 } from 'effect';
@@ -88,6 +89,7 @@ import { injectStatementFaults } from '../support/database-faults.ts';
 import type { OperationalScopeResolverService } from '../../src/operations/context.ts';
 import { OperationAuthenticationRequired, OperationContextUnavailable } from '../../src/operations/errors.ts';
 import { fixtureActionAccess } from '../support/access-declaration-fixtures.ts';
+import { ownerContractProjection } from '../../src/modules/owner-contract-projection.ts';
 
 const TestPersistenceErrorContract = Schema.TaggedStruct('TestPersistenceError', {
   reason: Schema.String,
@@ -224,6 +226,15 @@ const inventoryInstalledCatalog: InstalledModuleCatalog = Object.freeze({
   ]),
   getByDeploymentAppId: (appId: string) => (appId === 'inventory-stock' ? inventoryStockContract : undefined),
   getByModuleId: (moduleId: string) => (moduleId === 'inventory.stock' ? inventoryStockContract : undefined),
+  getContractProjection: (moduleId: string) =>
+    moduleId === 'inventory.stock'
+      ? Result.getOrThrow(
+          ownerContractProjection(
+            inventoryStockContract.manifest.requirements,
+            inventoryStockContract.manifest.publicSurface.operationContracts ?? [],
+          ),
+        )
+      : undefined,
   moduleIds: Object.freeze(['inventory.stock']),
   outboxSubscriptions: Object.freeze([]),
 });

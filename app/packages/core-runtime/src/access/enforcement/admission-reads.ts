@@ -10,26 +10,47 @@
  */
 import { Context, Effect, Option } from 'effect';
 
-type AdmissionMemo = Map<string, unknown>;
+/** The answers one admission has read so far, each under the typed key of its question and parameters. */
+interface AdmissionMemo {
+  answers: Context.Context<never>;
+}
 
 const AdmissionReadMemo = Context.Reference<Option.Option<AdmissionMemo>>(
   '@app/core-runtime/access/enforcement/admission-reads/AdmissionReadMemo',
   { defaultValue: Option.none },
 );
 
+/** One kind of identity question, declared once with the type of its answer. */
+export interface AdmissionQuestion<A> {
+  /** The memo key of this question asked with `parameters`; the parameters must name everything the answer depends on. */
+  readonly asked: (parameters: readonly string[]) => Context.Key<A, A>;
+}
+
+/** Declares a question named `name` whose answer is an `A`; `name` must be unique among admission questions. */
+export const admissionQuestion = <A>(name: string): AdmissionQuestion<A> => ({
+  asked: (parameters) => Context.Service<A>([name, ...parameters].join('\u0000')),
+});
+
+const keep = <A>(memo: AdmissionMemo, key: Context.Key<A, A>, answer: A) =>
+  Effect.sync(() => {
+    memo.answers = Context.add(memo.answers, key, answer);
+  });
+
 /** Runs one admission with a fresh memo of its identity reads. */
 export const withAdmissionReads = <A, E, R>(admission: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.suspend(() =>
-    // oxlint-disable-next-line effect-native/no-effect-provide-in-library -- The memo is the one admission's own state; it must not reach the composition root, where it would be shared across requests. expires: 2027-06-30.
-    Effect.provideService(admission, AdmissionReadMemo, Option.some<AdmissionMemo>(new Map())),
+    admission.pipe(
+      Effect.updateService(AdmissionReadMemo, () => Option.some<AdmissionMemo>({ answers: Context.empty() })),
+    ),
   );
 
 /**
- * `read`, answered once per admission for the same `key`: the key must name everything the answer depends on. Outside
- * an admission, or inside a transaction the caller owns, it is `read` itself.
+ * `read`, answered once per admission for the same question and parameters. Outside an admission, or inside a
+ * transaction the caller owns, it is `read` itself.
  */
 export const rememberedAdmissionRead = <A, E, R>(
-  key: string,
+  question: AdmissionQuestion<A>,
+  parameters: readonly string[],
   ownTransaction: boolean,
   read: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
@@ -39,11 +60,10 @@ export const rememberedAdmissionRead = <A, E, R>(
         return read;
       }
       const kept = memo.value;
-      if (kept.has(key)) {
-        // SAFETY: only `read` of this same key, whose success type is `A`, ever stores under it.
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The memo is keyed by the question; a key is stored only by the read of that question. expires: 2027-06-30.
-        return Effect.succeed(kept.get(key) as A);
-      }
-      return Effect.tap(read, (answer) => Effect.sync(() => kept.set(key, answer)));
+      const key = question.asked(parameters);
+      return Option.match(Context.getOption(kept.answers, key), {
+        onNone: () => Effect.tap(read, (answer) => keep(kept, key, answer)),
+        onSome: (answer) => Effect.succeed(answer),
+      });
     }),
   );

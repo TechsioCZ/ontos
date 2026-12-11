@@ -1,4 +1,4 @@
-import { Context, Schema } from 'effect';
+import { Context, Result, Schema } from 'effect';
 import type { Cause, Effect } from 'effect';
 
 import type {
@@ -9,6 +9,7 @@ import type {
 } from './manifest.ts';
 import { decodeOntosModuleDeploymentContract } from './manifest.ts';
 import { coreSystemWorkloadKeys, isCoreSystemModule } from './core-system-workloads.ts';
+import { ownerContractProjection } from './owner-contract-projection.ts';
 import { validateShellContributions } from './shell-contribution.ts';
 import type { TenantModuleStateValidationUnavailableError } from './tenant-module-state-errors.ts';
 
@@ -75,6 +76,8 @@ export interface InstalledModuleCatalog {
   readonly deploymentStatuses: readonly InstalledDeploymentStatus[];
   readonly getByDeploymentAppId: (appId: OntosDeploymentAppId) => OntosModuleDeploymentContract | undefined;
   readonly getByModuleId: (moduleId: OntosModuleId) => OntosModuleDeploymentContract | undefined;
+  /** The `ownerContractProjection` of the installed module's manifest, projected once when the catalog is built. */
+  readonly getContractProjection: (moduleId: OntosModuleId) => string | undefined;
   readonly moduleIds: readonly OntosModuleId[];
   readonly outboxSubscriptions: readonly OntosOutboxSubscriptionContract[];
 }
@@ -170,6 +173,18 @@ const assembleInstalledModuleCatalog = (
   }
   const byAppId = new Map(contractsInput.map((contract) => [contract.deployment.appId, contract] as const));
   const byModuleId = new Map(contractsInput.map((contract) => [contract.manifest.module.id, contract] as const));
+  const projections = new Map(
+    contractsInput.map(({ manifest }) => {
+      const projection = ownerContractProjection(
+        manifest.requirements,
+        manifest.publicSurface.operationContracts ?? [],
+      );
+      if (Result.isFailure(projection)) {
+        throw invalid('an installed module contract has no canonical requirement and operation projection');
+      }
+      return [manifest.module.id, projection.success] as const;
+    }),
+  );
   const outboxSubscriptions = Object.freeze(
     contractsInput
       .flatMap(({ runtime }) =>
@@ -202,6 +217,7 @@ const assembleInstalledModuleCatalog = (
     ),
     getByDeploymentAppId: (appId: OntosDeploymentAppId) => byAppId.get(appId),
     getByModuleId: (moduleId: OntosModuleId) => byModuleId.get(moduleId),
+    getContractProjection: (moduleId: OntosModuleId) => projections.get(moduleId),
     moduleIds,
     outboxSubscriptions,
   });

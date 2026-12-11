@@ -344,40 +344,13 @@ const copyObservation = <A>(value: A): A => {
   return value;
 };
 
-/**
- * The configuration each copy was made from, and the snapshot of each configuration that was read. A copy is the same
- * value as its source, so it has the source's snapshot: one serialization per configuration the cache holds, instead of
- * two of the whole configuration for every request. Neither map keeps a configuration alive.
- */
-// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by each configuration value: an entry lives exactly as long as that value. expires: 2027-06-30.
-const configurationSources = new WeakMap<EffectiveSearchConfiguration, EffectiveSearchConfiguration>();
-// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by each configuration value: an entry lives exactly as long as that value. expires: 2027-06-30.
-const configurationSnapshots = new WeakMap<EffectiveSearchConfiguration, string>();
-
-const sourceConfiguration = (configuration: EffectiveSearchConfiguration): EffectiveSearchConfiguration =>
-  configurationSources.get(configuration) ?? configuration;
-
-const copyConfiguration = (configuration: EffectiveSearchConfiguration): EffectiveSearchConfiguration => {
-  const { provenance, ...rest } = configuration;
-  const copy = { ...copyObservation(rest), provenance: new Map(copyObservation([...provenance])) };
-  configurationSources.set(copy, sourceConfiguration(configuration));
-  return copy;
-};
-
-const snapshotConfiguration = (configuration: EffectiveSearchConfiguration): string => {
-  const source = sourceConfiguration(configuration);
-  const kept = configurationSnapshots.get(source);
-  if (kept !== undefined) {
-    return kept;
-  }
-  const { provenance, ...rest } = source;
-  const snapshot = coreSearchStableJson({
-    ...rest,
-    provenance: [...provenance.entries()].toSorted(([left], [right]) => compareCoreSearchText(left, right)),
-  });
-  configurationSnapshots.set(source, snapshot);
-  return snapshot;
-};
+const copyConfiguration = ({
+  provenance,
+  ...configuration
+}: EffectiveSearchConfiguration): EffectiveSearchConfiguration => ({
+  ...copyObservation(configuration),
+  provenance: new Map(copyObservation([...provenance])),
+});
 
 interface VerifiedPageObservation {
   readonly completeInput?: CompleteInput;
@@ -623,7 +596,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     validUntil: DateTime.formatIso(lane.validUntil),
   }).pipe(Effect.catch(unavailable));
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable), Effect.map(copyObservation));
-  const configurationBasis = snapshotConfiguration(configuration);
+  const configurationBasis = configuration.basis;
   const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
   const reread = () => {
     const observation = transaction(
@@ -656,7 +629,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         const freshIdentity = yield* readReleaseIdentity(fresh, freshConfiguration, scope);
         if (
           (freshIdentity.configurationGeneration === identity.configurationGeneration &&
-            snapshotConfiguration(freshConfiguration) !== configurationBasis) ||
+            freshConfiguration.basis !== configurationBasis) ||
           coreSearchStableJson(fresh.lane.attributeRoleBindings) !== attributeBindings ||
           fresh.lane.sliceId !== lane.sliceId ||
           fresh.lane.classificationBasis !== seal.classificationBasis ||

@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { Clock, Context, Effect, Layer, Schema } from 'effect';
 
-import { rememberedAdmissionRead } from '../access/enforcement/admission-reads.ts';
+import { admissionQuestion, rememberedAdmissionRead } from '../access/enforcement/admission-reads.ts';
 import { CoreDatabase } from '../db/client.ts';
 import type { PrincipalKind } from '../db/schema.ts';
 import { actionInvocations, auditEvents, principalAuthBindings, principals, tenants } from '../db/schema.ts';
@@ -223,6 +223,10 @@ export const classifyApiKeyPrincipal = Effect.fn('PrincipalResolver.classifyApiK
     return toResolvedIdentity(only);
   },
 );
+
+/** The principal a Better Auth API key resolves to. */
+const BetterAuthApiKeyQuestion =
+  admissionQuestion<Effect.Success<ReturnType<typeof classifyApiKeyPrincipal>>>('better-auth-api-key');
 
 /** One active managed API key binding of a Current service Principal in this resolver's namespace. */
 export interface ServicePrincipalApiKey {
@@ -516,7 +520,8 @@ export const makePrincipalResolver = (
     // One admission (a gateway mint) resolves a key once (`rememberedAdmissionRead`), however often it asks.
     resolveBetterAuthApiKey: (betterAuthApiKeyId) =>
       rememberedAdmissionRead(
-        `better-auth-api-key\u0000${betterAuthApiKeyId}`,
+        BetterAuthApiKeyQuestion,
+        [betterAuthApiKeyId],
         false,
         loadRecords({
           provider: 'better_auth',

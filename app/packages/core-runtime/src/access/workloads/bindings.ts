@@ -15,7 +15,7 @@ import { installOperationalScope } from '../../db/scoped-transaction.ts';
 import { accessWorkloadBindings, accessWorkloadCompanyBindings, legalEntities } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
-import { rememberedAdmissionRead } from '../enforcement/admission-reads.ts';
+import { admissionQuestion, rememberedAdmissionRead } from '../enforcement/admission-reads.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import { AccessWorkloadBindingSource } from '../enforcement/workload-port.ts';
 import type { AccessWorkloadBindings, WorkloadBindingQuery } from '../enforcement/workload-port.ts';
@@ -161,45 +161,49 @@ export const registeredGatewayOriginalAdmission = (
       ${verifiedOriginalBindingScope(query, workload)}
   ) and ${accessWorkloadBindings.incarnation}=${workload.originalOwnerBindingIncarnation}::uuid`;
 
-/** Everything a workload authority answer depends on, as the key of one admission's memo (`rememberedAdmissionRead`). */
+/** Everything a workload authority answer depends on: the parameters of its admission question. */
 const workloadAuthorityQuestion = (
   query: WorkloadBindingQuery,
   workload: ReturnType<typeof readVerifiedGatewayWorkload>,
   nativeRead: NonNullable<ReturnType<typeof readVerifiedGatewayRouteScope>>['nativeReadReceiver'],
-) =>
-  [
+) => [
+  query.tenantId,
+  query.principalId,
+  query.scope.tenantId,
+  query.scope.legalEntityId ?? '',
+  ...(workload === undefined
+    ? ['no-workload']
+    : [
+        workload.sourceMode,
+        workload.workloadKey,
+        workload.bindingIncarnation,
+        workload.runReference,
+        workload.claimId ?? '',
+        workload.workerKey ?? '',
+        workload.workerModuleKey ?? '',
+        workload.originalPrincipalId ?? '',
+        workload.originalWorkloadKey ?? '',
+        workload.originalWorkloadBindingIncarnation ?? '',
+        workload.originalOwnerBindingIncarnation ?? '',
+        workload.recovery === undefined ? 'original' : 'recovery',
+      ]),
+  ...(nativeRead === undefined
+    ? ['no-native-read']
+    : [
+        nativeRead.workloadKey,
+        nativeRead.bindingIncarnation,
+        nativeRead.enrollmentLegalEntityId ?? '',
+        nativeRead.originalPrincipalId,
+        nativeRead.originalWorkloadKey,
+        nativeRead.originalWorkloadBindingIncarnation,
+      ]),
+];
+
+/** The active workload bindings of the queried principal and their registered companies, read in its scope. */
+const WorkloadAuthorityQuestion =
+  admissionQuestion<readonly { readonly legalEntityId: string | null; readonly workloadKey: string }[]>(
     'workload-authority',
-    query.tenantId,
-    query.principalId,
-    query.scope.tenantId,
-    query.scope.legalEntityId ?? '',
-    ...(workload === undefined
-      ? ['no-workload']
-      : [
-          workload.sourceMode,
-          workload.workloadKey,
-          workload.bindingIncarnation,
-          workload.runReference,
-          workload.claimId ?? '',
-          workload.workerKey ?? '',
-          workload.workerModuleKey ?? '',
-          workload.originalPrincipalId ?? '',
-          workload.originalWorkloadKey ?? '',
-          workload.originalWorkloadBindingIncarnation ?? '',
-          workload.originalOwnerBindingIncarnation ?? '',
-          workload.recovery === undefined ? 'original' : 'recovery',
-        ]),
-    ...(nativeRead === undefined
-      ? ['no-native-read']
-      : [
-          nativeRead.workloadKey,
-          nativeRead.bindingIncarnation,
-          nativeRead.enrollmentLegalEntityId ?? '',
-          nativeRead.originalPrincipalId,
-          nativeRead.originalWorkloadKey,
-          nativeRead.originalWorkloadBindingIncarnation,
-        ]),
-  ].join('\u0000');
+  );
 
 export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindingDatabase): AccessWorkloadBindings => ({
   readWorkloadAuthority: Effect.fn('AccessWorkloadBindings.readWorkloadAuthority')(
@@ -285,9 +289,9 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
         );
       // One admission asks this once (`rememberedAdmissionRead`): the answer depends on the queried principal, the
       // scope its rows are read in, and the verified workload or native read its assertion names.
-      const memoKey = workloadAuthorityQuestion(query, workload, nativeRead);
       const rows = yield* rememberedAdmissionRead(
-        memoKey,
+        WorkloadAuthorityQuestion,
+        workloadAuthorityQuestion(query, workload, nativeRead),
         transaction !== undefined,
         (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
           Effect.mapError(readUnavailable),

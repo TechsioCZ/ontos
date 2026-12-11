@@ -59,8 +59,7 @@ const boundByStatedDeadline = Effect.fn('RequestDeadline.boundByStated')(functio
     return yield* effect;
   }
   const now = yield* Clock.currentTimeMillis;
-  const inherited = yield* RequestDeadline;
-  const deadline = Option.match(inherited, {
+  const deadline = Option.match(yield* RequestDeadline, {
     onNone: () => now + stated.value,
     onSome: (earlier) => Math.min(earlier, now + stated.value),
   });
@@ -69,8 +68,7 @@ const boundByStatedDeadline = Effect.fn('RequestDeadline.boundByStated')(functio
       duration: Duration.millis(Math.max(0, deadline - now)),
       orElse: () => Effect.fail(onExpired()),
     }),
-    // oxlint-disable-next-line effect-native/no-effect-provide-in-library -- The deadline is a fact of the one inbound request this work serves; no composition root knows it. expires: 2027-06-30.
-    Effect.provideService(RequestDeadline, Option.some(deadline)),
+    Effect.updateService(RequestDeadline, () => Option.some(deadline)),
   );
 });
 

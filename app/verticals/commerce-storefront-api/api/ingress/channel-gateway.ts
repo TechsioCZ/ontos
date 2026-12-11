@@ -853,8 +853,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         orElse: () => deadlineCause(routeKey, sent).pipe(Effect.flatMap(fail)),
       }),
       // The instant this request stops being awaited, which each owner exchange is bounded by and states onward.
-      // oxlint-disable-next-line effect-native/no-effect-provide-in-library -- The deadline is a fact of this one request, known only once its route limits are; it cannot come from the composition root. expires: 2027-06-30.
-      Effect.provideService(RequestDeadline, Option.some(startedAt + limits.deadlineMillis)),
+      Effect.updateService(RequestDeadline, () => Option.some(startedAt + limits.deadlineMillis)),
     );
   });
 

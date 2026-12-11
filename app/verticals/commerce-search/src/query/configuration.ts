@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Context, Effect, Layer, Option, Ref } from 'effect';
 import type { LexiconRule, LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import type { MerchandisingRule } from '../../shared/configuration/merchandising.ts';
@@ -51,11 +52,22 @@ export const makeQueryConfigurationReads = (
 });
 
 export interface EffectiveSearchConfiguration extends EffectivePolicy {
+  /**
+   * The stable JSON of everything else in this configuration (its provenance in key order), written once when the
+   * configuration is assembled: two configurations of one generation are the same value exactly when their bases are.
+   */
+  readonly basis: string;
   readonly capabilitiesRevision: string;
   readonly generation: number;
   readonly lexicon: readonly LexiconRule[];
   readonly merchandising: ValidatedMerchandisingRuleSet;
 }
+
+const configurationBasis = ({ provenance, ...rest }: Omit<EffectiveSearchConfiguration, 'basis'>): string =>
+  coreSearchStableJson({
+    ...rest,
+    provenance: [...provenance.entries()].toSorted(([left], [right]) => compareCoreSearchText(left, right)),
+  });
 
 const cacheLimit = 256;
 export class EffectiveConfigurationCache extends Context.Service<
@@ -178,7 +190,8 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       { concurrency: 1 },
     ).pipe(Effect.catch(unavailable));
     const { policy, ...sectionsResolved } = resolved;
-    const configuration = { ...policy, ...sectionsResolved, capabilitiesRevision, generation };
+    const assembled = { ...policy, ...sectionsResolved, capabilitiesRevision, generation };
+    const configuration: EffectiveSearchConfiguration = { ...assembled, basis: configurationBasis(assembled) };
     if (cache !== undefined) {
       yield* Ref.update(cache, (current) => {
         const next = new Map([...current, [key, configuration]]);
