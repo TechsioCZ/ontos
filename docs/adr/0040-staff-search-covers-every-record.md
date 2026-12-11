@@ -37,10 +37,15 @@ staff member could open such a record but never find it.
 
 ## Consequences
 
-- Inventory Reservations, Stock Locations and Source Conflicts, and Customer Context Saved Addresses are indexed. The
-  Customer Context profiles and Customer Groups, and units outside `staff-search.registrations.ts` (Assortment,
-  Commerce Order, Symmy, Tax finalization, Content revisions, the remaining Catalog units), follow the same rule as
-  their owners add a governed read, a writer and, where needed, a visibility read.
+- Indexed, each written in the transaction of its business write and filled by a first build: Inventory Reservations
+  (the reservation create worker writes the entry in the finalizer's transaction), Stock Locations and Source
+  Conflicts; Customer Context Saved Addresses (owner-checked) and Customer Groups; Catalog Brands (current-state read,
+  `unrecorded-legal-entity`), Product Units, Attribute Definitions, Controlled Attribute Values and Product Types (each
+  under a new tenant detail read); Content revisions (preview read, variant as record key).
+- Not yet indexed, with the reason: the Customer Context profiles (no text of their own; their name is the Party's,
+  which is indexed), Commerce Order (no staff read: only the buyer opens an Order), Tax finalization (its read is the
+  Order's actor read), Assortment rules, bindings, boundaries and revisions (dated and foreign-owner currentness),
+  Symmy jobs and admissions (only the integration principal opens them).
 - An owner visibility read is a governed read with its own declaration; roles that search owner-checked units need
   its grant.
 - Latency of a page with owner-checked hits includes one owner round trip per owning module per Core page.
