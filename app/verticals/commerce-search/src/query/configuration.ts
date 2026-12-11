@@ -1,5 +1,9 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import {
+  compareCoreSearchText,
+  coreSearchStableDigest,
+  coreSearchStableJson,
+} from '@app/core-runtime/search/structured/contracts';
 import { Context, Effect, Layer, Option, Ref } from 'effect';
 import type { LexiconRule, LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import type { MerchandisingRule } from '../../shared/configuration/merchandising.ts';
@@ -60,10 +64,15 @@ export interface EffectiveSearchConfiguration extends EffectivePolicy {
   readonly capabilitiesRevision: string;
   readonly generation: number;
   readonly lexicon: readonly LexiconRule[];
+  /** The stable digest of `lexicon`, which cursors bind; written once when the configuration is assembled. */
+  readonly lexiconRevision: string;
   readonly merchandising: ValidatedMerchandisingRuleSet;
 }
 
-const configurationBasis = ({ provenance, ...rest }: Omit<EffectiveSearchConfiguration, 'basis'>): string =>
+const configurationBasis = ({
+  provenance,
+  ...rest
+}: Omit<EffectiveSearchConfiguration, 'basis' | 'lexiconRevision'>): string =>
   coreSearchStableJson({
     ...rest,
     provenance: [...provenance.entries()].toSorted(([left], [right]) => compareCoreSearchText(left, right)),
@@ -191,7 +200,11 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
     ).pipe(Effect.catch(unavailable));
     const { policy, ...sectionsResolved } = resolved;
     const assembled = { ...policy, ...sectionsResolved, capabilitiesRevision, generation };
-    const configuration: EffectiveSearchConfiguration = { ...assembled, basis: configurationBasis(assembled) };
+    const configuration: EffectiveSearchConfiguration = {
+      ...assembled,
+      basis: configurationBasis(assembled),
+      lexiconRevision: coreSearchStableDigest(assembled.lexicon),
+    };
     if (cache !== undefined) {
       yield* Ref.update(cache, (current) => {
         const next = new Map([...current, [key, configuration]]);
