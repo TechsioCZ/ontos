@@ -251,7 +251,10 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
     service and abandons its running runs in one transaction. A run of an older epoch cannot seal or promote.
     Recovery then rebuilds every tuple of that seller from the root. Other sellers are untouched.
 - **Freshness**: an owner commit wakes the runner through a Core outbox primitive. Freshness is measured from the
-  owner commit to the last affected serving lane. Bulk changes above 1,000 Products use the rebuild until an
+  owner commit to the last affected serving lane. For up to five minutes from the seal's start, a Catalog-only
+  change with a complete Product-local impact suffix can serve unaffected hits while the runner catches up, without
+  publishing stale totals, facets, or complete-set evidence. Shared impacts, freshness gaps, or changed admission,
+  classification, or policy evidence still require a fresh seal. Bulk changes above 1,000 Products use the rebuild until an
   owner-certified bulk protocol exists.
 
 Configuration (merchandising, lexicon, facets) has revisions with explicit draft, active and pin states, changed by

@@ -18,8 +18,6 @@ export interface ProductStaffLocalized {
   readonly description: string | null;
   readonly locale: string;
   readonly name: string | null;
-  /** Grows with every change of this locale's facts. */
-  readonly revision: number;
 }
 
 /** A Product as staff list it: its own name and description and its current localized ones. */
@@ -27,6 +25,8 @@ export interface ProductStaffRow {
   readonly description: string | null;
   readonly lifecycleState: string;
   readonly localized: readonly ProductStaffLocalized[];
+  /** Includes removed locales, whose revisions still count toward the staff entry version. */
+  readonly localizedRevision: number;
   readonly name: string | null;
   readonly productId: string;
   /** Grows with every change of the Product's own facts. */
@@ -54,7 +54,7 @@ const productColumns = {
 const withLocalizedFacts = Effect.fn('CatalogStaffRows.localized')(function* withLocalizedFacts(
   transaction: ScopedTransaction,
   tenantId: string,
-  rows: readonly Omit<ProductStaffRow, 'localized'>[],
+  rows: readonly Omit<ProductStaffRow, 'localized' | 'localizedRevision'>[],
 ) {
   const ids = rows.map(({ productId }) => productId);
   const localized =
@@ -67,20 +67,21 @@ const withLocalizedFacts = Effect.fn('CatalogStaffRows.localized')(function* wit
             name: productLocalizedFacts.name,
             productId: productLocalizedFacts.productId,
             revision: productLocalizedFacts.currentRevision,
+            state: productLocalizedFacts.state,
           })
           .from(productLocalizedFacts)
-          .where(
-            and(
-              eq(productLocalizedFacts.tenantId, tenantId),
-              inArray(productLocalizedFacts.productId, ids),
-              eq(productLocalizedFacts.state, 'SET'),
-            ),
-          );
+          .where(and(eq(productLocalizedFacts.tenantId, tenantId), inArray(productLocalizedFacts.productId, ids)));
   const byLocale = localized.toSorted((left, right) => left.locale.localeCompare(right.locale));
-  return rows.map((row): ProductStaffRow => ({
-    ...row,
-    localized: byLocale.flatMap(({ productId, ...facts }) => (productId === row.productId ? [facts] : [])),
-  }));
+  return rows.map((row): ProductStaffRow => {
+    const facts = byLocale.filter(({ productId }) => productId === row.productId);
+    return {
+      ...row,
+      localized: facts.flatMap(({ description, locale, name, state }) =>
+        state === 'SET' ? [{ description, locale, name }] : [],
+      ),
+      localizedRevision: facts.reduce((total, { revision }) => total + revision, 0),
+    };
+  });
 });
 
 /** At most `limit` Products of the Tenant after `afterProductId` in Product id order. */

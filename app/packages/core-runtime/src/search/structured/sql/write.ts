@@ -1187,6 +1187,7 @@ export const structuredStaffEntryJson = (input: {
       value: code.codeValue,
     })),
     entrusted: holderJson(columns.listAccess.entrusted),
+    expires_at_epoch_millis: columns.expiresAtEpochMillis ?? null,
     has_member_text: entry.hasMemberText,
     lex_full: vectorText(entry.lexFull, prefix),
     lex_short: vectorText(entry.lexShort),

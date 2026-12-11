@@ -10,7 +10,6 @@ import { contentPersistenceUnavailable, withContentPersistenceFailure } from '..
 import { contents } from '../database/schema.ts';
 import {
   backfillContentStaffIndexEntry,
-  beginContentStaffIndexRebuild,
   contentStaffIndexUnit,
   flipContentStaffIndexRebuild,
   upsertContentStaffIndexEntry,
@@ -205,37 +204,9 @@ const backfill = Effect.fn('ContentStaffIndex.backfill')(function* backfill(
 });
 
 /**
- * Rebuilds the Content unit from fresh owner reads. It commits a new unit epoch first, so every
- * create and rename from then on reaches both epochs; it then backfills every Content of the
- * Tenant into that epoch in short transactions and finally serves it by compare-and-set on the
- * serving and the rebuilt epoch. A failed page or a lost compare-and-set fails the rebuild before
- * the flip, and the serving epoch stays served. Content is a Tenant record: the rebuild runs only
- * in a scope without a legal entity.
- */
-export const rebuildContentStaffIndex = Effect.fn('ContentStaffIndex.rebuild')(function* rebuildContentStaffIndex(
-  transactions: ContentStaffRebuildTransactions,
-  scope: OperationalScope,
-) {
-  if (scope.legalEntityId !== undefined) {
-    return yield* contentPersistenceUnavailable();
-  }
-  const { buildingEpoch, servingEpoch } = yield* transactions((transaction) =>
-    onTransaction(transaction, beginContentStaffIndexRebuild(scope)),
-  );
-  // `begin` always answers the epoch it opened; without one there is nothing to rebuild into.
-  if (buildingEpoch === undefined) {
-    return yield* contentPersistenceUnavailable();
-  }
-  yield* backfill(transactions, { rebuildEpoch: buildingEpoch, scope });
-  return yield* transactions((transaction) =>
-    onTransaction(transaction, flipContentStaffIndexRebuild(servingEpoch, buildingEpoch, scope)),
-  );
-});
-
-/**
  * The first build of the Content unit Core provisioned for the Tenant: exactly a rebuild, but it
- * opens its epoch only while the unit has never served and builds nothing (`begin-first`). A unit
- * already served or being built is left alone and answers its state unchanged.
+ * opens or resumes the building epoch while the unit has never served (`begin-first`). A unit
+ * already served is left alone.
  */
 export const firstBuildContentStaffIndex = Effect.fn('ContentStaffIndex.firstBuild')(
   function* firstBuildContentStaffIndex(transactions: ContentStaffRebuildTransactions, scope: OperationalScope) {

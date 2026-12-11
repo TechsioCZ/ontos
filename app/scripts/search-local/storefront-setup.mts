@@ -26,8 +26,6 @@ import { RequestSearchProjectionWorkPayloadSchema } from '../../verticals/commer
 import { SaveSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
 import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
-import { RebuildProductTitleProjectionPayloadSchema } from '../../verticals/commerce-search/shared/actions/rebuild-product-title-projection.ts';
-import { executeRebuildProductTitleProjectionWithAuthorization } from '../../verticals/commerce-search/src/api/rebuild-product-title-projection-action-client.ts';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verticals/commerce-search/src/api/request-search-projection-work-action-client.ts';
 import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
 import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
@@ -72,7 +70,6 @@ const CHANNEL = 'B2C';
 const APPLICATION_STEP = 'storefront application';
 const BINDING_STEP = 'storefront client binding';
 const ENROLLMENT_STEP = 'search projection enrollment';
-const TITLE_REBUILD_STEP = 'product title projection rebuild';
 const WORKLOAD_STEP = 'search projection workload';
 const TENANT_KEY_STEP = 'owner api key for the tenant context';
 const SHELL = 'shell-super-app';
@@ -444,33 +441,6 @@ const requestProjection = (input: StorefrontSetupInput, apiKey: Redacted.Redacte
     }).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SEARCH, describeFailure(error))));
   });
 
-/**
- * The Tenant's product title projection in the storefront language, which full search and suggestions match titles
- * against: the same integration Principal requests its rebuild in the Tenant context (a rerun builds it again).
- */
-const requestTitleRebuild = (input: StorefrontSetupInput, apiKey: Redacted.Redacted, setup: StorefrontSearchTarget) =>
-  Effect.gen(function* request() {
-    const step = TITLE_REBUILD_STEP;
-    const correlation = yield* newId;
-    const context = yield* issueApiKeyGatewayContext(
-      { audience: SEARCH, compositionRevision: input.session.compositionRevision },
-      { apiKey, baseUrl: `${input.session.shellOrigin}/shell-super-app-api`, requestCorrelation: correlation },
-    ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SHELL, describeFailure(error))));
-    const payload = yield* decodePayload(PHASE, step, SEARCH, RebuildProductTitleProjectionPayloadSchema, {
-      languageTag: setup.languageTag,
-    });
-    return yield* executeRebuildProductTitleProjectionWithAuthorization(
-      payload,
-      `Bearer ${context.token}`,
-      correlation,
-      {
-        baseUrl: new URL(context.apiBaseUrl, input.session.shellOrigin).toString(),
-        compositionRevision: context.compositionRevision,
-        idempotencyKey: idempotencyKey(input, step),
-      },
-    ).pipe(Effect.mapError((error) => ownerRefused(PHASE, step, SEARCH, describeFailure(error))));
-  });
-
 /** The Shell enrolls the Tenant's system Principal that runs Search's projection work (a rerun is ALREADY_ENROLLED). */
 const enrollProjectionWorkload = (input: StorefrontSetupInput) =>
   Effect.gen(function* enroll() {
@@ -643,12 +613,7 @@ export const enableStorefrontSearch = (input: StorefrontSetupInput, target: Stor
         return record(capabilityMissing(PHASE, ENROLLMENT_STEP, owner, capability).outcome);
       },
       onSome: (key) =>
-        Effect.andThen(
-          runStep(requestProjection(input, key, target), ({ requestId }) => passed(PHASE, ENROLLMENT_STEP, requestId)),
-          runStep(requestTitleRebuild(input, key, target), ({ requestId }) =>
-            passed(PHASE, TITLE_REBUILD_STEP, requestId),
-          ),
-        ),
+        runStep(requestProjection(input, key, target), ({ requestId }) => passed(PHASE, ENROLLMENT_STEP, requestId)),
     });
     yield* runStep(configureStorefrontSearch(input, target.storefrontAppId, input.configurationAttempts), (activated) =>
       passed(PHASE, CONFIGURATION_STEP, `generation ${String(activated.generation)}`),

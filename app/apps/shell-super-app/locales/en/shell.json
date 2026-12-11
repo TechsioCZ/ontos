@@ -824,6 +824,7 @@
       "label": "Search",
       "legal_entity": "Legal Entity",
       "name_hidden": "Name not visible",
+      "next_page": "Next page",
       "partial": "Some search providers are temporarily unavailable. The available results are shown.",
       "reconciliation_required": "Reconciliation required",
       "roles": {

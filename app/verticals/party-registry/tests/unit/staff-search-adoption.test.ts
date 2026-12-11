@@ -44,7 +44,7 @@ import {
   partyStaffIndexEntry,
   partyStaffIndexForTransaction,
   partyStaffIndexTitle,
-  rebuildPartyStaffIndex,
+  firstBuildPartyStaffIndex,
   UNNAMED_PARTY_TITLE,
 } from '../../src/services/party-staff-index.service.ts';
 import type { PartyStaffIndexTransaction } from '../../src/services/party-staff-index.service.ts';
@@ -390,7 +390,7 @@ const makeWorld = Effect.gen(function* makeWorld() {
       const indexParty = yield* partyStaffIndexForTransaction(transaction, scope);
       yield* indexParty(partyId);
     }).pipe(Effect.provideService(CoreSearchStaffWriters, writers), Effect.orDie);
-  const rebuild = rebuildPartyStaffIndex<never, never>({
+  const rebuild = firstBuildPartyStaffIndex<never, never>({
     scope: tenantScope,
     transaction: (scope, use) =>
       ownerTransaction(store, scope).pipe(Effect.flatMap(use), Effect.provideService(CoreSearchStaffWriters, writers)),
@@ -727,7 +727,7 @@ describe('Party Registry OntOS Search staff adoption', () => {
       const writers: CoreSearchStaffWritersService = {
         forTransaction: () => Effect.succeed(corpus.writer(partyStaffIndexUnit.writerModuleKey)),
       };
-      yield* rebuildPartyStaffIndex<never, never>({
+      yield* firstBuildPartyStaffIndex<never, never>({
         scope: tenantScope,
         transaction: (scope, use) =>
           ownerTransaction(store, scope).pipe(

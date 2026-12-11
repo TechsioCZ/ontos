@@ -1,4 +1,4 @@
-import { Effect, Option, Ref, Result, Schema, Semaphore, Struct } from 'effect';
+import { Clock, Effect, Option, Ref, Result, Schema, Semaphore, Struct } from 'effect';
 
 import type { OperationalScope } from '../../operations/context.ts';
 import type { OutboxWorkerHandlerContext } from '../../outbox/definition.ts';
@@ -1721,7 +1721,10 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           command.kind === 'begin-first' &&
           (state.serving !== CORE_SEARCH_STAFF_NO_EPOCH || state.building !== undefined)
         ) {
-          return { issued: null, state: { servingEpoch: state.serving } };
+          return {
+            issued: null,
+            state: state.serving === CORE_SEARCH_STAFF_NO_EPOCH ? epochsOf(state) : { servingEpoch: state.serving },
+          };
         }
         if (command.kind !== 'flip') {
           // The next token of the one sequence: never one any unit, incarnation, build or corpus was given.
@@ -1808,8 +1811,12 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
             ? (visibility.servingEpochs.get(unitKey) ?? CORE_SEARCH_STAFF_NO_EPOCH)
             : CORE_SEARCH_STAFF_NO_EPOCH;
         const allocatedKeyIds = keyIds;
+        const now = yield* Clock.currentTimeMillis;
         const documents = [...entries.values()]
-          .flatMap(({ document }) => (document === undefined ? [] : [document]))
+          .flatMap(({ document }) => {
+            const expiresAt = document?.staff?.expiresAtEpochMillis;
+            return document === undefined || (expiresAt !== undefined && expiresAt <= now) ? [] : [document];
+          })
           .toSorted(
             (left, right) =>
               compareCoreSearchText(left.resourceId, right.resourceId) ||

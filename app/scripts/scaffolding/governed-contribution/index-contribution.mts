@@ -716,8 +716,9 @@ export interface ${types.occurrence} extends ${types.value} {
 /** The text values of a unit whose every text field holds at most one value. */
 const renderTexts = (valueType: string): string => `
 /**
- * Text values of one role: each a field of the record with its fact source. A value the owner
- * denies MATCH or an empty one is not indexed; an indexed value keeps its DISPLAY grant.
+ * Text values of one role: each a field of the record with its fact source, a value longer than
+ * one field split into consecutive fields. A value the owner denies MATCH or an empty one is not
+ * indexed; an indexed value keeps its DISPLAY grant.
  */
 const staffIndexTexts = (
   role: string,
@@ -727,7 +728,11 @@ const staffIndexTexts = (
   values.flatMap(([fact, text]) =>
     text === undefined || text.value === '' || !text.grants.match
       ? []
-      : [{ role, source: { fact, grants: { display: text.grants.display, match: true }, revision }, text: text.value }],
+      : coreSearchFieldTexts(text.value).map((field) => ({
+          role,
+          source: { fact, grants: { display: text.grants.display, match: true }, revision },
+          text: field,
+        })),
   );
 `;
 
@@ -759,8 +764,9 @@ const staffIndexSource = (
 
 /**
  * Text values of one role: each value of a field of the record with its fact source, one
- * occurrence per value in the owner's order. A value the owner denies MATCH or an empty one is not
- * indexed; an indexed value keeps its DISPLAY grant, its own revision and its owner identity.
+ * occurrence per value in the owner's order, a value longer than one field split into consecutive
+ * fields. A value the owner denies MATCH or an empty one is not indexed; an indexed value keeps its
+ * DISPLAY grant, its own revision and its owner identity.
  */
 const staffIndexTexts = (
   role: string,
@@ -774,7 +780,11 @@ const staffIndexTexts = (
     staffIndexValues(text).flatMap((occurrence) =>
       occurrence.value === '' || !occurrence.grants.match
         ? []
-        : [{ role, source: staffIndexSource(fact, occurrence, version), text: occurrence.value }],
+        : coreSearchFieldTexts(occurrence.value).map((field) => ({
+            role,
+            source: staffIndexSource(fact, occurrence, version),
+            text: field,
+          })),
     ),
   );
 `;
@@ -792,13 +802,14 @@ export const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, pl
   const repeated = fields.repeated.size > 0;
   const columns = renderColumns(declaration.legalEntityScope, listAccess, `${value}Unit`);
   const ordered = fields.identifiers.length > 0 || listAccess.includes('team');
-  const orderImport = ordered
-    ? "\nimport { compareCoreSearchText } from '@app/core-runtime/search/structured/contracts';"
-    : '';
+  const textImports = ordered
+    ? 'compareCoreSearchText, coreSearchDisplayTitle, coreSearchFieldTexts'
+    : 'coreSearchDisplayTitle, coreSearchFieldTexts';
   return `${STAFF_INDEX_GENERATED_HEADER}
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
-import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';${orderImport}${repeated ? "\nimport type { CoreSearchFactSource } from '@app/core-runtime/search/structured/contracts';" : ''}
+import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
+import { ${textImports} } from '@app/core-runtime/search/structured/contracts';${repeated ? "\nimport type { CoreSearchFactSource } from '@app/core-runtime/search/structured/contracts';" : ''}
 import { Effect${fields.identifiers.length > 0 ? ', Schema' : ''} } from 'effect';
 
 /** The staff search unit \`${resourceType}\`; Core admits only \`${vertical.moduleId}\` to write its entries. */
@@ -835,6 +846,8 @@ ${repeated ? renderOccurrence(types) : ''}
  * same content.
  */
 export interface ${entryType} {
+  /** When the record leaves the staff corpus on its own, in Unix epoch milliseconds; absent is never. */
+  readonly expiresAtEpochMillis?: number | undefined;
   readonly fields: {
 ${renderEntryFields(fields, types)}
   };${legalEntityMembers[declaration.legalEntityScope]}
@@ -847,7 +860,7 @@ ${renderListAccessType(listAccess)}
   /**
    * The hit title: a text the owner authorizes every caller who sees the record (and whose grants
    * do not hide the title) to be shown and to find as the exact title. Never a value the owner
-   * denies MATCH or DISPLAY.
+   * denies MATCH or DISPLAY. A title longer than Core shows is shown shortened at a word boundary.
    */
   readonly title: string;
   readonly version: string;
@@ -882,10 +895,13 @@ ${renderTextFields(fields)}
           members: [],
           metrics: [],
         },
-        title: entry.title,
+        title: coreSearchDisplayTitle(entry.title),
         version,
       };
-      return entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+      const revised = entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+      return entry.expiresAtEpochMillis === undefined
+        ? revised
+        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
     },
   );
 };

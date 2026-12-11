@@ -208,8 +208,11 @@ export const readCustomerSourceAssociationCandidates = Effect.fn('CustomerProfil
     return items;
   },
 );
-/** Items of one source Profile page proved at once: bounded below the per-role pool cap their owner reads draw on. */
-const SOURCE_PAGE_ITEM_CONCURRENCY = 8;
+/**
+ * Items of one source Profile page proved at once. The page transaction holds one connection and each in-flight item
+ * briefly uses one more for Privacy's read back, so four in flight stay inside the `ownerRequest` pool of 8.
+ */
+const SOURCE_PAGE_ITEM_CONCURRENCY = 4;
 const sourcePartiesRoutine = defineScopedRoutine({
   name: 'read_customer_profile_source_parties',
   ownerModuleKey: OWNER_MODULE_KEY,

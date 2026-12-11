@@ -76,13 +76,12 @@ export const runGuestProductClassification = Effect.fn('GuestProductClassificati
   }
   const result = yield* context
     .transaction((services) =>
-      services.fence(request.expectedBasis).pipe(
+      services.fence(request.expectedBasis, request.productIds).pipe(
         Effect.map(
-          ({ classificationBasis, searchBasis }) =>
+          (observation) =>
             ({
-              classificationBasis,
+              ...observation,
               operation: GUEST_CLASSIFICATION_OBSERVE_FENCE,
-              searchBasis,
               status: 'OBSERVED',
             }) as const,
         ),

@@ -639,7 +639,7 @@ describe('Current Storefront Application governed owner read', () => {
       expect(output.result).toEqual({
         ...request,
         allowedChannels: ['B2C', 'B2B'],
-        allowedOrigins: ['https://shop.example.cz'],
+        allowedOrigins: active.allowedOrigins,
         effectiveInterval: {
           effectiveFrom: active.effectiveFrom,
           effectiveTo: active.effectiveTo,

@@ -709,7 +709,7 @@ const identityFiles = [
   commerceIdentityFile,
 ] as const;
 it('rejects IO substituted into the actual Catalog locale validator dependency', () => {
-  const filename = 'verticals/catalog/shared/domain/product-descriptive-facts.ts';
+  const filename = 'packages/catalog-selection-contracts/src/domain/notice-event-fields.ts';
   const source = sources.get(filename) ?? '';
   const parser = 'Intl.getCanonicalLocales(locale)';
   expect(source).toContain(parser);

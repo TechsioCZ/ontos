@@ -8,6 +8,7 @@ import {
   CoreDatabasePool,
   DATABASE_POOLS,
   defineDatabaseIdentityEnrollment,
+  OutboxWorkerInfrastructureLive,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
   makeDatabaseIdentityEnrollmentLive,
@@ -44,6 +45,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
   ).pipe(
     // Discovery lanes index Czech slices with the installed morphology lexicons.
     Layer.provide(CzechMorphologyDictionaryLive),
+    Layer.provideMerge(OutboxWorkerInfrastructureLive),
     Layer.provide(outboxWorkerRepositoryLive),
     Layer.provide(outboxWorkerCorePersistenceLive),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
