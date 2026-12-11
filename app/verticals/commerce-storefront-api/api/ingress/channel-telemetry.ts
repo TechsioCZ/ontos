@@ -7,7 +7,7 @@ import {
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
 import { Effect, Metric, Option, Schema, Struct } from 'effect';
 
-import { channelRouteKeys, channelRoutes } from './channel-routes.ts';
+import { edgeRoute, edgeRouteKeys } from './channel-routes.ts';
 
 const OutcomeClassSchema = Schema.Literals([
   'accepted',
@@ -46,6 +46,7 @@ const outcomeClasses = {
   CONTENT_UNAVAILABLE: 'owner_unavailable',
   CUSTOMER_DATA_NOT_FOUND: 'rejected',
   CUSTOMER_DATA_UNAVAILABLE: 'owner_unavailable',
+  CUSTOMER_ENROLLMENT_NOT_FOUND: 'rejected',
   CUSTOMER_SESSION_EXPIRED: 'rejected',
   CUSTOMER_SESSION_INVALID: 'rejected',
   CUSTOMER_SESSION_REQUIRED: 'rejected',
@@ -57,6 +58,7 @@ const outcomeClasses = {
   INVITATION_RECIPIENT_MISMATCH: 'rejected',
   MARKET_SELECTION_REQUIRED: 'rejected',
   MARKET_UNAVAILABLE_FOR_SELECTION: 'rejected',
+  ORIGIN_NOT_ALLOWED: 'rejected',
   OWNER_SERVICE_TIMEOUT: 'limit',
   PARTIAL: 'partial',
   PRODUCT_DATA_UNAVAILABLE: 'owner_unavailable',
@@ -113,7 +115,7 @@ const ChannelRequestRecordSchema = Schema.Struct({
   ownerCapability: omittedWhenUnusable(identifier),
   /** Every owner the request called, in the order it first asked each of them. */
   ownersCalled: Schema.optionalKey(Schema.Array(identifier).check(Schema.isMaxLength(20))),
-  routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
+  routeKey: Schema.Literals([...edgeRouteKeys, 'unmatched']),
   status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 })),
   storefrontAppId: omittedWhenUnusable(storefrontAppId),
   tenantId: omittedWhenUnusable(tenantId),
@@ -170,7 +172,7 @@ export const ownerFactsOf = (
   }
   if (trail.failed?.code === outcomeCode) {
     facts.failedOwner = trail.failed.owner;
-    const declared = routeKey === 'unmatched' ? [] : channelRoutes[routeKey].ownerCalls;
+    const declared = routeKey === 'unmatched' ? [] : edgeRoute(routeKey).ownerCalls;
     const capability = ownerCapabilityOf(declared, trail.failed.owner);
     if (capability !== undefined) {
       facts.ownerCapability = capability;

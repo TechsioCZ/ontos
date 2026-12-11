@@ -1,3 +1,12 @@
+import {
+  CatalogSourceFactKeySchema,
+  CatalogSourceTargetIdSchema,
+  CatalogSourceTargetKindSchema,
+  CatalogSourceTenantIdSchema,
+  CatalogSourceAssertionIdSchema,
+  CatalogSourceIssuerSystemIdSchema,
+  CatalogSourceRecordIdSchema,
+} from '@app/catalog-selection-contracts/notice-event-fields';
 import { Schema } from 'effect';
 
 import { CatalogExternalSourceRecordRefSchema } from '../domain/external-identifier-boundary.ts';
@@ -12,34 +21,6 @@ const positiveDecimal = Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)(?:
 const sourceRevision = Schema.BigIntFromString.check(Schema.isGreaterThanOrEqualToBigInt(0n));
 const overrideRevision = Schema.BigIntFromString.check(Schema.isGreaterThanOrEqualToBigInt(1n));
 
-export const CatalogSourceFactKeySchema = Schema.String.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(200),
-  Schema.isTrimmed(),
-).pipe(Schema.brand('CatalogSourceFactKey'), Schema.decodeTo(Schema.String));
-export const CatalogSourceTargetIdSchema = checkedUuid.pipe(
-  Schema.brand('CatalogSourceTargetId'),
-  Schema.decodeTo(checkedUuid),
-);
-export const CatalogSourceTargetKindSchema = Schema.Literals(['PRODUCT', 'VARIANT', 'PACKAGE_DEFINITION']);
-export const CatalogSourceTenantIdSchema = checkedUuid.pipe(
-  Schema.brand('CatalogSourceTenantId'),
-  Schema.decodeTo(checkedUuid),
-);
-export const CatalogSourceAssertionIdSchema = checkedUuid.pipe(
-  Schema.brand('CatalogSourceAssertionId'),
-  Schema.decodeTo(checkedUuid),
-);
-export const CatalogSourceIssuerSystemIdSchema = Schema.String.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(300),
-  Schema.isTrimmed(),
-).pipe(Schema.brand('CatalogSourceIssuerSystemId'), Schema.decodeTo(Schema.String));
-export const CatalogSourceRecordIdSchema = Schema.String.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(300),
-  Schema.isTrimmed(),
-).pipe(Schema.brand('CatalogSourceRecordId'), Schema.decodeTo(Schema.String));
 const CatalogSourceUnitIdSchema = checkedUuid.pipe(Schema.brand('CatalogSourceUnitId'), Schema.decodeTo(checkedUuid));
 const CatalogSourceMeasurementSchema = Schema.Struct({ amount: positiveDecimal, unitId: CatalogSourceUnitIdSchema });
 export const CatalogSourceFactValueSchema = Schema.Union([boundedText, CatalogSourceMeasurementSchema]);
@@ -185,3 +166,13 @@ export const CatalogLocalOverrideResultSchema = Schema.Union([
   RejectedOverrideResultSchema,
 ]);
 export type CatalogLocalOverrideResult = typeof CatalogLocalOverrideResultSchema.Type;
+
+export {
+  CatalogSourceFactKeySchema,
+  CatalogSourceTargetIdSchema,
+  CatalogSourceTargetKindSchema,
+  CatalogSourceTenantIdSchema,
+  CatalogSourceAssertionIdSchema,
+  CatalogSourceIssuerSystemIdSchema,
+  CatalogSourceRecordIdSchema,
+} from '@app/catalog-selection-contracts/notice-event-fields';

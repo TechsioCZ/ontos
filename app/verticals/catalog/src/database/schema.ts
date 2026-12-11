@@ -4329,7 +4329,10 @@ export const searchSourceEpochs = catalogSchema.table.withRLS(
  * Ordered impact ledger of the source stamp. A row is pending (no epoch) inside the transaction
  * that changed a source fact and is settled at its commit with the epoch and its ledger position;
  * the fence stamps the source statement so one statement settles into one epoch.
- * PRODUCT names the Product whose document may have changed; SHARED_FAMILY names none.
+ * PRODUCT names the Product whose document may have changed; SHARED_FAMILY names none. A shared change of a
+ * Category, Brand or Attribute Definition carries that entity as its shared key, so a Guest read catching up
+ * can drop exactly the Products that hang under it; CLASSIFICATION marks the tenant-wide classification
+ * counters, which only move together with a keyed Category or a Product assignment change.
  */
 export const searchSourceImpacts = catalogSchema.table.withRLS(
   'search_source_impacts',
@@ -4340,7 +4343,11 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
     family: text('family').notNull(),
     impactKind: text('impact_kind').notNull(),
     productId: uuid('product_id'),
+    sharedKind: text('shared_kind'),
+    sharedId: uuid('shared_id'),
     statementId: bigint('statement_id', { mode: 'bigint' }).notNull(),
+    /** Start of the source transaction; the oldest unapplied impact bounds how long Search may catch up. */
+    recordedAt: recordedAt(),
   },
   (table) => [
     primaryKey({ columns: [table.tenantId, table.impactSeq], name: 'catalog_search_source_impacts_pk' }),
@@ -4355,6 +4362,10 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
     check(
       'catalog_search_source_impacts_kind_ck',
       sql`(${table.impactKind} = 'PRODUCT' and ${table.productId} is not null) or (${table.impactKind} = 'SHARED_FAMILY' and ${table.productId} is null)`,
+    ),
+    check(
+      'catalog_search_source_impacts_shared_key_ck',
+      sql`(${table.sharedKind} is null and ${table.sharedId} is null) or (${table.impactKind} = 'SHARED_FAMILY' and ((${table.sharedKind} = 'CLASSIFICATION' and ${table.sharedId} is null) or (${table.sharedKind} in ('CATEGORY', 'BRAND', 'ATTRIBUTE') and ${table.sharedId} is not null)))`,
     ),
     ...tenantRlsPolicies('catalog_search_source_impacts_tenant', table.tenantId),
   ],

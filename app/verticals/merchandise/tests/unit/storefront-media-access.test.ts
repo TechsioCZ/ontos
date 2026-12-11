@@ -59,6 +59,14 @@ it.effect('a Storefront key Core admits through its workload reads published ima
   }),
 );
 
+it.effect('the admitted Storefront API actor keeps the published-image restriction', () =>
+  Effect.gen(function* storefrontActor() {
+    expect(yield* prepareWith(apiKeyPrincipal, { outcome: 'ALLOWED', reasons: ['allow.actor_identity'] })).toEqual({
+      storefront: true,
+    });
+  }),
+);
+
 it.effect('a customer integration key with its own products grant keeps the staff image rule', () =>
   Effect.gen(function* grantedKey() {
     expect(yield* prepareWith(apiKeyPrincipal, { outcome: 'ALLOWED', reasons: ['allow.granted'] })).toEqual({

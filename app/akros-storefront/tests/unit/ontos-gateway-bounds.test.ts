@@ -14,19 +14,27 @@ import {
   OWNER_WORK_LIMIT,
 } from "@ontos/storefront-runtime";
 import { callAction, ownerRequest, readRecords } from "@/ontos/gateway";
+import { stubStorefrontClient, TOKEN_PATH } from "../support/owner-relay";
 
 let network: Awaited<ReturnType<typeof serveGateway>>;
-let respond: (path: string, response: ServerResponse) => void;
+/** Answers one relayed owner request; `read` tells a read from an Action or portal request. */
+let respond: (read: boolean, response: ServerResponse) => void;
 let credentials: number;
 let writes: number;
-const context = {
-  apiBaseUrl: "/shell-super-app-api/module-api/owner",
-  compositionRevision: "a".repeat(64),
-  expiresAt: 99,
-  token: "once",
-};
 const json = (response: ServerResponse, status: number, body: string) => {
   response.writeHead(status, { "content-type": "application/json" });
+  response.end(body);
+};
+/** The head of a relayed owner answer: the edge states the owner's status before the body. */
+const relayHead = (response: ServerResponse, ownerStatus = 200) => {
+  response.writeHead(200, {
+    "content-type": "application/json",
+    "ontos-owner-set-cookies": "[]",
+    "ontos-owner-status": String(ownerStatus),
+  });
+};
+const relayed = (response: ServerResponse, ownerStatus: number, body: string) => {
+  relayHead(response, ownerStatus);
   response.end(body);
 };
 // Managed ownership preserves real partial bodies and client socket cancellation.
@@ -34,14 +42,18 @@ const serveGateway = async () => {
   const sockets = new Set<Socket>();
   const handler = Effect.gen(function* gatewayRequest() {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    yield* request.text;
+    const text = yield* request.text;
     const response = NodeHttpServerRequest.toServerResponse(request);
     if ("stream" in response) {
       throw new Error("Gateway fixture requires the loopback HTTP/1 transport");
     }
     sockets.add(NodeHttpServerRequest.toIncomingMessage(request).socket);
     const closed = once(response, "close");
-    respond(request.url, response);
+    if (request.url.endsWith(TOKEN_PATH)) {
+      json(response, 200, JSON.stringify({ access_token: "bounds-token", expires_in: 3600 }));
+    } else {
+      respond(text.includes('"path":"/reads/'), response);
+    }
     yield* Effect.promise(() => closed);
     return HttpServerResponse.empty();
   });
@@ -64,17 +76,13 @@ const serveGateway = async () => {
 beforeEach(async () => {
   credentials = 0;
   writes = 0;
-  respond = (path, response) => {
-    if (path.endsWith("gateway-context")) {
-      credentials += 1;
-      json(response, 200, JSON.stringify(context));
-    } else if (path.endsWith("gateway-read")) {
-      credentials += 1;
-      response.setHeader("x-ontos-gateway-context", JSON.stringify(context));
-      json(response, 200, JSON.stringify({ ok: true }));
+  respond = (read, response) => {
+    credentials += 1;
+    if (read) {
+      relayed(response, 200, JSON.stringify({ ok: true }));
     } else {
       writes += 1;
-      json(
+      relayed(
         response,
         503,
         JSON.stringify({
@@ -86,7 +94,7 @@ beforeEach(async () => {
   };
   network = await serveGateway();
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "test-key");
+  stubStorefrontClient();
 });
 afterEach(async () => {
   try {
@@ -96,14 +104,11 @@ afterEach(async () => {
   }
 });
 
-it("saturation admits no extra credential work, then recovers permits after body abort", async () => {
+it("saturation admits no extra owner work, then recovers permits after body abort", async () => {
   const started = Promise.withResolvers<null>();
   respond = (_, response) => {
     credentials += 1;
-    response.writeHead(200, {
-      "content-type": "application/json",
-      "x-ontos-gateway-context": JSON.stringify(context),
-    });
+    relayHead(response);
     response.write('{"ok":');
     if (credentials === REQUEST_LIMIT) {
       started.resolve(null);
@@ -126,15 +131,14 @@ it("saturation admits no extra credential work, then recovers permits after body
   }
   await Promise.all(pending);
   respond = (_, response) => {
-    response.setHeader("x-ontos-gateway-context", JSON.stringify(context));
-    json(response, 200, JSON.stringify({ recovered: true }));
+    relayed(response, 200, JSON.stringify({ recovered: true }));
   };
   await expect(readRecords("merchandise", "records", {})).resolves.toEqual({ recovered: true });
 });
 
 it("keeps the total deadline after headers and counts streamed error bodies", async () => {
   respond = (_, response) => {
-    response.writeHead(200);
+    relayHead(response);
     response.write("{");
   };
   const operation = await network.runtime.runPromise(createOperation({ timeoutMs: 150 }));
@@ -164,7 +168,7 @@ it("never replays a mutation or one-time verification GET", async () => {
   const response = await ownerRequest(
     "commerce-customer-context",
     "/api/portal-auth/verify-email?token=once",
-    { method: "GET" },
+    { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" },
   );
   expect(response.status).toBe(503);
   expect(credentials).toBe(2);
@@ -175,7 +179,7 @@ it.each([400, 401])("does not replay arbitrary %s responses", async (status: num
   let attempts = 0;
   respond = (_, response) => {
     attempts += 1;
-    json(response, status, JSON.stringify({ code: "terminal" }));
+    relayed(response, status, JSON.stringify({ code: "terminal" }));
   };
   await expect(readRecords("merchandise", "records", {})).rejects.toMatchObject({ status });
   expect(attempts).toBe(1);
@@ -187,10 +191,7 @@ it("propagates search cancellation through catalog market admission, rather than
   const started = Promise.withResolvers<null>();
   respond = (_, response) => {
     credentials += 1;
-    response.writeHead(200, {
-      "content-type": "application/json",
-      "x-ontos-gateway-context": JSON.stringify(context),
-    });
+    relayHead(response);
     response.write("{");
     started.resolve(null);
   };
@@ -230,10 +231,7 @@ it("charges one request for concurrent derived reads and queues excess fanout wi
     credentials += 1;
     active += 1;
     peak = Math.max(peak, active);
-    response.writeHead(200, {
-      "content-type": "application/json",
-      "x-ontos-gateway-context": JSON.stringify(context),
-    });
+    relayHead(response);
     response.write('{"ok":');
     if (active === OWNER_WORK_LIMIT) {
       full.resolve(null);

@@ -1,6 +1,15 @@
+import { observeCatalogProductDescriptionChangedWorker } from '../../src/workers/observe-catalog-product-description-changed.worker.ts';
+import { outboxWorkers } from '../../src/workers/index.ts';
+import {
+  outboxProducerModuleKey as catalogProducerModuleKey,
+  outboxTopic as productDescriptionChangedTopic,
+} from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-description-changed-v1';
 import { CoreSearchProjectionUnavailable, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
-import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
-import { OutboxWake } from '@app/core-runtime/outbox/worker';
+import type {
+  OutboxWorkerHandlerContext,
+  OutboxWorkerLegalEntityScopeFanoutService,
+} from '@app/core-runtime/outbox/worker';
+import { OutboxWake, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { GuestDiscoverySliceBasisResponseSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Layer, Schema } from 'effect';
@@ -17,7 +26,7 @@ import { DiscoveryBuildSourcesService } from '../../src/projection/owner-sources
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { RunStateLive } from '../../src/projection/run/run-state.ts';
 import { ProjectionContinuationWakeLive } from '../../src/projection/runner/continuation-wake.ts';
-import { ProjectionContinuationWake } from '../../src/projection/runner/notice.ts';
+import { ProjectionContinuationWake, recordDiscoveryNotice } from '../../src/projection/runner/notice.ts';
 import type { RunnerRequest, RunnerSteps, RunnerStore } from '../../src/projection/runner/run.ts';
 
 const tenantId = 'c3948390-5bbc-464c-9d52-2507709eba16';
@@ -233,3 +242,96 @@ it.effect('a Catalog notice wakes only the continuation of the seller it names, 
     ]);
   }),
 );
+
+it.effect('a Catalog Product rename notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* renameWakesTheRunner() {
+    const wakeAt = DateTime.makeUnsafe('2026-12-09T10:00:00.000Z');
+    const idleSeller = '6f1c2a0e-3b4d-4e5f-8a9b-0c1d2e3f4a5b';
+    const noted: string[] = [];
+    const advanced: unknown[] = [];
+    const scopes = [
+      { due: String(DateTime.toEpochMillis(wakeAt)), legalEntityId: seller },
+      { due: null, legalEntityId: idleSeller },
+    ];
+    const fanout: OutboxWorkerLegalEntityScopeFanoutService = {
+      forEachScope: (workerContext, observe) =>
+        Effect.forEach(
+          scopes,
+          ({ due, legalEntityId }) =>
+            observe({
+              completionPublisher: { publish: () => Effect.die('A notice publishes no worker completion') },
+              legalEntityId,
+              routineInvoker: {
+                invoke: (routine) => {
+                  noted.push(`${legalEntityId}:${routine.routineKey}`);
+                  return Schema.decodeUnknownEffect(Schema.Array(Schema.toType(routine.resultSchema)))([
+                    { dueAtMs: due },
+                  ]).pipe(Effect.orDie);
+                },
+              },
+              tenantId: workerContext.tenantId,
+            }),
+          { concurrency: 1, discard: true },
+        ),
+    };
+    const { descriptor } = observeCatalogProductDescriptionChangedWorker;
+    const context: OutboxWorkerHandlerContext = {
+      attemptNumber: 1,
+      claimId: 'claim',
+      compositionRevision: '0'.repeat(64),
+      deliveryId: 'delivery',
+      domainEventId: 'event',
+      messageId: 'message',
+      producerModuleKey: descriptor.producerModuleKey,
+      tenantId,
+      tenantSequenceNo: 1n,
+      topic: descriptor.topic,
+      workerKey: descriptor.workerKey,
+    };
+    yield* recordDiscoveryNotice(context).pipe(
+      Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
+      Effect.provide(
+        ProjectionContinuationWakeLive.pipe(
+          Layer.provide(
+            Layer.succeed(OutboxWake, {
+              advance: (wake) =>
+                Effect.sync(() => {
+                  advanced.push(wake);
+                  return 1;
+                }),
+            }),
+          ),
+        ),
+      ),
+    );
+    expect([descriptor.producerModuleKey, descriptor.topic]).toEqual([
+      catalogProducerModuleKey,
+      productDescriptionChangedTopic,
+    ]);
+    expect(noted).toEqual([
+      `${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+      `${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+    ]);
+    expect(advanced).toEqual([
+      {
+        consumerModuleKey: 'commerce.search',
+        payloadEquals: { sellingLegalEntityId: sellerKey },
+        producerModuleKey: 'commerce.search',
+        tenantId,
+        topic: 'commerce.search.projection-work-requested.v1',
+        wakeAt: DateTime.toDateUtc(wakeAt),
+        workerKey: 'commerce.search.run-search-projection-work',
+      },
+    ]);
+  }),
+);
+
+it('registers Catalog description, Assortment policy and Customer Context notices in the worker host', () => {
+  expect(outboxWorkers.map(({ descriptor }) => descriptor.topic)).toEqual(
+    expect.arrayContaining([
+      'commerce.catalog.product-description-changed.v1',
+      'commerce.assortment.binding-replaced.v1',
+      'commerce.customer-context.market-bootstrap-policy.changed',
+    ]),
+  );
+});

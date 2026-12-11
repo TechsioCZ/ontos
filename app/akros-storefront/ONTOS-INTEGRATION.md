@@ -17,11 +17,19 @@ node scripts/with-demo-env.mjs start # 127.0.0.1:3070
 
 Never use `NEXT_PUBLIC_` for a credential.
 
+OntOS access (ADR-0039): the server takes an access token for its registered Storefront Client at the Shell's
+`/shell-super-app-api/auth/oauth2/token` (client_credentials, one token per process, renewed before it expires) and
+sends every owner request through the Storefront API edge: `POST /commerce-storefront-api-api/storefront-demo/v1/owner-requests`
+(demo-only relay of the allowlisted merchandise, catalog, Market catalog, work-tasks and portal realm requests) with
+`Ontos-Channel: B2C`, the shopper's origin and, for a signed-in shopper, their portal cookies in
+`Ontos-Customer-Session`. The token never reaches a browser.
+
 Server environment:
 
 | Variable                                   | Meaning                                                            |
 | ------------------------------------------ | ------------------------------------------------------------------ |
-| `ONTOS_AKROS_STOREFRONT_API_KEY`           | Required; dedicated least-privilege service key                    |
+| `ONTOS_STOREFRONT_CLIENT_ID`               | Required; the registered Storefront Client (client_credentials)    |
+| `ONTOS_STOREFRONT_CLIENT_SECRET`           | Required; its secret, server-only                                  |
 | `ONTOS_SHELL_URL`                          | Shell gateway origin, default `http://localhost:3020`              |
 | `ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL` | Default `http://127.0.0.1:3041/active`                             |
 | `ONTOS_COMPOSITION_REVISION`               | Optional fallback if publisher unavailable                         |
@@ -46,10 +54,10 @@ so ERP reads cannot hold the homepage response open.
 
 ```sh
 pnpm install --frozen-lockfile
-export ONTOS_AKROS_STOREFRONT_API_KEY=… \
+export ONTOS_STOREFRONT_CLIENT_ID=… ONTOS_STOREFRONT_CLIENT_SECRET=… \
   ONTOS_SHELL_URL=https://… ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=https://…/active
 pnpm run build
-pnpm run check:browser-bundle       # fails if the key appears anywhere in .next/static
+pnpm run check:browser-bundle       # fails if the client secret appears anywhere in .next/static
 pnpm start -p 3070 -H 0.0.0.0
 ```
 

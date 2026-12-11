@@ -173,6 +173,12 @@ const orderedSources: readonly OwnerStreamSource[] = [
     ['verticals/communications/scripts/verify-db-schema.mts'],
   ),
   primary('content', 'verticals/content', ['content'], ['verticals/content/scripts/verify-db-schema.mts']),
+  primary(
+    'commerce-search',
+    'verticals/commerce-search',
+    ['commerce_search'],
+    ['verticals/commerce-search/scripts/verify-db-schema.mts'],
+  ),
 ];
 const portal: OwnerStreamSource = {
   configFile: 'drizzle.portal-auth.config.ts',

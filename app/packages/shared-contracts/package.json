@@ -15,6 +15,7 @@
     "./server/http-error-seam": "./src/http-error-seam.ts",
     "./external-identity": "./src/external-identity.ts",
     "./storefront-client-token": "./src/storefront-client-token.ts",
+    "./storefront-request": "./src/storefront-request.ts",
     "./server/external-identity-client": "./src/external-identity-client.ts",
     "./ai-approvals": "./src/ai-approvals.ts",
     "./agent-proposals": "./src/agent-proposals.ts",

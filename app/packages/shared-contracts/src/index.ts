@@ -123,6 +123,7 @@ export {
   GatewayContextRequestSchema,
   GatewayContextResponseSchema,
   GATEWAY_MODULE_NOT_INSTALLED_TYPE,
+  GatewayDelegatedContextResponseSchema,
   GatewayForbiddenProblemSchema,
   GatewayInternalProblemSchema,
   GatewayRateLimitedProblemSchema,

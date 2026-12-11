@@ -3884,6 +3884,14 @@ const storefrontCatalogView = (request: RecordsRequest) =>
     request.view.storefrontCustomerOrders !== undefined ||
     request.view.storefrontCheckout === true);
 
+/**
+ * The views a relayed Storefront client reads: its storefront views and the receipt of one order it placed, by its
+ * client request id (the storefront checks the buyer).
+ */
+const relayedStorefrontView = (request: RecordsRequest) =>
+  storefrontCatalogView(request) ||
+  (request.view?.storefront === true && request.view.orderClientRequestId !== undefined);
+
 /** Every UI capability answers its real registered owner operation, never a legacy administrator bit. */
 export const merchandiseRecordsGrants = Effect.fn('Merchandise.recordsGrants')(function* recordsGrants(
   scope: OperationalScope,
@@ -3923,7 +3931,8 @@ export const merchandiseRecordsGrants = Effect.fn('Merchandise.recordsGrants')(f
     });
   }
   // A workload admission grants only its native Storefront protocol. It can never become staff rights.
-  if (isStorefrontAdmission(read) && staff) {
+  const relayed = read.reasons.some(({ code }) => code === 'allow.actor_identity');
+  if ((isStorefrontAdmission(read) && staff) || (relayed && !relayedStorefrontView(request))) {
     return yield* new MerchandisePermissionDenied({
       code: 'merchandise_permission_denied',
       reason: 'The registered Storefront workload may only read its own Storefront view',

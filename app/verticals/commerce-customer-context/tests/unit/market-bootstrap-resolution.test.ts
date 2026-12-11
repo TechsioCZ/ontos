@@ -826,6 +826,7 @@ const guestHarness = (
           fact = {
             ...input,
             allowedChannels: ['B2C'],
+            allowedOrigins: [],
             effectiveInterval: { effectiveFrom: evaluatedAt },
             lifecycle: 'ACTIVE',
             observedAt: evaluatedAt,
@@ -1157,6 +1158,7 @@ it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared 
                   encoded: {
                     ...request,
                     allowedChannels: ['B2C'],
+                    allowedOrigins: [],
                     effectiveInterval: { effectiveFrom: request.effectiveAt },
                     lifecycle: 'ACTIVE',
                     observedAt: request.effectiveAt,

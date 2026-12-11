@@ -19,8 +19,11 @@
     "./guest-storefront-discovery-context/client": "./src/api/guest-storefront-discovery-context-client.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
+    "./outbox/commerce-customer-context-market-bootstrap-policy-changed": "./src/outbox/commerce-customer-context-market-bootstrap-policy-changed.ts",
     "./portal-access-subjects": "./src/portal-access-subjects.ts",
     "./portal-counterparty-subjects": "./src/portal-counterparty-subjects.ts",
+    "./portal-enrollment": "./src/portal-enrollment.ts",
+    "./portal-enrollment/client": "./src/portal-enrollment-client.ts",
     "./portal-session": "./src/portal-session.ts",
     "./portal-session/client": "./src/portal-session-client.ts",
     "./purchasing-context": "./src/purchasing-context.ts",
@@ -28,9 +31,9 @@
     "./resources/retail-portal-profile-binding": "./src/resources/retail-portal-profile-binding.ts",
     "./retail-address-book": "./src/retail-address-book.ts",
     "./retail-address-changes": "./src/retail-address-changes.ts",
-    "./retail-profile": "./src/retail-profile.ts",
+    "./retail-customer/client": "./src/retail-customer-client.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
-    "./retail-customer/client": "./src/retail-customer-client.ts"
+    "./retail-profile": "./src/retail-profile.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

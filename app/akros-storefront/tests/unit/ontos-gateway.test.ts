@@ -14,14 +14,18 @@ import {
 import type { OperationOptions } from "@/ontos/gateway";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { serveHttp } from "../support/http";
+import {
+  ownerAnswer,
+  RELAY_PATH,
+  relayedRequest,
+  stubStorefrontClient,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  tokenAnswer,
+} from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const storefront = fileURLToPath(new NodeURL("../../", import.meta.url));
-const json = (
-  status: number,
-  body: Schema.Json | Readonly<Record<string, Schema.Json | undefined>>,
-  headers: Record<string, string> = {},
-) => Response.json(body, { headers, status });
 const deferred = () => Promise.withResolvers<null>();
 const RenderMessage = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("checkpoint"), value: Schema.Json }),
@@ -179,9 +183,7 @@ const render = async (
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let context: ReturnType<typeof nextRequest>;
-let minted = 0;
-let revision = "a".repeat(64);
-let redeemed: Set<string>;
+let relayed = 0;
 let responses: Response[];
 let actionFailure: Response | null;
 let always: (() => Response) | null;
@@ -189,15 +191,16 @@ let blockedTree: ReturnType<typeof deferred> | null;
 let pendingRenders: ReturnType<typeof deferred> | null;
 
 beforeEach(async () => {
-  minted = 0;
-  redeemed = new Set();
+  relayed = 0;
   responses = [];
   actionFailure = null;
   always = null;
   blockedTree = null;
   pendingRenders = null;
-  revision = "a".repeat(64);
   network = await serveHttp(async (request) => {
+    if (new URL(request.url).pathname === TOKEN_PATH) {
+      return tokenAnswer();
+    }
     if (always !== null) {
       return always();
     }
@@ -205,54 +208,24 @@ beforeEach(async () => {
     if (queued !== undefined) {
       return queued;
     }
-    const path = new URL(request.url).pathname;
-    if (
-      path.endsWith("/auth/api-key/gateway-context") ||
-      path.endsWith("/auth/api-key/gateway-read")
-    ) {
-      minted += 1;
-      const body = Option.getOrThrow(
-        Schema.decodeUnknownOption(
-          Schema.Struct({
-            audience: Schema.String,
-            query: Schema.optionalKey(Schema.Json),
-          }),
-        )(await request.json()),
-      );
-      const assertion = {
-        apiBaseUrl: `/shell-super-app-api/module-api/${body.audience}/r${minted}/${body.audience}-api`,
-        compositionRevision: revision,
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-        token: `t${minted}`,
-      };
-      if (path.endsWith("gateway-read")) {
-        redeemed.add(`Bearer ${assertion.token}`);
-        if (minted === 2) {
-          pendingRenders?.resolve(null);
-        }
-        await pendingRenders?.promise;
-        if (Schema.is(Schema.Struct({ tree: Schema.Literal(true) }))(body.query)) {
-          await blockedTree?.promise;
-        }
-        return json(
-          200,
-          { ok: `Bearer ${assertion.token}`, query: body.query },
-          { "x-ontos-gateway-context": JSON.stringify(assertion) },
-        );
+    const owner = await relayedRequest(request);
+    relayed += 1;
+    if (owner.readName !== undefined) {
+      if (relayed === 2) {
+        pendingRenders?.resolve(null);
       }
-      return json(200, assertion);
+      await pendingRenders?.promise;
+      if (Schema.is(Schema.Struct({ tree: Schema.Literal(true) }))(owner.body)) {
+        await blockedTree?.promise;
+      }
+      return ownerAnswer({ n: relayed, query: owner.body ?? null });
     }
     if (actionFailure !== null) {
       return actionFailure;
     }
-    const authorization = request.headers.get("authorization");
-    if (authorization === null || redeemed.has(authorization)) {
-      return json(401, { code: "gateway_assertion_replay" });
-    }
-    redeemed.add(authorization);
-    return json(200, { ok: authorization, query: await request.json() });
+    return ownerAnswer({ n: relayed, query: owner.body ?? null });
   });
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
   context = nextRequest();
@@ -272,13 +245,17 @@ const action = async (
   payload: Schema.JsonObject,
   idempotencyKey: string,
 ) => await context.run(() => callAction(vertical, actionSlug, payload, idempotencyKey));
-const requestAt = (index: number) => {
-  const request = network.requests[index];
+/** The requests that reached the edge relay; the token request is the Shell's, not an owner's. */
+const relays = () =>
+  network.requests.filter((request) => new URL(request.url).pathname === RELAY_PATH);
+const relayAt = (index: number) => {
+  const request = relays()[index];
   if (request === undefined) {
-    throw new Error(`Missing HTTP request ${index}`);
+    throw new Error(`Missing relayed request ${index}`);
   }
   return request;
 };
+const portal = { body: null, cookie: null, idempotencyKey: null, origin: "https://akros.test" };
 
 const refusal = async (pending: Promise<Schema.Json>): Promise<OntosError> => {
   try {
@@ -292,114 +269,84 @@ const refusal = async (pending: Promise<Schema.Json>): Promise<OntosError> => {
   throw new Error("Expected the gateway to refuse the request");
 };
 
-describe("OntOS gateway assertions", () => {
-  it("keeps JSON.stringify omission and array-null behavior without adding company identity", async () => {
+describe("OntOS owner requests through the Storefront API edge", () => {
+  it("keeps JSON.stringify omission and array-null behavior in the relayed body", async () => {
     const optional: OptionalValue = {};
     await context.run(() =>
-      readRecords(
-        "merchandise",
-        "records",
-        {
-          items: [optional.value, { omitted: optional.value }],
-          nested: { omitted: optional.value, retained: "yes" },
-          optional: optional.value,
-        },
-        { company: false },
-      ),
-    );
-    await network.idle();
-    expect(await requestAt(0).text()).toBe(
-      '{"audience":"merchandise","readName":"records","query":{"items":[null,{}],"nested":{"retained":"yes"}}}',
-    );
-  });
-  it.each([
-    "null",
-    "true",
-    "0",
-    '"opaque"',
-    "[]",
-    '{"extra":[1,null,true]}',
-    "1e400",
-    '{"overflow":1e400}',
-  ])("preserves the full native JSON response for %s", async (text: string) => {
-    const assertion = {
-      apiBaseUrl: "/shell-super-app-api/module-api/merchandise",
-      compositionRevision: revision,
-      expiresAt: 99,
-      token: "opaque-assertion",
-    };
-    responses.push(
-      new Response(text, {
-        headers: {
-          "content-type": "application/json",
-          "x-ontos-gateway-context": JSON.stringify(assertion),
-        },
+      readRecords("merchandise", "records", {
+        items: [optional.value, { omitted: optional.value }],
+        nested: { omitted: optional.value, retained: "yes" },
+        optional: optional.value,
       }),
     );
-    expect(await read()).toEqual(JSON.parse(text));
-    actionFailure = new Response(text, { headers: { "content-type": "application/json" } });
-    expect(await action("merchandise", "order", {}, "opaque-action")).toEqual(JSON.parse(text));
+    await network.idle();
+    expect(await relayAt(0).text()).toBe(
+      '{"body":{"items":[null,{}],"nested":{"retained":"yes"}},"method":"POST","owner":"merchandise","path":"/reads/records"}',
+    );
   });
-  it("keeps malformed successful JSON as SyntaxError for reads and native owner responses", async () => {
-    responses.push(new Response("{", { headers: { "content-type": "application/json" } }));
+  it.each([null, true, 0, "opaque", [], { extra: [1, null, true] }])(
+    "returns the owner's JSON answer %j unchanged",
+    async (body: Schema.Json) => {
+      responses.push(ownerAnswer(body));
+      expect(await read()).toEqual(body);
+      actionFailure = ownerAnswer(body);
+      expect(await action("merchandise", "order", {}, "opaque-action")).toEqual(body);
+    },
+  );
+  it("keeps a malformed successful owner answer as SyntaxError", async () => {
+    responses.push(
+      new Response("{", {
+        headers: { "ontos-owner-set-cookies": "[]", "ontos-owner-status": "200" },
+      }),
+    );
     await expect(read()).rejects.toBeInstanceOf(SyntaxError);
-    actionFailure = new Response("{", { headers: { "content-type": "application/json" } });
-    await expect(
-      ownerRequest("merchandise", "/api/portal-auth/customer-account", {}),
-    ).rejects.toBeInstanceOf(SyntaxError);
   });
-  it("keeps malformed HTTP refusals as terminal OntosError with their status", async () => {
+  it("refuses an edge answer that is not a relayed owner answer", async () => {
+    always = () => Response.json({ stale: "must not be returned" });
+    await expect(read()).rejects.toMatchObject({ code: "gateway_context_malformed", status: 502 });
+  });
+  it("keeps malformed edge refusals as terminal OntosError with their status", async () => {
     responses.push(new Response("{", { status: 503 }));
     const failure = await refusal(read());
     expect(failure).toMatchObject({ name: "OntosError", status: 503 });
     expect(failure.body).toBeUndefined();
     expect(failure.code).toBeUndefined();
-    expect(failure.detail).toBeUndefined();
     await network.idle();
-    expect(network.requests).toHaveLength(1);
+    expect(relays()).toHaveLength(1);
   });
-  it("does not infer retry authority from a refusal containing nonfinite JSON numbers", async () => {
-    responses.push(
-      new Response(
-        '{"type":"https://ontos.dev/problems/gateway-unavailable","retryable":true,"extra":1e400}',
-        { status: 503 },
-      ),
-    );
-    expect(await refusal(read())).toMatchObject({ status: 503 });
-    await network.idle();
-    expect(network.requests).toHaveLength(1);
-  });
-  it("keeps independent refusal fields when a different field is malformed", async () => {
-    responses.push(json(403, { code: 123, detail: "owner denied" }));
+  it("answers an owner refusal with the owner's status and code", async () => {
+    responses.push(ownerAnswer({ code: "forbidden", detail: "owner denied" }, { status: 403 }));
     const failure = await refusal(read());
-    expect(failure).toMatchObject({ detail: "owner denied", status: 403 });
-    expect(failure.code).toBeUndefined();
+    expect(failure).toMatchObject({ code: "forbidden", detail: "owner denied", status: 403 });
   });
-  it("authenticates and reads in one Shell request, without a publisher or a separate mint", async () => {
+  it("relays one read with the storefront's access token and Channel", async () => {
     expect(await read({ slug: "fresh-product" })).toEqual({
-      ok: "Bearer t1",
+      n: 1,
       query: { slug: "fresh-product" },
     });
     await network.idle();
-    expect(network.requests).toHaveLength(1);
-    const request = requestAt(0);
-    expect(request.url).toBe(`${network.origin}/shell-super-app-api/auth/api-key/gateway-read`);
-    expect(await request.text()).toBe(
-      '{"audience":"merchandise","legalEntityId":"71000000-0000-4000-8000-000000000024","readName":"records","query":{"slug":"fresh-product"}}',
-    );
-    expect(request.headers.get("x-api-key")).toBe("key");
-    expect(request.headers.get("authorization")).toBeNull();
+    const request = relayAt(0);
+    expect(request.url).toBe(`${network.origin}${RELAY_PATH}`);
+    expect(request.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+    expect(request.headers.get("ontos-channel")).toBe("B2C");
+    expect(request.headers.get("x-api-key")).toBeNull();
+    expect(request.headers.get("origin")).toBeNull();
   });
-  it("authenticates every read without replaying the combined read's redeemed assertion", async () => {
+  it("takes the access token once and keeps it for later requests", async () => {
     await read({ product: "one" });
-    expect(await read({ product: "two" })).toEqual({ ok: "Bearer t2", query: { product: "two" } });
+    await read({ product: "two" });
+    await action("merchandise", "order", {}, "one");
     await network.idle();
-    expect(minted).toBe(2);
-    const request = requestAt(1);
-    expect(request.url).toBe(`${network.origin}/shell-super-app-api/auth/api-key/gateway-read`);
-    expect(request.headers.get("x-api-key")).toBe("key");
-    expect(request.headers.get("authorization")).toBeNull();
-    expect(network.requests).toHaveLength(2);
+    expect(relays()).toHaveLength(3);
+    expect(
+      network.requests.filter((request) => request.url.endsWith(TOKEN_PATH)).length,
+    ).toBeLessThanOrEqual(1);
+  });
+  it("takes a fresh token once when the edge refuses the held one", async () => {
+    responses.push(Response.json({ code: "STOREFRONT_AUTHENTICATION_FAILED" }, { status: 401 }));
+    expect(await read({ again: true })).toEqual({ n: 1, query: { again: true } });
+    await network.idle();
+    expect(relays()).toHaveLength(2);
   });
   it("starts cold owner reads in parallel without waiting for another read's dispatch", async () => {
     blockedTree = deferred();
@@ -412,20 +359,14 @@ describe("OntOS gateway assertions", () => {
         return await tree;
       `,
         (featured) => {
-          // Completed featured HTTP response signals arrival while tree stays blocked.
           try {
-            expect(featured).toEqual({ ok: "Bearer t2", query: { featured: true } });
-            expect(minted).toBe(2);
-            expect(network.requests).toHaveLength(2);
-            expect(network.requests.every((request) => request.url.endsWith("gateway-read"))).toBe(
-              true,
-            );
+            expect(featured).toMatchObject({ query: { featured: true } });
           } finally {
             blockedTree?.resolve(null);
           }
         },
       );
-      expect(result.value).toEqual({ ok: "Bearer t1", query: { tree: true } });
+      expect(result.value).toMatchObject({ query: { tree: true } });
     } finally {
       blockedTree.resolve(null);
     }
@@ -435,229 +376,124 @@ describe("OntOS gateway assertions", () => {
       `return await Promise.all(Array.from({ length: 33 }, (_, index) => read({ index })));`,
     );
     expect(result.value).toEqual(
-      Array.from({ length: 33 }, (_, index) => ({
-        ok: expect.stringMatching(/^Bearer t\d+$/u),
-        query: { index },
-      })),
+      Array.from({ length: 33 }, (_, index) => ({ n: expect.any(Number), query: { index } })),
     );
     await network.idle();
-    expect(network.requests).toHaveLength(33);
+    expect(relays()).toHaveLength(33);
   });
-  it("never shares pending issuance between renders", async () => {
+  it("keeps renders apart", async () => {
     pendingRenders = deferred();
     const renders = await render("return await read();", () => {}, 2);
     await network.idle();
-    expect(minted).toBe(2);
-    expect(network.requests).toHaveLength(2);
+    expect(relays()).toHaveLength(2);
     expect(renders.renderKeys).toHaveLength(2);
     expect(renders.renderKeys[0]).not.toBe(renders.renderKeys[1]);
   });
-  it("keeps different audiences separate within a render", async () => {
-    await render(
-      `return await Promise.all([read(), gateway.readRecords('pricing', 'records', {})]);`,
-    );
+  it("relays an Action once with its idempotency key", async () => {
+    await action("merchandise", "place-storefront-order", { command: {} }, "one");
     await network.idle();
-    expect(minted).toBe(2);
-  });
-  it("binds action issuance to the Shell's active revision with no client revision", async () => {
-    await action("merchandise", "order", {}, "one");
-    await network.idle();
-    expect(await requestAt(0).json()).toEqual({
-      audience: "merchandise",
-      legalEntityId: "71000000-0000-4000-8000-000000000024",
+    expect(await relayAt(0).json()).toEqual({
+      body: { command: {} },
+      idempotencyKey: "one",
+      method: "POST",
+      owner: "merchandise",
+      path: "/merchandise/actions/place-storefront-order",
     });
-    expect(requestAt(1).headers.get("idempotency-key")).toBe("one");
-  });
-  it("does not share a failed mint with another action in the same render", async () => {
-    responses.push(json(503, { code: "gateway_unavailable" }));
-    await render(
-      `
-      const results = await Promise.allSettled([
-        gateway.callAction('merchandise', 'order', {}, 'one'),
-        gateway.callAction('merchandise', 'order', {}, 'two'),
-      ]);
-      await checkpoint(results.map(result => result.status));
-      await gateway.callAction('merchandise', 'order', {}, 'retry');
-    `,
-      async (statuses) => {
-        // Whichever concurrent mint arrives first takes the failing answer: one rejects, the other succeeds.
-        expect([
-          ["rejected", "fulfilled"],
-          ["fulfilled", "rejected"],
-        ]).toContainEqual(statuses);
-        await network.idle();
-        expect(network.requests).toHaveLength(3);
-      },
-    );
-    await network.idle();
-    expect(network.requests).toHaveLength(5);
   });
   it.each([400, 401, 409])(
-    "does not replay an arbitrary assertion rejection (HTTP %s)",
+    "does not replay an owner refusal of a read (HTTP %s)",
     async (status: number) => {
-      responses.push(json(status, { code: "assertion_rejected" }));
+      responses.push(ownerAnswer({ code: "assertion_rejected" }, { status }));
       await expect(read()).rejects.toMatchObject({ code: "assertion_rejected", status });
       await network.idle();
-      expect(network.requests).toHaveLength(1);
-      expect(minted).toBe(0);
+      expect(relays()).toHaveLength(1);
     },
   );
-  it("reissues the combined read for an explicit release change, never replaying an assertion", async () => {
-    revision = "b".repeat(64);
-    responses.push(
-      json(409, {
-        reloadRequired: true,
-        type: "https://ontos.dev/problems/gateway-reload-required",
-      }),
-    );
-    expect(await read()).toEqual({ ok: "Bearer t1", query: {} });
-    expect(await read()).toEqual({ ok: "Bearer t2", query: {} });
-    await network.idle();
-    expect(network.requests).toHaveLength(3);
-    expect(minted).toBe(2);
-    expect(redeemed).toEqual(new Set(["Bearer t1", "Bearer t2"]));
-    const attempts = network.requests.slice(0, 2);
-    expect(new Set(attempts.map((request) => request.headers.get("x-correlation-id"))).size).toBe(
-      2,
-    );
-    for (const request of attempts) {
-      expect(request.url).toContain("/auth/api-key/gateway-read");
-      expect(request.headers.get("authorization")).toBeNull();
-      expect(request.headers.get("x-api-key")).toBe("key");
-    }
-  });
   it("recovers within the allowed read-admission attempts during a deploy handoff", async () => {
     for (let index = 0; index < 2; index += 1) {
       responses.push(
-        json(503, {
-          retryable: true,
-          type: "https://ontos.dev/problems/gateway-unavailable",
-        }),
+        ownerAnswer(
+          { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
+          { status: 503 },
+        ),
       );
     }
     expect(await read({ slug: "during-deploy" })).toMatchObject({
       query: { slug: "during-deploy" },
     });
     await network.idle();
-    expect(network.requests).toHaveLength(3);
-    expect(
-      new Set(network.requests.map((request) => request.headers.get("x-correlation-id"))).size,
-    ).toBe(3);
+    expect(relays()).toHaveLength(3);
   });
-  it.each([
+  it.each<Schema.Json>([
     { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
     { code: "read_handler_unavailable" },
   ])(
     "stops after three explicitly recoverable read-admission refusals (%j)",
-    async (body: Parameters<typeof json>[1]) => {
-      always = () => json(503, body);
+    async (body: Schema.Json) => {
+      always = () => ownerAnswer(body, { status: 503 });
       await expect(read()).rejects.toMatchObject({ status: 503 });
       await network.idle();
-      expect(network.requests).toHaveLength(3);
-      expect(
-        new Set(network.requests.map((request) => request.headers.get("x-correlation-id"))).size,
-      ).toBe(3);
+      expect(relays()).toHaveLength(3);
     },
   );
   it.each([502, 503])(
     "does not infer retry authority from HTTP %s alone",
     async (status: number) => {
-      always = () => json(status, {});
+      always = () => ownerAnswer({}, { status });
       await expect(read()).rejects.toMatchObject({ status });
       await network.idle();
-      expect(network.requests).toHaveLength(1);
+      expect(relays()).toHaveLength(1);
     },
   );
-  it("ends a 50ms total operation during 400ms backoff without starting another credential request", async () => {
+  it("ends a 50ms total operation during 400ms backoff without starting another request", async () => {
     always = () =>
-      json(503, {
-        retryable: true,
-        type: "https://ontos.dev/problems/gateway-unavailable",
-      });
+      ownerAnswer(
+        { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
+        { status: 503 },
+      );
     const operation = await storefrontRuntime.runPromise(createOperation({ timeoutMs: 50 }));
     try {
       await expect(read({}, { operation })).rejects.toMatchObject({ kind: "deadline" });
       await network.idle();
-      expect(network.requests).toHaveLength(1);
+      expect(relays()).toHaveLength(1);
     } finally {
       operation.dispose();
     }
   });
-  it("does not retry forbidden reads or serve an earlier result", async () => {
-    await read();
-    responses.push(json(403, { code: "forbidden" }));
-    await expect(read()).rejects.toMatchObject({ status: 403 });
-    await network.idle();
-    expect(network.requests).toHaveLength(2);
-  });
-  it("mints a fresh action assertion after the cart product read", async () => {
-    await read({ productIds: ["real-product"] });
-    const payload = { command: { _tag: "PlaceStorefrontOrder", dryRun: true } };
-    expect(await action("merchandise", "apply-command", payload, "quote-one")).toEqual({
-      ok: "Bearer t2",
-      query: payload,
-    });
-    await network.idle();
-    expect(minted).toBe(2);
-    expect(network.requests).toHaveLength(3);
-    expect(requestAt(1).url).toContain("/auth/api-key/gateway-context");
-  });
-  it("never lends an action assertion to sequential or concurrent actions or a later read", async () => {
-    const result = await render(
-      `
-      await gateway.callAction('merchandise', 'apply-command', { first: true }, 'first');
-      const actions = await Promise.all([
-        gateway.callAction('merchandise', 'apply-command', { second: true }, 'second'),
-        gateway.callAction('merchandise', 'apply-command', { third: true }, 'third'),
-      ]);
-      await checkpoint(actions);
-      return await read();
-    `,
-      (actions) => {
-        // Each concurrent action mints its own assertion; which of the two mints first is not ordered.
-        expect([
-          [
-            { ok: "Bearer t2", query: { second: true } },
-            { ok: "Bearer t3", query: { third: true } },
-          ],
-          [
-            { ok: "Bearer t3", query: { second: true } },
-            { ok: "Bearer t2", query: { third: true } },
-          ],
-        ]).toContainEqual(actions);
-      },
-    );
-    expect(result.value).toEqual({ ok: "Bearer t4", query: {} });
-    await network.idle();
-    const calls = network.requests.filter((request) =>
-      request.url.endsWith("/actions/apply-command"),
-    );
-    // The two concurrent actions reach the owner in either order; only the sequential one is ordered.
-    const keys = calls.map((request) => request.headers.get("idempotency-key"));
-    expect(keys[0]).toBe("first");
-    expect(
-      keys.slice(1).toSorted((left, right) => (left ?? "").localeCompare(right ?? "")),
-    ).toEqual(["second", "third"]);
-    expect(keys).toHaveLength(3);
-    expect(minted).toBe(4);
-  });
-  it("never retries an action after an authentication rejection", async () => {
-    actionFailure = json(401, { code: "assertion_rejected" });
+  it("never retries an Action after a refusal", async () => {
+    actionFailure = ownerAnswer({ code: "assertion_rejected" }, { status: 401 });
     await expect(action("merchandise", "apply-command", {}, "once")).rejects.toMatchObject({
       status: 401,
     });
     await network.idle();
-    expect(network.requests).toHaveLength(2);
+    expect(relays()).toHaveLength(1);
   });
-  it("fails closed on a successful combined response without assertion metadata", async () => {
-    always = () => json(200, { stale: "must not be returned" });
-    await expect(read()).rejects.toMatchObject({ code: "gateway_context_malformed", status: 502 });
+  it("relays a portal request with the shopper's cookie and origin and answers the owner's cookies", async () => {
+    responses.push(
+      ownerAnswer({ state: "anonymous" }, { setCookies: ["commerce-portal.session=x; Path=/"] }),
+    );
+    const response = await context.run(() =>
+      ownerRequest("commerce-customer-context", "/api/portal-auth/customer-account", {
+        ...portal,
+        cookie: "commerce-portal.session=old",
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual(["commerce-portal.session=x; Path=/"]);
+    expect(await response.json()).toEqual({ state: "anonymous" });
+    await network.idle();
+    const request = relayAt(0);
+    expect(request.headers.get("ontos-customer-session")).toBe("commerce-portal.session=old");
+    expect(request.headers.get("origin")).toBe("https://akros.test");
   });
-  it("rejects path traversal before sending credentials", async () => {
+  it("rejects path traversal before sending anything", async () => {
     await expect(
       context.run(() => readRecords("merchandise", "../actions/order", {})),
     ).rejects.toThrow("Invalid path segment");
+    await expect(
+      context.run(() => ownerRequest("commerce-customer-context", "/api/../reads/records", portal)),
+    ).rejects.toThrow("Invalid owner path");
     await network.idle();
-    expect(network.requests).toHaveLength(0);
+    expect(relays()).toHaveLength(0);
   });
 });

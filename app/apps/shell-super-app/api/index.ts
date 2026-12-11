@@ -18,8 +18,16 @@ import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusa
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import { admitIntegrationCredential, ModuleCredentialEnrolmentSourceLive } from './auth/gateway-delegation-policy.ts';
-import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
+import {
+  admitIntegrationCredential,
+  ModuleCredentialEnrolmentSourceLive,
+  loadGatewayModuleBindings,
+} from './auth/gateway-delegation-policy.ts';
+import {
+  delegationNamespaceRegistryEffect,
+  delegationNamespaceRegistryOf,
+} from './auth/gateway-delegation-namespaces.ts';
+import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
   acquireSymmyRouteScopeProof,
   readSymmyRouteScope,
@@ -122,6 +130,7 @@ import {
   AccessDecisionGate,
   SubjectAccessInspectionLive,
   SubjectInspectionIdentitySourceLive,
+  withAdmissionReads,
 } from '@app/core-runtime/access/enforcement';
 
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
@@ -498,7 +507,12 @@ import {
   hostedOperationProblems,
 } from './core-hosted-operations.ts';
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
-import { StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
+import {
+  StorefrontAdmissionRequest,
+  StorefrontClientAdmission,
+  storefrontRequestShare,
+  storefrontSearchReadShare,
+} from './auth/storefront-client/admission.ts';
 import { StorefrontClientAdmissionLive } from './auth/storefront-client/admission.service.ts';
 import { StorefrontClientRegistryBinding, readRegistryBinding } from './auth/storefront-client/registry-binding.ts';
 import { forwardStorefrontRegistryRelease } from './auth/storefront-client/registry-release-transport.ts';
@@ -572,6 +586,26 @@ const headerValue = (headers: RequestHeaders, name: string): string | undefined 
 
 const correlationFromRequest = (request: RequestWithHeaders): string =>
   headerValue(request.headers, 'x-correlation-id') ?? 'missing';
+
+/**
+ * The storefront request a delegated exchange names, as the edge sends it (`STOREFRONT_REQUEST_HEADER` of
+ * `@app/shared-contracts/storefront-request`; this composition root takes no value import beyond its reviewed ones).
+ */
+const STOREFRONT_REQUEST_HEADER = 'x-ontos-storefront-request';
+/** `STOREFRONT_SEARCH_READ_HEADER` and its one value, of the same module. */
+const STOREFRONT_SEARCH_READ_HEADER = 'x-ontos-storefront-search-read';
+const STOREFRONT_SEARCH_READ = 'search';
+const generatedRequestIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** The edge states that the exchange serves a read-only storefront search (`STOREFRONT_SEARCH_READ_HEADER`). */
+const storefrontSearchReadOf = (request: RequestWithHeaders): boolean =>
+  headerValue(request.headers, STOREFRONT_SEARCH_READ_HEADER) === STOREFRONT_SEARCH_READ;
+
+/** The storefront request an edge exchange names (`STOREFRONT_REQUEST_HEADER`), when it names a generated one. */
+const storefrontRequestOf = (request: RequestWithHeaders): Option.Option<string> =>
+  Option.filter(Option.fromNullishOr(headerValue(request.headers, STOREFRONT_REQUEST_HEADER)), (value) =>
+    generatedRequestIdentifier.test(value),
+  );
 
 const requestLogAnnotations = (
   request: RequestWithHeaders,
@@ -2831,8 +2865,8 @@ const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function*
 });
 
 /**
- * A storefront client's API key never acts as a delegating caller, so its secret cannot mint a customer context around
- * the Commerce Storefront API.
+ * A storefront client's API key is accepted only by the token endpoint, so its secret can neither reach an owner nor
+ * mint a customer context around the Commerce Storefront API.
  */
 const refuseStorefrontClientKey = Effect.fn('ShellGateway.refuseStorefrontClientKey')(
   function* refuseStorefrontClientKey(identity: { readonly principalId: string; readonly tenantId: string }) {
@@ -2891,10 +2925,7 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
     observeGatewayPhase('principal-resolve'),
     Effect.catch((error) => pipe(error, principalResolutionGatewayProblem, failApiKeyGatewayProblem)),
   );
-  // Demo divergence from main (D24): the demo's ŠroubShop BFF (app/akros-storefront) is a storefront client that still
-  // reads and acts through this API-key gateway, because every carrier it calls (Market catalog, portal self-service,
-  // enrollment) admits only `commerce.storefront-client` and the Commerce Storefront API serves none of its routes.
-  // Main refuses a storefront client's key here; this trunk admits it until that BFF moves to the token endpoint.
+  yield* refuseStorefrontClientKey(identity);
   // An internal workload principal acts only with the key the platform issued it for this release.
   yield* (yield* PlatformWorkloadKeyAdmission)
     .admit({
@@ -3002,6 +3033,93 @@ const resolveApiKeyLiveChangeScope = Effect.fn('Shell.resolveApiKeyLiveChangeSco
   },
 );
 
+/** The demo storefront access token the Storefront API edge relays a live-changes connection with. */
+const LIVE_STOREFRONT_ACCESS_HEADER = 'x-ontos-storefront-access-token';
+/** The only module whose credential relays a storefront's live-changes connection. */
+const STOREFRONT_EDGE_APP_ID = 'commerce-storefront-api';
+/** The owners a demo storefront shares answers of, and so may hear about. */
+const STOREFRONT_LIVE_AUDIENCES: ReadonlySet<string> = new Set(['catalog', 'commerce-market-catalog', 'merchandise']);
+
+const storefrontLiveRefusal = (error: { readonly code: string }) =>
+  Match.value(error.code).pipe(
+    Match.when('authentication_required', () => gatewayAuthenticationRequiredProblem()),
+    Match.when('unavailable', () => gatewayAuthenticationUnavailableProblem()),
+    Match.orElse(() => gatewayForbiddenProblem()),
+  );
+
+/**
+ * Demo divergence: a demo storefront's live-changes connection, relayed by the Storefront API edge once the edge has
+ * admitted it like any storefront request (access token, module state, Channel, current application, registered
+ * origin). The edge calls with its own module credential (`x-api-key`) and the storefront's access token; Shell checks
+ * the token as the subject of that module's delegation (signature, release, the client still admitted) and scopes the
+ * stream to the token's company and the storefront owners it names.
+ */
+const resolveStorefrontLiveChangeScope = Effect.fn('Shell.resolveStorefrontLiveChangeScope')(
+  function* resolveStorefrontLiveChangeScopeEffect(
+    rawKey: string,
+    accessToken: Redacted.Redacted,
+    headers: RequestHeaders,
+  ) {
+    const audiences = [...new Set((headerValue(headers, LIVE_AUDIENCES_HEADER) ?? '').split(','))].filter((audience) =>
+      STOREFRONT_LIVE_AUDIENCES.has(audience),
+    );
+    if (audiences.length === 0) {
+      return Option.none<LiveScope>();
+    }
+    const verified = yield* (yield* ApiKeyService)
+      .verify(rawKey)
+      .pipe(Effect.catch((error) => failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))));
+    const bindings = yield* loadGatewayModuleBindings.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning('Storefront live changes: the module bindings are unavailable', error).pipe(
+          Effect.andThen(failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
+        ),
+      ),
+    );
+    const binding = bindings.find((candidate) => candidate.providerKeyId === verified.providerKeyId);
+    if (binding?.sourceAppId !== STOREFRONT_EDGE_APP_ID) {
+      return yield* failApiKeyGatewayProblem(gatewayForbiddenProblem());
+    }
+    const [catalog, namespaces] = yield* Effect.all(
+      [
+        captureShellRelease(),
+        delegationNamespaceRegistryEffect.pipe(
+          Effect.catch((error) =>
+            Effect.logWarning('Storefront live changes: the authentication namespaces are unavailable', error).pipe(
+              Effect.andThen(failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
+            ),
+          ),
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    const currentDate = DateTime.toDateUtc(yield* DateTime.now);
+    const admitted = yield* admitAssertionSubject({
+      assertion: accessToken,
+      binding,
+      currentDate,
+      now: Math.floor(currentDate.getTime() / 1000),
+      requestedCompositionRevision: catalog.composition.revision,
+    }).pipe(
+      Effect.provideService(AuthenticationNamespaceRegistry, namespaces),
+      Effect.catchTag('GatewayDelegationError', (error) => error.pipe(storefrontLiveRefusal, failApiKeyGatewayProblem)),
+    );
+    const { legalEntityId, principalId, tenantId } = admitted.principal;
+    if (legalEntityId === undefined) {
+      return Option.none<LiveScope>();
+    }
+    return Option.some<LiveScope>({
+      allowedApps: new Set(audiences),
+      legalEntityId,
+      moduleApps: new Map(
+        catalog.contracts.map((contract) => [contract.manifest.module.id, contract.deployment.appId]),
+      ),
+      principalId,
+      tenantId,
+    });
+  },
+);
+
 /**
  * What one live-changes connection may hear about: the session's tenant and selected legal entity, and the module
  * APIs its composition admits (the same gateway audiences the document gets); a storefront server's API key instead
@@ -3011,6 +3129,10 @@ const resolveApiKeyLiveChangeScope = Effect.fn('Shell.resolveApiKeyLiveChangeSco
 const resolveLiveChangeScopeOrProblem = Effect.fn('Shell.resolveLiveChangeScope')(
   function* resolveLiveChangeScopeEffect(request: RequestWithHeaders) {
     const rawKey = headerValue(request.headers, 'x-api-key');
+    const storefrontAccessToken = headerValue(request.headers, LIVE_STOREFRONT_ACCESS_HEADER);
+    if (rawKey !== undefined && storefrontAccessToken !== undefined) {
+      return yield* resolveStorefrontLiveChangeScope(rawKey, Redacted.make(storefrontAccessToken), request.headers);
+    }
     if (rawKey !== undefined) {
       return yield* resolveApiKeyLiveChangeScope(rawKey, request.headers);
     }
@@ -3396,77 +3518,96 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
       ),
     )
     .handle('issueDelegatedGatewayContext', ({ headers, payload, request }) =>
-      Effect.gen(function* issueDelegatedGatewayContextHandler() {
-        // A refusal before the issuer runs: one warning, and its reason in the problem the caller receives. Nothing
-        // here is authenticated yet, so the warning names no calling module and no tenant from the request body.
-        const refuse = <Problem extends GatewayContextProblem>(refusedProblem: Problem, reason: GatewayRefusalReason) =>
-          logDelegationRefusal({
-            audience: payload.audience,
-            context: {},
-            reason,
-            status: refusedProblem._tag,
-          }).pipe(Effect.andThen(failApiKeyGatewayProblem(withRefusalReason(refusedProblem, reason))));
-        yield* requireGatewayRelease(payload.compositionRevision).pipe(
-          Effect.catch((releaseError) =>
-            releaseError.reason === undefined ? Effect.fail(releaseError) : refuse(releaseError, releaseError.reason),
-          ),
-        );
-        const keys = yield* ApiKeyService;
-        const rawKey = headers['x-api-key'];
-        if (rawKey === undefined || rawKey.trim().length === 0) {
-          return yield* failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem());
-        }
-        const verified = yield* keys.verify(rawKey).pipe(
-          Effect.catch((error) => {
-            const reason = apiKeyProviderRefusalReason(error);
-            return reason === null
-              ? failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))
-              : refuse(apiKeyProviderGatewayProblem(error), reason);
-          }),
-        );
-        yield* refuseStorefrontClientCaller(verified.providerKeyId);
-        const delegationNamespaceRegistry = yield* delegationNamespaceRegistryEffect.pipe(
-          Effect.catchTag('GatewayDelegationError', (error) =>
-            refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
-          ),
-        );
-        // The issuer writes the warning of its own refusals: it knows the calling module and the subject's tenant.
-        return yield* issueDelegatedGatewayContextAssertion({
-          payload,
-          requestCorrelation: correlationFromRequest(request),
-          verifiedProviderKeyId: verified.providerKeyId,
-        }).pipe(
-          Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
-          Effect.catchTags({
-            GatewayDelegationError: (error) =>
-              failApiKeyGatewayProblem(
-                withRefusalReason(
-                  Match.value(error.code).pipe(
-                    Match.when('authentication_required', () => gatewayAuthenticationRequiredProblem()),
-                    Match.when('forbidden', () => gatewayForbiddenProblem()),
-                    Match.when('module_not_installed', () => gatewayModuleNotInstalledProblem()),
-                    Match.when('unavailable', () => gatewayAuthenticationUnavailableProblem()),
-                    Match.when('reload_required', () =>
-                      extendedProblemDetails(
-                        'GatewayReloadRequiredProblem',
-                        'The document release is no longer admitted. Reload to continue.',
-                        409,
-                        'Reload required',
-                        'https://ontos.dev/problems/gateway-reload-required',
-                        { reloadRequired: true as const },
-                      ),
-                    ),
-                    Match.exhaustive,
-                  ),
-                  error.reason,
-                ),
+      // One mint resolves each key and asks each identity question once (`withAdmissionReads`).
+      withAdmissionReads(
+        Effect.gen(function* issueDelegatedGatewayContextHandler() {
+          // A refusal before the issuer runs: one warning, and its reason in the problem the caller receives. Nothing
+          // here is authenticated yet, so the warning names no calling module and no tenant from the request body.
+          const refuse = <Problem extends GatewayContextProblem>(
+            refusedProblem: Problem,
+            reason: GatewayRefusalReason,
+          ) =>
+            logDelegationRefusal({
+              audience: payload.audience,
+              context: {},
+              reason,
+              status: refusedProblem._tag,
+            }).pipe(Effect.andThen(failApiKeyGatewayProblem(withRefusalReason(refusedProblem, reason))));
+          yield* requireGatewayRelease(payload.compositionRevision).pipe(
+            Effect.catch((releaseError) =>
+              releaseError.reason === undefined ? Effect.fail(releaseError) : refuse(releaseError, releaseError.reason),
+            ),
+          );
+          const keys = yield* ApiKeyService;
+          const rawKey = headers['x-api-key'];
+          if (rawKey === undefined || rawKey.trim().length === 0) {
+            return yield* failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem());
+          }
+          const verified = yield* keys.verify(rawKey).pipe(
+            Effect.catch((error) => {
+              const reason = apiKeyProviderRefusalReason(error);
+              return reason === null
+                ? failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))
+                : refuse(apiKeyProviderGatewayProblem(error), reason);
+            }),
+          );
+          yield* refuseStorefrontClientCaller(verified.providerKeyId);
+          const delegationNamespaceRegistry = yield* delegationNamespaceRegistryOf(verified.providerKeyId).pipe(
+            Effect.catchTag('GatewayDelegationError', (error) =>
+              refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
+            ),
+          );
+          const requestCorrelation = correlationFromRequest(request);
+          // The issuer writes the warning of its own refusals: it knows the calling module and the subject's tenant.
+          return yield* issueDelegatedGatewayContextAssertion({
+            payload,
+            requestCorrelation,
+            verifiedProviderKeyId: verified.providerKeyId,
+          }).pipe(
+            Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
+            // The exchanges of one storefront request share its client binding read: one caller, one request the
+            // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
+            // it; an exchange that names no generated request shares nothing. A read-only storefront search shares
+            // the caller's binding reads across requests for five seconds (`storefrontSearchReadShare`).
+            Effect.provideService(
+              StorefrontAdmissionRequest,
+              Option.map(storefrontRequestOf(request), (storefrontRequest) =>
+                storefrontSearchReadOf(request)
+                  ? storefrontSearchReadShare(verified.providerKeyId)
+                  : storefrontRequestShare(verified.providerKeyId, storefrontRequest),
               ),
-            GatewayIssuerError: (error) => failApiKeyGatewayProblem(gatewayIssuerProblem(error)),
-          }),
-        );
-      }).pipe(
-        recoverUnexpectedDefect(request, 'Unexpected gateway delegation defect', () =>
-          failApiKeyGatewayProblem(gatewayInternalProblem()),
+            ),
+            Effect.catchTags({
+              GatewayDelegationError: (error) =>
+                failApiKeyGatewayProblem(
+                  withRefusalReason(
+                    Match.value(error.code).pipe(
+                      Match.when('authentication_required', () => gatewayAuthenticationRequiredProblem()),
+                      Match.when('forbidden', () => gatewayForbiddenProblem()),
+                      Match.when('module_not_installed', () => gatewayModuleNotInstalledProblem()),
+                      Match.when('unavailable', () => gatewayAuthenticationUnavailableProblem()),
+                      Match.when('reload_required', () =>
+                        extendedProblemDetails(
+                          'GatewayReloadRequiredProblem',
+                          'The document release is no longer admitted. Reload to continue.',
+                          409,
+                          'Reload required',
+                          'https://ontos.dev/problems/gateway-reload-required',
+                          { reloadRequired: true as const },
+                        ),
+                      ),
+                      Match.exhaustive,
+                    ),
+                    error.reason,
+                  ),
+                ),
+              GatewayIssuerError: (error) => failApiKeyGatewayProblem(gatewayIssuerProblem(error)),
+            }),
+          );
+        }).pipe(
+          recoverUnexpectedDefect(request, 'Unexpected gateway delegation defect', () =>
+            failApiKeyGatewayProblem(gatewayInternalProblem()),
+          ),
         ),
       ),
     ),

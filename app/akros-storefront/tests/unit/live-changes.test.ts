@@ -10,6 +10,12 @@ import {
   resetLiveChanges,
 } from "@/ontos/live-changes";
 import { serveHttp } from "../support/http";
+import {
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  stubStorefrontClient,
+  withAccessToken,
+} from "../support/owner-relay";
 
 /** Any second owner group of the stream (the main Catalog, Pricing and Inventory). */
 const ERP_OWNERS = ["catalog", "pricing", "inventory"] as const;
@@ -36,7 +42,7 @@ it("holds an answer read after the stream opened until one of its owners changes
   expect(isCurrent(4001, ERP_OWNERS)).toBe(true);
 });
 
-it("follows the Shell's stream with the storefront key, company and owners, and is not current once it ends", async () => {
+it("follows the stream through the edge with the storefront token and owners, and is not current once it ends", async () => {
   const encoder = new TextEncoder();
   const stream = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
   const body = new ReadableStream<Uint8Array>({
@@ -46,11 +52,10 @@ it("follows the Shell's stream with the storefront key, company and owners, and 
     },
   });
   const network = await serveHttp(
-    () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    withAccessToken(() => new Response(body, { headers: { "content-type": "text/event-stream" } })),
   );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "live-test-key");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  stubStorefrontClient();
   const now = vi.spyOn(Date, "now").mockReturnValue(1000);
   const connected = nextLiveChange(1000);
   const following = followLiveChanges([...MERCHANDISE_OWNERS, ...ERP_OWNERS]);
@@ -59,12 +64,14 @@ it("follows the Shell's stream with the storefront key, company and owners, and 
     await Promise.race([connected, following]);
     expect(liveConnected()).toBe(true);
     const controller = await stream.promise;
-    expect(network.requests[0]?.url).toBe(`${network.origin}/shell-super-app-api/live-changes`);
-    expect(network.requests[0]?.method).toBe("GET");
-    expect(Object.fromEntries(network.requests[0]?.headers ?? [])).toMatchObject({
-      "x-api-key": "live-test-key",
-      "x-ontos-legal-entity-id": "71000000-0000-4000-8000-000000000024",
-      "x-ontos-live-audiences": "merchandise,catalog,pricing,inventory",
+    const opened = network.requests.find((request) => !request.url.endsWith(TOKEN_PATH));
+    expect(opened?.url).toBe(
+      `${network.origin}/commerce-storefront-api-api/storefront-demo/v1/live-changes?owners=merchandise%2Ccatalog%2Cpricing%2Cinventory`,
+    );
+    expect(opened?.method).toBe("GET");
+    expect(Object.fromEntries(opened?.headers ?? [])).toMatchObject({
+      authorization: `Bearer ${TEST_ACCESS_TOKEN}`,
+      "ontos-channel": "B2C",
     });
     const readAt = 1001;
     expect(isCurrent(readAt, ERP_OWNERS)).toBe(true);
@@ -92,9 +99,9 @@ it("follows the Shell's stream with the storefront key, company and owners, and 
 });
 
 it("refuses a stream the Shell does not open", async () => {
-  const network = await serveHttp(() => new Response(null, { status: 401 }));
+  const network = await serveHttp(withAccessToken(() => new Response(null, { status: 401 })));
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "live-test-key");
+  stubStorefrontClient();
   try {
     await expect(followLiveChanges(MERCHANDISE_OWNERS)).rejects.toThrow("HTTP 401");
     expect(liveConnected()).toBe(false);
@@ -142,13 +149,15 @@ it("ignores unrelated fields and empty owners while retaining multiline owner da
 
 it("disconnects when an unfinished stream frame exceeds the size limit", async () => {
   const network = await serveHttp(
-    () =>
-      new Response(`: connected\n\n${"x".repeat(64_001)}`, {
-        headers: { "content-type": "text/event-stream" },
-      }),
+    withAccessToken(
+      () =>
+        new Response(`: connected\n\n${"x".repeat(64_001)}`, {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    ),
   );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "live-test-key");
+  stubStorefrontClient();
   try {
     await expect(followLiveChanges(MERCHANDISE_OWNERS)).rejects.toThrow("frame too large");
     expect(liveConnected()).toBe(false);

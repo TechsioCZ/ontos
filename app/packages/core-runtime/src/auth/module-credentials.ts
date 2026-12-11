@@ -66,8 +66,9 @@ const unavailable = (reason: string) => (cause: unknown) => new ModuleCredential
  * platform tenant whose name marks a module. Bindings are derived from this enrolment, so it is the only place that
  * says which key belongs to which module.
  */
-export const loadModuleCredentialEnrolment = Effect.fn('ModuleCredentials.loadEnrolment')(function* loadEnrolment(
+const loadEnrolmentWhere = Effect.fn('ModuleCredentials.loadEnrolment')(function* loadEnrolment(
   executor: Pick<CoreDatabaseExecutor, 'select'>,
+  providerKeyId: Option.Option<string>,
 ) {
   const rows = yield* executor
     .select({
@@ -94,6 +95,10 @@ export const loadModuleCredentialEnrolment = Effect.fn('ModuleCredentials.loadEn
         eq(principalAuthBindings.subjectType, 'api_key'),
         eq(principalAuthBindings.status, 'active'),
         isNull(principalAuthBindings.revokedAt),
+        ...Option.match(providerKeyId, {
+          onNone: () => [],
+          onSome: (keyId) => [eq(principalAuthBindings.providerSubjectId, keyId)],
+        }),
         eq(principals.kind, 'service'),
         eq(principals.status, 'active'),
         like(principals.displayName, `${MODULE_PRINCIPAL_PREFIX}%`),
@@ -119,6 +124,19 @@ export const loadModuleCredentialEnrolment = Effect.fn('ModuleCredentials.loadEn
     }),
   );
 });
+
+export const loadModuleCredentialEnrolment = (executor: Pick<CoreDatabaseExecutor, 'select'>) =>
+  loadEnrolmentWhere(executor, Option.none());
+
+/**
+ * The one active module credential bound to `providerKeyId`, or none: the same predicate as the whole enrolment,
+ * narrowed to the key through the global API-key subject index. A delegated mint needs only its caller's credential,
+ * and the whole enrolment also walks every revoked binding the platform kept from earlier releases.
+ */
+export const loadModuleCredentialEnrolmentOf = (
+  executor: Pick<CoreDatabaseExecutor, 'select'>,
+  providerKeyId: string,
+) => loadEnrolmentWhere(executor, Option.some(providerKeyId));
 
 type PlatformTransaction = Pick<CoreTransaction, 'insert' | 'select' | 'update'>;
 

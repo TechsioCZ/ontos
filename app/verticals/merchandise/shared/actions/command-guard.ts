@@ -92,13 +92,14 @@ export const isAkrosCompany = (id: string | undefined) =>
   id === AKROS_LEGAL_ENTITY_ID || id === AKROS_PLAYGROUND_LEGAL_ENTITY_ID;
 
 /**
- * Whether Core admitted this caller as the registered Storefront BFF: through its active `demo.storefront-client`
- * workload binding, registered for this company (O73, D6). Pass the decision of a carrier whose one workload is the
+ * Whether Core admitted this caller as the registered Storefront BFF: through the edge actor or through its existing
+ * workload binding, registered for this company. Pass the decision of a carrier whose one workload is the
  * storefront's (`recordsCarrier`, `placeStorefrontOrderCarrier`). People, MCP connections, agents and every other key
  * are admitted by their own grants instead, so neither the credential kind nor the company ever decides it.
  */
 export const isStorefrontAdmission = (decision: Pick<AccessDecision, 'outcome' | 'reasons'>): boolean =>
-  decision.outcome === 'ALLOWED' && decision.reasons.some(({ code }) => code === 'allow.workload');
+  decision.outcome === 'ALLOWED' &&
+  decision.reasons.some(({ code }) => code === 'allow.workload' || code === 'allow.actor_identity');
 
 /**
  * Wraps the apply-command handler: the guard runs before any state is loaded. The Storefront BFF needs no command

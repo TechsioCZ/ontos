@@ -31,7 +31,6 @@ import { RunStateLive } from '../../src/projection/run/run-state.ts';
 import { RunnerStoreLive } from '../../src/projection/runner/store.ts';
 import { discoveryBuildWorkloadCalls } from '../../src/projection/owner-sources/requirements.ts';
 import { discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
-import { productTitleCatalogWorkloadCalls } from '../../src/workers/product-title-catalog-workload-calls.ts';
 import {
   handleRunSearchProjectionWork,
   runSearchProjectionWorkLeaseDurationMs,
@@ -181,10 +180,7 @@ it('publishes the Action as an originator with the discovery workload and the Wo
   expect(runSearchProjectionWorkLeaseDurationMs).toBe(300_000);
   expect(runSearchProjectionWorkMaxDeferralMs).toBe(3_600_000);
   expect(getVerticalRuntimeOutboxWorkers(commerceSearchRegistration)).toContain(runSearchProjectionWorkWorker);
-  expect(commerceSearchManifest.registeredWorkloadCalls).toEqual([
-    ...productTitleCatalogWorkloadCalls,
-    ...discoveryBuildWorkloadCalls,
-  ]);
+  expect(commerceSearchManifest.registeredWorkloadCalls).toEqual([...discoveryBuildWorkloadCalls]);
   expect(
     discoveryBuildWorkloadCalls.every(
       ({ jobKey, legalEntityScope: callScope, workerKey, workloadKey }) =>

@@ -34,31 +34,36 @@ export const verifyOperationPrincipal = (authorization: Redacted.Redacted<string
 /** Shared HTTP acquisition bound to this deployment's audience-specific verifier. */
 export const authenticateOperationPrincipal = makeMicroverticalHttpPrincipalAuthentication(verifyOperationPrincipal);
 
+/** The one module that may relay a storefront to the storefront realm routes (ADR-0039). */
+const STOREFRONT_API_EDGE_APP_ID = 'commerce-storefront-api';
+
 /*
- * A route that reads an assertion itself is not behind Core's gate, so it applies that gate's rule for an entrypoint
- * declaring no `accessActor` here: no calling module may ask it, least of all one relaying a customer (ADR-0035).
+ * A route that reads an assertion itself is not behind Core's gate, so it states its own `accessActor` here: the
+ * Storefront client's own assertion, or the Storefront API edge relaying it (ADR-0035, ADR-0039). Any other calling
+ * module, least of all one relaying a customer, and a storefront access token are refused.
  */
-const verifyDirectPrincipal = (authorization: Redacted.Redacted<string | undefined>) =>
+const verifyStorefrontRealmCaller = (authorization: Redacted.Redacted<string | undefined>) =>
   principalVerifier.verifyAssertionClaims(authorization).pipe(
     Effect.filterOrFail(
-      ({ actor, tokenUse }) => actor === undefined && tokenUse === undefined,
+      ({ actor, tokenUse }) =>
+        tokenUse === undefined && (actor === undefined || actor.appId === STOREFRONT_API_EDGE_APP_ID),
       () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),
     ),
     Effect.map(({ principal }) => principal),
   );
 
-/** Redeems a subject's own assertion; a delegated one is refused before it is spent. */
-export const authenticateDirectOperationPrincipal = makeMicroverticalHttpPrincipalAuthentication(
+/** Redeems an admitted storefront caller's assertion; any other one is refused before it is spent. */
+export const authenticateStorefrontRealmCaller = makeMicroverticalHttpPrincipalAuthentication(
   (authorization: Redacted.Redacted<string | undefined>) =>
-    verifyDirectPrincipal(authorization).pipe(Effect.andThen(verifyOperationPrincipal(authorization))),
+    verifyStorefrontRealmCaller(authorization).pipe(Effect.andThen(verifyOperationPrincipal(authorization))),
 );
 
 /**
  * The same audience-bound verification the governed Action transport performs, deliberately without
  * the one-time redemption. A route that must decide something before it dispatches its Action — that
- * the caller is a verifiable gateway principal at all — may only read the assertion, never spend it:
+ * the caller is an admitted storefront caller at all — may only read the assertion, never spend it:
  * redeeming here would mark the assertion used and the Action that follows would refuse its own
  * caller as a replay. The governed Action still redeems exactly as it always did.
  */
-export const verifyOperationPrincipalWithoutRedemption =
-  makeMicroverticalHttpPrincipalAuthentication(verifyDirectPrincipal);
+export const verifyStorefrontRealmCallerWithoutRedemption =
+  makeMicroverticalHttpPrincipalAuthentication(verifyStorefrontRealmCaller);

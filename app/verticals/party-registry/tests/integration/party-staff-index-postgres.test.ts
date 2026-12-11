@@ -43,7 +43,10 @@ import {
 import type { PartyTransaction } from '../../src/db/types.ts';
 import { transitionPartyRecord } from '../../src/services/party-identity-persistence.service.ts';
 import { createOrMatchParty } from '../../src/services/party-matching-persistence.service.ts';
-import { partyStaffIndexForTransaction, rebuildPartyStaffIndex } from '../../src/services/party-staff-index.service.ts';
+import {
+  partyStaffIndexForTransaction,
+  firstBuildPartyStaffIndex,
+} from '../../src/services/party-staff-index.service.ts';
 import type { PartyStaffIndexTransaction } from '../../src/services/party-staff-index.service.ts';
 import { partyStaffIndexUnit } from '../../src/search/party.staff-index.ts';
 import { partyRegistryManifest } from '../../vertical.manifest.ts';
@@ -214,7 +217,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
               return value;
             }).pipe(Effect.provideService(CoreSearchStaffWriters, writers)),
           );
-        const rebuild = rebuildPartyStaffIndex<SqlError, never>({
+        const rebuild = firstBuildPartyStaffIndex<SqlError, never>({
           scope,
           transaction: (_rebuildScope, use) =>
             runtime.transaction((transaction) =>
@@ -270,12 +273,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         // The refresh allocated the durable entry revision in the owner write: one more than the stored one.
         expect(revised?.revision).toBe(2n);
 
-        // A rebuild reads the owner again and serves the same Party.
-        yield* rebuild;
-        expect(yield* search('Strojírny')).toStrictEqual([partyId]);
-        expect(yield* search(ICO)).toStrictEqual([]);
+        // A first-build sweep leaves the serving epoch alone.
+        expect(yield* rebuild).toEqual({ servingEpoch: expect.any(String) });
 
-        // Archiving the Party tombstones its entry in the archiving transaction; a rebuild keeps it out.
+        // Archiving the Party tombstones its entry in the archiving transaction.
         const [stored] = yield* admin
           .select({ revision: parties.revision })
           .from(parties)
@@ -284,8 +285,6 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           (transaction) => transitionPartyRecord(transaction, tenantId, partyId, stored?.revision ?? 0, 'ARCHIVED'),
           () => partyId,
         );
-        expect(yield* search('Strojírny')).toStrictEqual([]);
-        yield* rebuild;
         expect(yield* search('Strojírny')).toStrictEqual([]);
       }).pipe(Effect.scoped),
   );

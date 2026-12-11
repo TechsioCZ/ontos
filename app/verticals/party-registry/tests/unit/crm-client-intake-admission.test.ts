@@ -18,6 +18,7 @@ import { crmClientIntakeReviewRead } from '../../src/api/crm-client-intake-revie
 import { resolveDuplicateCandidateCreateAction } from '../../src/actions/resolve-duplicate-candidate-create.action.ts';
 import { PartyCreateOutcomeSchema } from '../../shared/domain/identity-contracts.ts';
 import { partyRegistryRegistration } from '../../vertical.registration.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = TenantIdSchema.make('10000000-0000-4000-8000-000000000001');
 const legalEntityId = LegalEntityIdSchema.make('20000000-0000-4000-8000-000000000001');
@@ -67,12 +68,13 @@ const gateFor = (kind: 'service' | 'human', bound = true) =>
               }),
         ),
       readCells: () => Effect.succeed([]),
+      readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
       readConfigureBases: () => Effect.succeed([]),
       readConnection: () => Effect.succeed(Option.none()),
       readTeamIds: () => Effect.succeed([]),
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))) },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([legalEntityId]) },
   });
 const candidate = {
@@ -226,7 +228,7 @@ it.layer(NodeCrypto.layer)('CRM intake workload admission', (suite) => {
             );
           expect(Schema.is(ReadPermissionDenied)(deniedRead), deniedRead.reason).toBe(true);
         }
-      }),
+      }).pipe(withStubbedPersistenceStaffWriters),
   );
   suite.effect(
     'bound workload plus the actual CRM module is required; no broadened human, direct-key or unrelated-module admission',
@@ -363,6 +365,6 @@ it.layer(NodeCrypto.layer)('CRM intake workload admission', (suite) => {
           .pipe(Effect.flip);
         expect(Predicate.isTagged(unattested, 'PartyEvidenceInsufficient')).toBe(true);
         expect(created).toBe(1);
-      }),
+      }).pipe(withStubbedPersistenceStaffWriters),
   );
 });

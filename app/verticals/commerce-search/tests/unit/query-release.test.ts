@@ -191,6 +191,17 @@ const rejectChange = (initial: DateTime.Utc | null, fresh: DateTime.Utc | null) 
   });
 
 describe('discovery release', () => {
+  it.effect('allows unaffected hits while the Catalog catches up and carries the rejected Product refs', () =>
+    Effect.gen(function* verifyCatchUp() {
+      yield* TestClock.setTime(epoch);
+      const rejectedProductRefs = productRefs.slice(0, 1);
+      const { call } = withAnswers({ ...currentCoverage, rejectedProductRefs, status: 'CATCHING_UP' });
+      const proof = yield* verifyPage({ ...evidence, productRefs }, { call, scope });
+      expect(proof.rejectedProductRefs).toEqual(rejectedProductRefs);
+      expect(proof.allowsReleaseAt(at(1000))).toBe(false);
+    }),
+  );
+
   it('declares exactly the Guest and combined coverage calls with distinct requirements for every storefront read', () => {
     const operations = entrypoints.flatMap(discoveryQueryRequirements);
     const requirements = Schema.decodeUnknownSync(OntosModuleRequirementsSchema)({

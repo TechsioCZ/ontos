@@ -31,20 +31,25 @@ import type { MarketAdministrationService } from './market-administration.servic
 const SHOWN = { display: true, match: true } as const;
 
 /** The staff entry of one listed Market. */
-export const marketStaffIndexEntry = (market: MarketListRow): MarketStaffIndexEntry => ({
-  fields: {
-    channels: { grants: SHOWN, value: market.channels.join(' ') },
-    jurisdictions: { grants: SHOWN, value: market.jurisdictions.join(' ') },
-    marketCode: [{ grants: SHOWN, value: market.marketCode }],
-    purpose: { grants: SHOWN, value: market.purpose },
-    supportedLocales: { grants: SHOWN, value: market.supportedLocales.join(' ') },
-  },
-  legalEntityId: market.sellingLegalEntityId,
-  listAccess: { recordKey: market.marketId },
-  resourceId: market.marketId,
-  title: market.purpose,
-  version: market.version,
-});
+export const marketStaffIndexEntry = (market: MarketListRow): MarketStaffIndexEntry => {
+  const entry: MarketStaffIndexEntry = {
+    fields: {
+      channels: { grants: SHOWN, value: market.channels.join(' ') },
+      jurisdictions: { grants: SHOWN, value: market.jurisdictions.join(' ') },
+      marketCode: [{ grants: SHOWN, value: market.marketCode }],
+      purpose: { grants: SHOWN, value: market.purpose },
+      supportedLocales: { grants: SHOWN, value: market.supportedLocales.join(' ') },
+    },
+    legalEntityId: market.sellingLegalEntityId,
+    listAccess: { recordKey: market.marketId },
+    resourceId: market.marketId,
+    title: market.purpose,
+    version: market.version,
+  };
+  return market.retirementEffectiveAtEpochMillis === undefined
+    ? entry
+    : { ...entry, expiresAtEpochMillis: market.retirementEffectiveAtEpochMillis };
+};
 
 const unavailable = () =>
   new MarketAdministrationPersistenceUnavailable({

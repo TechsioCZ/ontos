@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 
-import { DatabaseConfig, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfig, loadDatabaseConnectionPair, OwnerDatabasePool } from '@app/core-runtime';
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeRuntime, NodeServices } from '@effect/platform-node';
@@ -166,6 +166,7 @@ NodeRuntime.runMain(
       const services = yield* Layer.build(
         Layer.mergeAll(
           PartyDatabaseLive.pipe(
+            Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.ownerPrivate)),
             Layer.provide(
               Layer.effect(
                 DatabaseConfig,

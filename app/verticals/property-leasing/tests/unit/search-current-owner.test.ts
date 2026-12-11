@@ -128,6 +128,7 @@ const run = Effect.fn('LeaseSearchCurrentOwnerTest.run')(function* run(input: {
                 const hits = yield* runtime.search(query, requester, authorization);
                 return input.transformHits === undefined ? hits : input.transformHits(hits);
               }),
+            searchPage: () => Effect.die('This search double reads no search pages'),
           }),
         );
   const exit = yield* Effect.exit(configured);
@@ -334,6 +335,7 @@ it.layer(NodeCrypto.layer)('current owner Lease search', (suite) => {
         const failure = yield* getReadHandler(leasesRead)({ query: 'najem' }, context).pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.die('Invalid field authority must not read the index'),
+            searchPage: () => Effect.die('This search double reads no search pages'),
           }),
           Effect.flip,
         );

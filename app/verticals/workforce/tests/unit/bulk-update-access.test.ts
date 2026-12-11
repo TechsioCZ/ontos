@@ -164,7 +164,7 @@ const bulkAuthority = (refuseMiddle: boolean): Authority => {
       selector: { _tag: 'targets', recordKeys: allTargets },
     },
   ];
-  return {
+  const port: Authority = {
     readCells: (query) => {
       expect(query.tenantId).toBe(tenantId);
       expect(query.scopeId).toBe(companyScopeId);
@@ -173,6 +173,7 @@ const bulkAuthority = (refuseMiddle: boolean): Authority => {
         cells.filter((cell) => cell.capabilityKey === query.capabilityKey && cell.mode === query.mode),
       );
     },
+    readCellsMany: (queries) => Effect.forEach(queries, (query) => port.readCells(query), { concurrency: 1 }),
     readCompanyOwnership: (query) => Effect.succeed(query.tenantId === tenantId && query.legalEntityId === companyId),
     readConnection: () => Effect.succeed(Option.none()),
     readScope: (query) => {
@@ -191,6 +192,7 @@ const bulkAuthority = (refuseMiddle: boolean): Authority => {
     },
     readTeamIds: () => Effect.succeed([]),
   };
+  return port;
 };
 
 const persistedBulkGate = (
@@ -221,7 +223,7 @@ const persistedBulkGate = (
               return items.map(engineAnswer);
             }),
         },
-        decisionLog: { record: () => Effect.void },
+        decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
         intent: { authorityFor: () => authority, joined: () => ({ authorityFor: () => authority }) },
         principalKinds: {
           readKind: (query) => {

@@ -392,29 +392,38 @@ it.layer(nativeServices, { excludeTestServices: true })('access decision engine 
         scopeId: AccessScopeIdSchema.make(ids.scopeId),
         status: 'active',
       };
-      const authorityFor = (cellsForActor: readonly AuthorityCell[]) => ({
-        readCells: (query: { readonly capabilityKey: string; readonly holder: Holder; readonly mode: AccessMode }) =>
-          Effect.succeed(cellsForActor.filter(cellMatchesQuery(query))),
-        readCompanyOwnership: (query: { readonly legalEntityId: string }) =>
-          Effect.succeed(query.legalEntityId === ids.legalEntityId),
-        readConnection: () => Effect.succeed(Option.some(connection)),
-        readScope: () => {
-          const membership = [{ source: 'membership' as const, until: later }];
-          return Effect.succeed(
-            Option.some({
-              deadlines: membership,
-              holderDeadlines: [
-                { deadlines: membership, holder: aliceHolder },
-                { deadlines: membership, holder: botHolder },
-              ],
-              scope: scopeOf(ids.tenantId, ids.legalEntityId),
-              scopeId: AccessScopeIdSchema.make(ids.scopeId),
-              tenantId: TenantIdSchema.make(ids.tenantId),
-            }),
-          );
-        },
-        readTeamIds: () => Effect.succeed(noTeams),
-      });
+      const authorityFor = (cellsForActor: readonly AuthorityCell[]) => {
+        const readCells = (query: {
+          readonly capabilityKey: string;
+          readonly holder: Holder;
+          readonly mode: AccessMode;
+        }) => Effect.succeed(cellsForActor.filter(cellMatchesQuery(query)));
+        return {
+          readCells,
+          readCellsMany: (
+            queries: readonly { readonly capabilityKey: string; readonly holder: Holder; readonly mode: AccessMode }[],
+          ) => Effect.forEach(queries, readCells, { concurrency: 1 }),
+          readCompanyOwnership: (query: { readonly legalEntityId: string }) =>
+            Effect.succeed(query.legalEntityId === ids.legalEntityId),
+          readConnection: () => Effect.succeed(Option.some(connection)),
+          readScope: () => {
+            const membership = [{ source: 'membership' as const, until: later }];
+            return Effect.succeed(
+              Option.some({
+                deadlines: membership,
+                holderDeadlines: [
+                  { deadlines: membership, holder: aliceHolder },
+                  { deadlines: membership, holder: botHolder },
+                ],
+                scope: scopeOf(ids.tenantId, ids.legalEntityId),
+                scopeId: AccessScopeIdSchema.make(ids.scopeId),
+                tenantId: TenantIdSchema.make(ids.tenantId),
+              }),
+            );
+          },
+          readTeamIds: () => Effect.succeed(noTeams),
+        };
+      };
       const authority = authorityFor(cells);
       const assignedAuthority = authorityFor([assignedCell]);
       const checkPort = makeSpiceDbDecisionCheckPort(rpc);

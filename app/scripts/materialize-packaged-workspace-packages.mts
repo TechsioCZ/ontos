@@ -626,16 +626,38 @@ const privateImportTarget = (
   return selected.capture === undefined ? target : target.split('*').join(selected.capture);
 };
 
+/**
+ * A target as the compiled package names it: a relative TypeScript module becomes the module it compiles to. A
+ * packaged manifest that an earlier pass already repointed and the source manifest it was traced from then name the
+ * same targets.
+ */
+const compiledTargetForm = (target: string, packageIsModule: boolean): string => {
+  const extension = path.extname(target);
+  return RELATIVE_SPECIFIER.test(target) && isTypeScriptModule(extension)
+    ? `${target.slice(0, -extension.length)}${outputExtensionFor(extension, packageIsModule)}`
+    : target;
+};
+
 /** Condition order is meaningful to Node, so ordinary record equivalence is insufficient here. */
-const sameImportTarget = (left: PackagedExportTarget | undefined, right: PackagedExportTarget | undefined): boolean => {
+const sameImportTarget = (
+  left: PackagedExportTarget | undefined,
+  right: PackagedExportTarget | undefined,
+  packageIsModule: boolean,
+): boolean => {
   if (left === right) {
     return true;
+  }
+  if (Predicate.isString(left) && Predicate.isString(right)) {
+    return compiledTargetForm(left, packageIsModule) === compiledTargetForm(right, packageIsModule);
   }
   if (left === undefined || right === undefined) {
     return false;
   }
   if (isExportTargetList(left) && isExportTargetList(right)) {
-    return left.length === right.length && left.every((entry, index) => sameImportTarget(entry, right[index]));
+    return (
+      left.length === right.length &&
+      left.every((entry, index) => sameImportTarget(entry, right[index], packageIsModule))
+    );
   }
   if (isExportTargetConditions(left) && isExportTargetConditions(right)) {
     const entries = Object.entries(left);
@@ -644,7 +666,9 @@ const sameImportTarget = (left: PackagedExportTarget | undefined, right: Package
       entries.length === other.length &&
       entries.every(([key, entry], index) => {
         const candidate = other[index];
-        return candidate !== undefined && key === candidate[0] && sameImportTarget(entry, candidate[1]);
+        return (
+          candidate !== undefined && key === candidate[0] && sameImportTarget(entry, candidate[1], packageIsModule)
+        );
       })
     );
   }
@@ -655,12 +679,13 @@ const sameBuildPackageIdentity = (
   source: typeof PackagedPackageManifestSchema.Type,
   packaged: typeof PackagedPackageManifestSchema.Type,
   name: string,
+  packageIsModule: boolean,
 ) =>
   source['name'] === name &&
   packaged['name'] === name &&
   source['version'] === packaged['version'] &&
   source['type'] === packaged['type'] &&
-  sameImportTarget(source.imports, packaged.imports);
+  sameImportTarget(source.imports, packaged.imports, packageIsModule);
 
 /**
  * Completes missing relative and private-import TypeScript inputs at build time, never at runtime. A package the unit
@@ -739,7 +764,7 @@ const completeTracedModuleGraph = (
         const sourceManifest = yield* Schema.decodeUnknownEffect(packagedPackageManifestCodec)(
           yield* fs.readFileString(sourceManifestPath),
         );
-        if (!sameBuildPackageIdentity(sourceManifest, packagedManifest, packageName)) {
+        if (!sameBuildPackageIdentity(sourceManifest, packagedManifest, packageName, packageIsModule)) {
           return yield* Effect.fail(failed(`${packageName}: the traced and build-input package identities differ`));
         }
         // A matching package name alone is insufficient: every carried source must be the same build input.

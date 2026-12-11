@@ -30,11 +30,12 @@ import {
   copyOntosModuleRequirements,
   projectOntosModuleOperationContracts,
 } from './manifest.ts';
+import { ownerContractProjection } from './owner-contract-projection.ts';
 import type { OntosShellContributions } from './shell-contribution.ts';
 
 const runtimeRegistrationBrand: unique symbol = Symbol('@app/core-runtime/modules/runtime-registration');
 
-interface PrivateVerticalRuntime {
+interface PrivateVerticalRuntimeParts {
   readonly actions: readonly OntosManifestActionValue[];
   readonly entrypoints: VerticalRuntimeEntrypointBindings;
   readonly operationContracts: readonly OntosOperationContract[];
@@ -42,6 +43,13 @@ interface PrivateVerticalRuntime {
   readonly reads: readonly AnyReadRegistration[];
   readonly requirements?: OntosModuleRequirements;
   readonly shellContributions: OntosShellContributions;
+}
+
+interface PrivateVerticalRuntime extends PrivateVerticalRuntimeParts {
+  /** Projected once when the registration is defined: a registration never changes, and every owner call compares it. */
+  readonly contractProjection: string;
+  /** Copied once when the registration is defined: a registration never changes, and every owner call reads them. */
+  readonly safeDescriptors: VerticalRuntimeSafeDescriptors;
 }
 
 export interface VerticalRuntimeRegistration<ModuleId extends string = string> {
@@ -212,69 +220,6 @@ const validateRuntimeEntrypoints = (entrypoints: VerticalRuntimeEntrypointBindin
   }
 };
 
-export const defineVerticalRuntimeRegistration = <const Manifest extends OntosRuntimeManifestInput>(
-  input: VerticalRuntimeRegistrationInput<Manifest>,
-): VerticalRuntimeRegistration<Manifest['module']['id']> => {
-  validateRuntimeActions(input);
-  const workers = validateOutboxWorkerRegistrations(input.outboxWorkers);
-  for (const worker of workers) {
-    if (
-      worker.descriptor.consumerModuleKey !== input.manifest.module.id ||
-      worker.descriptor.entrypoint.scope !== 'tenant'
-    ) {
-      failRuntimeRegistration('runtime Outbox Workers must be tenant-scoped and owned by the manifest module ID');
-    }
-  }
-  const entrypoints = input.entrypoints ?? emptyEntrypoints();
-  validateRuntimeEntrypoints(entrypoints);
-  const operationContracts = validateRuntimeOperationContracts(input, workers);
-  const runtime: PrivateVerticalRuntime = {
-    actions: Object.freeze([...input.actions]),
-    entrypoints: Object.freeze({
-      api: Object.freeze({ ...entrypoints.api }),
-      components: Object.freeze({ ...entrypoints.components }),
-      pages: Object.freeze({ ...entrypoints.pages }),
-      reports: Object.freeze({ ...entrypoints.reports }),
-      search: Object.freeze({ ...entrypoints.search }),
-    }),
-    operationContracts,
-    outboxWorkers: workers,
-    reads: Object.freeze([...(input.reads ?? [])]),
-    shellContributions: input.manifest.publicSurface.shellContributions,
-  };
-  if (input.manifest.requirements !== undefined) {
-    Object.assign(runtime, { requirements: copyOntosModuleRequirements(input.manifest.requirements) });
-  }
-  return new VerticalRuntimeRegistrationValue(input.manifest.module.id, Object.freeze(runtime));
-};
-
-const requirePrivateRuntime = (registration: VerticalRuntimeRegistration): PrivateVerticalRuntime => {
-  const value = VerticalRuntimeRegistrationValue.runtimeOf(registration);
-  if (value === undefined || !registration[runtimeRegistrationBrand]) {
-    return failRuntimeRegistration('invalid Vertical Runtime Registration');
-  }
-  return value;
-};
-
-/** Owner-local runtime seam; executable values never appear on the registration object. */
-export const getVerticalRuntimeActions = (
-  registration: VerticalRuntimeRegistration,
-): readonly OntosManifestActionValue[] => requirePrivateRuntime(registration).actions;
-
-/** Owner-local runtime seam; executable values never appear on the registration object. */
-export const getVerticalRuntimeOutboxWorkers = (
-  registration: VerticalRuntimeRegistration,
-): readonly AnyOutboxWorkerRegistration[] => requirePrivateRuntime(registration).outboxWorkers;
-
-/** Core-private runtime membership check; never published through the package index. */
-export const getVerticalRuntimeReads = (registration: VerticalRuntimeRegistration): readonly AnyReadRegistration[] =>
-  requirePrivateRuntime(registration).reads;
-
-/** Owner-local runtime seam; lazy executable values never appear on the registration object. */
-export const getVerticalRuntimeEntrypoints = (
-  registration: VerticalRuntimeRegistration,
-): VerticalRuntimeEntrypointBindings => requirePrivateRuntime(registration).entrypoints;
-
 export interface VerticalRuntimeSafeDescriptors {
   readonly actions: readonly OntosActionContract[];
   readonly moduleId: OntosModuleId;
@@ -320,11 +265,10 @@ const withAccessCarriers = <Contract extends object>(
   return { ...contract, ...declared };
 };
 
-/** Build-tool seam. Returns copied, frozen data and never returns a handler or Schema value. */
-export const extractVerticalRuntimeSafeDescriptors = (
-  registration: VerticalRuntimeRegistration,
+const copyVerticalRuntimeSafeDescriptors = (
+  moduleId: OntosModuleId,
+  runtime: PrivateVerticalRuntimeParts,
 ): VerticalRuntimeSafeDescriptors => {
-  const runtime = requirePrivateRuntime(registration);
   const descriptors: VerticalRuntimeSafeDescriptors = {
     actions: Object.freeze(
       runtime.actions
@@ -344,7 +288,7 @@ export const extractVerticalRuntimeSafeDescriptors = (
         })
         .toSorted((left, right) => left.actionKey.localeCompare(right.actionKey)),
     ),
-    moduleId: registration.moduleId,
+    moduleId,
     operationContracts: runtime.operationContracts,
     outboxSubscriptions: Object.freeze(
       runtime.outboxWorkers
@@ -375,3 +319,85 @@ export const extractVerticalRuntimeSafeDescriptors = (
   }
   return Object.freeze(descriptors);
 };
+
+export const defineVerticalRuntimeRegistration = <const Manifest extends OntosRuntimeManifestInput>(
+  input: VerticalRuntimeRegistrationInput<Manifest>,
+): VerticalRuntimeRegistration<Manifest['module']['id']> => {
+  validateRuntimeActions(input);
+  const workers = validateOutboxWorkerRegistrations(input.outboxWorkers);
+  for (const worker of workers) {
+    if (
+      worker.descriptor.consumerModuleKey !== input.manifest.module.id ||
+      worker.descriptor.entrypoint.scope !== 'tenant'
+    ) {
+      failRuntimeRegistration('runtime Outbox Workers must be tenant-scoped and owned by the manifest module ID');
+    }
+  }
+  const entrypoints = input.entrypoints ?? emptyEntrypoints();
+  validateRuntimeEntrypoints(entrypoints);
+  const operationContracts = validateRuntimeOperationContracts(input, workers);
+  const runtime: PrivateVerticalRuntimeParts = {
+    actions: Object.freeze([...input.actions]),
+    entrypoints: Object.freeze({
+      api: Object.freeze({ ...entrypoints.api }),
+      components: Object.freeze({ ...entrypoints.components }),
+      pages: Object.freeze({ ...entrypoints.pages }),
+      reports: Object.freeze({ ...entrypoints.reports }),
+      search: Object.freeze({ ...entrypoints.search }),
+    }),
+    operationContracts,
+    outboxWorkers: workers,
+    reads: Object.freeze([...(input.reads ?? [])]),
+    shellContributions: input.manifest.publicSurface.shellContributions,
+  };
+  if (input.manifest.requirements !== undefined) {
+    Object.assign(runtime, { requirements: copyOntosModuleRequirements(input.manifest.requirements) });
+  }
+  return new VerticalRuntimeRegistrationValue(
+    input.manifest.module.id,
+    Object.freeze({
+      ...runtime,
+      contractProjection: Result.getOrThrow(ownerContractProjection(runtime.requirements, runtime.operationContracts)),
+      safeDescriptors: copyVerticalRuntimeSafeDescriptors(input.manifest.module.id, runtime),
+    }),
+  );
+};
+
+const requirePrivateRuntime = (registration: VerticalRuntimeRegistration): PrivateVerticalRuntime => {
+  const value = VerticalRuntimeRegistrationValue.runtimeOf(registration);
+  if (value === undefined || !registration[runtimeRegistrationBrand]) {
+    return failRuntimeRegistration('invalid Vertical Runtime Registration');
+  }
+  return value;
+};
+
+/** Owner-local runtime seam; executable values never appear on the registration object. */
+export const getVerticalRuntimeActions = (
+  registration: VerticalRuntimeRegistration,
+): readonly OntosManifestActionValue[] => requirePrivateRuntime(registration).actions;
+
+/** Owner-local runtime seam; executable values never appear on the registration object. */
+export const getVerticalRuntimeOutboxWorkers = (
+  registration: VerticalRuntimeRegistration,
+): readonly AnyOutboxWorkerRegistration[] => requirePrivateRuntime(registration).outboxWorkers;
+
+/** Core-private runtime membership check; never published through the package index. */
+export const getVerticalRuntimeReads = (registration: VerticalRuntimeRegistration): readonly AnyReadRegistration[] =>
+  requirePrivateRuntime(registration).reads;
+
+/** The canonical projection of the contract this registration declares (`ownerContractProjection`). */
+export const getVerticalRuntimeContractProjection = (registration: VerticalRuntimeRegistration): string =>
+  requirePrivateRuntime(registration).contractProjection;
+
+/** Owner-local runtime seam; lazy executable values never appear on the registration object. */
+export const getVerticalRuntimeEntrypoints = (
+  registration: VerticalRuntimeRegistration,
+): VerticalRuntimeEntrypointBindings => requirePrivateRuntime(registration).entrypoints;
+
+/**
+ * Build-tool seam. Returns copied, frozen data and never returns a handler or Schema value: the descriptors the
+ * registration copied when it was defined, the same frozen value for every call.
+ */
+export const extractVerticalRuntimeSafeDescriptors = (
+  registration: VerticalRuntimeRegistration,
+): VerticalRuntimeSafeDescriptors => requirePrivateRuntime(registration).safeDescriptors;

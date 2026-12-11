@@ -3,7 +3,9 @@ import { Effect, Redacted } from 'effect';
 import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
 import { parseDatabaseConfig } from '../db/config.ts';
-import { installOperationalScopeFromContext } from '../db/scoped-transaction.ts';
+import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
+import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
+import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { ActiveApplicationCompositionSnapshot } from '../modules/active-application-composition.ts';
 import { buildApplicationCompositionCatalog } from '../modules/application-composition-catalog.ts';
 import { reconcileTenantStaffSearch } from '../modules/tenant-module-state-service.ts';
@@ -14,19 +16,21 @@ import { staffFirstBuildScope } from '../search/foundation/staff-first-build.ts'
  * Leaves the tenant's OntOS Search staff corpus as an activation leaves it: exactly the admitted
  * staff units of `composition` for the modules whose state admits reads. A fixture that activates
  * its modules with its own SQL calls this afterwards, because owner writers refuse a staff write
- * for a unit Core has not provisioned. `principalId` is the tenant principal the system scope names.
+ * for a unit Core has not provisioned. `principalId` is the tenant principal the system scope names;
+ * `enrollment` is the database identities its scoped writes are verified against.
  */
 export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconcile')(function* reconcile(
   executor: CoreDatabaseExecutor,
   input: {
     readonly composition: TenantStaffSearchComposition;
+    readonly enrollment: DatabaseIdentityEnrollment;
     readonly principalId: string;
     readonly tenantId: string;
   },
 ) {
   const scope = yield* staffFirstBuildScope('core', input.principalId, input.tenantId);
   return yield* executor.transaction((transaction) =>
-    installOperationalScopeFromContext(transaction, scope).pipe(
+    installOperationalScope(transaction, scope, input.enrollment).pipe(
       Effect.flatMap((scoped) =>
         reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: input.tenantId }),
       ),
@@ -41,6 +45,7 @@ export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provisi
   readonly snapshot: ActiveApplicationCompositionSnapshot;
   readonly tenantId: string;
 }) {
+  const enrollment = yield* DatabaseIdentityEnrollmentContext;
   const { composition, configuration } = yield* Effect.all(
     {
       composition: buildApplicationCompositionCatalog(input.snapshot.composition),
@@ -53,6 +58,7 @@ export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provisi
       Effect.flatMap(({ executor }) =>
         reconcileFixtureStaffSearch(executor, {
           composition,
+          enrollment,
           principalId: input.principalId,
           tenantId: input.tenantId,
         }),

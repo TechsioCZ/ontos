@@ -32,7 +32,7 @@ The retained storefront at `https://ontos-akros.web-revolution.cz` uses its exis
 
 All four explicit origin values remain auth/build identity metadata because the Shell requires them. Deployment targets, builds, routes and live probes derive from configured services, not that origin list.
 
-The DEV resource policy is `../zerops-dev/resources.mjs`: shared CPU, one runtime replica, measured storefront bounds, and retained app/datastore memory headroom. It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
+The DEV resource policy is `../zerops-dev/resources.mjs`: dedicated app cores, shared storefront CPU, one runtime replica, measured storefront bounds, retained app memory headroom, and db18 memory held inside one PostgreSQL connection step (400 `max_connections`, no restart on autoscaling). It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
 
 Explicit power operations share the deployment queue (`cancel-in-progress: false`):
 
@@ -79,7 +79,7 @@ The run refuses an email used twice, a reused identifier, a replaced password, a
 DEV's own service accounts (no stage people are copied) live in two DEV-only tenants:
 
 - `ontos-platform-admin` (OntOS Platform Admin): `superadmin@`, owner with `full_access`; also the tenant for cross-tenant isolation checks.
-- `ontos-demo` (OntOS Demo; modules work.tasks, demo.crm, crm.activities, demo.sales-pipeline, demo.merchandise, commerce.inventory, finance.billing): `demo-owner@` (owner, `full_access`, administers access), `demo-admin@` (`full_access` without ownership, so access administration answers 403), `demo-sales@` / `demo-warehouse@` / `demo-finance@` (no accounts-file role; the owner gave each the company role Obchod / Sklad / Finance plus the tenant role "Navigace v aplikaci" through the Shell's access administration), and `demo-norole@` (no role: its session is `access_blocked`).
+- `ontos-demo` (OntOS Demo; modules work.tasks, demo.crm, crm.activities, demo.sales-pipeline, demo.merchandise, commerce.inventory, finance.billing): `demo-owner@` (owner, `full_access`, administers access), `demo-admin@` (`full_access` without ownership, so access administration answers 403), `demo-sales@` / `demo-warehouse@` / `demo-finance@` (no accounts-file role; the owner gave each the company role Obchod / Sklad / Finance plus the tenant role "Navigace v aplikaci" through the Shell's access administration; demo-sales and demo-finance also hold the tenant role "Vyhledávání Party pro Obchod a Finance" (`party.registry.party.search` and `party.registry.party-search-identity.read`, run, all): a Party belongs to no company, so the company roles alone never let them find one in staff search), and `demo-norole@` (no role: its session is `access_blocked`).
 
 All emails are `@ontos.web-revolution.cz`. The accounts file schema accepts only `full_access`, so business roles are tenant roles created in the Shell, not accounts-file data. Their passwords are in the operator's private `~/.config/ontos-dev/accounts.json`, never in this repository.
 

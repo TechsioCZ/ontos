@@ -3,7 +3,7 @@ import type { Effect } from 'effect';
 
 import type { OperationalScope } from '../../operations/context.ts';
 import type { CallCapability, DeclaredCall, OperationRef } from '../../sdk/index.ts';
-import { SearchOwnerModuleIdSchema } from '../coverage/contract.ts';
+import { SearchOwnerModuleIdSchema } from '../owner-coverage/contract.ts';
 import { CoreSearchResourceRefSchema } from '../projection.ts';
 import type { CoreSearchResourceRef } from '../projection.ts';
 

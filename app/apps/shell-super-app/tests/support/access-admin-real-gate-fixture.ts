@@ -33,8 +33,7 @@ import {
 } from '@app/core-runtime/actions/runtime-wiring';
 import {
   AccessDecisionGate,
-  AccessDecisionLogBatch,
-  AccessDecisionLogBatchLive,
+  AccessDecisionLog,
   AccessIntent,
   AccessPrincipalKindSource,
   makeDrizzleSubjectIdentityFacts,
@@ -1057,8 +1056,8 @@ export const buildInspection = (input: Parameters<typeof buildGateContext>[0]) =
       Effect.gen(function* inspectionOverCaseGate() {
         const database = Context.get(context, CoreDatabase);
         const enrollment = Context.get(context, DatabaseIdentityEnrollmentContext);
-        const decisionLog = yield* AccessDecisionLogBatch.pipe(
-          Effect.provide(AccessDecisionLogBatchLive),
+        const decisionLog = yield* AccessDecisionLog.pipe(
+          Effect.provide(AccessDecisionLogLive),
           Effect.provide(NodeCrypto.layer),
           Effect.provideContext(context),
         );

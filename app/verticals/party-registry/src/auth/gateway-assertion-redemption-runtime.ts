@@ -9,13 +9,14 @@ import {
   openDatabasePool,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemption, GatewayAssertionRedemptionInput } from '@app/core-runtime';
+import { forkBackgroundWork } from '@app/core-runtime/runtime/background-work';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { Clock, Context, Duration, Effect, Layer, Redacted, Schedule, Schema } from 'effect';
 import type { SqlClient } from 'effect/sql';
 
 const AUDIENCE = 'party-registry';
-/** The longest one redemption may run; the pool's server statement deadline is the same bound. */
+/** The longest one redemption may run. */
 const REDEMPTION_TIMEOUT = Duration.seconds(5);
 /** A nonce outlives its expiry by the clock skew plus the longest in-flight redemption. */
 const RETENTION_SECONDS = GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS + Duration.toSeconds(REDEMPTION_TIMEOUT);
@@ -108,10 +109,12 @@ const sweepContinuously = (client: SqlClient.SqlClient) =>
  */
 export const gatewayAssertionRedemptionPgClient = Effect.gen(function* makeRedemptionPgClient() {
   const configuration = yield* DatabaseConfig;
-  return yield* openDatabasePool(Redacted.make(configuration.connectionString), {
-    ...DATABASE_POOLS.assertionRedemption,
-    deadlines: { statement_timeout: Duration.toMillis(REDEMPTION_TIMEOUT) },
-  }).pipe(Effect.mapError(unavailable));
+  // The demo's process-shared pools meet per login and deadline policy, so redemption joins the owner's own pool;
+  // the client deadline below bounds every redemption.
+  return yield* openDatabasePool(
+    Redacted.make(configuration.connectionString),
+    DATABASE_POOLS.assertionRedemption,
+  ).pipe(Effect.mapError(unavailable));
 });
 
 export const GatewayAssertionRedemptionDatabaseLive = Layer.effect(
@@ -126,7 +129,7 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
   GatewayAssertionRedemptionService,
   Effect.gen(function* makeGatewayAssertionRedemptionService() {
     const { client } = yield* GatewayAssertionRedemptionDatabase;
-    yield* Effect.forkScoped(sweepContinuously(client));
+    yield* forkBackgroundWork(sweepContinuously(client));
     return makeGatewayAssertionRedemption(client);
   }),
 );

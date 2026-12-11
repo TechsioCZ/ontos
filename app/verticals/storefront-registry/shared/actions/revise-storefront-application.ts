@@ -1,3 +1,4 @@
+import { StorefrontAllowedOriginsSchema } from '@app/storefront-registry-contracts';
 import { Schema } from 'effect';
 import {
   StorefrontAdministrationReasonSchema,
@@ -11,6 +12,8 @@ import { StorefrontApplicationRefSchema } from '../resources/storefront-applicat
 
 export const ReviseStorefrontApplicationPayloadSchema = Schema.Struct({
   allowedChannels: StorefrontApplicationChannelsSchema,
+  /** The full set of browser origins the new revision admits; it replaces the previous set. */
+  allowedOrigins: StorefrontAllowedOriginsSchema,
   effectiveInterval: StorefrontApplicationEffectiveIntervalSchema,
   expectedRevision: StorefrontApplicationRevisionSchema,
   lifecycle: StorefrontApplicationLifecycleSchema,

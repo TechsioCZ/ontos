@@ -63,7 +63,7 @@ import { defineActionGoverningRead } from '../../src/actions/governing-read.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { makeActionRepository } from '../../src/actions/repository.ts';
 import { makeActionRuntime } from '../../src/actions/runtime.ts';
-import { CoreDatabase, makeCoreDatabase } from '../../src/db/client.ts';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair, loadDatabaseIdentityConnections } from '../../src/db/config.ts';
 import type { DatabaseIdentityConnections } from '../../src/db/config.ts';
 import type { DatabaseIdentityEnrollment } from '../../src/db/database-identities.ts';
@@ -464,15 +464,20 @@ export const makeNativeActionV2Fixture = Effect.gen(function* makeNativeActionV2
     (tenant_id uuid not null, company_id uuid not null, record_key text primary key,
      salary integer not null, version integer not null)`);
   yield* admin.unsafe('grant select, update on public.native_action_v2_records to ontos_runtime');
-  const database = yield* makeCoreDatabase({
-    connectionString: replacedDatabase(connections.runtime.connectionString, name),
-    expectedRole: connections.runtime.expectedRole,
-    maxConnections: 4,
-  });
-  const administrative = yield* makeCoreDatabase({
-    connectionString: replacedDatabase(connections.admin.connectionString, name),
-    expectedRole: connections.admin.expectedRole,
-  });
+  const database = yield* makeCoreDatabase(
+    {
+      connectionString: replacedDatabase(connections.runtime.connectionString, name),
+      expectedRole: connections.runtime.expectedRole,
+    },
+    { ...DATABASE_POOLS.ownerRequest, maxConnections: 4 },
+  );
+  const administrative = yield* makeCoreDatabase(
+    {
+      connectionString: replacedDatabase(connections.admin.connectionString, name),
+      expectedRole: connections.admin.expectedRole,
+    },
+    DATABASE_POOLS.operator,
+  );
   const configuration = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
   yield* Effect.acquireUseRelease(
     Effect.sync(() => newSpiceDbGrpcClient(configuration)),

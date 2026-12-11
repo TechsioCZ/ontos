@@ -1,3 +1,4 @@
+import { ProductActionInvocationIdSchema } from '@app/catalog-selection-contracts/notice-event-fields';
 import { Schema } from 'effect';
 
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
@@ -42,12 +43,6 @@ export const CreateProductAuditEvidenceSchema = Schema.Struct({
   evidenceRefs: Schema.optionalKey(Schema.Array(ProductEvidenceReferenceSchema)),
   reason: Schema.optionalKey(ProductReasonSchema),
 });
-const checkedUuid = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
-export const ProductActionInvocationIdSchema = checkedUuid.pipe(
-  Schema.brand('CatalogProductActionInvocationId'),
-  Schema.decodeTo(checkedUuid),
-);
-
 export const ProductChangeKindSchema = Schema.Literals(['CREATED', 'UPDATED', 'COSMETIC_CORRECTION', 'LIFECYCLE']);
 export type ProductChangeKind = typeof ProductChangeKindSchema.Type;
 
@@ -197,3 +192,5 @@ export const productIsCatalogReady = (
   localizedNames: readonly string[],
   selectionEvidence: readonly CatalogSelectionOwnerAssessmentResult[] = [],
 ): boolean => catalogReadiness(product, localizedNames, selectionEvidence).catalogReady;
+
+export { ProductActionInvocationIdSchema } from '@app/catalog-selection-contracts/notice-event-fields';

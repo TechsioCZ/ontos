@@ -28,7 +28,7 @@ const router = {
 
 beforeEach(() => {
   // Missing service configuration is a real fail-closed bootstrap, with no owner IO.
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "");
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", "");
 });
 afterEach(() => {
   rs.unstubAllEnvs();

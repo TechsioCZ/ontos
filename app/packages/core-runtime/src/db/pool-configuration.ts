@@ -327,9 +327,16 @@ export const configureDatabasePool = Effect.fn('PoolConfiguration.configureDatab
     const startupParameters: Readonly<Record<string, string>> = Object.fromEntries(
       Object.entries(serverDeadlines).flatMap(([name, value]) => (value === undefined ? [] : [[name, `${value}ms`]])),
     );
-    const maxConnections = budgetedMaxConnections(pool.maxConnections, budget.maxConnections);
-    // Every client of the shared runtime role derives the same minimum, so they still meet in one pool.
-    const sharedRuntimePool = budget.processShared && decodeURIComponent(url.username) === SHARED_RUNTIME_IDENTITY.role;
+    // A process-shared pool is sized by the process budget, not by the named pool asking for it: every client of one
+    // login and deadline policy in the process meets in one native pool, whatever named pool it asked for.
+    const maxConnections = budget.processShared
+      ? Option.getOrElse(budget.maxConnections, () => pool.maxConnections)
+      : budgetedMaxConnections(pool.maxConnections, budget.maxConnections);
+    // Only the shared runtime role's default-deadline pool keeps connections warm: one warm pool per process.
+    const sharedRuntimePool =
+      budget.processShared &&
+      pool.deadlines === undefined &&
+      decodeURIComponent(url.username) === SHARED_RUNTIME_IDENTITY.role;
     return {
       acquireTimeout: Duration.millis(pool.acquireTimeoutMillis),
       connectTimeout: Duration.millis(connectTimeoutMillis),

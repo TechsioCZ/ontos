@@ -23,6 +23,8 @@ import type { AccessDecision } from '../../src/access/decision/contract.ts';
 import type { DecisionCheckPort } from '../../src/access/decision/engine.ts';
 import type { CompanyOwnershipQuery, DecisionAuthorityPort, ScopeQuery } from '../../src/access/decision/authority.ts';
 import type { GateInput, ListGateInput } from '../../src/access/enforcement/contract.ts';
+import { LIST_ACCESS_DIMENSIONS } from '../../src/access/enforcement/list-many.ts';
+import type { ListManyInput } from '../../src/access/enforcement/list-many.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import type { AccessDecisionLogEntry, AccessDecisionLogWriter } from '../../src/access/enforcement/decision-log.ts';
 import { makeActionAuthorityService } from '../../src/permissions/action-authority.ts';
@@ -128,6 +130,13 @@ const logWriter = (fail = false) => {
       state.entries.push(entry);
       return Effect.void;
     },
+    recordAll: (entries) => {
+      if (fail) {
+        return Effect.fail(accessDecisionUnavailable('the evidence store is unavailable'));
+      }
+      state.entries.push(...entries);
+      return Effect.void;
+    },
   };
   return { log, state };
 };
@@ -230,7 +239,8 @@ const harness = (options: RunOptions = {}) => {
       ? ports
       : {
           ...ports,
-          decisionLogBatch: {
+          decisionLog: {
+            ...ports.decisionLog,
             recordAll: (entries: readonly AccessDecisionLogEntry[]) =>
               options.batchLog === 'fails'
                 ? Effect.fail(accessDecisionUnavailable('the evidence batch could not be written'))
@@ -434,6 +444,12 @@ it.effect('refuses a workload on an admin declaration as an agent, and never as 
 );
 
 /** A workload-only list question: one scope, the carrier a machine-provisioning entrypoint declares. */
+/** A list unit whose owner projects every row dimension, so its batched answer is the single list's answer. */
+const projectingAll = (input: ListGateInput): ListManyInput => ({
+  ...input,
+  projectedDimensions: LIST_ACCESS_DIMENSIONS,
+});
+
 const workloadList: ListGateInput = {
   carrier: workloadCarrier('machine provisioning'),
   legalEntityScope: 'forbidden',
@@ -730,10 +746,12 @@ it.effect('refuses a workload in a company its tenant does not own, even one its
     const batched = yield* gate.decideMany([ask(ours), ask(foreignCompany), ask(ours)]);
     expect(batched.map(({ outcome }) => outcome)).toEqual(['ALLOWED', 'DENIED', 'ALLOWED']);
     expect(batched[1]?.reasons.map(({ code }) => code)).toEqual(['deny.scope_mismatch']);
-    const listed = yield* gate.listMany([
-      { ...workloadList, legalEntityScope: 'required', scope: scopeFor(person, foreignCompany) },
-      { ...workloadList, legalEntityScope: 'required', scope: scopeFor(person, ours) },
-    ]);
+    const listed = yield* gate.listMany(
+      [
+        { ...workloadList, legalEntityScope: 'required' as const, scope: scopeFor(person, foreignCompany) },
+        { ...workloadList, legalEntityScope: 'required' as const, scope: scopeFor(person, ours) },
+      ].map(projectingAll),
+    );
     expect(listed.map(({ decision }) => decision.outcome)).toEqual(['DENIED', 'ALLOWED']);
     expect(listed[0]?.predicate).toBeUndefined();
   }),
@@ -1338,7 +1356,7 @@ for (const options of [
       );
       const one = yield* Effect.forEach(listPage, (input) => alone.gate.list(input), { concurrency: 1 });
       const together = harness(shared);
-      const many = yield* together.gate.listMany(listPage);
+      const many = yield* together.gate.listMany(listPage.map(projectingAll));
       expect(many).toEqual(one);
       // The same evidence rows, row for row (the batch writer keeps them per scope, the single writer one by one).
       const rowsOf = (run: ReturnType<typeof harness>) => [...run.state.entries, ...run.batches.flat()];
@@ -1369,7 +1387,7 @@ it.effect("reads one subject's kind and scope once for a page of LISTs, never on
     const aloneKinds = kindReads.count;
     kindReads.count = 0;
     const together = harness(shared);
-    expect(yield* together.gate.listMany(page)).toEqual(one);
+    expect(yield* together.gate.listMany(page.map(projectingAll))).toEqual(one);
     expect({ kinds: aloneKinds, scopes: alone.scopes.length }).toEqual({ kinds: 5, scopes: 10 });
     expect({ kinds: kindReads.count, scopes: together.scopes.length }).toEqual({ kinds: 1, scopes: 1 });
   }),
@@ -1384,7 +1402,7 @@ it.effect('a page of LISTs with a company selected reads its scope once: the eng
     const alone = harness(shared);
     const one = yield* Effect.forEach(page, (input) => alone.gate.list(input), { concurrency: 1 });
     const together = harness(shared);
-    expect(yield* together.gate.listMany(page)).toEqual(one);
+    expect(yield* together.gate.listMany(page.map(projectingAll))).toEqual(one);
     // The tenant-context LISTs: one checked read, the engine's company-less read of the same holders answered by it.
     // The one `required` LIST reads its company. Two reads, as on trunk; before this, the engine's read was a third.
     expect(together.scopes.map((query) => [query.legalEntityId, query.checkedCompany])).toEqual([
@@ -1421,7 +1439,7 @@ it.effect('answers a page holding a finite gateway read or Privacy dispatch LIST
           const alone = harness(options);
           const one = yield* Effect.forEach(page, (input) => alone.gate.list(input), { concurrency: 1 });
           const together = harness(options);
-          expect(yield* together.gate.listMany(page)).toEqual(one);
+          expect(yield* together.gate.listMany(page.map(projectingAll))).toEqual(one);
           expect(together.state.entries).toEqual(alone.state.entries);
           allowed.push(...one.flatMap(({ decision }) => (decision.outcome === 'ALLOWED' ? [decision.outcome] : [])));
         }
@@ -1456,7 +1474,7 @@ it.effect("never shares a scope read through a caller's transaction across a pag
       principalKinds: kindSource('human'),
     });
     const page = Array.from({ length: 3 }, () => listPage[0]).filter((one) => one !== undefined);
-    yield* gate.listMany(page);
+    yield* gate.listMany(page.map(projectingAll));
     // Each LIST reads its scope itself (the gate's check and the engine's resolution), as `list` would.
     expect(scopeReads.count).toBe(6);
   }),

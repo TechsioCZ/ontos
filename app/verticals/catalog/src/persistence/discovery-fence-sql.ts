@@ -301,30 +301,43 @@ const lineageLockSql = (dependency: CatalogDiscoveryFenceDependency, transitions
   `;
 };
 
+/** The shared key a marker of this dependency names, or none for an unkeyed family. */
+const sharedKeyOf = ({ parent }: CatalogDiscoveryFenceDependency) =>
+  parent.kind === 'SHARED_FAMILY' ? parent.key : undefined;
+
 /** The rows of one transition table, optionally without the rows whose image the other one repeats. */
 const changedSelect = (dependency: CatalogDiscoveryFenceDependency, transition: string, unchangedIn?: string) => {
   const { joins, product } = parentSql(dependency);
-  const rows = `SELECT src."tenant_id" AS "tenant_id", ${product} AS "product_id"\n    FROM ${transition} AS src${joins}`;
+  const key = sharedKeyOf(dependency);
+  const shared =
+    key === undefined ? '' : `, ${key.kind === 'CLASSIFICATION' ? 'NULL::uuid' : source(key.column)} AS "shared_id"`;
+  const rows = `SELECT src."tenant_id" AS "tenant_id", ${product} AS "product_id"${shared}\n    FROM ${transition} AS src${joins}`;
   return unchangedIn === undefined
     ? rows
     : `${rows}\n    WHERE NOT EXISTS (SELECT 1 FROM ${unchangedIn} AS same WHERE ${image(dependency, SAME)} = ${image(dependency, SRC)})`;
 };
 
-/** Pending impact rows of one statement: one per touched Product (or one shared marker) and tenant. */
-const recordSql = (
-  dependency: CatalogDiscoveryFenceDependency,
-  selects: readonly string[],
-) => `INSERT INTO ${IMPACTS} ("tenant_id", "family", "impact_kind", "product_id", "statement_id")
+/**
+ * Pending impact rows of one statement: one per touched Product (or one shared marker) and tenant. A keyed
+ * shared dependency writes one marker per changed shared entity, naming it.
+ */
+const recordSql = (dependency: CatalogDiscoveryFenceDependency, selects: readonly string[]) => {
+  const key = sharedKeyOf(dependency);
+  const columns = key === undefined ? '' : ' "shared_kind", "shared_id",';
+  const values = key === undefined ? '' : ` '${key.kind}', changed."shared_id",`;
+  return `INSERT INTO ${IMPACTS} ("tenant_id", "family", "impact_kind", "product_id",${columns} "statement_id")
   SELECT DISTINCT changed."tenant_id", '${dependency.family}',
     CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
-    changed."product_id", v_statement_id
+    changed."product_id",${values} v_statement_id
   FROM (
     ${selects.join('\n    UNION ALL\n    ')}
   ) AS changed;`;
+};
 
 const triggerFunctionSql = (
   dependency: CatalogDiscoveryFenceDependency,
-) => `CREATE FUNCTION ${qualified(catalogDiscoveryFenceFunctionName(dependency.table))}()
+  create = 'CREATE',
+) => `${create} FUNCTION ${qualified(catalogDiscoveryFenceFunctionName(dependency.table))}()
 RETURNS trigger
 ${DEFINER_HEADER}
 AS $function$
@@ -532,3 +545,14 @@ export const catalogDiscoveryFenceStatements = (): readonly string[] => [
 /** The body to paste under the header line of the generated `--custom` migration. */
 export const catalogDiscoveryFenceMigrationSql = (): string =>
   catalogDiscoveryFenceStatements().join(`\n${CATALOG_DISCOVERY_FENCE_STATEMENT_BREAKPOINT}\n`);
+
+/** The dependencies whose markers name a shared entity (custom migration `search-impact-shared-keys`). */
+export const CATALOG_DISCOVERY_FENCE_KEYED_TABLES: readonly string[] = DEPENDENCIES.flatMap((dependency) =>
+  sharedKeyOf(dependency) === undefined ? [] : [dependency.table],
+);
+
+/** The keyed trigger functions, replaced in place; their triggers and grants are unchanged. */
+export const catalogDiscoveryFenceSharedKeyMigrationSql = (): string =>
+  DEPENDENCIES.flatMap((dependency) =>
+    sharedKeyOf(dependency) === undefined ? [] : [triggerFunctionSql(dependency, 'CREATE OR REPLACE')],
+  ).join(`\n${CATALOG_DISCOVERY_FENCE_STATEMENT_BREAKPOINT}\n`);

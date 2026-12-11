@@ -7,6 +7,7 @@ import type {
   AccessTeamId,
   ActorContextInput,
   AuthorityCell,
+  AuthorityCellQuery,
   DecisionAuthorityPort,
   ResolvedAgentConnection,
 } from '../../src/access/decision/authority.ts';
@@ -245,8 +246,8 @@ const authorityPortOf = (params: {
   readonly cells: readonly AuthorityCell[];
   readonly entity: LegalEntityId;
   readonly scopeId: AccessScopeId;
-}): DecisionAuthorityPort => ({
-  readCells: (query) =>
+}): DecisionAuthorityPort => {
+  const readCells = (query: AuthorityCellQuery) =>
     Effect.succeed(
       params.cells.filter(
         (candidate) =>
@@ -254,24 +255,28 @@ const authorityPortOf = (params: {
           candidate.capabilityKey === query.capabilityKey &&
           candidate.mode === query.mode,
       ),
-    ),
-  readCompanyOwnership: (query) => Effect.succeed(query.legalEntityId === params.entity),
-  readConnection: () => Effect.succeed(Option.some(connection())),
-  readScope: () =>
-    Effect.succeed(
-      Option.some({
-        deadlines: [{ source: 'membership' as const, until: later }],
-        holderDeadlines: [human(ALICE), agentHolder(AGENT)].map((holder) => ({
+    );
+  return {
+    readCells,
+    readCellsMany: (queries) => Effect.forEach(queries, readCells, { concurrency: 1 }),
+    readCompanyOwnership: (query) => Effect.succeed(query.legalEntityId === params.entity),
+    readConnection: () => Effect.succeed(Option.some(connection())),
+    readScope: () =>
+      Effect.succeed(
+        Option.some({
           deadlines: [{ source: 'membership' as const, until: later }],
-          holder,
-        })),
-        scope: { _tag: 'LegalEntity' as const, legalEntityId: params.entity, tenantId: TENANT },
-        scopeId: params.scopeId,
-        tenantId: TENANT,
-      }),
-    ),
-  readTeamIds: () => Effect.succeed([TEAM_ID]),
-});
+          holderDeadlines: [human(ALICE), agentHolder(AGENT)].map((holder) => ({
+            deadlines: [{ source: 'membership' as const, until: later }],
+            holder,
+          })),
+          scope: { _tag: 'LegalEntity' as const, legalEntityId: params.entity, tenantId: TENANT },
+          scopeId: params.scopeId,
+          tenantId: TENANT,
+        }),
+      ),
+    readTeamIds: () => Effect.succeed([TEAM_ID]),
+  };
+};
 
 /** The person's role covers every selector; the agent's role holds one assigned cell of `pay`. */
 const scopeWithCells = (overrides: Partial<ScopeProjectionIntent> = {}): ScopeProjectionIntent => ({

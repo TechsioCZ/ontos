@@ -11,6 +11,19 @@ from core.application_composition_durable_work
 order by created_at, owner_module_key, work_id
 limit 50;
 
+select message.tenant_id, delivery.outbox_message_id, delivery.worker_key, delivery.attempts_count, delivery.updated_at
+from core.outbox_deliveries delivery
+join core.outbox_messages message using (outbox_message_id)
+where delivery.status = 'dead'
+order by delivery.updated_at desc
+limit 100;
+
+-- A newly active Assortment tenant has no owner facts yet; report whether coverage can lock its policy fence.
+select tenant.slug, fence.tenant_id is not null as has_assortment_policy_fence
+from core.tenants tenant
+left join assortment.assortment_decision_set_fences fence using (tenant_id)
+where tenant.slug = 'ontos-demo';
+
 select attempt.tenant_id, attempt.portal_enrollment_attempt_id, attempt.journey, attempt.subject_type, attempt.state,
   attempt.revision, left(attempt.composition_revision, 12) as composition,
   left(attempt.continuation_composition_revision, 12) as continuation,
@@ -80,3 +93,11 @@ join core.tenants tenant on tenant.tenant_id = purpose.tenant_id
 group by 1, 2
 order by 1
 limit 50;
+
+-- Connection headroom: db18's limit against what each login holds now (counts only).
+show max_connections;
+select usename, state, count(*) as connections
+from pg_stat_activity
+where backend_type = 'client backend'
+group by usename, state
+order by connections desc;

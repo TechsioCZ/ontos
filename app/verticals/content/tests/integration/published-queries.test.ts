@@ -172,6 +172,50 @@ const overtakenBy = (services: PublishedContentQueries, work: readonly Effect.Ef
 
 describe('the statements of the published reads', () => {
   it.live(
+    'matches and limits only current tenant page titles in one statement',
+    () =>
+      Effect.gen(function* publishedSearch() {
+        const model = yield* newModel();
+        const exact = yield* model.publishing(text('Židle'));
+        const leading = yield* model.publishing(text('Židle zahradní'));
+        const unordered = yield* model.publishing(text('Zahradní židle'));
+        const block = yield* model.publishing(text('Židle'), { kind: 'NAMED_BLOCK' });
+        const foreignLanguage = yield* model.publishing(text('Židle'), { language: 'en' });
+        const nonmatch = yield* model.publishing(text('Stůl'));
+        yield* model.saveDocument(nonmatch, text('Židle'), nonmatch.revisionId);
+        // Not selected for any use.
+        yield* model.publishing(text('Židle'));
+        for (const [useKey, page] of [
+          ['exact-page', exact],
+          ['leading-page', leading],
+          ['unordered-page', unordered],
+          ['search-block', block],
+          ['search-nonmatch', nonmatch],
+        ] as const) {
+          yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
+        }
+        yield* model.select({
+          choice: 'VARIANT',
+          language: 'en',
+          useKey: 'foreign-page',
+          variantId: foreignLanguage.variantId,
+        });
+        const search = (query: string, wordPrefix: boolean, limit: number) =>
+          model.queried((services) => services.searchablePages({ language: 'cs', limit, query, wordPrefix }));
+        const shortened = yield* search('zidl', true, 1);
+        expect(shortened.statements).toBe(1);
+        expect(shortened.value.map(({ revisionId, title }) => ({ revisionId, title }))).toEqual([
+          { revisionId: exact.revisionId, title: 'Židle' },
+        ]);
+        const whole = yield* search('zidle', false, 24);
+        expect(whole.statements).toBe(1);
+        expect(whole.value.map(({ useKey }) => useKey)).toEqual(['exact-page', 'leading-page', 'unordered-page']);
+        expect((yield* search('zidl', false, 24)).value).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1460-R2 answers a page of many blocks and links with the same few statements as any other',
     () =>
       Effect.gen(function* worstCase() {

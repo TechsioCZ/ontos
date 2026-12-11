@@ -30,6 +30,7 @@ describe('Storefront Registry administration Action HTTP transport', () => {
     const decode = Schema.decodeUnknownExit(RegisterStorefrontApplicationPayloadSchema);
     const valid = {
       allowedChannels: ['B2C', 'B2B'],
+      allowedOrigins: [],
       effectiveInterval: { effectiveFrom: '2026-10-01T00:00:00.000Z' },
       lifecycle: 'ACTIVE',
       reason: 'Demo storefront registration',

@@ -2,6 +2,7 @@ import type { OwnerVerifiableSetCompletenessEvidence } from '@app/shared-contrac
 import type { DateTime } from 'effect';
 
 import type {
+  EligibleMarket,
   EligibleMarketTuple,
   EligibleMarketTupleSet,
   MarketLifecycle,
@@ -14,6 +15,8 @@ type SafeSubjectRestrictionEvidence = typeof SafeSubjectRestrictionEvidenceSchem
 
 export interface MarketEligibilityFact {
   readonly lifecycle: MarketLifecycle;
+  /** The Market as the tuple's definition revision states it. */
+  readonly market?: EligibleMarket;
   readonly tuple: EligibleMarketTuple;
 }
 
@@ -85,13 +88,20 @@ export const discoverEligibleMarketTuples = (
   request: Pick<ResolveCommerceMarketRequest, 'channel' | 'sellingLegalEntityRestriction'>,
   snapshot: MarketEligibilitySnapshot,
 ): EligibleMarketTupleSet => {
-  const tuples = eligibleFacts(request, snapshot).map(({ tuple }) => tuple);
+  const facts = eligibleFacts(request, snapshot);
+  const markets = new Map<string, EligibleMarket>();
+  for (const { market } of facts) {
+    if (market !== undefined) {
+      markets.set(market.marketRef.resourceId, market);
+    }
+  }
   const result = {
     completenessEvidence: snapshot.completenessEvidence,
     effectiveAt: snapshot.effectiveAt,
     evaluatedAt: snapshot.evaluatedAt,
+    markets: [...markets.values()],
     outcome: 'ELIGIBLE_MARKET_TUPLES',
-    tuples,
+    tuples: facts.map(({ tuple }) => tuple),
   } as const;
   const withCoverage =
     snapshot.guestPredicateCoveredToObservation === undefined

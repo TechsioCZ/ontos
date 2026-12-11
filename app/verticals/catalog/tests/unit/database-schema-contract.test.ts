@@ -94,13 +94,19 @@ import {
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
-import { catalogDiscoveryFenceMigrationSql } from '../../src/persistence/discovery-fence-sql.ts';
+import {
+  CATALOG_DISCOVERY_FENCE_KEYED_TABLES,
+  catalogDiscoveryFenceFunctionName,
+  catalogDiscoveryFenceMigrationSql,
+  catalogDiscoveryFenceSharedKeyMigrationSql,
+} from '../../src/persistence/discovery-fence-sql.ts';
 
 const DISCOVERY_AUTHORITY_MIGRATION = new URL(
   '../../drizzle/20261204081645_discovery-authority/migration.sql',
   import.meta.url,
 );
 const MIGRATION_ROOT = new URL('../../drizzle/', import.meta.url);
+const SHARED_KEY_MIGRATION = '20261211092339_search-impact-shared-keys';
 const discoveryChangeFenceFolders = () =>
   readdirSync(MIGRATION_ROOT).filter((folder) => folder.endsWith('_discovery-change-fence'));
 const EPOCH_CHECK_REPLACEMENT =
@@ -1168,21 +1174,27 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
     'family',
     'impact_kind',
     'product_id',
+    'shared_kind',
+    'shared_id',
     'statement_id',
+    'recorded_at',
   ]);
   // The fence supplies the shared command reservation; the ledger must not allocate its own.
   const statementId = impacts.columns.find((column) => column.name === 'statement_id');
   expect([statementId?.getSQLType(), statementId?.notNull, statementId?.hasDefault]).toEqual(['bigint', true, false]);
   expect(impacts.primaryKeys[0]?.columns.map((column) => column.name)).toEqual(['tenant_id', 'impact_seq']);
-  // A pending row has no epoch yet; a shared-family marker names no Product.
+  // A pending row has no epoch yet; a shared-family marker names no Product, and only a keyed one its entity.
   expect(impacts.columns.filter((column) => !column.notNull).map((column) => column.name)).toEqual([
     'epoch',
     'product_id',
+    'shared_kind',
+    'shared_id',
   ]);
   expect(impacts.checks.map((rule) => rule.name)).toEqual([
     'catalog_search_source_impacts_epoch_ck',
     'catalog_search_source_impacts_family_ck',
     'catalog_search_source_impacts_kind_ck',
+    'catalog_search_source_impacts_shared_key_ck',
   ]);
   expect(impacts.indexes.map((item) => item.config.name)).toEqual([
     'catalog_search_source_impacts_statement_idx',
@@ -1235,11 +1247,38 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
   // Generated statements in generated order and spelling, then the rendered fence.
   const installed = readFileSync(new URL(`${fence}/migration.sql`, MIGRATION_ROOT), 'utf-8');
   const rendered = catalogDiscoveryFenceMigrationSql();
-  expect(installed).toBe(
-    'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint\n' +
-      `${EPOCH_CHECK_REPLACEMENT}\n--> statement-breakpoint\n${rendered}\n`,
-  );
   const statements = rendered.split('\n--> statement-breakpoint\n');
+  // The keyed trigger functions were replaced in place by a later forward migration (exactly as rendered now);
+  // every other rendered statement is the one the fence migration installed.
+  const sharedKeys = readFileSync(new URL(`${SHARED_KEY_MIGRATION}/migration.sql`, MIGRATION_ROOT), 'utf-8');
+  expect(sharedKeys.endsWith(`\n--> statement-breakpoint\n${catalogDiscoveryFenceSharedKeyMigrationSql()}\n`)).toBe(
+    true,
+  );
+  const installedStatements = installed.split('\n--> statement-breakpoint\n');
+  expect(installedStatements.slice(0, 2)).toEqual([
+    `CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint\n${
+      EPOCH_CHECK_REPLACEMENT
+    }`,
+    statements[0],
+  ]);
+  const replaced = new Set(
+    CATALOG_DISCOVERY_FENCE_KEYED_TABLES.map(
+      (table) => `CREATE FUNCTION "catalog"."${catalogDiscoveryFenceFunctionName(table)}"()`,
+    ),
+  );
+  const isReplaced = (statement: string) => [...replaced].some((head) => statement.startsWith(head));
+  expect(installedStatements.slice(1).map((statement) => statement.replace(/\n$/u, ''))).toHaveLength(
+    statements.length,
+  );
+  for (const [index, statement] of statements.entries()) {
+    const original = (installedStatements[index + 1] ?? '').replace(/\n$/u, '');
+    if (isReplaced(statement)) {
+      expect(sharedKeys).toContain(statement.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
+    } else {
+      expect(original).toBe(statement);
+    }
+  }
+  expect(statements.filter(isReplaced)).toHaveLength(CATALOG_DISCOVERY_FENCE_KEYED_TABLES.length);
   for (const table of ['commercial_sku_assignment_revisions', 'commercial_gtin_assignment_revisions']) {
     const relation = `ON "catalog"."${table}"`;
     const trigger = statements.find(

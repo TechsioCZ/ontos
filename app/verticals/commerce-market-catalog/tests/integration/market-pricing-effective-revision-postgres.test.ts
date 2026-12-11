@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '../support/unrecorded-staff-writers.ts';
 import { commerceMarketCatalogRegistration } from '../../vertical.registration.ts';
 import { commerceMarketCatalogManifest } from '../../vertical.manifest.ts';
 import { HttpApi } from 'effect/http-api';
@@ -9,6 +10,10 @@ import {
   canonicalOntosPublicApiKey,
   extractVerticalRuntimeSafeDescriptors,
   OntosModuleDeploymentContractSchema,
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  defineDatabaseIdentityEnrollment,
+  makeDatabaseIdentityEnrollmentLive,
   DatabaseConfig,
   GatewayAssertionRedemptionService,
   parseDatabaseConfig,
@@ -99,6 +104,9 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(FetchHttpClient.layer),
+  Layer.provideMerge(UnrecordedStaffWritersLive),
+  Layer.provideMerge(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+  Layer.provideMerge(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
 );
 const moduleKey = 'commerce.market-catalog';
 const databaseObservationSchema = Schema.Struct({ observedAt: Schema.DateTimeUtcFromString });
@@ -372,6 +380,7 @@ const makeScenarioDatabase = Effect.fn('MarketRevisionNative.makeScenarioDatabas
     admin,
     coreEvidenceExecutor,
     databaseNow,
+    databaseServices,
     isolated,
     journal,
     migrateOwner,
@@ -383,464 +392,471 @@ const makeScenarioDatabase = Effect.fn('MarketRevisionNative.makeScenarioDatabas
 type ScenarioDatabase = Effect.Success<ReturnType<typeof makeScenarioDatabase>>;
 
 /** Everything a single test owns: its own Tenant, its gateway bindings and its own timeline. */
-const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* makeScenario(database: ScenarioDatabase) {
-  const { admin, coreEvidenceExecutor, databaseNow, isolated, journal, migrateOwner, registry, snapshot } = database;
-  const shell =
-    registry === undefined
-      ? undefined
-      : yield* makeApiKeyGatewayNativeFixture({
-          ownedDatabase: isolated,
-          relaySource: { sourceAppId: 'commerce-market-catalog' },
-          snapshotJson: yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
-            snapshot,
-          ),
-        });
-  let configuration: Parameters<typeof makeLiveOperationFixture>[0] = {
-    access: 'allowed' as const,
-    actionKeys: [
-      ...actionKeys,
-      bindSelfApiKeyAction.descriptor.actionKey,
-      'commerce.storefront-registry.register-storefront-application',
-    ],
-    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-    allowedAudiences: ['commerce-market-catalog', 'storefront-registry'],
-    applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    compositionRevision: snapshot.composition.revision,
-    expectedDeployment: ultramodernDeliveryUnit,
-    moduleKeys: [moduleKey, 'commerce.storefront-registry'],
-    ownerRegistration: commerceMarketCatalogRegistration,
-    runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
-  };
-  if (shell !== undefined) {
-    configuration = { ...configuration, managerProviderSubjectId: shell.providerUserId };
-    if (shell.readerProviderUserId !== undefined) {
-      configuration = { ...configuration, readerProviderSubjectId: shell.readerProviderUserId };
-    }
-  }
-  const fixture = yield* Effect.acquireRelease(makeLiveOperationFixture(configuration), (value) =>
-    value.close().pipe(Effect.orDie),
-  );
-  if (registry !== undefined) {
-    // The native Registry receiver runs the real v2 gate: the manager owns the Tenant, nobody else holds access.
-    yield* grantTestTenantOwnerAccess({
-      legalEntityIds: [fixture.legalEntityId],
-      owner: fixture.manager,
-      spiceDb: yield* liveFixtureSpiceDb(fixture.permissionEnvironment),
-      writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
-    });
-  }
-  const crypto = yield* SecureRandom.SecureRandom;
-  const [marketId, secondMarketId, associationId] = yield* Effect.all([
-    crypto.uuidV4(),
-    crypto.uuidV4(),
-    crypto.uuidV4(),
-  ]);
-  const marketRef = {
-    moduleId: moduleKey,
-    resourceId: marketId,
-    resourceType: 'commerce.market-catalog.market',
-    tenantId: fixture.tenantId,
-  } as const;
-  const secondMarketRef = { ...marketRef, resourceId: secondMarketId };
-  const sellerRef = {
-    moduleId: 'core.identity',
-    resourceId: fixture.legalEntityId,
-    resourceType: 'core.identity.legal-entity',
-    tenantId: fixture.tenantId,
-  } as const;
-  const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
-  const root = {
-    moduleId: moduleKey,
-    resourceId: fixture.legalEntityId,
-    resourceType: 'commerce.market-catalog.market-catalog-root',
-  };
-  yield* fixture.grantResourceAccess(root, fixture.manager.principalId, 'writer');
-  yield* fixture.grantResourceAccess(marketRef, fixture.manager.principalId, 'writer');
-  yield* fixture.grantResourceAccess(secondMarketRef, fixture.manager.principalId, 'writer');
-  if (registry !== undefined) {
-    yield* fixture.grantResourceAccess(
-      {
-        moduleId: 'commerce.storefront-registry',
-        resourceId: 'native-storefront',
-        resourceType: 'commerce.storefront-registry.storefront-application',
-      },
-      fixture.manager.principalId,
-      'writer',
-    );
-  }
-  // v2: the one access gate decides every protected read (O62), so the fixture's own scripted ALLOW
-  // admits the manager's reads. The suite's own refusals stay where v2 puts them: `denied` holds no
-  // company at all, so a read that requires one is refused while the trusted scope resolves (O28);
-  // `legalEntityOnly` selects the company but holds no capability for this read, and the owner
-  // overlay refuses exactly that capability for that principal (never a SpiceDB tuple).
-  const managerAdmission = (input: OwnerAuthorizationInput): OwnerAuthorizationDecision => {
-    if (input.scope.principalId === fixture.legalEntityOnly.principalId && input.owningModuleKey === moduleKey) {
-      return 'denied';
-    }
-    const managerScoped =
-      input.scope.tenantId === fixture.tenantId &&
-      input.scope.principalId === fixture.manager.principalId &&
-      (input.scope.legalEntityId === fixture.legalEntityId || input.scope.legalEntityId === undefined);
-    const admittedTarget =
-      (input.owningModuleKey === moduleKey &&
-        input.scope.legalEntityId === fixture.legalEntityId &&
-        (actionKeys.includes(input.operationKey) ||
-          [currentMarketCatalogRead, pricingCurrentMarketEvidenceRead, marketHistoryRead].some(
-            (registration) => registration.descriptor.readKey === input.operationKey,
-          ))) ||
-      (shell !== undefined &&
-        input.owningModuleKey === 'core.identity' &&
-        input.operationKey === bindSelfApiKeyAction.descriptor.actionKey) ||
-      (registry !== undefined &&
-        input.owningModuleKey === 'commerce.storefront-registry' &&
-        [
-          'commerce.storefront-registry.register-storefront-application',
-          'commerce.storefront-registry.api.current-storefront-application',
-        ].includes(input.operationKey));
-    return managerScoped && admittedTarget ? 'allowed' : 'unavailable';
-  };
-  const ownerAuthorization = Layer.succeed(OwnerAuthorizationOverlay, {
-    authorize: (_transaction, input) => Effect.succeed(managerAdmission(input)),
-  });
-  // Build scoped Core clients once; retained Registry callbacks use this same live context.
-  const baseContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(ownerAuthorization)));
-  const binding =
-    shell === undefined ? undefined : yield* shell.issueAndBind(principal).pipe(Effect.provideContext(baseContext));
-  const associationRuntime = yield* Effect.gen(function* verifiedAssociationContext() {
-    if (shell === undefined || binding === undefined) {
-      return {
-        context: baseContext,
-        verify: (_authorization: Redacted.Redacted) =>
-          Effect.fail(
-            new StorefrontApplicationValidationUnavailable({
-              code: 'storefront_application_validation_unavailable',
-              reason: 'This owner SQL scenario has no receiving gateway',
-            }),
-          ),
-      };
-    }
-    // Market's own module credential, provisioned by the platform and handed over by the host, as on every environment.
-    const relayBinding = yield* shell.provisionRelaySource();
-    yield* holdTestModuleCredentials({ 'commerce-market-catalog': Redacted.value(relayBinding.secret) });
-    const provider = ConfigProvider.orElse(
-      ConfigProvider.fromEnvRecord({
-        ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
-        ONTOS_GATEWAY_ISSUER: shell.issuer,
-        ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
-        ONTOS_SHELL_GATEWAY_BASE_URL: shell.baseUrl,
-      }),
-      yield* ConfigProvider.ConfigProvider,
-    );
-    const databaseConfig = Layer.succeed(
-      DatabaseConfig,
-      yield* parseDatabaseConfig({ DATABASE_URL: isolated.connections.runtime.connectionString }),
-    );
-    const redemptionLayer = GatewayAssertionRedemptionLive.pipe(
-      Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-      Layer.provide(databaseConfig),
-    );
-    const compositionSource = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));
-    const receiving = yield* Layer.build(
-      Layer.mergeAll(ActionPrincipalVerifierLive, redemptionLayer).pipe(
-        Layer.provide(compositionSource),
-        Layer.provide(ConfigProvider.layer(provider)),
-      ),
-    );
-    const context = Context.add(Context.merge(baseContext, receiving), ConfigProvider.ConfigProvider, provider);
-    return {
-      context,
-      verify: (authorization: Redacted.Redacted) =>
-        GatewayAssertionRedemptionService.pipe(
-          Effect.flatMap((redemption) =>
-            bindGatewayPrincipalVerifier('commerce-market-catalog', ultramodernApiMarker).verifyAndRedeem(
-              authorization,
-              { redemption },
+const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(
+  function* makeScenario(database: ScenarioDatabase) {
+    const { admin, coreEvidenceExecutor, databaseNow, isolated, journal, migrateOwner, registry, snapshot } = database;
+    const shell =
+      registry === undefined
+        ? undefined
+        : yield* makeApiKeyGatewayNativeFixture({
+            ownedDatabase: isolated,
+            relaySource: { sourceAppId: 'commerce-market-catalog' },
+            snapshotJson: yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
+              snapshot,
             ),
-          ),
-          Effect.provideContext(context),
-        ),
+          });
+    let configuration: Parameters<typeof makeLiveOperationFixture>[0] = {
+      access: 'allowed' as const,
+      actionKeys: [
+        ...actionKeys,
+        bindSelfApiKeyAction.descriptor.actionKey,
+        'commerce.storefront-registry.register-storefront-application',
+      ],
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      allowedAudiences: ['commerce-market-catalog', 'storefront-registry'],
+      applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      compositionRevision: snapshot.composition.revision,
+      expectedDeployment: ultramodernDeliveryUnit,
+      moduleKeys: [moduleKey, 'commerce.storefront-registry'],
+      ownerRegistration: commerceMarketCatalogRegistration,
+      runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
     };
-  });
-  const { context } = associationRuntime;
-  const storefront =
-    registry === undefined || shell === undefined
-      ? undefined
-      : yield* registry
-          .activate({
-            compositionRevision: snapshot.composition.revision,
-            compositionSourceUrl: shell.compositionSourceUrl,
-            issuer: shell.issuer,
-            principal,
-            publicJwks: shell.publicJwks,
-            storefrontAppId: 'native-storefront',
-          })
-          .pipe(Effect.provideContext(context));
-  const now = yield* databaseNow();
-  const startsAt = shift(now, -3_600_000);
-  if (storefront !== undefined) {
-    yield* storefront
-      .register({
-        allowedChannels: ['B2C'],
-        effectiveInterval: { effectiveFrom: DateTime.formatIso(startsAt) },
-        lifecycle: 'ACTIVE',
-        reason: 'Native Market revision proof',
-        storefrontAppId: 'native-storefront',
-      })
-      .pipe(Effect.provideContext(context));
-  }
-  const revisedAt = shift(now, -1_800_000);
-  const before = shift(revisedAt, -1);
-  const after = shift(revisedAt, 1);
-  const create = (endsAt?: DateTime.Utc, second = false) =>
-    runAction({
-      payload: {
-        channels: ['B2C'],
-        effectivePeriod: wirePeriod(startsAt, endsAt),
-        jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
-        lifecycle: 'ACTIVE',
-        marketCode: second ? 'CZ_SECOND' : 'CZ_PRIMARY',
-        marketId: second ? secondMarketId : marketId,
-        purpose: 'Original commercial meaning',
-        reason: 'Native revision regression',
-        sellingLegalEntityRef: sellerRef,
-        supportedLocales: ['cs-CZ'],
-      },
-      principal,
-      registration: createMarketAction,
-      transport: {
-        correlationId: second ? 'market-create-second' : 'market-create',
-        idempotencyKey: second ? 'create-second' : 'create',
-      },
-    }).pipe(Effect.provideContext(context));
-  const revise = (
-    basis: { readonly definitionRevisionRef: MarketDefinitionRevisionRef; readonly revision: number },
-    effectiveAt = revisedAt,
-    endsAt?: DateTime.Utc,
-    key = 'revise',
-    purpose = 'Cosmetic presentation wording',
-  ) =>
-    runAction({
-      payload: {
-        channels: ['B2C'],
-        effectivePeriod: wirePeriod(effectiveAt, endsAt),
-        expectedCurrentDefinitionRevisionRef: basis.definitionRevisionRef,
-        expectedRevision: basis.revision,
-        jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
-        marketRef,
-        purpose,
-        reason: 'Cosmetic revision only',
-        supportedLocales: ['cs-CZ'],
-      },
-      principal,
-      registration: reviseMarketDefinitionAction,
-      transport: { correlationId: `market-${key}`, idempotencyKey: key },
-    }).pipe(Effect.provideContext(context));
-  const current = (at: DateTime.Utc) =>
-    Effect.gen(function* currentMarket() {
-      const runtime = yield* ReadRuntime;
-      return yield* runtime.runRead({
-        input: { at: DateTime.formatIso(at) },
-        principal,
-        registration: currentMarketCatalogRead,
-        transport: { correlationId: 'market-current' },
-      });
-    }).pipe(Effect.provideContext(context));
-  const pricing = (
-    at: DateTime.Utc,
-    channel: 'B2C' | 'B2B' = 'B2C',
-    second = false,
-    retainedReceipt?: PricingMarketSourceReceipt,
-  ) =>
-    Effect.gen(function* pricingMarket() {
-      const runtime = yield* ReadRuntime;
-      const base = {
-        commercialScope: {
-          channel,
-          marketRef: second ? secondMarketRef : marketRef,
-          sellingLegalEntityRef: sellerRef,
-        },
-        effectiveAt: DateTime.formatIso(at),
-        requestedAt: DateTime.formatIso(now),
-      };
-      const input =
-        retainedReceipt === undefined
-          ? base
-          : {
-              ...base,
-              retainedReceipt: yield* Schema.encodeEffect(PricingMarketSourceReceiptSchema)(retainedReceipt),
-            };
-      return yield* runtime.runRead({
-        input,
-        principal,
-        registration: pricingCurrentMarketEvidenceRead,
-        transport: { correlationId: 'pricing-market' },
-      });
-    }).pipe(Effect.provideContext(context));
-  const history = () =>
-    Effect.gen(function* marketHistory() {
-      const runtime = yield* ReadRuntime;
-      return yield* runtime.runRead({
-        input: { marketRef },
-        principal,
-        registration: marketHistoryRead,
-        transport: { correlationId: 'market-history' },
-      });
-    }).pipe(Effect.provideContext(context));
-  const observe = () =>
-    fixture
-      .prepareOwner(
-        (transaction) =>
-          Effect.all(
-            {
-              definitions: transaction
-                .select()
-                .from(marketDefinitionRevisions)
-                .orderBy(marketDefinitionRevisions.revisionNumber),
-              generations: transaction.select().from(marketCatalogCompletenessGenerations),
-              lifecycle: transaction.select().from(marketLifecyclePeriods),
-              markets: transaction.select().from(markets),
-            },
-            { concurrency: 1 },
-          ),
-        'required',
-      )
-      .pipe(Effect.provideContext(context));
-  const associate = (basis: { readonly definitionRevisionRef: MarketDefinitionRevisionRef }) =>
-    Effect.gen(function* verifiedNativeAssociation() {
-      if (shell === undefined || binding === undefined) {
-        return yield* new StorefrontApplicationValidationUnavailable({
-          code: 'storefront_application_validation_unavailable',
-          reason: 'This owner SQL scenario has no Storefront receiver',
-        });
+    if (shell !== undefined) {
+      configuration = { ...configuration, managerProviderSubjectId: shell.providerUserId };
+      if (shell.readerProviderUserId !== undefined) {
+        configuration = { ...configuration, readerProviderSubjectId: shell.readerProviderUserId };
       }
-      const admitted = yield* issueApiKeyGatewayContext(
+    }
+    const fixture = yield* Effect.acquireRelease(makeLiveOperationFixture(configuration), (value) =>
+      value.close().pipe(Effect.orDie),
+    );
+    if (registry !== undefined) {
+      // The native Registry receiver runs the real v2 gate: the manager owns the Tenant, nobody else holds access.
+      yield* grantTestTenantOwnerAccess({
+        legalEntityIds: [fixture.legalEntityId],
+        owner: fixture.manager,
+        spiceDb: yield* liveFixtureSpiceDb(fixture.permissionEnvironment),
+        writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      });
+    }
+    const crypto = yield* SecureRandom.SecureRandom;
+    const [marketId, secondMarketId, associationId] = yield* Effect.all([
+      crypto.uuidV4(),
+      crypto.uuidV4(),
+      crypto.uuidV4(),
+    ]);
+    const marketRef = {
+      moduleId: moduleKey,
+      resourceId: marketId,
+      resourceType: 'commerce.market-catalog.market',
+      tenantId: fixture.tenantId,
+    } as const;
+    const secondMarketRef = { ...marketRef, resourceId: secondMarketId };
+    const sellerRef = {
+      moduleId: 'core.identity',
+      resourceId: fixture.legalEntityId,
+      resourceType: 'core.identity.legal-entity',
+      tenantId: fixture.tenantId,
+    } as const;
+    const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+    const root = {
+      moduleId: moduleKey,
+      resourceId: fixture.legalEntityId,
+      resourceType: 'commerce.market-catalog.market-catalog-root',
+    };
+    yield* fixture.grantResourceAccess(root, fixture.manager.principalId, 'writer');
+    yield* fixture.grantResourceAccess(marketRef, fixture.manager.principalId, 'writer');
+    yield* fixture.grantResourceAccess(secondMarketRef, fixture.manager.principalId, 'writer');
+    if (registry !== undefined) {
+      yield* fixture.grantResourceAccess(
         {
-          audience: 'commerce-market-catalog',
-          compositionRevision: snapshot.composition.revision,
-          legalEntityId: fixture.legalEntityId,
+          moduleId: 'commerce.storefront-registry',
+          resourceId: 'native-storefront',
+          resourceType: 'commerce.storefront-registry.storefront-application',
         },
-        { apiKey: binding.secret, baseUrl: shell.baseUrl, requestCorrelation: 'market-associate' },
+        fixture.manager.principalId,
+        'writer',
       );
-      const verifiedPrincipal = yield* associationRuntime.verify(Redacted.make(`Bearer ${admitted.token}`));
-      expect(verifiedPrincipal.principalId).toBe(principal.principalId);
-      return yield* runAction({
+    }
+    // v2: the one access gate decides every protected read (O62), so the fixture's own scripted ALLOW
+    // admits the manager's reads. The suite's own refusals stay where v2 puts them: `denied` holds no
+    // company at all, so a read that requires one is refused while the trusted scope resolves (O28);
+    // `legalEntityOnly` selects the company but holds no capability for this read, and the owner
+    // overlay refuses exactly that capability for that principal (never a SpiceDB tuple).
+    const managerAdmission = (input: OwnerAuthorizationInput): OwnerAuthorizationDecision => {
+      if (input.scope.principalId === fixture.legalEntityOnly.principalId && input.owningModuleKey === moduleKey) {
+        return 'denied';
+      }
+      const managerScoped =
+        input.scope.tenantId === fixture.tenantId &&
+        input.scope.principalId === fixture.manager.principalId &&
+        (input.scope.legalEntityId === fixture.legalEntityId || input.scope.legalEntityId === undefined);
+      const admittedTarget =
+        (input.owningModuleKey === moduleKey &&
+          input.scope.legalEntityId === fixture.legalEntityId &&
+          (actionKeys.includes(input.operationKey) ||
+            [currentMarketCatalogRead, pricingCurrentMarketEvidenceRead, marketHistoryRead].some(
+              (registration) => registration.descriptor.readKey === input.operationKey,
+            ))) ||
+        (shell !== undefined &&
+          input.owningModuleKey === 'core.identity' &&
+          input.operationKey === bindSelfApiKeyAction.descriptor.actionKey) ||
+        (registry !== undefined &&
+          input.owningModuleKey === 'commerce.storefront-registry' &&
+          [
+            'commerce.storefront-registry.register-storefront-application',
+            'commerce.storefront-registry.api.current-storefront-application',
+          ].includes(input.operationKey));
+      return managerScoped && admittedTarget ? 'allowed' : 'unavailable';
+    };
+    const ownerAuthorization = Layer.succeed(OwnerAuthorizationOverlay, {
+      authorize: (_transaction, input) => Effect.succeed(managerAdmission(input)),
+    });
+    // Build scoped Core clients once; retained Registry callbacks use this same live context.
+    const baseContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(ownerAuthorization)));
+    const binding =
+      shell === undefined ? undefined : yield* shell.issueAndBind(principal).pipe(Effect.provideContext(baseContext));
+    const associationRuntime = yield* Effect.gen(function* verifiedAssociationContext() {
+      if (shell === undefined || binding === undefined) {
+        return {
+          context: baseContext,
+          verify: (_authorization: Redacted.Redacted) =>
+            Effect.fail(
+              new StorefrontApplicationValidationUnavailable({
+                code: 'storefront_application_validation_unavailable',
+                reason: 'This owner SQL scenario has no receiving gateway',
+              }),
+            ),
+        };
+      }
+      // Market's own module credential, provisioned by the platform and handed over by the host, as on every environment.
+      const relayBinding = yield* shell.provisionRelaySource();
+      yield* holdTestModuleCredentials({ 'commerce-market-catalog': Redacted.value(relayBinding.secret) });
+      const provider = ConfigProvider.orElse(
+        ConfigProvider.fromEnvRecord({
+          ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
+          ONTOS_GATEWAY_ISSUER: shell.issuer,
+          ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
+          ONTOS_SHELL_GATEWAY_BASE_URL: shell.baseUrl,
+        }),
+        yield* ConfigProvider.ConfigProvider,
+      );
+      const databaseConfig = Layer.succeed(
+        DatabaseConfig,
+        yield* parseDatabaseConfig({ DATABASE_URL: isolated.connections.runtime.connectionString }),
+      );
+      const redemptionLayer = GatewayAssertionRedemptionLive.pipe(
+        Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(databaseConfig),
+      );
+      const compositionSource = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer));
+      const receiving = yield* Layer.build(
+        Layer.mergeAll(ActionPrincipalVerifierLive, redemptionLayer).pipe(
+          Layer.provide(compositionSource),
+          Layer.provide(ConfigProvider.layer(provider)),
+        ),
+      );
+      const context = Context.add(Context.merge(baseContext, receiving), ConfigProvider.ConfigProvider, provider);
+      return {
+        context,
+        verify: (authorization: Redacted.Redacted) =>
+          GatewayAssertionRedemptionService.pipe(
+            Effect.flatMap((redemption) =>
+              bindGatewayPrincipalVerifier('commerce-market-catalog', ultramodernApiMarker).verifyAndRedeem(
+                authorization,
+                { redemption },
+              ),
+            ),
+            Effect.provideContext(context),
+          ),
+      };
+    });
+    const { context } = associationRuntime;
+    const storefront =
+      registry === undefined || shell === undefined
+        ? undefined
+        : yield* registry
+            .activate({
+              compositionRevision: snapshot.composition.revision,
+              compositionSourceUrl: shell.compositionSourceUrl,
+              issuer: shell.issuer,
+              principal,
+              publicJwks: shell.publicJwks,
+              storefrontAppId: 'native-storefront',
+            })
+            .pipe(Effect.provideContext(context));
+    const now = yield* databaseNow();
+    const startsAt = shift(now, -3_600_000);
+    if (storefront !== undefined) {
+      yield* storefront
+        .register({
+          allowedChannels: ['B2C'],
+          allowedOrigins: [],
+          effectiveInterval: { effectiveFrom: DateTime.formatIso(startsAt) },
+          lifecycle: 'ACTIVE',
+          reason: 'Native Market revision proof',
+          storefrontAppId: 'native-storefront',
+        })
+        .pipe(Effect.provideContext(context));
+    }
+    const revisedAt = shift(now, -1_800_000);
+    const before = shift(revisedAt, -1);
+    const after = shift(revisedAt, 1);
+    const create = (endsAt?: DateTime.Utc, second = false) =>
+      runAction({
         payload: {
-          associationId,
-          channel: 'B2C',
-          effectivePeriod: { startsAt: DateTime.formatIso(startsAt) },
-          expectedMarketDefinitionRevisionRef: basis.definitionRevisionRef,
-          marketRef,
-          provenance: { kind: 'CONFIGURATION_ACTION', reference: 'native-revision' },
-          reason: 'Native eligibility basis',
+          channels: ['B2C'],
+          effectivePeriod: wirePeriod(startsAt, endsAt),
+          jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+          lifecycle: 'ACTIVE',
+          marketCode: second ? 'CZ_SECOND' : 'CZ_PRIMARY',
+          marketId: second ? secondMarketId : marketId,
+          purpose: 'Original commercial meaning',
+          reason: 'Native revision regression',
           sellingLegalEntityRef: sellerRef,
-          storefrontRef: { appId: 'native-storefront', tenantId: fixture.tenantId },
+          supportedLocales: ['cs-CZ'],
         },
-        principal: verifiedPrincipal,
-        registration: associateStorefrontAction,
-        transport: { correlationId: 'market-associate', idempotencyKey: 'associate' },
-      });
-    }).pipe(Effect.provideContext(context));
-  // Native eligibility routine under genuine owner scope; no forged trusted Storefront context.
-  // Full Storefront gateway admission is a separate boundary from this owner SQL selection proof.
-  const eligibility = (at: DateTime.Utc) =>
-    fixture
-      .prepareOwner(
-        (transaction, scope) =>
-          Effect.gen(function* ownerEligibility() {
-            const input = yield* Schema.decodeUnknownEffect(EligibleMarketTuplesRequestSchema)({
-              channel: 'B2C',
-              effectiveAt: DateTime.formatIso(at),
-              sellingLegalEntityRestriction: sellerRef,
-              storefrontRef: { appId: 'native-storefront', tenantId: fixture.tenantId },
-            });
-            const persistence = yield* marketResolutionPersistenceForScope(
-              transaction,
-              scope,
-              snapshot.composition.revision,
-            );
-            return yield* persistence.load(input);
-          }),
-        'required',
-      )
-      .pipe(Effect.provideContext(context));
-  const suspend = (basis: { readonly definitionRevisionRef: MarketDefinitionRevisionRef; readonly revision: number }) =>
-    runAction({
-      payload: {
-        effectiveAt: DateTime.formatIso(after),
-        expectedCurrentDefinitionRevisionRef: basis.definitionRevisionRef,
-        expectedRevision: basis.revision,
-        marketRef,
-        reason: 'Suspend exact Market',
+        principal,
+        registration: createMarketAction,
+        transport: {
+          correlationId: second ? 'market-create-second' : 'market-create',
+          idempotencyKey: second ? 'create-second' : 'create',
+        },
+      }).pipe(Effect.provideContext(context));
+    const revise = (
+      basis: { readonly definitionRevisionRef: MarketDefinitionRevisionRef; readonly revision: number },
+      effectiveAt = revisedAt,
+      endsAt?: DateTime.Utc,
+      key = 'revise',
+      purpose = 'Cosmetic presentation wording',
+    ) =>
+      runAction({
+        payload: {
+          channels: ['B2C'],
+          effectivePeriod: wirePeriod(effectiveAt, endsAt),
+          expectedCurrentDefinitionRevisionRef: basis.definitionRevisionRef,
+          expectedRevision: basis.revision,
+          jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+          marketRef,
+          purpose,
+          reason: 'Cosmetic revision only',
+          supportedLocales: ['cs-CZ'],
+        },
+        principal,
+        registration: reviseMarketDefinitionAction,
+        transport: { correlationId: `market-${key}`, idempotencyKey: key },
+      }).pipe(Effect.provideContext(context));
+    const current = (at: DateTime.Utc) =>
+      Effect.gen(function* currentMarket() {
+        const runtime = yield* ReadRuntime;
+        return yield* runtime.runRead({
+          input: { at: DateTime.formatIso(at) },
+          principal,
+          registration: currentMarketCatalogRead,
+          transport: { correlationId: 'market-current' },
+        });
+      }).pipe(Effect.provideContext(context));
+    const pricing = (
+      at: DateTime.Utc,
+      channel: 'B2C' | 'B2B' = 'B2C',
+      second = false,
+      retainedReceipt?: PricingMarketSourceReceipt,
+    ) =>
+      Effect.gen(function* pricingMarket() {
+        const runtime = yield* ReadRuntime;
+        const base = {
+          commercialScope: {
+            channel,
+            marketRef: second ? secondMarketRef : marketRef,
+            sellingLegalEntityRef: sellerRef,
+          },
+          effectiveAt: DateTime.formatIso(at),
+          requestedAt: DateTime.formatIso(now),
+        };
+        const input =
+          retainedReceipt === undefined
+            ? base
+            : {
+                ...base,
+                retainedReceipt: yield* Schema.encodeEffect(PricingMarketSourceReceiptSchema)(retainedReceipt),
+              };
+        return yield* runtime.runRead({
+          input,
+          principal,
+          registration: pricingCurrentMarketEvidenceRead,
+          transport: { correlationId: 'pricing-market' },
+        });
+      }).pipe(Effect.provideContext(context));
+    const history = () =>
+      Effect.gen(function* marketHistory() {
+        const runtime = yield* ReadRuntime;
+        return yield* runtime.runRead({
+          input: { marketRef },
+          principal,
+          registration: marketHistoryRead,
+          transport: { correlationId: 'market-history' },
+        });
+      }).pipe(Effect.provideContext(context));
+    const observe = () =>
+      fixture
+        .prepareOwner(
+          (transaction) =>
+            Effect.all(
+              {
+                definitions: transaction
+                  .select()
+                  .from(marketDefinitionRevisions)
+                  .orderBy(marketDefinitionRevisions.revisionNumber),
+                generations: transaction.select().from(marketCatalogCompletenessGenerations),
+                lifecycle: transaction.select().from(marketLifecyclePeriods),
+                markets: transaction.select().from(markets),
+              },
+              { concurrency: 1 },
+            ),
+          'required',
+        )
+        .pipe(Effect.provideContext(context));
+    const associate = (basis: { readonly definitionRevisionRef: MarketDefinitionRevisionRef }) =>
+      Effect.gen(function* verifiedNativeAssociation() {
+        if (shell === undefined || binding === undefined) {
+          return yield* new StorefrontApplicationValidationUnavailable({
+            code: 'storefront_application_validation_unavailable',
+            reason: 'This owner SQL scenario has no Storefront receiver',
+          });
+        }
+        const admitted = yield* issueApiKeyGatewayContext(
+          {
+            audience: 'commerce-market-catalog',
+            compositionRevision: snapshot.composition.revision,
+            legalEntityId: fixture.legalEntityId,
+          },
+          { apiKey: binding.secret, baseUrl: shell.baseUrl, requestCorrelation: 'market-associate' },
+        );
+        const verifiedPrincipal = yield* associationRuntime.verify(Redacted.make(`Bearer ${admitted.token}`));
+        expect(verifiedPrincipal.principalId).toBe(principal.principalId);
+        return yield* runAction({
+          payload: {
+            associationId,
+            channel: 'B2C',
+            effectivePeriod: { startsAt: DateTime.formatIso(startsAt) },
+            expectedMarketDefinitionRevisionRef: basis.definitionRevisionRef,
+            marketRef,
+            provenance: { kind: 'CONFIGURATION_ACTION', reference: 'native-revision' },
+            reason: 'Native eligibility basis',
+            sellingLegalEntityRef: sellerRef,
+            storefrontRef: { appId: 'native-storefront', tenantId: fixture.tenantId },
+          },
+          principal: verifiedPrincipal,
+          registration: associateStorefrontAction,
+          transport: { correlationId: 'market-associate', idempotencyKey: 'associate' },
+        });
+      }).pipe(Effect.provideContext(context));
+    // Native eligibility routine under genuine owner scope; no forged trusted Storefront context.
+    // Full Storefront gateway admission is a separate boundary from this owner SQL selection proof.
+    const eligibility = (at: DateTime.Utc) =>
+      fixture
+        .prepareOwner(
+          (transaction, scope) =>
+            Effect.gen(function* ownerEligibility() {
+              const input = yield* Schema.decodeUnknownEffect(EligibleMarketTuplesRequestSchema)({
+                channel: 'B2C',
+                effectiveAt: DateTime.formatIso(at),
+                sellingLegalEntityRestriction: sellerRef,
+                storefrontRef: { appId: 'native-storefront', tenantId: fixture.tenantId },
+              });
+              const persistence = yield* marketResolutionPersistenceForScope(
+                transaction,
+                scope,
+                snapshot.composition.revision,
+              );
+              return yield* persistence.load(input);
+            }),
+          'required',
+        )
+        .pipe(Effect.provideContext(context));
+    const suspend = (basis: {
+      readonly definitionRevisionRef: MarketDefinitionRevisionRef;
+      readonly revision: number;
+    }) =>
+      runAction({
+        payload: {
+          effectiveAt: DateTime.formatIso(after),
+          expectedCurrentDefinitionRevisionRef: basis.definitionRevisionRef,
+          expectedRevision: basis.revision,
+          marketRef,
+          reason: 'Suspend exact Market',
+        },
+        principal,
+        registration: suspendMarketAction,
+        transport: { correlationId: 'market-suspend', idempotencyKey: 'suspend' },
+      }).pipe(Effect.provideContext(context));
+    const denyHistoryMutation = (remove: boolean) =>
+      fixture
+        .prepareOwner(
+          (transaction) =>
+            remove
+              ? transaction.delete(marketDefinitionRevisions).where(eq(marketDefinitionRevisions.marketId, marketId))
+              : transaction
+                  .update(marketDefinitionRevisions)
+                  .set({ purpose: 'Forbidden history rewrite' })
+                  .where(eq(marketDefinitionRevisions.marketId, marketId)),
+          'required',
+        )
+        .pipe(Effect.provideContext(context), Effect.flip);
+    // Deliberately damaged facts are confined to this fixture-owned disposable database.
+    // Positive commercial truth always comes from the public writers above.
+    const addCompetingLifecycle = Effect.fn('MarketRevisionNative.addCompetingLifecycle')(
+      function* addCompetingLifecycle() {
+        yield* admin.insert(marketLifecyclePeriods).values({
+          actingPrincipalId: fixture.manager.principalId,
+          actionInvocationId: yield* crypto.uuidV4(),
+          effectiveFrom: DateTime.toDateUtc(startsAt),
+          lifecycle: 'SUSPENDED',
+          marketId,
+          reason: 'Adversarial isolated native lifecycle overlap',
+          revisionNumber: 2,
+          sellingLegalEntityId: fixture.legalEntityId,
+          tenantId: fixture.tenantId,
+        });
       },
+    );
+    const removeCompleteness = () =>
+      admin
+        .delete(marketCatalogCompletenessGenerations)
+        .where(eq(marketCatalogCompletenessGenerations.tenantId, fixture.tenantId));
+    return {
+      addCompetingLifecycle,
+      after,
+      associate,
+      before,
+      context,
+      coreEvidenceExecutor,
+      create,
+      current,
+      databaseNow,
+      denyHistoryMutation,
+      eligibility,
+      fixture,
+      history,
+      journal,
+      marketRef,
+      migrateOwner,
+      now,
+      observe,
+      pricing,
       principal,
-      registration: suspendMarketAction,
-      transport: { correlationId: 'market-suspend', idempotencyKey: 'suspend' },
-    }).pipe(Effect.provideContext(context));
-  const denyHistoryMutation = (remove: boolean) =>
-    fixture
-      .prepareOwner(
-        (transaction) =>
-          remove
-            ? transaction.delete(marketDefinitionRevisions).where(eq(marketDefinitionRevisions.marketId, marketId))
-            : transaction
-                .update(marketDefinitionRevisions)
-                .set({ purpose: 'Forbidden history rewrite' })
-                .where(eq(marketDefinitionRevisions.marketId, marketId)),
-        'required',
-      )
-      .pipe(Effect.provideContext(context), Effect.flip);
-  // Deliberately damaged facts are confined to this fixture-owned disposable database.
-  // Positive commercial truth always comes from the public writers above.
-  const addCompetingLifecycle = Effect.fn('MarketRevisionNative.addCompetingLifecycle')(
-    function* addCompetingLifecycle() {
-      yield* admin.insert(marketLifecyclePeriods).values({
-        actingPrincipalId: fixture.manager.principalId,
-        actionInvocationId: yield* crypto.uuidV4(),
-        effectiveFrom: DateTime.toDateUtc(startsAt),
-        lifecycle: 'SUSPENDED',
-        marketId,
-        reason: 'Adversarial isolated native lifecycle overlap',
-        revisionNumber: 2,
-        sellingLegalEntityId: fixture.legalEntityId,
-        tenantId: fixture.tenantId,
-      });
-    },
-  );
-  const removeCompleteness = () =>
-    admin
-      .delete(marketCatalogCompletenessGenerations)
-      .where(eq(marketCatalogCompletenessGenerations.tenantId, fixture.tenantId));
-  return {
-    addCompetingLifecycle,
-    after,
-    associate,
-    before,
-    context,
-    coreEvidenceExecutor,
-    create,
-    current,
-    databaseNow,
-    denyHistoryMutation,
-    eligibility,
-    fixture,
-    history,
-    journal,
-    marketRef,
-    migrateOwner,
-    now,
-    observe,
-    pricing,
-    principal,
-    removeCompleteness,
-    revise,
-    revisedAt,
-    secondMarketRef,
-    sellerRef,
-    startsAt,
-    suspend,
-  };
-});
+      removeCompleteness,
+      revise,
+      revisedAt,
+      secondMarketRef,
+      sellerRef,
+      startsAt,
+      suspend,
+    };
+  },
+  (effect, database) => effect.pipe(Effect.provide(database.databaseServices)),
+);
 
 it.live('selects the effective immutable revision from supported cosmetic public R1 then R2 in all owner reads', () =>
   Effect.scoped(

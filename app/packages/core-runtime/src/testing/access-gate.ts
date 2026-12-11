@@ -70,6 +70,7 @@ const inertPortAnswer = () => Effect.fail(accessDecisionUnavailable('The scripte
 /** The one authority the inert source answers with; it reads nothing, so every answer is the same. */
 const inertAuthority = Object.freeze({
   readCells: inertPortAnswer,
+  readCellsMany: inertPortAnswer,
   readCompanyOwnership: inertPortAnswer,
   readConnection: inertPortAnswer,
   readScope: inertPortAnswer,
@@ -80,7 +81,7 @@ export const inertAccessEnforcementPorts = (): AccessEnforcementPorts =>
   Object.freeze({
     candidates: Object.freeze({ listCandidateIds: () => Effect.succeed([]) }),
     check: Object.freeze({ checkBulk: inertPortAnswer }),
-    decisionLog: Object.freeze({ record: () => Effect.void }),
+    decisionLog: Object.freeze({ record: () => Effect.void, recordAll: () => Effect.void }),
     intent: Object.freeze({
       authorityFor: () => inertAuthority,
       // Prepared Action authority joins the caller's transaction (O75). The inert source has no rows to

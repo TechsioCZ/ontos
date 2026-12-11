@@ -1369,7 +1369,7 @@ const actorIdentityOf = (actor: ActorContext): string =>
   );
 
 /** Total identity of one actor in one scope at one decision time; a different one is another read. */
-const actorResolutionKey = (input: DecisionInput): string =>
+const actorResolutionKey = (input: Pick<DecisionInput, 'actor' | 'now'>): string =>
   [
     actorIdentityOf(input.actor.actor),
     input.actor.tenantId,
@@ -1450,22 +1450,16 @@ const requiredCellQueries = (params: {
 
 /** The same port, every read taking one of the batch's permits while it runs. */
 const permittedReads = (authority: DecisionAuthorityPort, permits: Semaphore.Semaphore): DecisionAuthorityPort => {
-  const { readCellsMany, readConfigureBases } = authority;
+  const { readConfigureBases } = authority;
   return withOptional(
-    withOptional(
-      {
-        readCells: (query: AuthorityCellQuery) => permits.withPermit(authority.readCells(query)),
-        readCompanyOwnership: (query: CompanyOwnershipQuery) =>
-          permits.withPermit(authority.readCompanyOwnership(query)),
-        readConnection: (query: ConnectionQuery) => permits.withPermit(authority.readConnection(query)),
-        readScope: (query: ScopeQuery) => permits.withPermit(authority.readScope(query)),
-        readTeamIds: (query: TeamMembershipQuery) => permits.withPermit(authority.readTeamIds(query)),
-      },
-      'readCellsMany',
-      readCellsMany === undefined
-        ? undefined
-        : (queries: readonly AuthorityCellQuery[]) => permits.withPermit(readCellsMany(queries)),
-    ),
+    {
+      readCells: (query: AuthorityCellQuery) => permits.withPermit(authority.readCells(query)),
+      readCellsMany: (queries: readonly AuthorityCellQuery[]) => permits.withPermit(authority.readCellsMany(queries)),
+      readCompanyOwnership: (query: CompanyOwnershipQuery) => permits.withPermit(authority.readCompanyOwnership(query)),
+      readConnection: (query: ConnectionQuery) => permits.withPermit(authority.readConnection(query)),
+      readScope: (query: ScopeQuery) => permits.withPermit(authority.readScope(query)),
+      readTeamIds: (query: TeamMembershipQuery) => permits.withPermit(authority.readTeamIds(query)),
+    },
     'readConfigureBases',
     readConfigureBases === undefined
       ? undefined
@@ -1500,20 +1494,39 @@ const readCellSets = Effect.fn('AccessDecision.readCellSets')(function* readCell
     distinct.set(cellQueryKey(query), query);
   }
   const entries = [...distinct.entries()];
-  const readMany = authority.readCellsMany;
-  // One read for the whole batch when the port offers it; otherwise each read is one pooled transaction, two at a
-  // time, so one batch never holds more of a small shared pool. A failed read leaves its sets unreadable.
-  let reads: readonly (Option.Option<readonly AuthorityCell[]> | undefined)[] = [];
-  if (readMany === undefined) {
-    reads = yield* Effect.forEach(entries, ([, query]) => Effect.option(authority.readCells(query)), {
-      concurrency: BATCH_READ_CONCURRENCY,
-    });
-  } else if (entries.length > 0) {
-    reads = yield* readMany(entries.map(([, query]) => query)).pipe(
-      Effect.map((answers) => (answers.length === entries.length ? answers.map((cells) => Option.some(cells)) : [])),
-      Effect.orElseSucceed(() => []),
-    );
+  // Every distinct set of the batch in ONE read. A failed or short read leaves every set of it unreadable:
+  // UNAVAILABLE for each request that needs one, never an empty set.
+  const reads =
+    entries.length === 0
+      ? []
+      : yield* authority.readCellsMany(entries.map(([, query]) => query)).pipe(
+          Effect.map((answers) => (answers.length === entries.length ? answers : [])),
+          Effect.orElseSucceed((): readonly (readonly AuthorityCell[])[] => []),
+        );
+  const cells = new Map<string, CellRead>();
+  for (const [index, [key]] of entries.entries()) {
+    const read = reads[index];
+    cells.set(key, read === undefined ? { unreadable: true } : { cells: read });
   }
+  return cells;
+});
+
+/**
+ * Each distinct cell set read on its own, so one unreadable set leaves only the requests that need it UNAVAILABLE.
+ * Each read is one pooled transaction, two at a time (one at a time through a caller's transaction).
+ */
+const readCellSetsApart = Effect.fn('AccessDecision.readCellSetsApart')(function* readCellSetsApartProgram(
+  authority: DecisionAuthorityPort,
+  queries: readonly AuthorityCellQuery[],
+) {
+  const distinct = new Map<string, AuthorityCellQuery>();
+  for (const query of queries) {
+    distinct.set(cellQueryKey(query), query);
+  }
+  const entries = [...distinct.entries()];
+  const reads = yield* Effect.forEach(entries, ([, query]) => Effect.option(authority.readCells(query)), {
+    concurrency: authority.readsThroughCallerTransaction === true ? 1 : BATCH_READ_CONCURRENCY,
+  });
   const cells = new Map<string, CellRead>();
   for (const [index, [key]] of entries.entries()) {
     const read = reads[index];
@@ -1558,8 +1571,8 @@ const sharedConfigureBases = (authority: DecisionAuthorityPort): DecisionAuthori
 const preloadedAuthority = (
   authority: DecisionAuthorityPort,
   cells: ReadonlyMap<string, CellRead>,
-): DecisionAuthorityPort => ({
-  readCells: (query) => {
+): DecisionAuthorityPort => {
+  const readCells = (query: AuthorityCellQuery): Effect.Effect<readonly AuthorityCell[], AccessDecisionUnavailable> => {
     const read = cells.get(cellQueryKey(query));
     if (read === undefined) {
       return Effect.fail(accessDecisionUnavailable('The access intent of this request was not read'));
@@ -1567,14 +1580,18 @@ const preloadedAuthority = (
     return 'cells' in read
       ? Effect.succeed(read.cells)
       : Effect.fail(accessDecisionUnavailable('The access intent of this request could not be read'));
-  },
-  readCompanyOwnership: authority.readCompanyOwnership,
-  readConnection: authority.readConnection,
-  readScope: authority.readScope,
-  readTeamIds: authority.readTeamIds,
-  ...withOptional({}, 'readConfigureBases', authority.readConfigureBases),
-  ...withOptional({}, 'readsThroughCallerTransaction', authority.readsThroughCallerTransaction),
-});
+  };
+  return {
+    readCells,
+    readCellsMany: (queries) => Effect.forEach(queries, readCells, { concurrency: 1 }),
+    readCompanyOwnership: authority.readCompanyOwnership,
+    readConnection: authority.readConnection,
+    readScope: authority.readScope,
+    readTeamIds: authority.readTeamIds,
+    ...withOptional({}, 'readConfigureBases', authority.readConfigureBases),
+    ...withOptional({}, 'readsThroughCallerTransaction', authority.readsThroughCallerTransaction),
+  };
+};
 
 interface GuardedRequest {
   readonly index: number;
@@ -1711,14 +1728,15 @@ const planGroup = Effect.fn('AccessDecision.planGroup')(function* planGroupProgr
   );
   const roleGuarded = guarded.filter((entry) => !structuralByIndex.has(entry.index));
   // The structural answers are authoritative. The cell sets the remaining requests need come from the read ahead
-  // where it read them; exactly the sets it could not read (all of them after a defect) are read now, and a failure
-  // or defect of that read decides as when nothing was read ahead.
+  // (one read for the whole batch) where it read them; exactly the sets it could not read (all of them after a
+  // failure or defect) are read now, each on its own so an unreadable set leaves only the requests that need it
+  // UNAVAILABLE, and a failure or defect of that read decides as when nothing was read ahead.
   const readAhead = Exit.isSuccess(ahead) ? ahead.value : new Map<string, CellRead>();
   const missing = roleGuarded.flatMap((entry) =>
     cellQueriesOf(entry).filter((query) => !isReadable(readAhead.get(cellQueryKey(query)))),
   );
   const cellSets =
-    missing.length === 0 ? readAhead : new Map([...readAhead, ...(yield* readCellSets(authority, missing))]);
+    missing.length === 0 ? readAhead : new Map([...readAhead, ...(yield* readCellSetsApart(authority, missing))]);
   const preloaded = preloadedAuthority(authority, cellSets);
   const planned = yield* Effect.forEach(roleGuarded, (entry) => planRequest(preloaded, entry), {
     concurrency: BATCH_READ_CONCURRENCY,
@@ -2236,26 +2254,20 @@ interface ReadyList {
 /** A LIST answered before its cells are read (refused or unavailable), or ready to read them. */
 type PreparedList = { readonly decision: AccessDecision } | ReadyList;
 
-const prepareList: (authority: DecisionAuthorityPort, input: ListDecisionInput) => Effect.Effect<PreparedList> =
-  Effect.fn('AccessDecision.prepareList')(function* prepareListProgram(
-    authority: DecisionAuthorityPort,
-    input: ListDecisionInput,
-  ) {
-    const { actor, capability, mode, now } = input;
-    const resolution = yield* resolveActorContext(authority, actor, now);
-    if (resolution.unavailable !== undefined || resolution.resolved === undefined) {
-      if (resolution.refusal !== undefined) {
-        return { decision: deniedDecision(resolution.refusal) };
-      }
-      return { decision: unavailableIntentDecision() };
-    }
-    const { resolved } = resolution;
-    const modes = evaluationModes(resolved, capability, mode);
-    if ('reason' in modes) {
-      return { decision: deniedDecision([modes.reason]) };
-    }
-    return { input, modes, resolved };
-  });
+/** The guards of one LIST over its actor resolution, exactly as a single LIST applies them. */
+const guardList = (resolution: ActorResolution | undefined, input: ListDecisionInput): PreparedList => {
+  if (resolution === undefined || resolution.unavailable !== undefined || resolution.resolved === undefined) {
+    return {
+      decision: resolution?.refusal === undefined ? unavailableIntentDecision() : deniedDecision(resolution.refusal),
+    };
+  }
+  const { resolved } = resolution;
+  const modes = evaluationModes(resolved, input.capability, input.mode);
+  return 'reason' in modes ? { decision: deniedDecision([modes.reason]) } : { input, modes, resolved };
+};
+
+const prepareList = (authority: DecisionAuthorityPort, input: ListDecisionInput): Effect.Effect<PreparedList> =>
+  resolveActorContext(authority, input.actor, input.now).pipe(Effect.map((resolution) => guardList(resolution, input)));
 
 /** One LIST's planned sides, read through `authority`; none when an intent read failed (UNAVAILABLE). */
 const plannedListSides = (
@@ -2383,6 +2395,27 @@ const listCellQueries = (list: PreparedList): readonly AuthorityCellQuery[] =>
         return query === undefined ? [] : [query];
       });
 
+type TeamRead = { readonly failure: AccessDecisionUnavailable } | { readonly teamIds: readonly AccessTeamId[] };
+
+/** The port with each holder's teams in one scope read once for a whole batch, whichever LIST asks first. */
+const teamsReadOnce = (authority: DecisionAuthorityPort): DecisionAuthorityPort => {
+  const reads = new Map<string, TeamRead>();
+  return {
+    ...authority,
+    readTeamIds: (query) => {
+      const key = [query.tenantId, query.scopeId, holderIdOf(query.holder)].join('\u0000');
+      const known = reads.get(key);
+      if (known !== undefined) {
+        return 'teamIds' in known ? Effect.succeed(known.teamIds) : Effect.fail(known.failure);
+      }
+      return authority.readTeamIds(query).pipe(
+        Effect.tap((teamIds) => Effect.sync(() => reads.set(key, { teamIds }))),
+        Effect.tapError((failure) => Effect.sync(() => reads.set(key, { failure }))),
+      );
+    },
+  };
+};
+
 /**
  * Several LISTs answered together, each exactly as `resolveListAccess` answers it alone: one read of every LIST's
  * cell sets and one engine snapshot over all their checks, instead of one cell read and one snapshot per LIST. A
@@ -2399,8 +2432,22 @@ export const resolveListAccessMany: (
     check: DecisionCheckPort,
     inputs: readonly ListDecisionInput[],
   ) {
-    const prepared = yield* Effect.forEach(inputs, (input) => prepareList(authority, input), { concurrency: 1 });
-    const preloaded = preloadedAuthority(authority, yield* readCellSets(authority, prepared.flatMap(listCellQueries)));
+    // Each distinct actor of the batch is resolved once.
+    const actors = new Map<string, ListDecisionInput>();
+    for (const input of inputs) {
+      actors.set(actorResolutionKey(input), input);
+    }
+    const actorEntries = [...actors.entries()];
+    const actorResolutions = yield* Effect.forEach(
+      actorEntries,
+      ([, { actor, now }]) => resolveActorContext(authority, actor, now),
+      { concurrency: 1 },
+    );
+    const resolutionByKey = new Map(actorEntries.map(([key], index) => [key, actorResolutions[index]] as const));
+    const prepared = inputs.map((input) => guardList(resolutionByKey.get(actorResolutionKey(input)), input));
+    const preloaded = teamsReadOnce(
+      preloadedAuthority(authority, yield* readCellSets(authority, prepared.flatMap(listCellQueries))),
+    );
     const planned = yield* Effect.forEach(prepared, (list) => planListOf(preloaded, list), { concurrency: 1 });
     const items = planned.flatMap((list) => (list.kind === 'planned' ? list.plan.listItems : []));
     const answers =

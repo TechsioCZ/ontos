@@ -12,10 +12,11 @@ import {
   updateCustomerProfileWithConfiguration,
 } from "../src/ontos/customer-profile-server";
 import type { CustomerProfile } from "../src/ontos/customer-profile";
+import { TEST_ACCESS_TOKEN, ownerFetch, storefrontClient } from "./support/owner-relay";
 
 const origin = "https://n1.example";
 const config = {
-  apiKey: "test-only-profile-service-key",
+  ...storefrontClient,
   appId: "n1-storefront",
   legalEntityId: "71000000-0000-4000-8000-000000000099",
   shellUrl: "https://shell.example",
@@ -36,20 +37,8 @@ interface BackendOptions {
 }
 const backend = (options: BackendOptions = {}) => {
   const calls: Request[] = [];
-  let contexts = 0;
-  const fetch: typeof globalThis.fetch = async (url, init) => {
-    const request = new Request(url, init);
-    calls.push(request.clone());
+  const fetch = ownerFetch(async (request) => {
     const path = new URL(request.url).pathname;
-    if (path.endsWith("/gateway-context")) {
-      contexts += 1;
-      return Response.json({
-        apiBaseUrl: "/shell-super-app-api/gateway/commerce-customer-context",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 9_999_999_999,
-        token: `profile-assertion-${contexts}`,
-      });
-    }
     if (path.endsWith("/customer-account")) {
       const account = {
         email: "login@example.test",
@@ -98,7 +87,7 @@ const backend = (options: BackendOptions = {}) => {
       });
     }
     return Response.json(profile);
-  };
+  }, calls);
   return { calls, fetch };
 };
 
@@ -127,8 +116,8 @@ describe("native own customer profile", () => {
       expect(profileRead?.headers.get("cookie")).toBe(
         "commerce-portal.session_token=rotated-session",
       );
-      expect(accountRead?.headers.get("authorization")).toBe("Bearer profile-assertion-1");
-      expect(profileRead?.headers.get("authorization")).toBe("Bearer profile-assertion-2");
+      expect(accountRead?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+      expect(profileRead?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
       expect(profileRead?.headers.get("origin")).toBe(origin);
       expect(profileRead?.headers.get("x-api-key")).toBeNull();
       expect(JSON.stringify(result)).not.toContain("provider-subject");
@@ -156,7 +145,7 @@ describe("native own customer profile", () => {
         },
         state: "admitted",
       });
-      expect(owner.calls).toHaveLength(2);
+      expect(owner.calls).toHaveLength(1);
     }),
   );
   it.effect("returns anonymous without requesting private profile data", () =>
@@ -170,7 +159,7 @@ describe("native own customer profile", () => {
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(result).toEqual({ state: "anonymous" });
-      expect(owner.calls).toHaveLength(2);
+      expect(owner.calls).toHaveLength(1);
     }),
   );
   it.effect("rejects an admitted account from a different tenant before profile access", () =>
@@ -188,7 +177,7 @@ describe("native own customer profile", () => {
       if (Result.isFailure(result)) {
         expect(result.failure.state).toBe("unavailable");
       }
-      expect(owner.calls).toHaveLength(2);
+      expect(owner.calls).toHaveLength(1);
     }),
   );
   it.effect(
@@ -215,7 +204,7 @@ describe("native own customer profile", () => {
         );
         expect(posts).toHaveLength(1);
         expect(yield* Effect.promise(async () => await posts[0]?.json())).toEqual(changed);
-        expect(posts[0]?.headers.get("authorization")).toBe("Bearer profile-assertion-2");
+        expect(posts[0]?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
       }),
   );
   it.effect("preserves a native profile read conflict instead of reporting an outage", () =>

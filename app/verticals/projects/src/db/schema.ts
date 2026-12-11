@@ -1,6 +1,7 @@
 import { tenantRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
 import {
+  bigint,
   check,
   foreignKey,
   index,
@@ -31,6 +32,7 @@ export const projects = projectsSchema.table.withRLS(
     parentProjectId: uuid('parent_project_id'),
     prefix: text('prefix').notNull(),
     projectId: uuid('project_id').defaultRandom().primaryKey(),
+    revision: bigint('revision', { mode: 'bigint' }).default(1n).notNull(),
     shortText: text('short_text'),
     tenantId: uuid('tenant_id').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

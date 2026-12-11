@@ -18,8 +18,10 @@ import { executeCreateRuleWithAuthorization } from '../../verticals/assortment/s
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import { describeFailure, ownerRefused } from '../search-local/outcomes.mts';
+import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
+import { ownerCallContext } from '../search-local/session.mts';
 import type { OwnerCallContext, StaffSession } from '../search-local/session.mts';
 import { activateProduct } from '../search-local/storefront-setup.mts';
 import type { DevProofConfig, StorefrontClient } from './config.mts';
@@ -176,7 +178,11 @@ const tenantRef = (session: StaffSession, moduleId: string, resourceType: string
   tenantId: session.tenantId,
 });
 
-/** Assortment: one VISIBILITY ALLOW rule for the Product and one shared Binding over the storefront's scope. */
+/**
+ * Assortment: one VISIBILITY ALLOW rule for the Product, in the Tenant context of demo-owner's API key, and one shared
+ * Binding over the storefront's scope from demo-owner's signed-in session in the selling company, as a staff member
+ * creates it: Storefront Registry admits a staff Binding proof only relayed from a session.
+ */
 const publishOnStorefront = (
   runId: string,
   session: StaffSession,
@@ -237,7 +243,7 @@ const publishOnStorefront = (
         reason: reason(run),
         ruleRevisionRef: rule.initialRuleRevisionRef,
       },
-      context: tenantContext(session, apiKey, ASSORTMENT, BINDING_STEP),
+      context: ownerCallContext(session, PHASE, BINDING_STEP, ASSORTMENT),
       execute: executeCreateApplicabilityBindingWithAuthorization,
       idempotencyKey: idempotencyKey(run, BINDING_STEP),
       phase: PHASE,
@@ -282,6 +288,8 @@ interface PollOutcome {
   readonly attempts: number;
   readonly elapsedMs: number;
   readonly fields: ProofFields;
+  /** Answers of the poll other than HTTP 200, e.g. a 503 while a lane catches up: availability during the wait. */
+  readonly non200: number;
   readonly passes: boolean;
 }
 
@@ -304,6 +312,8 @@ const pollRoute = (
     const http = yield* HttpClient.HttpClient;
     const started = yield* Clock.currentTimeMillis;
     let attempts = 0;
+    let non200 = 0;
+    const statuses = new Set<string>();
     let bearer: Redacted.Redacted | undefined;
     let issuedAt = 0;
     for (;;) {
@@ -317,6 +327,7 @@ const pollRoute = (
             attempts,
             elapsedMs: now - started,
             fields: { problem: `token ${problemOf(issued.answer)}` },
+            non200,
             passes: false,
           } satisfies PollOutcome;
         }
@@ -324,6 +335,11 @@ const pollRoute = (
         issuedAt = now;
       }
       const answer = yield* exchange(http, edgeRequest(config, route, bearer, questionOf(route, query)));
+      const status = answer.status === null ? 'none' : String(answer.status);
+      statuses.add(status);
+      if (answer.status !== 200) {
+        non200 += 1;
+      }
       const products = productsOf(route, answer);
       const passes = Option.exists(products, ({ productIds }) => holds(productIds));
       const elapsedMs = (yield* Clock.currentTimeMillis) - started;
@@ -334,10 +350,14 @@ const pollRoute = (
           answer,
           attempts,
           elapsedMs,
-          fields: Option.match(products, {
-            onNone: () => ({ problem: problemOf(answer) }),
-            onSome: ({ fields }) => fields,
-          }),
+          fields: {
+            ...Option.match(products, {
+              onNone: () => ({ problem: problemOf(answer) }),
+              onSome: ({ fields }) => fields,
+            }),
+            statuses: [...statuses].toSorted().join(','),
+          },
+          non200,
           passes,
         } satisfies PollOutcome;
       }
@@ -349,7 +369,13 @@ const recordPoll = (step: string, expected: string, query: string, outcome: Poll
   record(
     check(PHASE, step, outcome.passes ? 'PASS' : 'FAIL', {
       expected,
-      fields: { ...outcome.fields, attempts: outcome.attempts, elapsedMs: Math.round(outcome.elapsedMs), query },
+      fields: {
+        ...outcome.fields,
+        attempts: outcome.attempts,
+        elapsedMs: Math.round(outcome.elapsedMs),
+        non200: outcome.non200,
+        query,
+      },
       ...statusField(outcome.answer),
     }),
   );
@@ -359,7 +385,13 @@ export interface StorefrontProofInput {
   readonly config: DevProofConfig;
   readonly freshnessTimeout: Duration.Duration;
   readonly product: Option.Option<SeededProduct>;
+  /** Renames the run Category the Product is assigned to, a shared Catalog change, after the Product rename. */
+  readonly renameCategory: Option.Option<
+    (marker: string) => Effect.Effect<unknown, HarnessStepError, HttpClient.HttpClient>
+  >;
   readonly runId: string;
+  /** How long the served lane is left alone before the rename, so its seal is older than the catch-up bound. */
+  readonly sealAge: Duration.Duration;
   readonly token: string;
 }
 
@@ -460,6 +492,11 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       suggested,
     );
 
+    // The catch-up window runs from the unapplied change, not from the seal: let the seal age past it first.
+    if (Duration.isGreaterThan(input.sealAge, Duration.zero)) {
+      yield* Effect.logInfo(`waiting ${Duration.format(input.sealAge)} so the served lane's seal is old`);
+      yield* Effect.sleep(input.sealAge);
+    }
     // A Catalog rename of the storefront name reaches the lane that already serves the Product.
     const renamed = recordMarker(input.token, product.ordinal, true);
     const renameDone = yield* ownerStep(
@@ -487,12 +524,13 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     if (Option.isNone(renameDone)) {
       return Option.some<StorefrontProofResult>({ client, query: product.marker });
     }
+    // Searched every second from the rename on: the lane keeps answering 200 while Catalog's change catches up.
     const byNewName = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
     yield* recordPoll(
       `rename reaches the served lane: "${renamed}" finds the Product`,
-      `${product.productId} among the items`,
+      `${product.productId} among the items, every answer meanwhile HTTP 200`,
       renamed,
-      byNewName,
+      { ...byNewName, passes: byNewName.passes && byNewName.non200 === 0 },
     );
     const oldGone = yield* pollRoute(
       config,
@@ -508,5 +546,26 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       product.marker,
       oldGone,
     );
+    if (Option.isSome(input.renameCategory)) {
+      // A shared change (a rename of the Category the Product hangs under): while the runner rebuilds the lane, the
+      // listing keeps answering 200 and drops the affected Product; the rebuilt, re-sealed lane serves it again with
+      // the new Category. Searched every second until it does.
+      const categoryRenamed = recordMarker(input.token, product.ordinal + 10, true);
+      const sharedDone = yield* ownerStep(
+        PHASE,
+        `catalog renames the run category (shared change) → "${categoryRenamed}"`,
+        input.renameCategory.value(categoryRenamed),
+        () => ({ shared: true }),
+      );
+      if (Option.isSome(sharedDone)) {
+        const afterShared = yield* pollRoute(config, client, 'listing', renamed, found, input.freshnessTimeout);
+        yield* recordPoll(
+          `after the category rename the re-sealed lane serves "${renamed}" again`,
+          `${product.productId} among the items, every answer meanwhile HTTP 200`,
+          renamed,
+          { ...afterShared, passes: afterShared.passes && afterShared.non200 === 0 },
+        );
+      }
+    }
     return Option.some<StorefrontProofResult>({ client, query: renamed });
   });

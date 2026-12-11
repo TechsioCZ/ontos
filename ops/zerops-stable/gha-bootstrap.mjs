@@ -449,7 +449,7 @@ const program = Effect.gen(function* () {
     report.push('register ' + input.storefrontAppId);
     if (input.apply) {
       yield* client.call('storefront-registry', '/storefront-registry/actions/register-storefront-application', enc(RegisterStorefrontApplicationPayloadSchema), {
-        allowedChannels: ['B2C'], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: 'Stable sales environment storefront', storefrontAppId: input.storefrontAppId,
+        allowedChannels: ['B2C'], allowedOrigins: [], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: 'Stable sales environment storefront', storefrontAppId: input.storefrontAppId,
       }, enc(RegisterStorefrontApplicationResultSchema), true);
     }
   }

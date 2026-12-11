@@ -1,0 +1,151 @@
+# Read-only DEV latency diagnosis of OntOS staff search, outside the DEV delivery queue: it deploys nothing, so
+# it neither replaces nor waits for a pending delivery. A push to demo/sales-crm that changes the request file runs
+# it while that push's delivery is still building, before its install restarts DEV.
+name: Zerops Dev Search Diagnosis
+on:
+  push:
+    branches:
+      - demo/sales-crm
+    paths:
+      - ops/zerops-dev/diagnose-search.request
+  # The same read-only diagnosis of whatever DEV runs now, without a push and so without a new delivery.
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Request line, as the last line of ops/zerops-dev/diagnose-search.request would be (empty = that line)
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: zerops-dev-diagnosis
+  cancel-in-progress: false
+jobs:
+  # Read-only DEV latency diagnosis of OntOS staff search (ops/zerops-dev/diagnose-search.sh): a fixed load as the
+  # demo accounts, PostgreSQL statements and connections per phase, and a Shell CPU profile. Logs are public.
+  diagnose-search:
+    name: Diagnose DEV search latency
+    if: github.ref == 'refs/heads/demo/sales-crm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the app workspace dependencies
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile --filter app
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STABLE_CONFIG_JSON" ]]; then
+            echo '::error::The sales-stable environment has no STABLE_CONFIG_JSON secret.'
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/sales-stable"
+          config="$RUNNER_TEMP/sales-stable/config.json"
+          printf '%s\n' "$STABLE_CONFIG_JSON" >"$config"
+          jq -e '.schemaVersion == 1 and .projectId == "TMULOfPyTFWAKabzFcvANQ"
+            and .projectId != "t1ljmn3DRDafgi8AuPvhdQ"
+            and .origins == {
+              shell: "https://ontos.web-revolution.cz",
+              storefront: "https://ontos-akros.web-revolution.cz",
+              shop: "https://ontos-shop.web-revolution.cz",
+              n1: "https://ontos-n1.web-revolution.cz"
+            }' "$config" >/dev/null
+          project="$(jq -er .projectId "$config")"
+          node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
+          printf 'STABLE_CONFIG=%s\nZEROPS_PROJECT_ID=%s\n' "$config" "$project" >>"$GITHUB_ENV"
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo systemctl start systemd-resolved
+          npm install --global @zerops/zcli@1.1.3
+          mise reshim
+          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$(npm root --global)/@zerops/zcli/lib/resolve.js")"
+          [[ -x "$cli_path" ]]
+          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
+          chmod 700 "$state_directory"
+          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
+          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
+            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+      - name: Use the dispatched request line
+        if: github.event_name == 'workflow_dispatch' && inputs.request != ''
+        env:
+          REQUEST_LINE: ${{ inputs.request }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUEST_LINE" =~ ^[a-z][a-z\ ]*$ ]]; then
+            echo '::error::A request line is lowercase words, such as `storefront hops`.'
+            exit 1
+          fi
+          printf '%s\n' "$REQUEST_LINE" >>ops/zerops-dev/diagnose-search.request
+      - name: Diagnose search latency
+        env:
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+          ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          DB_URL="$(jq -er .databaseAdminUrl <<<"$STABLE_BOOTSTRAP_JSON")"
+          echo "::add-mask::$DB_URL"
+          export DB_URL OUT="$RUNNER_TEMP/diagnose-search"
+          # A request line starting with `storefront` diagnoses storefront search under load the operator drives.
+          if tail -n 1 ops/zerops-dev/diagnose-search.request | grep -q '^storefront'; then
+            bash ops/zerops-dev/diagnose-storefront.sh
+          else
+            bash ops/zerops-dev/diagnose-search.sh
+          fi
+      - name: Keep the Shell CPU profile
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-search-diagnosis
+          path: |
+            ${{ runner.temp }}/diagnose-search/*.cpuprofile
+            ${{ runner.temp }}/diagnose-search/times-*.txt
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
+          VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
+        run: |
+          set -uo pipefail
+          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
+          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
+          cleanup_status=0
+          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
+          fi
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            echo 'The runner-owned Zerops VPN interface is still present.' >&2
+            cleanup_status=1
+          fi
+          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
+          exit "$cleanup_status"

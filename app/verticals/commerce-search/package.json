@@ -20,7 +20,6 @@
     "./contracts/owner-evidence": "./shared/domain/owner-evidence.ts",
     "./module": "./src/module.ts",
     "./outbox-worker-host": "./src/worker-host/entry.ts",
-    "./outbox/commerce-search-product-title-projection-rebuild-requested-v1": "./shared/outbox/commerce-search-product-title-projection-rebuild-requested-v1.ts",
     "./outbox/commerce-search-projection-work-requested-v1": "./shared/outbox/commerce-search-projection-work-requested-v1.ts"
   },
   "scripts": {

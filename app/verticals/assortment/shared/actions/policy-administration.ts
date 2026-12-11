@@ -1,3 +1,4 @@
+import { AssortmentBindingAudienceSchema } from '@app/assortment-contracts/policy-event-fields';
 import { DateTime, Schema } from 'effect';
 import {
   AssortmentCommercialScopeSchema,
@@ -7,7 +8,6 @@ import {
   AssortmentApplicabilityBindingRefSchema,
   AssortmentCatalogSelectorSchema,
   AssortmentDecisionPurposeSchema,
-  AssortmentPurchasingSubjectSchema,
   AssortmentOwnerResourceRefSchema,
   CatalogProductRefSchema,
 } from '../domain/decision-contracts.ts';
@@ -22,22 +22,6 @@ const ProvenanceRefSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMa
 const InstantSchema = Schema.DateTimeUtcFromString;
 const FingerprintSchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
 const RevisionNumberSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
-
-export const AssortmentBindingAudienceSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('SHARED') }),
-  Schema.Struct({
-    groupRef: AssortmentOwnerResourceRefSchema.check(
-      Schema.makeFilter((ref) =>
-        ref.moduleId === 'commerce.customer-context' && ref.resourceType === 'commerce.customer-context.customer-group'
-          ? undefined
-          : 'Binding Customer Group references must identify Commerce Customer Context groups',
-      ),
-    ),
-    kind: Schema.Literal('COMMERCE_CUSTOMER_GROUP'),
-  }),
-  Schema.Struct({ kind: Schema.Literal('SUBJECT'), subject: AssortmentPurchasingSubjectSchema }),
-]);
-export type AssortmentBindingAudience = typeof AssortmentBindingAudienceSchema.Type;
 
 // These check the whole payload, not its fields: the atomic Symmy fixture reuses the fields with its own identities.
 const nonCanonicalSelector = 'The selector must name the Catalog identity of its target by its canonical id';
@@ -300,3 +284,7 @@ export const ReplaceApplicabilityBindingResultSchema = Schema.Struct({
   endedBindingRef: AssortmentApplicabilityBindingRefSchema,
   replaced: Schema.Boolean,
 });
+
+export { AssortmentBindingAudienceSchema } from '@app/assortment-contracts/policy-event-fields';
+
+export type { AssortmentBindingAudience } from '@app/assortment-contracts/policy-event-fields';

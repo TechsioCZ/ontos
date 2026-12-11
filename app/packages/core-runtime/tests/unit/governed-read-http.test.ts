@@ -1,8 +1,9 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, DateTime, Effect, Exit, Logger, Redacted, Schema } from 'effect';
+import { Cause, DateTime, Effect, Exit, Fiber, Logger, Redacted, Schema } from 'effect';
 // @effect-diagnostics strictEffectProvide:off -- Test-owned logger capture entrypoint; expires: 2026-12-31.
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, Headers, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { TestClock } from 'effect/testing';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { classifyReadCoreError, makeGovernedReadHttpHandler } from '../../src/http/governed-read.ts';
@@ -492,6 +493,35 @@ it.effect('names the request on every log written while its Read runs', () =>
     for (const entry of logEntries) {
       expect(entry).toContain('"correlationId":"correlation-read"');
     }
+  }),
+);
+
+it.effect('interrupts the Read once the deadline its caller stated passes, and answers unavailable', () =>
+  Effect.gen(function* statedDeadline() {
+    let interrupted = false;
+    const waitingRuntime: ReadRuntimeService = {
+      ...readRuntime,
+      runRead: () => Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => (interrupted = true)))),
+    };
+    const handler = makeGovernedReadHttpHandler({
+      authenticatePrincipal: () => Effect.succeed(principal),
+      problems,
+      registration,
+    });
+    const fiber = yield* handler({
+      payload: { query: 'fixture' },
+      request: { headers: Headers.fromInput({ 'x-correlation-id': 'deadline-read', 'x-ontos-deadline-ms': '250' }) },
+    }).pipe(
+      Effect.provideService(ReadRuntime, waitingRuntime),
+      Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust('249 millis');
+    expect(interrupted).toBe(false);
+    yield* TestClock.adjust('1 millis');
+    const exit = yield* Fiber.await(fiber);
+    expect(interrupted).toBe(true);
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toStrictEqual(problems.unavailable());
   }),
 );
 

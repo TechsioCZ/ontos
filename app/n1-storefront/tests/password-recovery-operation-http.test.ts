@@ -6,9 +6,21 @@ import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { passwordRecoveryWeb } from "../src/ontos/password-recovery-http";
 import { recoveryCookieName } from "../src/ontos/password-recovery-server";
+import {
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  ownerCallOf,
+  relayedAnswer,
+  storefrontClientEnvironment,
+  tokenAnswer,
+} from "./support/owner-relay";
 
 beforeEach(() => {
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "recovery-test-key");
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_ID);
+  rs.stubEnv(
+    "ONTOS_STOREFRONT_CLIENT_SECRET",
+    storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+  );
   rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000099");
   rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", "71000000-0000-4000-8000-000000000098");
   rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
@@ -39,62 +51,54 @@ const recoveryTransport = (path: string, oversized = false) => {
   let cancelled = false;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const outgoing = new Request(input, init);
-    calls.push(outgoing);
-    if (outgoing.url.endsWith("/gateway-context")) {
-      expect(outgoing.headers.get("x-api-key")).toBe("recovery-test-key");
-      expect(await outgoing.json()).toEqual({
-        audience: "commerce-customer-context",
-        legalEntityId: "71000000-0000-4000-8000-000000000099",
-      });
-      return Response.json({
-        apiBaseUrl: "/shell-super-app-api/gateway/portal",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 9_999_999_999,
-        token: "recovery-test-assertion",
-      });
+    if (new URL(outgoing.url).pathname === TOKEN_PATH) {
+      return tokenAnswer();
     }
-    expect(new URL(outgoing.url).pathname).toBe(
-      `/shell-super-app-api/gateway/portal/api/portal-auth/${path}`,
-    );
-    expect(outgoing.headers.get("authorization")).toBe("Bearer recovery-test-assertion");
-    expect(outgoing.headers.get("cookie")).toBeNull();
+    calls.push(outgoing);
+    const owner = await ownerCallOf(outgoing);
+    expect(owner.owner).toBe("commerce-customer-context");
+    expect(owner.path.split("?")[0]).toBe(`/api/portal-auth/${path}`);
+    expect(owner.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+    expect(owner.cookie).toBeNull();
     if (path === "reset-password") {
-      expect(outgoing.method).toBe("POST");
-      expect(await outgoing.json()).toEqual({
+      expect(owner.method).toBe("POST");
+      expect(owner.query).toEqual({
         newPassword: "x".repeat(16),
         token: "private-reset-token",
       });
     } else if (path === "request-password-reset") {
-      expect(outgoing.method).toBe("POST");
-      expect(await outgoing.json()).toEqual({ email: "shopper@example.test" });
+      expect(owner.method).toBe("POST");
+      expect(owner.query).toEqual({ email: "shopper@example.test" });
     } else {
-      expect(outgoing.method).toBe("GET");
+      expect(owner.method).toBe("GET");
     }
-    return new Response(
-      new ReadableStream<Uint8Array>(
+    return relayedAnswer(
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            cancel() {
+              cancelled = true;
+              release.resolve(null);
+            },
+            async pull(controller) {
+              started.resolve(null);
+              if (oversized) {
+                controller.enqueue(new Uint8Array(ERROR_BYTES + 1));
+              } else {
+                await release.promise;
+              }
+            },
+          },
+          { highWaterMark: 0 },
+        ),
         {
-          cancel() {
-            cancelled = true;
-            release.resolve(null);
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": "staff.session=forbidden; Path=/; HttpOnly",
           },
-          async pull(controller) {
-            started.resolve(null);
-            if (oversized) {
-              controller.enqueue(new Uint8Array(ERROR_BYTES + 1));
-            } else {
-              await release.promise;
-            }
-          },
+          status: oversized ? 503 : 200,
         },
-        { highWaterMark: 0 },
       ),
-      {
-        headers: {
-          "content-type": "application/json",
-          "set-cookie": "staff.session=forbidden; Path=/; HttpOnly",
-        },
-        status: oversized ? 503 : 200,
-      },
     );
   };
   return { calls, cancelled: () => cancelled, fetch, started: started.promise };
@@ -141,8 +145,8 @@ for (const kind of ["cancelled", "deadline", "body_oversize"] as const) {
         state: "unconfirmed",
         status: 503,
       });
-      expect(transport.calls).toHaveLength(2);
-      expect(transport.calls[1]?.signal.aborted).toBe(true);
+      expect(transport.calls).toHaveLength(1);
+      expect(transport.calls[0]?.signal.aborted).toBe(true);
       expect(transport.cancelled()).toBe(true);
     }).pipe(Effect.scoped),
   );
@@ -174,8 +178,8 @@ it.effect(
         state: "unconfirmed",
         status: 503,
       });
-      expect(transport.calls).toHaveLength(2);
-      expect(transport.calls[1]?.signal.aborted).toBe(true);
+      expect(transport.calls).toHaveLength(1);
+      expect(transport.calls[0]?.signal.aborted).toBe(true);
       expect(transport.cancelled()).toBe(true);
     }),
 );
@@ -207,8 +211,8 @@ it.effect("still redirects an interrupted callback safely and clears its token",
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
     expect(response.headers.get("set-cookie")).not.toContain("private-reset-token");
-    expect(transport.calls).toHaveLength(2);
-    expect(transport.calls[1]?.signal.aborted).toBe(true);
+    expect(transport.calls).toHaveLength(1);
+    expect(transport.calls[0]?.signal.aborted).toBe(true);
     expect(transport.cancelled()).toBe(true);
   }),
 );

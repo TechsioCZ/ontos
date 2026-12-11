@@ -14,24 +14,29 @@ import { expect, it } from 'effect-rstest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import {
-  authenticateDirectOperationPrincipal,
-  verifyOperationPrincipalWithoutRedemption,
+  authenticateStorefrontRealmCaller,
+  verifyStorefrontRealmCallerWithoutRedemption,
 } from '../../api/auth/action-principal.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 /*
  * The enrollment routes read a gateway assertion themselves instead of dispatching only through Core's gate, so they
- * apply Core's rule for an entrypoint that declares no `accessActor`: no calling module may ask them (ADR-0035).
+ * state their own `accessActor`: the Storefront client itself, or the Storefront API edge relaying it (ADR-0039).
  */
 
 const ISSUER = 'https://shell.ontos.test';
 const KEY_ID = 'enrollment-direct-caller';
 const PRIVACY_BUILD = 'privacy-fixture-release';
-const composition = makeApplicationCompositionSnapshotFixture([ultramodernApiMarker.appId, 'privacy'], {
-  privacy: PRIVACY_BUILD,
-  [ultramodernApiMarker.appId]: ultramodernApiMarker.buildMarker,
-});
+const EDGE_BUILD = 'storefront-api-fixture-release';
+const composition = makeApplicationCompositionSnapshotFixture(
+  [ultramodernApiMarker.appId, 'privacy', 'commerce-storefront-api'],
+  {
+    'commerce-storefront-api': EDGE_BUILD,
+    privacy: PRIVACY_BUILD,
+    [ultramodernApiMarker.appId]: ultramodernApiMarker.buildMarker,
+  },
+);
 
 const customer = {
   authBindingId: randomUUID(),
@@ -45,6 +50,7 @@ const customer = {
 };
 
 const privacyActor = { appId: 'privacy', buildMarker: PRIVACY_BUILD, principalId: randomUUID() };
+const edgeActor = { appId: 'commerce-storefront-api', buildMarker: EDGE_BUILD, principalId: randomUUID() };
 
 const fixture = Effect.gen(function* signingFixture() {
   const snapshot = yield* composition;
@@ -57,7 +63,7 @@ const fixture = Effect.gen(function* signingFixture() {
   };
   const jwks = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({ keys: [publicJwk] });
   const issuedAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-  const sign = (claims: { readonly act?: typeof privacyActor; readonly ver: number }) =>
+  const sign = (claims: { readonly act?: typeof edgeActor | typeof privacyActor; readonly ver: number }) =>
     Effect.promise(
       async () =>
         await new SignJWT({
@@ -76,9 +82,10 @@ const fixture = Effect.gen(function* signingFixture() {
           .sign(privateKey),
     );
   return {
-    delegated: yield* sign({ act: privacyActor, ver: DELEGATED_GATEWAY_ASSERTION_VERSION }),
     direct: yield* sign({ ver: EXTERNAL_GATEWAY_ASSERTION_VERSION }),
+    edge: yield* sign({ act: edgeActor, ver: DELEGATED_GATEWAY_ASSERTION_VERSION }),
     environment: { ONTOS_GATEWAY_ISSUER: ISSUER, ONTOS_GATEWAY_PUBLIC_JWKS: jwks },
+    otherModule: yield* sign({ act: privacyActor, ver: DELEGATED_GATEWAY_ASSERTION_VERSION }),
   };
 });
 
@@ -87,16 +94,18 @@ const bearer = (token: string) => Redacted.make(`Bearer ${token}`);
 const answer = <Success, Requirements>(route: Effect.Effect<Success, string, Requirements>) =>
   route.pipe(Effect.match({ onFailure: (problem) => problem, onSuccess: () => 'admitted' }));
 
-it.live('admits the customer own assertion and refuses the same customer relayed by a module', () =>
-  Effect.gen(function* directCallerOnly() {
-    const { delegated, direct, environment } = yield* fixture;
+it.live('admits the Storefront client and the Storefront API edge relaying it, never another module', () =>
+  Effect.gen(function* edgeCallerOnly() {
+    const { direct, edge, environment, otherModule } = yield* fixture;
     const consumed: string[] = [];
     const outcomes = Effect.gen(function* askEveryGate() {
       return {
-        delegatedGate: yield* answer(verifyOperationPrincipalWithoutRedemption(bearer(delegated), problems)),
-        delegatedRoute: yield* answer(authenticateDirectOperationPrincipal(bearer(delegated), problems)),
-        directGate: yield* answer(verifyOperationPrincipalWithoutRedemption(bearer(direct), problems)),
-        directRoute: yield* answer(authenticateDirectOperationPrincipal(bearer(direct), problems)),
+        directGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(direct), problems)),
+        directRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(direct), problems)),
+        edgeGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(edge), problems)),
+        edgeRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(edge), problems)),
+        otherModuleGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(otherModule), problems)),
+        otherModuleRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(otherModule), problems)),
       };
     });
     const result = yield* outcomes.pipe(
@@ -115,12 +124,14 @@ it.live('admits the customer own assertion and refuses the same customer relayed
     );
 
     expect(result).toStrictEqual({
-      delegatedGate: 'refused',
-      delegatedRoute: 'refused',
       directGate: 'admitted',
       directRoute: 'admitted',
+      edgeGate: 'admitted',
+      edgeRoute: 'admitted',
+      otherModuleGate: 'refused',
+      otherModuleRoute: 'refused',
     });
-    // Only the direct assertion was spent: a refused one is refused before redemption.
-    expect(consumed).toHaveLength(1);
+    // Only the admitted assertions were spent: a refused one is refused before redemption.
+    expect(consumed).toHaveLength(2);
   }),
 );

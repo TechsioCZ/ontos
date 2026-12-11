@@ -15,16 +15,27 @@ import { Context, Effect, Option, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
 import { refuseRedirects, withoutFollowingRedirects } from './key-transport.ts';
+import {
+  STOREFRONT_REQUEST_HEADER,
+  STOREFRONT_SEARCH_READ,
+  STOREFRONT_SEARCH_READ_HEADER,
+} from './storefront-request.ts';
 
 export interface ApiKeyGatewayContextClientOptions {
   readonly apiKey: Redacted.Redacted;
   readonly baseUrl: string | URL;
   readonly requestCorrelation: string;
+  /** The edge-generated identifier of the storefront request this exchange serves (`STOREFRONT_REQUEST_HEADER`). */
+  readonly storefrontRequest?: string;
+  /** The exchange serves a read-only storefront search (`STOREFRONT_SEARCH_READ_HEADER`). */
+  readonly storefrontSearchRead?: boolean;
 }
 
 interface ApiKeyGatewayContextTransportOptions {
   readonly baseUrl: string | URL;
   readonly requestCorrelation: string;
+  readonly storefrontRequest?: string;
+  readonly storefrontSearchRead?: boolean;
 }
 
 const ApiKeyGatewayContextTransport = Context.Reference<Option.Option<ApiKeyGatewayContextTransportOptions>>(
@@ -39,12 +50,20 @@ const attachTransport = HttpClient.mapRequestEffect((request) =>
     Effect.map(
       Option.match({
         onNone: () => request,
-        onSome: (options) =>
-          HttpClientRequest.setHeader(
+        onSome: (options) => {
+          const correlated = HttpClientRequest.setHeader(
             HttpClientRequest.prependUrl(request, options.baseUrl.toString()),
             'x-correlation-id',
             options.requestCorrelation,
-          ),
+          );
+          const named =
+            options.storefrontRequest === undefined
+              ? correlated
+              : HttpClientRequest.setHeader(correlated, STOREFRONT_REQUEST_HEADER, options.storefrontRequest);
+          return options.storefrontSearchRead === true
+            ? HttpClientRequest.setHeader(named, STOREFRONT_SEARCH_READ_HEADER, STOREFRONT_SEARCH_READ)
+            : named;
+        },
       }),
     ),
   ),

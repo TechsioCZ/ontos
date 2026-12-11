@@ -17,6 +17,8 @@ import { symmyIntegrationDeclaredEvidenceCalls } from '../../verticals/symmy-int
  * deleting its registry entry, its line here and its use lines below; adding a declaration or a use fails this test.
  */
 const PINNED_DECLARATIONS = [
+  'commerce.assortment assortment.proposed-binding-scope-currentness',
+  'commerce.assortment assortment.proposed-product-currentness',
   'commerce.assortment assortment.symmy-rule-fixture-owner-currentness',
   'commerce.customer-context commerce.counterparty-migration-correlation',
   'commerce.customer-context commerce.counterparty-organization-ico-facts',
@@ -45,6 +47,8 @@ const PINNED_DECLARATIONS = [
 /** Every file that uses a declaration, as `file combinator.key count`. Only these places may lift the guard. */
 const PINNED_USES = [
   'verticals/assortment/src/adapters/assortment-fixture-owner-currentness.ts assortmentEvidenceCall.symmyRuleFixtureOwnerCurrentness 5',
+  'verticals/assortment/src/adapters/assortment-proposed-owner-currentness.ts assortmentEvidenceCall.proposedBindingScopeCurrentness 1',
+  'verticals/assortment/src/adapters/assortment-proposed-owner-currentness.ts assortmentEvidenceCall.proposedProductCurrentness 1',
   'verticals/commerce-customer-context/src/integrations/organization-business-eligibility.ts commerceCustomerContextEvidenceCall.organizationBusinessEligibility 2',
   'verticals/commerce-customer-context/src/integrations/organization-profile-ico-eligibility.ts commerceCustomerContextEvidenceCall.organizationProfileIcoEligibility 2',
   'verticals/commerce-customer-context/src/integrations/party-legacy-ico-inventory.ts commerceCustomerContextEvidenceCall.counterpartyOrganizationIcoFacts 2',

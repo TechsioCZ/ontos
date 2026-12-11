@@ -32,8 +32,45 @@ export const DEMO_CLIENT_NAME = 'ontos-demo-search-client';
 /** The integration Principal that requests Commerce Search's projection work, found again by this display name. */
 export const DEMO_PROJECTION_NAME = 'ontos-demo-search-projection';
 export const DISCOVERY_PROJECTION_WORKLOAD = 'commerce.search.discovery-projection';
+const DISCOVERY_PROJECTION_WORKER = 'commerce.search.run-search-projection-work';
+const DISCOVERY_BUILD_WORKLOADS = [
+  DISCOVERY_PROJECTION_WORKLOAD,
+  'commerce.assortment.discovery-build-facts',
+  'commerce.customer-context.discovery-build-facts',
+];
+
+// Redrive only the two search workers used by the Demo proof, after verifying the discovery authority.
+const redriveSearchScript = (tenantId) => [
+  ...REMOTE_PREAMBLE,
+  'export ONTOS_DATABASE_POOL_SHARED=false',
+  `node scripts/outbox-dead-delivery.mts list --tenant-id ${quoted(tenantId)} > "$private/dead.txt" || { echo 'Could not list dead Demo Outbox deliveries' >&2; exit 1; }`,
+  `awk -v projection=${quoted(DISCOVERY_PROJECTION_WORKER)} '$1 == "--tenant-id" && $3 == "--message-id" && $5 == "--worker-key" && ($6 == projection || $6 == "projects.core.refresh-search") { print $4, $6 }' "$private/dead.txt" > "$private/search.txt"`,
+  'while read -r message worker; do',
+  `  node scripts/outbox-dead-delivery.mts redrive --tenant-id ${quoted(tenantId)} --message-id "$message" --worker-key "$worker" --operator 'DEV Commerce Search setup' --reason 'Reprocess search work from the OntOS Demo proof after scope and workload reconciliation'`,
+  'done < "$private/search.txt"',
+].join('\n');
+const releaseProjectRefreshScript = (tenantId, messageIds) => [
+  ...REMOTE_PREAMBLE,
+  'export ONTOS_DATABASE_POOL_SHARED=false',
+  ...messageIds.map((id) =>
+    `node scripts/outbox-dead-delivery.mts release --tenant-id ${quoted(tenantId)} --message-id ${quoted(id)} --worker-key projects.core.refresh-search --operator 'DEV Commerce Search setup (operator-approved)' --reason 'Release obsolete proof refresh after repeated dead deliveries; verify a fresh refresh with the corrected worker'`,
+  ),
+].join('\n');
+
+/**
+ * Releases one dead Product title projection rebuild: a rebuild that died on a delegation refusal of the running release
+ * blocks every later release at the app host's dead-Outbox gate, while the release that corrects the refusal can
+ * rebuild the derived projection again. Only that worker's delivery is released, through the audited CLI.
+ */
+const TITLE_REBUILD_WORKER = 'commerce.search.rebuild-product-title-projection-worker';
+const releaseTitleRebuildScript = (tenantId, messageId) => [
+  ...REMOTE_PREAMBLE,
+  'export ONTOS_DATABASE_POOL_SHARED=false',
+  `node scripts/outbox-dead-delivery.mts release --tenant-id ${quoted(tenantId)} --message-id ${quoted(messageId)} --worker-key ${TITLE_REBUILD_WORKER} --operator 'DEV storefront cutover (dead-Outbox gate)' --reason 'Release a title projection rebuild that died on a delegation refusal; the corrected release rebuilds the derived projection'`,
+].join('\n');
+
 /** The storefront language the projection is built for and searched in. */
-export const DEMO_SEARCH_LANGUAGE = 'cs-CZ';
+export const DEMO_SEARCH_LANGUAGE = 'cs';
 const SHELL_AUTH = '/shell-super-app-api/auth';
 const REASON = 'DEV search proof storefront (ontos-demo)';
 
@@ -102,7 +139,7 @@ const program = Effect.gen(function* () {
   if (!(yield* applications()).applications.some(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId)) {
     report.push('registered ' + input.storefrontAppId);
     yield* client.call('storefront-registry', '/storefront-registry/actions/register-storefront-application', enc(RegisterStorefrontApplicationPayloadSchema), {
-      allowedChannels: ['B2C'], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: input.reason, storefrontAppId: input.storefrontAppId,
+      allowedChannels: ['B2C'], allowedOrigins: [], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: input.reason, storefrontAppId: input.storefrontAppId,
     }, enc(RegisterStorefrontApplicationResultSchema), true);
   }
   const application = (yield* applications()).applications.find(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId);
@@ -381,7 +418,7 @@ const runSearchLauncher = (input) => {
  * Commerce Search on the Demo storefront: the integration Principal bound to the discovery projection workload for the
  * selling company, its managed key (a rerun rotates it; the value never leaves this process), then the search steps.
  */
-export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, search = runSearchLauncher }) => {
+export const enableDemoSearch = async ({ config, demo, log, redrive = false, remote = runRemote, search = runSearchLauncher }) => {
   const origin = config.origins.shell;
   const shell = makeShellIdentityClient({ origin });
   const cookie = await shell.signIn(demo.owner.email, demo.owner.password);
@@ -400,6 +437,16 @@ export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, 
     ).principalId;
   if (typeof principalId !== 'string') fail(`no principal was created for ${DEMO_PROJECTION_NAME}`);
   log(`projection principal ${principalId}${found[0] === undefined ? ' (created)' : ''}`);
+  const system = await shellPost(
+    origin,
+    '/identity/system-workload-enrollments',
+    { _tag: 'ENROLL', moduleKey: 'commerce.search', reason: REASON, workloadKey: DISCOVERY_PROJECTION_WORKER },
+    { cookie, 'idempotency-key': `dev-demo-search-worker-${randomUUID()}` },
+  );
+  if (!['ENROLLED', 'ALREADY_ENROLLED'].includes(system._tag) || typeof system.principalId !== 'string') {
+    fail('The Commerce Search system workload has no active principal');
+  }
+
   remote(
     workloadsScript(
       {
@@ -408,14 +455,21 @@ export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, 
           {
             ownerPrincipalId: demo.owner.principalId,
             tenantId: demo.tenantId,
-            workloads: [{ legalEntityId: demo.legalEntityId, principalId, workloadKey: DISCOVERY_PROJECTION_WORKLOAD }],
+            workloads: [principalId, system.principalId].flatMap((holder) =>
+              DISCOVERY_BUILD_WORKLOADS.map((workloadKey) => ({
+                legalEntityId: demo.legalEntityId,
+                principalId: holder,
+                workloadKey,
+              })),
+            ),
           },
         ],
       },
       true,
     ),
   );
-  log(`${DISCOVERY_PROJECTION_WORKLOAD} registered for the selling company`);
+  log(`Discovery build workloads verified for the integration and system principals`);
+  if (redrive) remote(redriveSearchScript(demo.tenantId));
   const existing = found[0]?.key;
   const issued =
     existing === null || existing === undefined
@@ -440,21 +494,21 @@ export const enableDemoSearch = async ({ config, demo, log, remote = runRemote, 
     legalEntityId: demo.legalEntityId,
     marketId,
     password: demo.owner.password,
-    runId: `dev-demo-${demo.tenantId}`,
+    runId: `dev-demo-${randomUUID()}`,
     shellUrl: origin,
     storefrontAppId: DEMO_STOREFRONT_APP_ID,
   });
   return { failed: answer.failed, marketId, principalId, storefrontAppId: DEMO_STOREFRONT_APP_ID };
 };
 
-export const activateModules = async ({ config, demo, log, moduleKeys, remote = runRemote }) => {
+export const activateModules = async ({ config, demo, log, moduleKeys, redrive = false, remote = runRemote }) => {
   const input = { email: demo.owner.email, moduleKeys, password: demo.owner.password, tenantId: demo.tenantId };
   log(`modules ${DEMO_TENANT_SLUG}: plan ${moduleKeys.join(', ')}`);
   remote(modulesScript(input, false));
   log(`modules ${DEMO_TENANT_SLUG}: apply`);
   remote(modulesScript(input, true));
   // Commerce Search serves the Demo storefront once it is active there.
-  const search = moduleKeys.includes('commerce.search') ? await enableDemoSearch({ config, demo, log, remote }) : undefined;
+  const search = moduleKeys.includes('commerce.search') ? await enableDemoSearch({ config, demo, log, redrive, remote }) : undefined;
   return { moduleKeys, search, tenantId: demo.tenantId };
 };
 
@@ -470,6 +524,9 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       modules: { type: 'string' },
       output: { type: 'string' },
       'recipient-file': { type: 'string' },
+      'redrive-search': { type: 'boolean', default: false },
+      'release-project-refresh': { type: 'string' },
+      'release-title-rebuild': { type: 'string' },
     },
     strict: true,
   });
@@ -479,7 +536,28 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   if (phase === 'modules') {
     const moduleKeys = (values.modules ?? '').split(',').map((key) => key.trim()).filter((key) => key.length > 0);
     if (moduleKeys.length === 0) fail(USAGE);
-    return activateModules({ config, demo, log, moduleKeys });
+    if (values['redrive-search'] && !moduleKeys.includes('commerce.search')) fail('--redrive-search requires commerce.search');
+    if (values['release-title-rebuild']) {
+      const messageId = values['release-title-rebuild'];
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(messageId) || values['redrive-search'] || values['release-project-refresh']) {
+        fail('--release-title-rebuild needs one lowercase Outbox message UUID and stands alone');
+      }
+      runRemote(releaseTitleRebuildScript(demo.tenantId, messageId));
+      return { released: [messageId], tenantId: demo.tenantId, workerKey: TITLE_REBUILD_WORKER };
+    }
+    if (values['release-project-refresh']) {
+      if (!moduleKeys.includes('commerce.search') || values['redrive-search']) {
+        fail('--release-project-refresh requires commerce.search and cannot be combined with redrive');
+      }
+      const messageIds = values['release-project-refresh'].split(',');
+      if (messageIds.length !== 2 || new Set(messageIds).size !== 2 ||
+          messageIds.some((id) => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(id))) {
+        fail('--release-project-refresh needs two distinct lowercase Outbox message UUIDs');
+      }
+      runRemote(releaseProjectRefreshScript(demo.tenantId, messageIds));
+      return { released: messageIds, tenantId: demo.tenantId };
+    }
+    return activateModules({ config, demo, log, moduleKeys, redrive: values['redrive-search'] });
   }
   if (phase === 'storefront-client') {
     if (!values['recipient-file'] || !values.output) fail(USAGE);

@@ -119,6 +119,7 @@ const everyPersonGranted = Layer.effect(
       decideMany: real.decideMany,
       list: real.list,
       listMany: real.listMany,
+      listResolutions: real.listResolutions,
       selectableLegalEntities: real.selectableLegalEntities,
     };
     return gate;
@@ -148,7 +149,7 @@ const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabase
 
 const accessPorts = Layer.mergeAll(
   scopeOnlyIntent,
-  Layer.succeed(AccessDecisionLog, { record: () => Effect.void }),
+  Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
   Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed([]) }),
   Layer.succeed(DecisionCheck, {
     checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))),

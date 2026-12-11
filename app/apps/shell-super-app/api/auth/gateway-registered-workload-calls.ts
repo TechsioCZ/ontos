@@ -2,7 +2,7 @@ import { registeredWorkloadCallReceiverIssue } from '@app/core-runtime';
 import type { OntosRegisteredWorkloadCall, RegisteredWorkloadCallReceiver } from '@app/core-runtime';
 
 /** The parts of an installed contract the derivation reads: its deployment and, when present, its manifest. */
-interface DerivationContract {
+export interface DerivationContract {
   readonly deployment: { readonly appId: string; readonly buildMarker: string };
   readonly manifest?: RegisteredWorkloadCallReceiver['manifest'] & {
     readonly registeredWorkloadCalls?: readonly OntosRegisteredWorkloadCall[];

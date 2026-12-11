@@ -2,14 +2,14 @@ import { DateTime, Deferred, Effect, Exit, Fiber, Schema, Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
-import { OwnerReadAccess } from '../../src/search/coverage/access.ts';
+import { OwnerReadAccess } from '../../src/search/owner-coverage/access.ts';
 import {
   OwnerCoverageOperationKeySchema,
   OwnerReadPageSchema,
   OwnerReadRequestSchema,
   OwnerReadRowSchema,
   SearchOwnerModuleIdSchema,
-} from '../../src/search/coverage/contract.ts';
+} from '../../src/search/owner-coverage/contract.ts';
 import type {
   CurrentReadDecision,
   OwnerReadContext,
@@ -17,9 +17,9 @@ import type {
   OwnerReadPage,
   OwnerReadPolicy,
   OwnerReadRequest,
-} from '../../src/search/coverage/contract.ts';
-import { makeOwnerCoverageReader } from '../../src/search/coverage/runtime.ts';
-import type { OwnerReadPageInput } from '../../src/search/coverage/runtime.ts';
+} from '../../src/search/owner-coverage/contract.ts';
+import { makeOwnerCoverageReader } from '../../src/search/owner-coverage/runtime.ts';
+import type { OwnerReadPageInput } from '../../src/search/owner-coverage/runtime.ts';
 import { callOkSchema, declaredCall, moduleOperation } from '../../src/sdk/index.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';

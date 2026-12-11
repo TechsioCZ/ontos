@@ -47,7 +47,52 @@ const MATCHING = 'matching';
 const ALL = 'all';
 const MAX_FRACTION_DIGITS = 12;
 
-export const CoreSearchBoundedTextSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+const MAX_BOUNDED_TEXT_LENGTH = 300;
+export const CoreSearchBoundedTextSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_BOUNDED_TEXT_LENGTH),
+);
+
+/** Derive a display title without shortening the separately indexed source text. */
+export const coreSearchDisplayTitle = (text: string): string => {
+  if (text.length <= MAX_BOUNDED_TEXT_LENGTH) {
+    return text;
+  }
+  const end = MAX_BOUNDED_TEXT_LENGTH - 1;
+  const prefix = text.slice(0, end);
+  const wholeCharacters = prefix.isWellFormed() ? prefix : prefix.slice(0, -1);
+  if (/\s/u.test(text.charAt(end))) {
+    return `${wholeCharacters.trimEnd()}…`;
+  }
+  let boundary = wholeCharacters.length;
+  while (boundary > 0 && !/\s/u.test(wholeCharacters.charAt(boundary - 1))) {
+    boundary -= 1;
+  }
+  return `${(boundary === 0 ? wholeCharacters : wholeCharacters.slice(0, boundary)).trimEnd()}…`;
+};
+
+/**
+ * Split an unbounded owner value into consecutive field texts within the field length bound, preserving every
+ * character: a split falls after the last whitespace of the second half of a chunk, else at the bound, never
+ * between the halves of a surrogate pair.
+ */
+export const coreSearchFieldTexts = (value: string): readonly string[] => {
+  const texts: string[] = [];
+  let start = 0;
+  while (value.length - start > STRUCTURED_MAX_FIELD_TEXT_LENGTH) {
+    const limit = start + STRUCTURED_MAX_FIELD_TEXT_LENGTH;
+    const chunk = value.slice(start, limit);
+    const boundary = /\s\S*$/u.exec(chunk)?.index;
+    let end = chunk.isWellFormed() ? limit : limit - 1;
+    if (boundary !== undefined && boundary > STRUCTURED_MAX_FIELD_TEXT_LENGTH / 2) {
+      end = start + boundary + 1;
+    }
+    texts.push(value.slice(start, end));
+    start = end;
+  }
+  texts.push(value.slice(start));
+  return texts;
+};
 const stableKey = Schema.String.check(
   Schema.isMinLength(3),
   Schema.isMaxLength(200),
@@ -102,21 +147,30 @@ export const CoreSearchProjectionUnitSchema = Schema.Struct({
   tenantId: CoreSearchTenantIdSchema,
 });
 
-const codePoints = (text: string): readonly number[] => Array.from(text, (character) => character.codePointAt(0) ?? 0);
+/** The width in UTF-16 code units of the code point `point` (a lone surrogate counts as one code point). */
+const codeUnitsOf = (point: number): 1 | 2 => (point > 0xff_ff ? 2 : 1);
 
 /**
  * The one text order of Core Search: by Unicode code point. It equals the byte order of UTF-8 and
  * therefore PostgreSQL `COLLATE "C"`; it differs from JavaScript string comparison (UTF-16 code
  * units) whenever a supplementary character meets one in U+E000 to U+FFFF. Every text cursor part,
- * count value tie-break, typo term tie-break and snapshot order uses this comparator.
+ * count value tie-break, typo term tie-break and snapshot order uses this comparator, so it walks
+ * both texts in place and allocates nothing: sorts call it for every pair they compare.
  */
 export const compareCoreSearchText = (left: string, right: string): -1 | 0 | 1 => {
-  const a = codePoints(left);
-  const b = codePoints(right);
-  const differing = a.findIndex((point, index) => point !== b[index]);
-  return differing === -1 || differing >= b.length
-    ? Order.Number(a.length, b.length)
-    : Order.Number(a[differing] ?? 0, b[differing] ?? 0);
+  let leftAt = 0;
+  let rightAt = 0;
+  while (leftAt < left.length && rightAt < right.length) {
+    const leftPoint = left.codePointAt(leftAt) ?? 0;
+    const rightPoint = right.codePointAt(rightAt) ?? 0;
+    if (leftPoint !== rightPoint) {
+      return Order.Number(leftPoint, rightPoint);
+    }
+    leftAt += codeUnitsOf(leftPoint);
+    rightAt += codeUnitsOf(rightPoint);
+  }
+  // Equal up to the shorter text: the text with code points left over is the longer one.
+  return Order.Number(left.length - leftAt, right.length - rightAt);
 };
 
 const encodeJsonValue = Schema.encodeUnknownResult(Schema.fromJsonString(Schema.Any));

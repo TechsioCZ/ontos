@@ -6,11 +6,12 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { ModuleCallRoute, RouteAnswerSchema } from '@app/core-runtime/execution/module-call-route';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import type { CallRouteRequest, RouteAnswer, SelectedCaller } from '@app/core-runtime/execution/module-call-route';
 import { callOkSchema, declaredCall, moduleOperation } from '@app/core-runtime/sdk';
 import type { RequestExecution } from '@app/core-runtime/sdk';
 import { SHELL_HOST_APP_ID, coreOperations } from '@app/core-runtime/sdk/core';
-import { Effect, Fiber, Layer, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import { Clock, Effect, Fiber, Layer, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -251,6 +252,18 @@ it.effect('relays a person as an Assertion and sends the governed headers', () =
       'x-trace-id': 'trace-route',
     });
     expect(sent[0]?.headers).not.toHaveProperty('idempotency-key');
+  }),
+);
+
+it.effect('tells the provider how long the request it serves is still awaited, at most its own exchange bound', () =>
+  Effect.gen(function* deadline() {
+    const unbounded = yield* sendWith({}, requestOf(asPerson, revision));
+    expect(unbounded.sent[0]?.headers).toMatchObject({ 'x-ontos-deadline-ms': '20000' });
+    const now = yield* Clock.currentTimeMillis;
+    const bounded = yield* sendWith({}, requestOf(asPerson, revision)).pipe(
+      Effect.provideService(RequestDeadline, Option.some(now + 3000)),
+    );
+    expect(bounded.sent[0]?.headers).toMatchObject({ 'x-ontos-deadline-ms': '3000' });
   }),
 );
 

@@ -5,6 +5,7 @@ import { HttpEffect, HttpServerResponse } from 'effect/http';
 import { withOwnerServerTiming } from './owner-server-timing.ts';
 import type { HttpServerRequest } from 'effect/http';
 
+import { withStatedRequestDeadline } from '../execution/request-deadline.ts';
 import type { OperationalScopeRequest } from '../operations/context.ts';
 import type { TrustedPrincipalContext } from '../actions/context.ts';
 import { describeFailures } from '../actions/request-record.ts';
@@ -600,8 +601,12 @@ export function makeGovernedReadHttpHandler<
         );
     });
 
-    // The owner's phases go back to its caller in `server-timing`, whatever the read ends in.
-    return yield* withOwnerServerTiming(execute).pipe(
+    // The owner's phases go back to its caller in `server-timing`, whatever the read ends in. The caller's stated
+    // deadline bounds the whole Read, its calls to other owners included: once the caller stopped waiting, the work is
+    // interrupted and the late answer is unavailable.
+    return yield* withOwnerServerTiming(
+      execute.pipe(withStatedRequestDeadline(request.headers, () => options.problems.unavailable())),
+    ).pipe(
       Effect.catchCauseIf(Cause.hasDies, () =>
         Effect.annotateLogs(Effect.logError('Unexpected governed-read HTTP defect'), {
           correlationId: correlationId === undefined || correlationId.trim().length === 0 ? 'missing' : correlationId,

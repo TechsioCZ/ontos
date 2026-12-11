@@ -184,6 +184,7 @@ const fixture = (options: FixtureOptions = {}) => {
     },
     currentCatalog: options.catalog ?? Effect.succeed(catalog),
     decisionLog: {
+      record: () => Effect.die('subject inspection writes its rows together'),
       recordAll: (batch) => {
         evidenceBatches.push(batch.length);
         for (const entry of batch) {

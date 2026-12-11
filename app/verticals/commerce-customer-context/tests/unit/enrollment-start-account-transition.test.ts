@@ -234,8 +234,8 @@ it('only the Principal that started an Attempt may read it back', () => {
   // cannot separate them: the Attempt belongs to the person who started it, and a caller holding
   // its id learns nothing else. Dropping this check publishes one customer's journey, invitation
   // and target Legal Entity to every other customer of the same Tenant.
-  expect(commercePortalAuthEnrollmentReadableBy(started, actorPrincipalId)).toBe(true);
-  expect(commercePortalAuthEnrollmentReadableBy(started, otherPrincipalId)).toBe(false);
+  expect(commercePortalAuthEnrollmentReadableBy(started, { principalId: actorPrincipalId })).toBe(true);
+  expect(commercePortalAuthEnrollmentReadableBy(started, { principalId: otherPrincipalId })).toBe(false);
 });
 
 it('the shared storefront creator does not prove which customer owns an Attempt', () => {

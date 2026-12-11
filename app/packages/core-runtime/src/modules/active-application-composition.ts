@@ -155,7 +155,8 @@ export const validateActiveApplicationCompositionSnapshot = (snapshot: ActiveApp
 
 interface AcceptedText {
   readonly checked: CheckedActiveApplicationComposition;
-  readonly encoded: string;
+  /** The latest string of the accepted text, so a read of the same refresh compares one reference. */
+  encoded: string;
 }
 
 const decodeConfiguredText = (encoded: string) => {
@@ -233,8 +234,21 @@ const admitEachTextOnce = Effect.fn('ActiveApplicationComposition.admitEachTextO
       Effect.tapError(() => dropIfKept(kept)),
       Effect.as(kept.checked),
     );
+  // The source hands every refresh of an unchanged snapshot as a new string of the same text. Comparing it with the
+  // string first accepted costs every character of the snapshot on every read until the next change; holding the
+  // latest string makes each further read of that refresh one reference comparison.
   const keptFor = (encoded: string) =>
-    Ref.get(accepted).pipe(Effect.map(Option.filter((kept) => kept.encoded === encoded)));
+    Ref.get(accepted).pipe(
+      Effect.map(
+        Option.filter((kept) => {
+          if (kept.encoded !== encoded) {
+            return false;
+          }
+          kept.encoded = encoded;
+          return true;
+        }),
+      ),
+    );
   const admitAlone = Effect.fnUntraced(function* admitAlone(encoded: string) {
     const settled = yield* keptFor(encoded);
     if (Option.isSome(settled)) {

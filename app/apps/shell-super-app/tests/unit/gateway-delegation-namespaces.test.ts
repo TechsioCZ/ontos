@@ -5,7 +5,10 @@ import { makeModuleContractFixture } from '@app/core-runtime/testing/module-cont
 import { Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { delegationNamespaceRegistryEffect } from '../../api/auth/gateway-delegation-namespaces.ts';
+import {
+  delegationNamespaceRegistryEffect,
+  delegationNamespaceRegistryOf,
+} from '../../api/auth/gateway-delegation-namespaces.ts';
 import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { enrolledModuleCredentials } from '../support/module-credential-enrolment.ts';
@@ -45,5 +48,30 @@ it.effect('registers only the staff namespace for the delegation endpoint', () =
         ),
       ),
     ).toBe(true);
+  }),
+);
+
+/** A delegated mint reads only its caller's credential: a key that is no bound module credential registers nothing. */
+it.effect('registers the staff namespace for a mint only when its own key is a bound module credential', () =>
+  Effect.gen(function* ownKeyOnly() {
+    const snapshot = yield* compositionWithPrivacy;
+    const [privacy] = snapshot.composition.modules;
+    const environment = Layer.merge(
+      enrolledModuleCredentials([
+        {
+          appId: 'privacy',
+          providerKeyId: 'privacy-module-key',
+          release: {
+            buildMarker: privacy?.deployment.buildMarker ?? '',
+            compositionRevision: snapshot.composition.revision,
+          },
+        },
+      ]),
+      makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+    );
+    const own = yield* delegationNamespaceRegistryOf('privacy-module-key').pipe(Effect.provide(environment));
+    expect(Option.isSome(yield* own.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID))).toBe(true);
+    const other = yield* delegationNamespaceRegistryOf('integration-key').pipe(Effect.provide(environment));
+    expect(Option.isNone(yield* other.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID))).toBe(true);
   }),
 );

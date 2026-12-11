@@ -9,7 +9,7 @@ import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-
 import type { HttpServerRequest } from 'effect/http';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
-import { authenticateOperationPrincipal } from '../../auth/action-principal.ts';
+import { authenticateStorefrontRealmCaller } from '../../auth/action-principal.ts';
 import { readCustomerOwnAddressBook } from './customer-address-book.ts';
 import { changeCustomerOwnAddressBook } from './customer-address-book-write.ts';
 import { readCustomerOwnCatalogPagePrices } from './customer-catalog-page-prices.ts';
@@ -670,7 +670,7 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
     if (current.state === 'anonymous') {
       return current;
     }
-    const principal = yield* authenticateOperationPrincipal(Redacted.make(request.headers['authorization']), {
+    const principal = yield* authenticateStorefrontRealmCaller(Redacted.make(request.headers['authorization']), {
       authentication: () => authenticationProblem('authentication_failed'),
       unavailable: () => unavailableProblem(),
     }).pipe(

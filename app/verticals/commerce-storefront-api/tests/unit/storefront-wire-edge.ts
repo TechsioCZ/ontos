@@ -9,10 +9,11 @@ import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-regis
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
-import { ConfigProvider, Effect, Layer, Schema, Struct } from 'effect';
+import { ConfigProvider, Effect, Layer, Redacted, Schema, Struct } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
+import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import type { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -23,11 +24,15 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
  * header the harness would otherwise send (`null`), and its answer carries every header the test reads.
  */
 export const issuer = 'https://shell.example.test';
+/** The one browser origin the fixture registration admits. */
+export const STOREFRONT_ORIGIN = 'https://shop.example.cz';
 const shellBaseUrl = `${issuer}/shell-super-app-api`;
 const portalBaseUrl = 'https://customer-context.example.test/commerce-customer-context-api';
 const defaultDeadlineMillis = 20_000;
 /** Epoch seconds of 1 January 2100: the credentials Shell issues here outlive every test. */
 const delegationExpiresAt = 4_102_444_800;
+
+const storefrontEdgeApp = 'commerce-storefront-api';
 
 export const client = {
   principalId: '40000000-0000-4000-8000-000000000001',
@@ -52,9 +57,10 @@ export const json = (status: number, body: Schema.Json) =>
     status,
   });
 
-/** What reached an owner: its path, method and the JSON body the edge sent. */
+/** What reached an owner: its path, method, headers and the JSON body the edge sent. */
 export interface OwnerRequest {
   readonly body: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly method: string;
   readonly pathname: string;
 }
@@ -103,8 +109,14 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
   owners: Owners,
   options: WireOptions = {},
 ) {
+  yield* claimHostedModuleCredentials([storefrontEdgeApp]).pipe(
+    Effect.flatMap((receiver) =>
+      receiver.accept({ credentials: { [storefrontEdgeApp]: Redacted.make('module-key') }, schemaVersion: 1 }),
+    ),
+    Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
+  );
   const composition = yield* makeApplicationCompositionSnapshotFixture(
-    ['commerce-storefront-api'],
+    [storefrontEdgeApp],
     ultramodernApiMarker.buildMarker,
   );
   const { privateKey, publicKey } = yield* Effect.promise(async () => await generateKeyPair('Ed25519'));
@@ -166,6 +178,8 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
   );
 
   const calls: OwnerRequest[] = [];
+  /** Every credential the edge asked Shell for, as it asked. */
+  const delegations: unknown[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
@@ -173,6 +187,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     const body = text === '' ? undefined : decodeJson(text);
     if (pathname.endsWith('/gateway-context')) {
       // Shell issues every credential, the workload's and the customer's, for the audience asked.
+      delegations.push(body);
       const audience = decodeAsk(body).audience ?? 'unknown';
       return json(200, {
         apiBaseUrl: `/${audience}-api`,
@@ -189,6 +204,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
       return json(200, {
         ...asked,
         allowedChannels: ['B2C', 'B2B'],
+        allowedOrigins: [STOREFRONT_ORIGIN],
         effectiveInterval: { effectiveFrom: '2020-01-01T00:00:00.000Z' },
         lifecycle: 'ACTIVE',
         observedAt: asked.effectiveAt,
@@ -196,7 +212,12 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
         ownerRevision: '1',
       });
     }
-    const owner: OwnerRequest = { body, method: request.method, pathname };
+    const owner: OwnerRequest = {
+      body,
+      headers: Object.fromEntries(request.headers),
+      method: request.method,
+      pathname,
+    };
     calls.push(owner);
     return owners(owner) ?? new Response('no owner answer scripted', { status: 599 });
   };
@@ -204,7 +225,6 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
   const runtime = makeRuntime(hostLive);
   const environment = ConfigProvider.fromUnknown({
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
-    ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
     ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(options.deadlineMillis ?? defaultDeadlineMillis),
   });
@@ -257,5 +277,5 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
         text: await response.text(),
       };
     });
-  return { bearer, calls, send };
+  return { bearer, calls, delegations, send };
 });

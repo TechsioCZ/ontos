@@ -1,9 +1,17 @@
 #!/usr/bin/env node
-// Measured DEV policy, not STABLE provisioning defaults. 2026-12-05 observations:
-// storefront: 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core.
-// app: multi-process RSS samples are not a container peak; retain its 4 GiB floor and
-// 8 GiB ceiling. Two shared cores match this LIGHT project's effective startup setting;
-// eight burst cores retain load headroom. Datastore memory is untouched.
+// Measured DEV policy, not STABLE provisioning defaults.
+// app (2026-12-11): the Shell, the owners and the host on two shared cores ran at about a third of a core each under
+// heavy host steal (host load ~90) while the Shell's event loop read 55 % busy; 50 storefront searches in flight all
+// hit the 10 s deadline. Four dedicated cores, eight under load; the host serves the owners and the Shell from two
+// processes each (app/scripts/zerops/http-processes.mts). Memory: one process each summed to about 3 GiB of RSS, two
+// each take about 5.8 GiB; the 8 GiB ceiling stays.
+// storefront (2026-12-05): 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core.
+// db18 (2026-12-11): Zerops derives max_connections from the memory step, 50 per GiB (docs.zerops.io/postgresql/how-to/
+// connect), and restarts PostgreSQL whenever autoscaling crosses a step (1, 2, 4, then every 8 GiB): at a 1 GiB floor it
+// allowed 50 connections and restarted twice on 2026-12-11 (57P03 in the app). 8 to 15 GiB stays in the 8 GiB step:
+// 400 connections and no step restart. The oltp-staging profile keeps its PostgreSQL tuning. With pools of 20 a burst
+// of 50 storefront searches filled one (20 used, 32 waiting) while the app processes used about half a core each:
+// the database, on two shared cores, was the bound. Four dedicated cores, eight under load.
 import { parseArgs } from 'node:util';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import { assertProjectServices, zeropsClientFromEnv, ZEROPS_PUBLIC_API_URL } from '../zerops-stable/maintenance.mjs';
@@ -13,8 +21,8 @@ const fixed = (value) => Object.freeze(value);
 export const DEV_SCALING = fixed({
   app: fixed({
     verticalAutoscaling: {
-      cpuMode: 'SHARED', startCpuCoreCount: 2, swapEnabled: true,
-      minResource: { cpuCoreCount: 2, memoryGBytes: 4, diskGBytes: 10 },
+      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: true,
+      minResource: { cpuCoreCount: 4, memoryGBytes: 4, diskGBytes: 10 },
       maxResource: { cpuCoreCount: 8, memoryGBytes: 8, diskGBytes: 20 },
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.5, memoryPercent: 0 },
     }, horizontalAutoscaling: { minContainerCount: 1, maxContainerCount: 1 },
@@ -28,10 +36,21 @@ export const DEV_SCALING = fixed({
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.064, memoryPercent: 0 },
     }, horizontalAutoscaling: { minContainerCount: 1, maxContainerCount: 1 },
   }),
+  db18: fixed({
+    profile: 'oltp-staging',
+    verticalAutoscaling: {
+      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: true,
+      minResource: { cpuCoreCount: 4, memoryGBytes: 8, diskGBytes: 1 },
+      maxResource: { cpuCoreCount: 8, memoryGBytes: 15, diskGBytes: 250 },
+      minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 20, memoryGBytes: 0.25, memoryPercent: 20 },
+    },
+  }),
   // SpiceDB already has one fixed-size Docker VM; it does not use runtime autoscaling.
-  // Its 1 GiB allocation and the single-container PostgreSQL service remain unchanged.
 });
 
+/** A policy matches a service when its profile (none for runtimes) and every stated setting are in place. */
+const sized = (service, { profile = null, ...settings }) => (service.autoscalingProfileId ?? null) === profile &&
+  matches(service.currentAutoscaling, settings) && matches(service.customAutoscaling, settings);
 const matches = (actual, expected) => Object.entries(expected).every(([key, value]) =>
   value !== null && typeof value === 'object' ? actual?.[key] != null && matches(actual[key], value) :
   typeof value === 'number' ? typeof actual?.[key] === 'number' && Math.abs(actual[key] - value) < 0.00001 : actual?.[key] === value);
@@ -54,9 +73,9 @@ export const createResourceApi = ({ token, fetchImpl = fetch }) => {
   };
   return {
     read: (id) => request('GET', `/service-stack/${encodeURIComponent(id)}`),
-    configure: async (id, settings) => {
+    configure: async (id, { profile = null, ...settings }) => {
       const answer = await request('PUT', `/service-stack/${encodeURIComponent(id)}/autoscaling`, {
-        autoscalingProfileId: null, autoscalingProfileOverrides: null, customAutoscaling: settings,
+        autoscalingProfileId: profile, autoscalingProfileOverrides: null, customAutoscaling: settings,
       });
       // ConfigureAutoscaling returns ResponseProcessNil, unlike the direct process from start/stop.
       if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) throw new Error('DEV sizing returned an invalid ResponseProcessNil');
@@ -75,7 +94,7 @@ export const sizeDev = async ({ config: value, apply = false, client, api, pause
     const id = config.services[name], service = await api.read(id);
     if (service.id !== id || service.projectId !== DEV_PROJECT_ID || service.name !== name) throw new Error(`DEV ${name} resource identity mismatch`);
     if (service.status !== 'ACTIVE') throw new Error(`DEV ${name} must be ACTIVE before sizing`);
-    plan.push({ name, id, desired, changed: !matches(service.currentAutoscaling, desired) || !matches(service.customAutoscaling, desired) });
+    plan.push({ name, id, desired, changed: !sized(service, desired) });
   }
   if (apply) for (const step of plan) {
     if (step.changed) {
@@ -92,7 +111,7 @@ export const sizeDev = async ({ config: value, apply = false, client, api, pause
     }
     const after = await api.read(step.id);
     if (after.id !== step.id || after.projectId !== DEV_PROJECT_ID || after.name !== step.name ||
-        after.status !== 'ACTIVE' || !matches(after.currentAutoscaling, step.desired) || !matches(after.customAutoscaling, step.desired)) throw new Error(`DEV ${step.name} resource readback does not match the policy`);
+        after.status !== 'ACTIVE' || !sized(after, step.desired)) throw new Error(`DEV ${step.name} resource readback does not match the policy`);
   }
   return { projectId: DEV_PROJECT_ID, applied: apply, services: plan.map(({ name, changed, desired }) => ({ name, changed, desired })) };
 };

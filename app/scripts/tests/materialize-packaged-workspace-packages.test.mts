@@ -782,6 +782,40 @@ it.effect('completes and runs pattern private imports from an ES module and a Co
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect('completes a package a later pass reaches after an earlier pass repointed its private imports', () =>
+  Effect.gen(function* completesRepointedPackage() {
+    const late = "export { deadline } from './late-helper.ts';\n";
+    const transport = "export const origin = 'declared';\n";
+    const root = yield* temporaryRoot;
+    const unit = unitUnder(root);
+    const entry = "export { origin } from '#transport';\n";
+    const manifest = {
+      ...manifestOf(TRACED_CONTRACTS, { '.': ENTRY_SUBPATH }),
+      imports: { '#transport': './src/transport.ts' },
+    };
+    yield* Effect.promise(() =>
+      writeWorkspacePackage(path.join(unit, 'node_modules'), manifest, {
+        [ENTRY_SOURCE]: entry,
+        'src/late-helper.ts': "export const deadline = 'carried-later';\n",
+        'src/late.ts': late,
+        'src/transport.ts': transport,
+      }),
+    );
+    const traced = yield* Effect.promise(() =>
+      writeWorkspacePackage(packagedNodeModules(unit), manifest, {
+        [ENTRY_SOURCE]: entry,
+        'src/transport.ts': transport,
+      }),
+    );
+    // The first pass compiles the package and repoints its private import at the compiled module.
+    yield* compilePackagedWorkspacePackages(unit);
+    // A later pass carries a module whose own relative input the packaged tree still lacks.
+    yield* Effect.promise(() => writeFile(path.join(traced, 'src/late.ts'), late, ENCODING));
+    yield* compilePackagedWorkspacePackages(unit);
+    expect(existsSync(path.join(traced, 'src/late-helper.js'))).toBe(true);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect('refuses a private import map that differs from the declared build input', () =>
   Effect.gen(function* refusesDifferentPrivateImportMap() {
     const root = yield* temporaryRoot;

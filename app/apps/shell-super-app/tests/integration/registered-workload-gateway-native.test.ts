@@ -43,6 +43,7 @@ import {
   OntosRegisteredWorkloadCallSchema,
   OntosRegisteredWorkloadCallsSchema,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import {
   AccessDecisionGate,
@@ -867,6 +868,7 @@ const nativeMachineGate = (
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: unavailableHumanPort,
+      readCellsMany: unavailableHumanPort,
       // A company is owned exactly by the Tenant this fixture inserted it for (core.legal_entities), so the foreign
       // company stays foreign to the gate as it is to the database.
       readCompanyOwnership: ({ legalEntityId, tenantId }) =>
@@ -876,7 +878,7 @@ const nativeMachineGate = (
       readTeamIds: unavailableHumanPort,
     }),
     check: { checkBulk: unavailableHumanPort },
-    decisionLog: { record: unavailableHumanPort },
+    decisionLog: { record: unavailableHumanPort, recordAll: unavailableHumanPort },
     legalEntities: { listCandidateIds: unavailableHumanPort },
     principalKinds: makeDrizzleAccessPrincipalKinds({ ...database, enrollment: SHELL_DATABASE_IDENTITY_ENROLLMENT }),
     workloadBindings: makeDrizzleAccessWorkloadBindings({
@@ -939,12 +941,12 @@ it.live(
           mode: 'schema-only',
           purpose: 'implementation-1096-registered-workload-gateway',
         });
-        const admin = yield* makeCoreDatabase(fixture.connections.admin);
-        const runtime = yield* makeCoreDatabase(fixture.connections.runtime);
+        const admin = yield* makeCoreDatabase(fixture.connections.admin, DATABASE_POOLS.operator);
+        const runtime = yield* makeCoreDatabase(fixture.connections.runtime, DATABASE_POOLS.ownerRequest);
         const partyConfiguration = yield* parseDatabaseConfig({
           DATABASE_URL: replaceIdentity(fixture.connections.runtime.connectionString, 'party_registry_runtime'),
         });
-        const party = yield* makeCoreDatabase(partyConfiguration);
+        const party = yield* makeCoreDatabase(partyConfiguration, DATABASE_POOLS.ownerRequest);
         const reactivity = yield* Reactivity.make;
         const issuerClient = yield* PgClient.make({
           url: Redacted.make(replaceIdentity(fixture.connections.runtime.connectionString, 'shell_gateway_issuer')),

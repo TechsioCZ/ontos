@@ -52,6 +52,7 @@ const activeFrom = '2026-09-01T00:00:00.000Z';
 const activeTo = '2026-10-01T00:00:00.000Z';
 const active: CurrentStorefrontApplicationSnapshot = {
   allowedChannels: ['B2C', 'B2B'],
+  allowedOrigins: ['https://shop.example.cz'],
   effectiveFrom: activeFrom,
   effectiveTo: activeTo,
   generation: 7,
@@ -285,6 +286,7 @@ describe('Current Storefront Application governed owner read', () => {
       expect(output.result).toEqual({
         ...request,
         allowedChannels: ['B2C', 'B2B'],
+        allowedOrigins: active.allowedOrigins,
         effectiveInterval: { effectiveFrom: active.effectiveFrom, effectiveTo: active.effectiveTo },
         lifecycle: 'ACTIVE',
         nextApplicabilityBoundary: active.effectiveTo,
@@ -637,6 +639,7 @@ describe('Current Storefront Application governed owner read', () => {
       expect(output.result).toEqual({
         ...request,
         allowedChannels: ['B2C', 'B2B'],
+        allowedOrigins: active.allowedOrigins,
         effectiveInterval: {
           effectiveFrom: active.effectiveFrom,
           effectiveTo: active.effectiveTo,

@@ -32,10 +32,8 @@ import { capabilityPolicyOf, gateScopeKeyOf, gateScopeOf } from './capability.ts
 import { checkedScopeAnswersUnchecked, scopeReadKey } from './checked-scope-reads.ts';
 import type { GateScope } from './capability.ts';
 import type { AccessDecisionPorts } from './contract.ts';
-import { shouldRecordDecision } from './decision-log.ts';
-import { AccessDecisionLogBatch } from './decision-log-batch.ts';
-import type { AccessDecisionLogBatchWriter } from './decision-log-batch.ts';
-import type { AccessDecisionLogEntry } from './decision-log.ts';
+import { AccessDecisionLog, shouldRecordDecision } from './decision-log.ts';
+import type { AccessDecisionLogEntry, AccessDecisionLogWriter } from './decision-log.ts';
 import { seamDenial, seamRefusal } from './decisions.ts';
 import { SubjectAccessInspection, SubjectInspectionUnavailable } from './inspection-contract.ts';
 import type {
@@ -62,7 +60,7 @@ export interface SubjectInspectionPorts {
   /** Revalidated per call and after evaluation, never a retained Action catalog. */
   readonly currentCatalog: Effect.Effect<SubjectInspectionCatalog, SubjectInspectionUnavailable>;
   /** Every row of one inspection is written in one transaction. */
-  readonly decisionLog: AccessDecisionLogBatchWriter;
+  readonly decisionLog: AccessDecisionLogWriter;
   readonly identities: SubjectIdentityFactsSource;
   readonly principalKinds: AccessPrincipalKinds;
 }
@@ -202,25 +200,22 @@ const scopeQueryKey = (query: ScopeQuery): string => scopeReadKey(query, query.c
 const batchAuthorityOf = (authority: DecisionAuthorityPort, scope: Scope.Scope): DecisionAuthorityPort =>
   withOptional(
     withOptional(
-      withOptional(
-        {
-          readCells: sharedPerKey(
-            (query: AuthorityCellQuery) =>
-              [query.tenantId, query.scopeId, holderIdOf(query.holder), query.capabilityKey, query.mode].join('\u0000'),
-            authority.readCells,
-            scope,
-          ),
-          readCompanyOwnership: authority.readCompanyOwnership,
-          readConnection: authority.readConnection,
-          // A checked read that resolved answers the same holders' unchecked read of a later stage (as the gate's own
-          // listMany does), so naming the company in the scope read costs no second read.
-          readScope: checkedScopeAnswersUnchecked(sharedPerKey(scopeQueryKey, authority.readScope, scope)),
-          readTeamIds: authority.readTeamIds,
-        },
+      {
         // The engine reads one batch's cell sets in one call; each set is still read once per batch.
-        'readCellsMany',
-        authority.readCellsMany,
-      ),
+        readCells: sharedPerKey(
+          (query: AuthorityCellQuery) =>
+            [query.tenantId, query.scopeId, holderIdOf(query.holder), query.capabilityKey, query.mode].join('\u0000'),
+          authority.readCells,
+          scope,
+        ),
+        readCellsMany: authority.readCellsMany,
+        readCompanyOwnership: authority.readCompanyOwnership,
+        readConnection: authority.readConnection,
+        // A checked read that resolved answers the same holders' unchecked read of a later stage (as the gate's own
+        // listMany does), so naming the company in the scope read costs no second read.
+        readScope: checkedScopeAnswersUnchecked(sharedPerKey(scopeQueryKey, authority.readScope, scope)),
+        readTeamIds: authority.readTeamIds,
+      },
       'readConfigureBases',
       authority.readConfigureBases === undefined
         ? undefined
@@ -915,7 +910,7 @@ export const SubjectAccessInspectionLive: Layer.Layer<
   | AccessIntent
   | DecisionCheck
   | AccessPrincipalKindSource
-  | AccessDecisionLogBatch
+  | AccessDecisionLog
   | SubjectInspectionIdentitySource
   | ActiveApplicationCompositionService
 > = Layer.effect(
@@ -926,7 +921,7 @@ export const SubjectAccessInspectionLive: Layer.Layer<
         AccessIntent,
         DecisionCheck,
         AccessPrincipalKindSource,
-        AccessDecisionLogBatch,
+        AccessDecisionLog,
         SubjectInspectionIdentitySource,
         ActiveApplicationCompositionService,
       ] as const,

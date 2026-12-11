@@ -1,3 +1,5 @@
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts';
@@ -72,6 +74,7 @@ const currentInput = Schema.decodeUnknownSync(CurrentMarketCatalogRequestSchema)
 
 const storefrontOwnerResponse = Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
   allowedChannels: [fixtureAssociation.channel],
+  allowedOrigins: [],
   effectiveAt,
   effectiveInterval: { effectiveFrom: '2026-09-01T00:00:00.000Z' },
   lifecycle: 'ACTIVE',
@@ -88,7 +91,7 @@ const storefrontAuthority = makeCurrentStorefrontApplicationAuthority(() => Effe
 type MarketCatalogTestDatabase = TestDatabaseFromClient<typeof coreRelations>;
 const scoped = <Value, Failure>(
   database: MarketCatalogTestDatabase,
-  operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
+  operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, CoreSearchStaffWriters>,
 ) =>
   database.transaction((transaction) =>
     Effect.gen(function* scopedOperation() {
@@ -97,7 +100,7 @@ const scoped = <Value, Failure>(
         scope,
         FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
       );
-      return yield* operation(scopedTransaction);
+      return yield* operation(scopedTransaction).pipe(withUnrecordedStaffWrites);
     }),
   );
 

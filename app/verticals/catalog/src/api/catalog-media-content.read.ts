@@ -102,6 +102,12 @@ const loadContent = Effect.fn('CatalogMediaContentRead.load')(function* loadCont
 
 export const catalogMediaContentRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays the registered storefront for its selling company',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.catalog.api-catalog-media-content.read',
       kind: 'read',

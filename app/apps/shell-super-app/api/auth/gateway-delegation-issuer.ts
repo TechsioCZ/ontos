@@ -21,7 +21,12 @@ import {
 } from '@app/core-runtime';
 import type { OperationContextError, TenantModuleState } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import type { GatewayActorClaim, GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
+import type {
+  GatewayActorClaim,
+  GatewayContextResponse,
+  GatewayDelegatedContextRequestSchema,
+} from '@app/shared-contracts';
+import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import {
   GATEWAY_ASSERTION_TTL_SECONDS,
   GatewayActorClaimSchema,
@@ -37,7 +42,7 @@ import {
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
 } from '@app/shared-contracts';
-import { DateTime, Effect, Match, Predicate, Ref, Schema, Struct } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Ref, Schema, Struct } from 'effect';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
@@ -62,7 +67,7 @@ import { GatewayDelegationExchangeLedger } from './gateway-delegation-exchanges.
 import type { GatewayDelegationExchangeInput } from './gateway-delegation-exchanges.service.ts';
 import { admitExternalSessionDelegation } from './gateway-delegation-external-session.ts';
 import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
-import { gatewayPublishedOperationAccess, loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
+import { gatewayPublishedOperationAccess, loadGatewayModuleBindingOf } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayOriginatorEvidence } from './gateway-originator-evidence.ts';
 import {
@@ -886,14 +891,38 @@ const issueWithin = Effect.fn('GatewayDelegation.issueWithin')(function* issueWi
   input: GatewayDelegationIssueInput,
   learned: Ref.Ref<RefusalContext>,
 ) {
-  const bindings = yield* loadGatewayModuleBindings.pipe(Effect.mapError(bindingsUnavailable));
-  const binding = bindings.find((candidate) => candidate.providerKeyId === input.verifiedProviderKeyId);
-  if (binding === undefined) {
+  const bound = yield* loadGatewayModuleBindingOf(input.verifiedProviderKeyId).pipe(
+    Effect.mapError(bindingsUnavailable),
+  );
+  if (Option.isNone(bound)) {
     return yield* delegationForbidden('module_credential_unbound')();
   }
+  const binding = bound.value;
   yield* Ref.set(learned, { callerAppId: binding.sourceAppId });
   return yield* issueForBinding(input, binding, learned);
 });
+
+/**
+ * A delegated context answers a module caller, which calls the approved owner release at its own backend, not through
+ * the Shell's module-API relay (documents keep the relay). A delegation to the Shell keeps the Shell's own path. The
+ * receiving owner checks the signed revision and its own build on every assertion, as the relay checked them.
+ */
+const addressedToOwnerRelease = Effect.fn('GatewayDelegation.addressedToOwnerRelease')(
+  function* addressedToOwnerRelease(response: GatewayContextResponse) {
+    const installed = yield* (yield* ShellInstalledModuleCatalog).load.pipe(
+      Effect.mapError(delegationUnavailable('installed_release_unavailable')),
+    );
+    if (installed.composition.revision !== response.compositionRevision) {
+      return yield* delegationUnavailable('release_changed')();
+    }
+    const owner = installed.composition.modules.find(
+      ({ deployment }) => response.apiBaseUrl === moduleReleaseApiBaseUrl(deployment.appId, deployment.buildMarker),
+    );
+    return owner === undefined
+      ? response
+      : { ...response, apiBaseUrl: new URL(`/${owner.deployment.appId}-api`, owner.backend.baseUrl).toString() };
+  },
+);
 
 /**
  * Module-to-module capability issuance. Every refusal writes one warning with the step that refused it and what the
@@ -904,6 +933,7 @@ export const issueDelegatedGatewayContextAssertion = Effect.fn('GatewayDelegatio
     const learned = yield* Ref.make<RefusalContext>({});
     const { audience } = input.payload;
     return yield* issueWithin(input, learned).pipe(
+      Effect.flatMap(addressedToOwnerRelease),
       Effect.tapErrorTag('GatewayDelegationError', (refusal) =>
         Ref.get(learned).pipe(
           Effect.flatMap((context) =>

@@ -1,10 +1,14 @@
 import { Clock, DateTime, Effect, Match, Option } from 'effect';
 import type { HttpClient } from 'effect/http';
 
+import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { CreateProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-category.ts';
 import { CreateProductPayloadSchema } from '../../verticals/catalog/shared/actions/create-product.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
+import { RenameProductCategoryPayloadSchema } from '../../verticals/catalog/shared/actions/rename-product-category.ts';
+import { executeAddProductCategoryAssignmentWithAuthorization } from '../../verticals/catalog/src/api/add-product-category-assignment-action-client.ts';
 import { executeCreateProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/create-product-category-action-client.ts';
+import { executeRenameProductCategoryWithAuthorization } from '../../verticals/catalog/src/api/rename-product-category-action-client.ts';
 import { executeCreateProductWithAuthorization } from '../../verticals/catalog/src/api/create-product-action-client.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import {
@@ -39,9 +43,13 @@ import type { ProofFields, ProofPhase } from './report.mts';
 
 export const OWNER_ACTOR = 'search-dev-proof';
 
-/** How staff search decides a record: the owner's LIST capability and the scope it is granted in. */
+/**
+ * How staff search decides a record: the owner's LIST capability and the scope it is granted in. A capability whose
+ * declaration selects records (`recordModuleKey`) is decided per record, so the Shell explains it only for a named one.
+ */
 export interface ListAccess {
   readonly capabilityKey: string;
+  readonly recordModuleKey?: string;
   readonly scope: 'company' | 'tenant';
 }
 
@@ -49,7 +57,10 @@ export interface ListAccess {
 export const LIST_ACCESS = new Map<string, ListAccess>([
   ['commerce.catalog.product', { capabilityKey: 'commerce.catalog.product.list', scope: 'tenant' }],
   ['commerce.catalog.product-category', { capabilityKey: 'commerce.catalog.product-category.list', scope: 'tenant' }],
-  ['party.registry.party', { capabilityKey: 'party.registry.party.search', scope: 'company' }],
+  [
+    'party.registry.party',
+    { capabilityKey: 'party.registry.party.search', recordModuleKey: 'party.registry', scope: 'tenant' },
+  ],
   ['projects.project', { capabilityKey: 'projects.core.project.list', scope: 'company' }],
 ]);
 
@@ -81,6 +92,8 @@ export interface SeedResult {
   readonly archiveProject: Option.Option<OwnerEffect<unknown>>;
   readonly product: Option.Option<SeededProduct>;
   readonly records: readonly ProofRecord[];
+  /** Renames the run Category, which the run Product is assigned to: a shared Catalog change. */
+  readonly renameCategory: Option.Option<(marker: string) => OwnerEffect<unknown>>;
   /** Renames the Party so its title carries the new word instead. */
   readonly renameParty: Option.Option<(marker: string) => OwnerEffect<unknown>>;
 }
@@ -88,7 +101,7 @@ export interface SeedResult {
 const PHASE = 'seed';
 const STAFF_PHASE = 'staff-search';
 /** Catalog's storefront language; the Product's localized facts carry its searchable name there. */
-export const STOREFRONT_LOCALE = 'cs-CZ';
+export const STOREFRONT_LOCALE = 'cs';
 const PARTY_NAME = 'Železářství Kůň s.r.o.';
 const PARTY_REGISTRY = 'party-registry';
 const CATALOG = 'catalog';
@@ -243,11 +256,30 @@ const seedCategory = (context: SeedContext, marker: string) =>
   ).pipe(
     Effect.map((created) =>
       created.pipe(
-        Option.map(({ category }): ProofRecord => ({
-          kind: 'category',
-          marker,
-          resourceId: category.categoryRef.resourceId,
-          resourceType: category.categoryRef.resourceType,
+        Option.map(({ category }) => ({
+          categoryRef: category.categoryRef,
+          record: {
+            kind: 'category',
+            marker,
+            resourceId: category.categoryRef.resourceId,
+            resourceType: category.categoryRef.resourceType,
+          } satisfies ProofRecord,
+          rename: (renamed: string) =>
+            governedAction({
+              audience: CATALOG,
+              candidate: {
+                categoryRef: category.categoryRef,
+                expectedRevision: category.revision,
+                name: `${CATEGORY_NAME} ${renamed}`,
+                reason: reason(context),
+              },
+              execute: executeRenameProductCategoryWithAuthorization,
+              idempotencyKey: idempotencyKey(context, 'category rename'),
+              phase: PHASE,
+              schema: RenameProductCategoryPayloadSchema,
+              session: context.session,
+              step: 'category rename',
+            }),
         })),
       ),
     ),
@@ -255,7 +287,7 @@ const seedCategory = (context: SeedContext, marker: string) =>
 
 /** The Product's localized facts in the storefront language; the name carries `marker`. */
 export const productFacts = (marker: string, ordinal: number) => ({
-  description: longText(STOREFRONT_LOCALE, ordinal, 600),
+  description: longText('cs-CZ', ordinal, 600),
   name: `${PRODUCT_NAME} ${marker}`,
 });
 
@@ -268,7 +300,7 @@ const seedProduct = (context: SeedContext, marker: string) =>
         audience: CATALOG,
         candidate: {
           classification: { kind: 'INDEPENDENT_PRODUCT' },
-          description: longText(STOREFRONT_LOCALE, ORDINAL.product, 600),
+          description: longText('cs-CZ', ORDINAL.product, 600),
           name: `${PRODUCT_NAME} ${marker}`,
           reason: reason(context),
         },
@@ -306,6 +338,7 @@ const seedProduct = (context: SeedContext, marker: string) =>
           revision: created.product.revision,
           variantId: created.variantId,
         } satisfies SeededProduct,
+        productRef,
         record: {
           kind: 'product',
           marker,
@@ -369,11 +402,34 @@ export const seedRun = (context: SeedContext) =>
     const party = yield* seedParty(context, marker(ORDINAL.party));
     const category = yield* seedCategory(context, marker(ORDINAL.category));
     const product = yield* seedProduct(context, marker(ORDINAL.product));
+    if (Option.isSome(category) && Option.isSome(product)) {
+      // The Product hangs under the run Category, so the Category rename is a shared change that reaches it.
+      yield* ownerStep(
+        PHASE,
+        `assign product "${product.value.product.marker}" to category "${category.value.record.marker}"`,
+        governedAction({
+          audience: CATALOG,
+          candidate: {
+            categoryRef: category.value.categoryRef,
+            productRef: product.value.productRef,
+            reason: reason(context),
+          },
+          execute: executeAddProductCategoryAssignmentWithAuthorization,
+          idempotencyKey: idempotencyKey(context, 'category assignment'),
+          phase: PHASE,
+          schema: AddProductCategoryAssignmentPayloadSchema,
+          session: context.session,
+          step: 'category assignment',
+        }),
+        (assigned) => ({ assignmentRevision: assigned.assignmentRevision }),
+      );
+    }
     const project = yield* seedProject(context, marker(ORDINAL.project));
     return {
       archiveProject: project.pipe(Option.map(({ archive }) => archive)),
       product: product.pipe(Option.map((created) => created.product)),
-      records: [...recordOf(party), ...Option.toArray(category), ...recordOf(product), ...recordOf(project)],
+      records: [...recordOf(party), ...recordOf(category), ...recordOf(product), ...recordOf(project)],
+      renameCategory: category.pipe(Option.map(({ rename }) => rename)),
       renameParty: party.pipe(Option.map(({ rename }) => rename)),
     } satisfies SeedResult;
   });

@@ -10,7 +10,7 @@ import { compareApplicationCatalog } from '../src/db/catalog.ts';
 import { CoreDatabase } from '../src/db/client.ts';
 import { coreSearchDocumentConstraintMatches } from '../src/db/search-document-constraint.ts';
 import { loadDatabaseConnectionPair } from '../src/db/config.ts';
-import { SHARED_RUNTIME_IDENTITY } from '../src/db/database-identity-manifest.ts';
+import { ASSORTMENT_REQUEST_IDENTITY, SHARED_RUNTIME_IDENTITY } from '../src/db/database-identity-manifest.ts';
 import type { DatabaseIdentityEnrollment } from '../src/db/database-identity-manifest.ts';
 import { coreIdentityPolicyDescriptors } from '../src/db/identity-policies.ts';
 import type { CoreIdentityPolicyDescriptor } from '../src/db/identity-policies.ts';
@@ -280,7 +280,7 @@ const verifySearchIsolation = (expectedCorePolicies: ExpectedCorePolicies) =>
       !coreSearchDocumentConstraintMatches(documentCheck.definition)
     ) {
       return yield* new DatabaseVerificationError({
-        reason: 'Core Search requires the exact active-v2 document and bounded aggregate constraint',
+        reason: 'Core Search requires the exact document and bounded aggregate constraint',
       });
     }
     return yield* Effect.void;
@@ -1004,8 +1004,10 @@ const verifyAuthBindingIndexes = Effect.gen(function* verifyAuthBindingIndexesEf
 export const verifyCoreDatabaseSchema = (enrollment: DatabaseIdentityEnrollment) => {
   const expectedCorePolicies = corePolicyExpectations(coreIdentityPolicyDescriptors(enrollment));
   const requestRoles = new Set(enrollment.owners.map(({ request }) => request.role));
+  // The readers `core_application_composition_authority_select` names: Core's own logins and every owner's.
   const compositionAuthorityRoles = [
     SHARED_ROLE,
+    ASSORTMENT_REQUEST_IDENTITY.role,
     ...enrollment.owners.flatMap(({ request, worker }) => [request.role, worker.role]),
   ];
   return Effect.gen(function* verifyCoreDatabaseSchemaEffect() {

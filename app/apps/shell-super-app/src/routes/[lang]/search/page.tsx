@@ -98,6 +98,11 @@ const SearchPage = () => {
             })),
           ).map((group) => <SearchModuleGroup group={group} key={group.moduleId} />)
         )}
+        {model.nextPageHref === undefined ? null : (
+          <LinkButton href={model.nextPageHref} severity="secondary">
+            {t('shell.search.next_page')}
+          </LinkButton>
+        )}
       </section>
     );
   return (

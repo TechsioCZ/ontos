@@ -354,31 +354,50 @@ describe('entry-level decisions and member paths', () => {
     );
     // Every other entry has one path per member: a leaf holds on the document or on that member.
     expect(query.sql).toContain(
-      'cross join lateral (select (d.l0 or (case when m.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal and s.lexemes @@ $1::tsquery) else coalesce(m.lexemes @@ $2::tsquery, false) end)) as b0, ',
+      'cross join lateral (select (d.l0 or (case when m.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal and s.lexemes @@ $3::tsquery) else coalesce(m.lexemes @@ $4::tsquery, false) end)) as b0, ',
     );
     expect(query.sql).toContain(
-      'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d join "core"."search_structured_members" m on m.entry_id = d.entry_id cross join lateral',
+      'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d cross join lateral (select m.* from "core"."search_structured_members" m where d.needs_members and m.entry_id = d.entry_id and m.tenant_id = $1::uuid and m.scope_id = $2::bigint offset 0) m cross join lateral',
     );
-    expect(query.sql.endsWith(' where d.needs_members) q')).toBe(true);
-    expect(query.params).toEqual(["'t:triko'", "'t:triko'", "'t:cervene'", "'t:cervene'", "'m:1a'", "'m:1a'"]);
+    expect(query.params).toEqual([
+      ...SCOPE_PARAMS,
+      "'t:triko'",
+      "'t:triko'",
+      "'t:cervene'",
+      "'t:cervene'",
+      "'m:1a'",
+      "'m:1a'",
+    ]);
   });
 
   it('sets one failure bit per filter: terms by id overlap, range per (facet, unit) key, metric ranges none', () => {
     const doc = render(structuredDocSql(planOf(filteredBrowse), sql`true`));
     // The value the scope never allocated has no id; the unknown (facet, unit) key passes no path.
-    expect(doc.params.slice(0, 2)).toEqual(['color', '{4}']);
+    expect(doc.params.slice(0, 4)).toEqual(['color', ...SCOPE_PARAMS, '{4}']);
     expect(doc.sql).toContain(' as r1, 0 as r3 from (');
     const query = render(structuredPathsSql(planOf(filteredBrowse), PAGE_MODE));
     expect(query.sql).toContain(
       '(case when d.t0 = 0 then 1 else 0 end) | (case when d.r1 = 0 then 2 else 0 end) | (case when d.r3 = 0 then 8 else 0 end) as fails from doc d where not d.needs_members',
     );
     expect(query.sql).toContain(
-      'coalesce(m.value_ids && $3::integer[], false) end))) then 1 else 0 end) | (case when not (d.r1 = 2 or (d.r1 = 1 and exists (select 1 from (select n.v from unnest(m.num_ids, m.num_values) n(i, v) where n.i = $4::integer union all ',
+      'coalesce(m.value_ids && $5::integer[], false) end))) then 1 else 0 end) | (case when not (d.r1 = 2 or (d.r1 = 1 and exists (select 1 from (select n.v from unnest(m.num_ids, m.num_values) n(i, v) where n.i = $6::integer union all ',
     );
     expect(query.sql).toContain(
-      'select n.v from "core"."search_structured_value_segments" s cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where m.values_segmented and s.entry_id = m.entry_id and s.value_level = 2 and s.member_ordinal = m.ordinal and s.value_kind = 3 and s.facet_key = $5::text and n.i = $6::integer) n where true and n.v >= $7::numeric and n.v < $8::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
+      'select n.v from "core"."search_structured_value_segments" s cross join lateral unnest(s.key_ids, s.num_values) n(i, v) where m.values_segmented and s.entry_id = m.entry_id and s.value_level = 2 and s.member_ordinal = m.ordinal and s.value_kind = 3 and s.facet_key = $7::text and s.tenant_id = $8::uuid and s.scope_id = $9::bigint and n.i = $10::integer) n where true and n.v >= $11::numeric and n.v < $12::numeric))) then 2 else 0 end) | (case when not (d.r3 = 2 or (d.r3 = 1 and false)) then 8 else 0 end) as fails',
     );
-    expect(query.params).toEqual(['color', '{4}', '{4}', 9, 'width', 9, '60.5', '120']);
+    expect(query.params).toEqual([
+      'color',
+      ...SCOPE_PARAMS,
+      '{4}',
+      '{4}',
+      9,
+      'width',
+      ...SCOPE_PARAMS,
+      9,
+      '60.5',
+      '120',
+      ...SCOPE_PARAMS,
+    ]);
     expect(query.sql.startsWith('select q.*, true as live from (')).toBe(true);
   });
 
@@ -488,9 +507,9 @@ describe('prospective counts', () => {
       sql: 'select p.entry_id, b.own_bit from paths p cross join unnest($1::integer[]) b(own_bit) where p.live and (p.fails & ~b.own_bit) = 0 group by p.entry_id, b.own_bit',
     });
     // The entry part of the values is carried by the lifted entries, the own part by the lifted paths.
-    expect(tv?.query.sql).toContain('join req r on r.key_id = v.key_id and r.own_bit = l.own_bit union all ');
+    expect(tv?.query.sql).toContain('join req r on r.key_id = v.key_id and r.own_bit = v.own_bit union all ');
     expect(tv?.query.sql).toContain(
-      'join req r on r.key_id = v.key_id where p.live and (p.fails & ~r.own_bit) = 0) x group by x.key_id, x.own_bit, x.entry_id',
+      'join req r on r.key_id = v.key_id where (v.fails & ~r.own_bit) = 0) x group by x.key_id, x.own_bit, x.entry_id',
     );
     expect(tc?.query).toEqual({
       params: [],
@@ -761,8 +780,13 @@ describe('page statement', () => {
     ]);
     const query = render(structuredPageStatement(plan));
     expect(query.sql.startsWith('with code as (select k.entry_id, k.member_ordinal')).toBe(true);
-    // No relation is forced to be materialized.
-    expect(query.sql).not.toContain('materialized');
+    // Only the two count incidence streams are fenced before the dictionary join.
+    expect(
+      query.sql
+        .matchAll(/\b(?<name>\w+) as materialized/gu)
+        .map(({ groups }) => groups?.['name'])
+        .toArray(),
+    ).toEqual(['product_values', 'own_values']);
     // The anchor is the row handle, resolved in this read; the page seeks the rows after it.
     expect(unnumbered(query.sql)).toContain(
       'anchor as (select q.* from ranked q where q.entry_id = $n::uuid), page as (select q.* from ranked q join anchor a on ((q.k1, q.k2, q.k3, q.k4 collate "C") > (a.k1, a.k2, a.k3, a.k4 collate "C") or ',
@@ -813,7 +837,9 @@ describe('page statement', () => {
 
     const details = render(structuredPageDetailsStatement(planOf(textQuery), [anchorRowId]));
     // Only the named page rows, every one on its member paths with the leaf bits of each path.
-    expect(unnumbered(details.sql)).toContain('and e.entry_id = any($n::uuid[])');
+    expect(unnumbered(details.sql)).toContain(
+      'unnest($n::uuid[]) p(entry_id) cross join lateral (select e.* from "core"."search_structured_entries" e where e.entry_id = p.entry_id and e.tenant_id = $n::uuid and e.scope_id = $n::bigint offset 0)',
+    );
     expect(details.params).toContain(`{"${anchorRowId}"}`);
     expect(details.sql).toContain('array[b.b0, b.b1, b.b2]::boolean[] as bits');
     // The evidence path: the lowest-ordinal matched path at the best lexical level.

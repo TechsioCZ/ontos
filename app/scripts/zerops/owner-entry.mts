@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Turns one unit's generated Node deploy entry (`<unit>/.output/index.js`, emitted by `modern deploy --deploy-target
- * node`) into `<unit>/dist/zerops-entry.mjs`, which exports `start(port, configureServer)` instead of listening on
- * `PORT` at import; `configureServer` receives the unit's Node server before it listens.
+ * node`) into `<unit>/dist/zerops-entry.mjs`, which exports `start(port, configureServer, reusePort)` instead of
+ * listening on `PORT` at import; `configureServer` receives the unit's Node server before it listens, and `reusePort`
+ * lets several processes of the app host serve the same unit on one loopback port (the kernel spreads connections).
  * The app host imports every owner's entry into one process; all of them resolve their packages through the one
  * installed workspace, so shared dependencies load once. When the unit's API bundle carries a credential store copy,
  * the entry also re-exports that copy's claim, which the host calls before the unit serves
@@ -105,13 +106,13 @@ export const ownerEntrySource = (
       .replace(
         MAIN,
         commonJs
-          ? 'async function start(port, configureServer) {'
-          : 'export async function start(port, configureServer) {',
+          ? 'async function start(port, configureServer, reusePort = false) {'
+          : 'export async function start(port, configureServer, reusePort = false) {',
       )
       .replace(PORT, '')
       .replace(CREATE_SERVER, `${CREATE_SERVER}\n    configureServer(app);\n${AWAIT_LISTENING}`)
       // Owners answer only the host's loopback relay, never the container's private network.
-      .replace('app.listen({', "app.listen({ host: '127.0.0.1',")
+      .replace('app.listen({', "app.listen({ host: '127.0.0.1', reusePort,")
       .replace(MAIN_END, `\n    await listening;\n}${commonJs ? '\nmodule.exports = { start };\n' : '\n'}`)
       .replace(RUN, '')
   );

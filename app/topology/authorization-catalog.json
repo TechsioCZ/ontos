@@ -31,7 +31,6 @@
     "commerce.pricing.source-read",
     "commerce.pricing.source-write",
     "commerce.search.discovery-projection",
-    "commerce.search.product-title-projection",
     "commerce.storefront-client",
     "commerce.storefront-registry.storefront-client",
     "commerce.symmy-demo-catalog-copy",
@@ -1249,6 +1248,15 @@
             "moduleKey": "commerce.catalog",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -10912,6 +10920,15 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -10940,6 +10957,15 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -13884,11 +13910,13 @@
           "actor": {
             "callers": [
               "assortment",
+              "commerce-storefront-api",
               "pricing"
             ],
             "subject": "identity",
             "subjectWorkloads": [
-              "commerce.market-catalog.source-read"
+              "commerce.market-catalog.source-read",
+              "commerce.storefront-client"
             ]
           }
         },
@@ -20200,6 +20228,15 @@
             "moduleKey": "demo.merchandise",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -20226,6 +20263,15 @@
             "moduleKey": "demo.merchandise",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -20854,6 +20900,15 @@
             "moduleKey": "demo.merchandise",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         }
       ],

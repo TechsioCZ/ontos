@@ -17,6 +17,7 @@ import { accessDecisionUnavailable } from '../decision/errors.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import type { AgentConnectionId, PrincipalId, TenantId } from '../ids.ts';
 import { AgentConnectionIdSchema, PrincipalIdSchema, TenantIdSchema } from '../ids.ts';
+import { admissionQuestion, rememberedAdmissionRead } from './admission-reads.ts';
 
 /**
  * The principal kinds `core.principals` holds. v2 has exactly one acting subject kind — a verified
@@ -91,6 +92,9 @@ const kindsIn = (transaction: CoreTransaction, query: PrincipalKindQuery, enroll
     Effect.andThen((scoped) => selectKind(scoped, query)),
   );
 
+/** The kind of the queried principal, read in its scope. */
+const PrincipalKindQuestion = admissionQuestion<Effect.Success<ReturnType<typeof kindsIn>>>('principal-kind');
+
 const principalKindUnavailable = (cause?: unknown) =>
   accessDecisionUnavailable('The acting principal could not be read from Core identity', cause);
 
@@ -121,9 +125,15 @@ const readKindEffect = Effect.fn('AccessPrincipalKinds.readKind')(function* read
   query: PrincipalKindQuery,
   transaction?: CoreTransaction,
 ) {
-  const rows = yield* transaction === undefined
-    ? database.executor.transaction((opened) => kindsIn(opened, query, database.enrollment))
-    : kindsIn(transaction, query, database.enrollment);
+  // One admission asks this once (`rememberedAdmissionRead`): the kind of the queried principal, read in its scope.
+  const rows = yield* rememberedAdmissionRead(
+    PrincipalKindQuestion,
+    [query.tenantId, query.principalId, query.scope.tenantId, query.scope.legalEntityId ?? ''],
+    transaction !== undefined,
+    transaction === undefined
+      ? database.executor.transaction((opened) => kindsIn(opened, query, database.enrollment))
+      : kindsIn(transaction, query, database.enrollment),
+  );
   const [row] = rows;
   return row === undefined ? Option.none<AccessPrincipalKind>() : decodePrincipalKind(row.kind);
 });

@@ -52,7 +52,12 @@ import type {
   ShellInstalledCatalog,
 } from '../modules/installed-module-catalog.ts';
 import { ontosSearchAdoption } from './adoption.ts';
-import type { OntosSearchAdoptionReport, OntosSearchIndexedUnit, OntosSearchVisibility } from './adoption.ts';
+import type {
+  OntosSearchAdoption,
+  OntosSearchAdoptionReport,
+  OntosSearchIndexedUnit,
+  OntosSearchVisibility,
+} from './adoption.ts';
 import {
   ONTOS_SEARCH_BINDING,
   ONTOS_SEARCH_LEXICAL_POLICY,
@@ -86,6 +91,22 @@ import { ShellProviderUnavailableError } from './provider-contracts.ts';
  * caller's own list access shows, but that discovery cannot (fully) search for this caller.
  */
 
+/** An indexed unit with the fingerprint of the registration it is indexed under, in the neutral profile. */
+export interface OntosSearchReleaseUnit extends OntosSearchIndexedUnit {
+  readonly registrationFingerprint: string;
+}
+
+/**
+ * What discovery needs of one installed release and nothing of a caller: its adoption and the
+ * fingerprints every decision is bound to. A release's catalog is immutable, so this is computed
+ * once per composition revision (`OntosSearchFactoryLive`), never once per request.
+ */
+export interface OntosSearchRelease {
+  readonly indexed: readonly OntosSearchReleaseUnit[];
+  readonly profileFingerprint: string;
+  readonly reports: OntosSearchAdoption['reports'];
+}
+
 /** What the governed admission phase reads, all bound to its one transaction. */
 export interface OntosSearchAdmissionDependencies {
   /** The one batched list question of the request's access gate. */
@@ -95,6 +116,10 @@ export interface OntosSearchAdmissionDependencies {
     InstalledModuleCatalogUnavailableError
   >;
   readonly moduleStates: Pick<TenantModuleStateServiceContract, 'getTenantModuleStates'>;
+  /** The release view of the request's catalog (`ontosSearchRelease`, once per composition revision). */
+  readonly release: (
+    catalog: Pick<ShellInstalledCatalog, 'composition' | 'contracts'>,
+  ) => Effect.Effect<OntosSearchRelease, ShellProviderUnavailableError>;
 }
 
 /** The governed operation one discovery runs in: its trusted scope and its trusted operation time. */
@@ -129,6 +154,24 @@ const unavailable = (kind?: string): ShellProviderUnavailableError =>
   new ShellProviderUnavailableError(kind === undefined ? {} : { cause: { kind } });
 const reject = (code: OntosSearchRequestRejected['code']) => Effect.fail(new OntosSearchRequestRejected({ code }));
 
+/** The release view of one installed catalog: its adoption, the profile fingerprint and each unit's fingerprint. */
+export const ontosSearchRelease = Effect.fn('OntosSearch.release')(function* release(
+  catalog: Pick<ShellInstalledCatalog, 'contracts'>,
+): Effect.fn.Return<OntosSearchRelease, ShellProviderUnavailableError> {
+  const profileFingerprint = yield* ontosSearchProfileFingerprint.pipe(
+    Effect.mapError((failure) => unavailable(failure._tag)),
+  );
+  const { indexed, reports } = ontosSearchAdoption(catalog);
+  return {
+    indexed: indexed.map((unit) => ({
+      ...unit,
+      registrationFingerprint: coreSearchStaffRegistrationFingerprint(unit.registration, profileFingerprint),
+    })),
+    profileFingerprint,
+    reports,
+  };
+});
+
 /** Core's longest exact code value, in Unicode scalars. */
 const MAX_CODE_SCALARS = 240;
 const UNICODE_SCALAR = /[\s\S]/gu;
@@ -151,71 +194,6 @@ const ContinuationSchema = Schema.StringFromBase64Url.pipe(
 const decodeContinuation = Schema.decodeUnknownEffect(ContinuationSchema);
 const encodeContinuation = Schema.encodeEffect(ContinuationSchema);
 
-/*
- * Mandatory predicates. Only these standalone phrases and `key:value` directives convey mandatory
- * intent; ordinary mentions stay text. The unified corpus evaluates no archive or role predicate,
- * so a request that carries one is refused, never answered as if the restriction held.
- */
-const MANDATORY_PHRASE =
-  /(?<!\S)(?:customers? only|suppliers? only|(?:include )?archived only|only include archived|do not include archived|include archived|exclude archived|active only|only archived|roles? only)(?!\S)/giu;
-const DIRECTIVE = /(?<!\S)(?<key>includearchived|role):(?<value>\S*)/giu;
-
-/** The mandatory predicates a staff request can carry. */
-const PREDICATE_KEYS = ['archive', 'role'] as const;
-const PredicateKeySchema = Schema.Literals(PREDICATE_KEYS);
-/** One mandatory predicate: its key and value, or no value when the phrase names none. */
-interface MandatoryPredicate {
-  readonly key: typeof PredicateKeySchema.Type;
-  readonly value?: string;
-}
-
-const phrasePredicate = (phrase: string): MandatoryPredicate => {
-  const clause = phrase.toLowerCase();
-  if (clause.startsWith('customer')) {
-    return { key: 'role', value: 'CUSTOMER' };
-  }
-  if (clause.startsWith('supplier')) {
-    return { key: 'role', value: 'SUPPLIER' };
-  }
-  if (clause.startsWith('role')) {
-    return { key: 'role' };
-  }
-  if (clause === 'include archived') {
-    return { key: 'archive', value: 'true' };
-  }
-  return clause === 'exclude archived' || clause === 'active only'
-    ? { key: 'archive', value: 'false' }
-    : { key: 'archive' };
-};
-
-const directivePredicate = (key: string, value: string): MandatoryPredicate => {
-  if (key.toLowerCase() === 'role') {
-    const role = value.toUpperCase();
-    return role === 'CUSTOMER' || role === 'SUPPLIER' ? { key: 'role', value: role } : { key: 'role' };
-  }
-  const archived = value.toLowerCase();
-  return archived === 'true' || archived === 'false' ? { key: 'archive', value: archived } : { key: 'archive' };
-};
-
-/** Every mandatory predicate of a request: its explicit filters, phrases and directives. */
-const mandatoryPredicates = (request: OntosSearchRequest, query: string): readonly MandatoryPredicate[] => [
-  ...(request.includeArchived === undefined
-    ? []
-    : [{ key: 'archive', value: String(request.includeArchived) } as const]),
-  ...(request.role === undefined ? [] : [{ key: 'role', value: request.role } as const]),
-  ...[...query.replaceAll(/\s+/gu, ' ').matchAll(MANDATORY_PHRASE)].map(([phrase]) => phrasePredicate(phrase)),
-  ...[...query.matchAll(DIRECTIVE)].map(({ groups }) =>
-    directivePredicate(groups?.['key'] ?? '', groups?.['value'] ?? ''),
-  ),
-];
-
-/** Whether the predicates contradict each other or one names no single supported value. */
-const contradictory = (predicates: readonly MandatoryPredicate[]): boolean =>
-  predicates.some(({ value }) => value === undefined) ||
-  PREDICATE_KEYS.some(
-    (key) => new Set(predicates.flatMap((predicate) => (predicate.key === key ? [predicate.value] : []))).size > 1,
-  );
-
 /** What one admitted request searches: its lexical terms and the whole query as one exact identifier. */
 interface AdmittedRequest {
   readonly after: Option.Option<CoreSearchStructuredCursorInput>;
@@ -233,9 +211,9 @@ const admitRequest = Effect.fn('OntosSearch.admitRequest')(function* admitReques
   if (!isCoreSearchPostgresText(query)) {
     return yield* reject('text');
   }
-  const predicates = mandatoryPredicates(request, query);
-  if (predicates.length > 0) {
-    return yield* reject(contradictory(predicates) ? 'conflict' : 'filter');
+  // Only the request's explicit fields are filters. The query itself is always text.
+  if (request.includeArchived !== undefined || request.role !== undefined) {
+    return yield* reject('filter');
   }
   const terms = tokenizeLexicalText(query).map(({ surface }) => surface);
   if (terms.length > ONTOS_SEARCH_MAX_TERMS) {
@@ -341,10 +319,10 @@ const scopeQuestions = (legalEntityScope: LegalEntityScope, scope: OperationalSc
 
 /** One list question of one indexed unit, in one company context. */
 interface UnitQuestion extends ScopeQuestion {
-  readonly indexed: OntosSearchIndexedUnit;
+  readonly indexed: OntosSearchReleaseUnit;
 }
 
-const unitQuestions = (indexed: OntosSearchIndexedUnit, scope: OperationalScope): readonly UnitQuestion[] =>
+const unitQuestions = (indexed: OntosSearchReleaseUnit, scope: OperationalScope): readonly UnitQuestion[] =>
   scopeQuestions(indexed.carrier.legalEntityScope, scope).map((question) => ({ ...question, indexed }));
 
 /** One question's answers: its row admission and the whole answer of each of its unit's field read gates. */
@@ -436,7 +414,6 @@ const decideQuestion = (
   { indexed, tenantWide }: UnitQuestion,
   { fields, row }: QuestionAnswers,
   scope: OperationalScope,
-  profileFingerprint: string,
 ): readonly UnitDecision[] => {
   const { carrier, unit } = indexed;
   if (row.unsupportedDimensions.length > 0) {
@@ -466,7 +443,7 @@ const decideQuestion = (
       hiddenWeightClasses,
       legalEntityIds: tenantWide || legalEntityId === undefined ? [] : [legalEntityId],
       predicate,
-      registrationFingerprint: coreSearchStaffRegistrationFingerprint(indexed.registration, profileFingerprint),
+      registrationFingerprint: indexed.registrationFingerprint,
       tenantWide,
       unit,
     },
@@ -507,14 +484,13 @@ interface UnitDecisions {
  */
 type DecideArguments = readonly [
   access: OntosSearchAdmissionDependencies['access'],
-  units: readonly OntosSearchIndexedUnit[],
+  units: readonly OntosSearchReleaseUnit[],
   visible: readonly VisibleReport[],
   operation: OntosSearchOperation,
-  profileFingerprint: string,
 ];
 
 const decideUnits = Effect.fn('OntosSearch.decideUnits')(function* decideUnits(
-  ...[access, units, visible, { now, scope }, profileFingerprint]: DecideArguments
+  ...[access, units, visible, { now, scope }]: DecideArguments
 ): Effect.fn.Return<UnitDecisions, ShellProviderUnavailableError> {
   const question = (
     accessDeclaration: ListManyInput['carrier']['accessDeclaration'],
@@ -549,7 +525,7 @@ const decideUnits = Effect.fn('OntosSearch.decideUnits')(function* decideUnits(
     if (row === undefined) {
       return [];
     }
-    const decided = decideQuestion(unitQuestion, { fields, row }, scope, profileFingerprint);
+    const decided = decideQuestion(unitQuestion, { fields, row }, scope);
     const { carrier, unit } = unitQuestion.indexed;
     return carrier.legalEntityScope === 'optional' &&
       scope.legalEntityId === undefined &&
@@ -692,7 +668,7 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
   if (admitted.terms.length === 0 && Option.isNone(admitted.code)) {
     return yield* noPopulation([]);
   }
-  const adoption = ontosSearchAdoption(catalog);
+  const adoption = yield* dependencies.release(catalog);
   const visible = adoption.reports.flatMap((report): VisibleReport[] =>
     report.visibility === undefined ? [] : [{ report, visibility: report.visibility }],
   );
@@ -709,16 +685,7 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
   if (active.length === 0 && activeReports.length === 0) {
     return yield* noPopulation([]);
   }
-  const fingerprint = yield* ontosSearchProfileFingerprint.pipe(
-    Effect.mapError((failure) => unavailable(failure._tag)),
-  );
-  const { authorized, reports } = yield* decideUnits(
-    dependencies.access,
-    active,
-    activeReports,
-    operation,
-    fingerprint,
-  );
+  const { authorized, reports } = yield* decideUnits(dependencies.access, active, activeReports, operation);
   if (authorized.length === 0) {
     return yield* noPopulation(reports);
   }
@@ -727,7 +694,7 @@ export const prepareOntosSearch = Effect.fn('OntosSearch.prepare')(function* pre
     compositionRevision,
     kind: 'page',
     reports,
-    request: pageRequest(admitted, fingerprint, scope.tenantId),
+    request: pageRequest(admitted, adoption.profileFingerprint, scope.tenantId),
     scope,
   };
 });

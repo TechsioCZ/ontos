@@ -129,8 +129,6 @@ export const connect = (overrides: Partial<ResolvedAgentConnection> = {}): Resol
 export interface AuthoritySpec {
   /** The agent's own membership end dates; they default to the person's, as in a real scope. */
   readonly agentMembershipDeadlines?: readonly AuthorityDeadline[];
-  /** The port also offers the batched cell read, answering each query exactly as `readCells` does. */
-  readonly batchReads?: boolean;
   readonly cells: readonly AuthorityCell[];
   readonly configureBases?: readonly AccessConfigureBasis[];
   readonly configureUnavailable?: boolean;
@@ -175,10 +173,14 @@ export const makeAuthority = (spec: AuthoritySpec) => {
         candidate.capabilityKey === query.capabilityKey &&
         candidate.mode === query.mode,
     );
-  const single: DecisionAuthorityPort = {
+  const port: DecisionAuthorityPort = {
     readCells: (query: AuthorityCellQuery) => {
       calls.readCells += 1;
       return Effect.succeed(cellsOf(query));
+    },
+    readCellsMany: (queries) => {
+      calls.readCellsMany += 1;
+      return Effect.succeed(queries.map(cellsOf));
     },
     // The fixture models one tenant whose every named company is its own.
     readCompanyOwnership: () => {
@@ -227,16 +229,6 @@ export const makeAuthority = (spec: AuthoritySpec) => {
       return Effect.succeed(spec.teamMembers?.get(holderId(query.holder)) ?? []);
     },
   };
-  const port: DecisionAuthorityPort =
-    spec.batchReads === true
-      ? {
-          ...single,
-          readCellsMany: (queries) => {
-            calls.readCellsMany += 1;
-            return Effect.succeed(queries.map(cellsOf));
-          },
-        }
-      : single;
   return { calls, port };
 };
 

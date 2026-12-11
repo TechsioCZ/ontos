@@ -32,7 +32,7 @@ import type { ProjectListRow } from './project-persistence.service.ts';
 const SHOWN = { display: true, match: true } as const;
 
 /** A Project's entry version: its last change time, which grows with every change. */
-const projectStaffVersion = (project: ProjectListRow): string => String(project.updatedAt.getTime());
+const projectStaffVersion = (project: ProjectListRow): string => String(project.revision);
 
 /** The staff entry of one listed Project. */
 export const projectStaffIndexEntry = (project: ProjectListRow): ProjectStaffIndexEntry => ({

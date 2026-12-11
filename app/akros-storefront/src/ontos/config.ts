@@ -25,7 +25,9 @@ export const getConfig = () => {
   );
   const environment = process.env.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT;
   return {
-    apiKey: process.env.ONTOS_AKROS_STOREFRONT_API_KEY,
+    /** The Storefront client this instance is registered as (client_credentials at the Shell). */
+    clientId: process.env.ONTOS_STOREFRONT_CLIENT_ID,
+    clientSecret: process.env.ONTOS_STOREFRONT_CLIENT_SECRET,
     cutPilotEnabled:
       legalEntityId === DEFAULT_LEGAL_ENTITY_ID &&
       environment === "development" &&

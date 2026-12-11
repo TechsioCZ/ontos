@@ -17,7 +17,7 @@ import {
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { AccessIntentLive, decisionAuthorityOf } from '../../src/access/enforcement/intent-reader.ts';
 import { AccessIntent } from '../../src/access/decision/authority.ts';
-import type { AccessIntentSource } from '../../src/access/decision/authority.ts';
+import type { AccessIntentSource, AuthorityCell, AuthorityCellQuery } from '../../src/access/decision/authority.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import {
   TenantIntentLoader,
@@ -56,6 +56,10 @@ import { at, cell, makeAuthority, makeCheck, person, principalHolder, tenant } f
  * `set transaction isolation level repeatable read` inside the owner transaction, which PostgreSQL
  * refuses once a query has run.
  */
+
+/** An intent that holds no cell for any query. */
+const noCellsOf = (queries: readonly AuthorityCellQuery[]) =>
+  Effect.succeed(queries.map((): readonly AuthorityCell[] => []));
 
 const ACTION_OWNER = {
   access: 'write',
@@ -169,7 +173,7 @@ const nativeActionBinding = (writerLocks = 0) =>
       authorityFor: () => request.port,
       joined: () => ({ authorityFor: () => joined.port }),
     };
-    const decisionLog = { record: () => Effect.void };
+    const decisionLog = { record: () => Effect.void, recordAll: () => Effect.void };
     const candidates = { listCandidateIds: () => Effect.succeed([]) };
     const principalKinds = { readKind: () => Effect.succeed(Option.some('human' as const)) };
     const gate = makeAccessDecisionService({
@@ -319,7 +323,7 @@ it.effect('a bound decision reads the request authority until a transaction is n
     const request = makeAuthority(spec);
     const joined = makeAuthority(spec);
     const check = makeCheck({ authority: spec });
-    const decisionLog = { record: () => Effect.void };
+    const decisionLog = { record: () => Effect.void, recordAll: () => Effect.void };
     const legalEntities = { listCandidateIds: () => Effect.succeed([]) };
     const principalKinds = { readKind: () => Effect.succeed(Option.some('human' as const)) };
     const intent: AccessIntentSource = {
@@ -446,6 +450,7 @@ it.layer(NodeCrypto.layer)(
           intent: {
             authorityFor: () => ({
               readCells: () => Effect.succeed([]),
+              readCellsMany: noCellsOf,
               readCompanyOwnership: () => Effect.succeed(false),
               readConfigureBases: () => Effect.succeed([]),
               readConnection: () => Effect.succeed(Option.none()),

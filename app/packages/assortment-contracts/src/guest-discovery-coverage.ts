@@ -309,6 +309,11 @@ export type GuestCoverageVerifyRequest = typeof GuestCoverageVerifyRequestSchema
  */
 export const GuestCoverageVerifyResponseSchema = Schema.Union([
   Schema.Struct({ status: current, ...validity }).check(orderedValidity),
+  Schema.Struct({
+    rejectedProductRefs: PageProductRefsSchema,
+    status: Schema.Literal('CATCHING_UP'),
+    ...validity,
+  }).check(orderedValidity),
   Schema.Struct({ status: stale }),
   Schema.Struct({ status: unverifiable }),
 ]);

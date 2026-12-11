@@ -10,13 +10,13 @@ import { dictionaryFor } from "@/i18n";
 import { MarketProvider } from "@/ontos/market-context";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { browserAt, serveHttp } from "../support/http";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const locales = ["cs", "sk", "en"] as const;
 const originalPath = window.location.href;
 const email = "locale@example.test";
 const password = crypto.randomUUID();
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
-const ownerBase = "/shell-super-app-api/commerce-customer-context";
 const navigations: string[] = [];
 // Explicit framework input: every router action is observable, without replacing next/navigation.
 const router = {
@@ -51,6 +51,13 @@ interface OwnerRefusal {
 
 let ownerBody: OwnerRefusal;
 
+/** The portal realm as the edge relays it: every request answers the test's status and body. */
+const portalRealm = ownerDouble((owner) =>
+  owner.path.startsWith("/api/portal-auth/")
+    ? Response.json(ownerBody, { status: ownerStatus })
+    : Response.json({ message: `Unexpected request: ${owner.path}` }, { status: 404 }),
+);
+
 beforeEach(async () => {
   navigations.length = 0;
   ownerStatus = 503;
@@ -63,21 +70,10 @@ beforeEach(async () => {
       request.headers.set("origin", network.origin);
       return await POST(request);
     }
-    if (path === "/shell-super-app-api/auth/api-key/gateway-context") {
-      return Response.json({
-        apiBaseUrl: ownerBase,
-        compositionRevision: "a".repeat(64),
-        expiresAt: Date.now() + 60_000,
-        token: "locale-test-gateway-assertion",
-      });
-    }
-    if (path.startsWith(`${ownerBase}/api/portal-auth/`)) {
-      return Response.json(ownerBody, { status: ownerStatus });
-    }
-    return Response.json({ message: `Unexpected request: ${path}` }, { status: 404 });
+    return await portalRealm(request);
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "locale-test-api-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
 
@@ -111,10 +107,8 @@ const submit = (id: string) => {
 const browserRequests = () =>
   network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/account");
 
-const ownerRequests = () =>
-  network.requests.filter((request) =>
-    new URL(request.url).pathname.startsWith(`${ownerBase}/api/portal-auth/`),
-  );
+const ownerRequests = async () =>
+  await relayedCalls(network.requests, (owner) => owner.path.startsWith("/api/portal-auth/"));
 
 const requestAt = (requests: Request[], index: number) => {
   const request = requests.at(index);
@@ -162,10 +156,9 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
     expect(request.method).toBe("POST");
     expect(request.headers.get(MARKET_LOCALE_HEADER)).toBe(locale);
     expect(await requestBody(request)).toMatchObject({ email, operation });
-    expect(ownerRequests()).toHaveLength(1);
-    const owner = requestAt(ownerRequests(), 0);
-    expect(new URL(owner.url).pathname).toBe(`${ownerBase}/api/portal-auth${ownerPath}`);
-    expect(owner.method).toBe("POST");
+    const owners = await ownerRequests();
+    expect(owners).toHaveLength(1);
+    expect(owners[0]).toMatchObject({ method: "POST", path: `/api/portal-auth${ownerPath}` });
     expect(navigations).toEqual([]);
   };
 
@@ -206,7 +199,8 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
     expect(alert.textContent).toBe(copy.server.account.unavailable);
     await expectSingleRequest("register", "/enrollment/start");
     const initialBody = await requestAt(browserRequests(), 0).clone().text();
-    const firstKey = requestAt(ownerRequests(), 0).headers.get("idempotency-key");
+    const [first] = await ownerRequests();
+    const firstKey = first?.idempotencyKey;
     expect(firstKey).toMatch(/^storefront-enrollment:[\da-f-]{36}$/u);
     expect(await requestBody(requestAt(browserRequests(), 0))).toMatchObject({
       password,
@@ -220,11 +214,12 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
       copy.server.account.unavailable,
     );
     await settleBrowser();
-    expect(ownerRequests()).toHaveLength(2);
+    expect(await ownerRequests()).toHaveLength(2);
     expect(browserRequests()).toHaveLength(2);
     expect(await requestAt(browserRequests(), 1).clone().text()).toBe(initialBody);
     expect(requestAt(browserRequests(), 1).headers.get(MARKET_LOCALE_HEADER)).toBe(locale);
-    expect(requestAt(ownerRequests(), 1).headers.get("idempotency-key")).toBe(firstKey);
+    const [, second] = await ownerRequests();
+    expect(second?.idempotencyKey).toBe(firstKey);
   });
 
   it("shows the localized resend refusal with an email-only owner request", async () => {
@@ -240,6 +235,7 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
       email,
       operation: "resend-verification",
     });
-    expect(await requestBody(requestAt(ownerRequests(), 0))).toEqual({ email });
+    const [sent] = await ownerRequests();
+    expect(sent?.query).toEqual({ email });
   });
 });

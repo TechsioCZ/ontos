@@ -268,6 +268,7 @@ const realScopeResolver = (registeredCompanies: readonly string[], companies: re
     makeAccessDecisionService({
       authorityFor: () => ({
         readCells: () => Effect.die('A workload subject reads no authority cells'),
+        readCellsMany: () => Effect.die('A workload subject reads no authority cells'),
         // This fixture's tenant owns every company it names, so the ownership fence admits and the
         // registration fence is the one under test here (O88, D6).
         readCompanyOwnership: () => Effect.succeed(true),
@@ -276,7 +277,7 @@ const realScopeResolver = (registeredCompanies: readonly string[], companies: re
         readTeamIds: () => Effect.die('A workload subject reads no teams'),
       }),
       check: { checkBulk: () => Effect.die('A workload subject never asks the engine') },
-      decisionLog: { record: () => Effect.void },
+      decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       legalEntities: {
         listCandidateIds: () => Effect.succeed(companies.map((company) => LegalEntityIdSchema.make(company))),
       },
@@ -575,6 +576,11 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
   const moduleStates = moduleStatesFor(installedModulesOf(snapshot.composition.modules, input), input.moduleState);
   const callerKeyId = input.providerKeyId ?? sourceKeyId;
   const callerKind = input.callerKind ?? 'service';
+  // Issued for the catalog build of the release under test, exactly as the platform attests it.
+  const attestedCatalog = attestedForCatalogBuild(catalogEnrolment, {
+    composition: { revision: input.attestedRevision ?? selectedCatalog.composition.revision },
+    contracts: installed.contracts,
+  });
   const result = yield* Effect.exit(
     issueDelegatedGatewayContextAssertion({
       payload,
@@ -604,13 +610,9 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
       // The platform enrolled the catalog module's credential; its binding is derived from the installed release.
       Effect.provideService(ModuleCredentialEnrolmentSource, {
         load: Effect.succeed([catalogEnrolment]),
-        // Issued for the catalog build of the release under test, exactly as the platform attests it.
-        loadAttested: Effect.succeed([
-          attestedForCatalogBuild(catalogEnrolment, {
-            composition: { revision: input.attestedRevision ?? selectedCatalog.composition.revision },
-            contracts: installed.contracts,
-          }),
-        ]),
+        loadAttested: Effect.succeed([attestedCatalog]),
+        loadAttestedOf: (providerKeyId: string) =>
+          Effect.succeed(attestedCatalog.providerKeyId === providerKeyId ? [attestedCatalog] : []),
       }),
       Effect.provideService(ShellInstalledModuleCatalog, {
         load:
@@ -744,6 +746,8 @@ it.effect(
       expect(result.ledgerClaims).toBe(1);
       expect(result.signingAttempts).toBe(1);
       expect(result.registrarInputs).toHaveLength(1);
+      // The calling module reaches the approved owner release at its own backend, not through the Shell's relay.
+      expect(exit.value.apiBaseUrl).toBe('https://party-registry.example.test/party-registry-api');
     }),
 );
 

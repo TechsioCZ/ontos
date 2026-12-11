@@ -189,7 +189,7 @@ const nativeGoverningGate = (
         }),
       },
       currentness: { read: () => Effect.succeed([{ revision: 1, scopeId: 'governing-read-fixture-revision' }]) },
-      decisionLog: { record: () => Effect.void },
+      decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       intent,
       principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
     };
@@ -340,7 +340,7 @@ const revocableGoverningGate = Effect.fn('GoverningReadFixture.revocable')(funct
       candidates: { listCandidateIds: () => Effect.succeed([]) },
       check: makeCheck({ authority: spec }).port,
       currentness: { read: () => Effect.succeed([{ revision: 1, scopeId: 'governing-read-replay-revision' }]) },
-      decisionLog: { record: () => Effect.void },
+      decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
       intent: { authorityFor: () => authority, joined: () => ({ authorityFor: () => authority }) },
       principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
     });

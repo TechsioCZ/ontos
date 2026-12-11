@@ -44,6 +44,7 @@ const context = {
   purpose: 'storefront_discovery',
   storefront: {
     allowedChannels: ['B2C'],
+    allowedOrigins: [],
     effectiveAt: '2026-12-01T10:00:00.000Z',
     effectiveInterval: { effectiveFrom: '2026-11-01T00:00:00.000Z' },
     lifecycle: 'ACTIVE',

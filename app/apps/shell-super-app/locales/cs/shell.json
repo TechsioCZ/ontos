@@ -830,6 +830,7 @@
       "label": "Hledat",
       "legal_entity": "Právní subjekt",
       "name_hidden": "Název není viditelný",
+      "next_page": "Další stránka",
       "partial": "Někteří poskytovatelé vyhledávání jsou dočasně nedostupní. Zobrazujeme dostupné výsledky.",
       "reconciliation_required": "Vyžaduje sjednocení",
       "roles": {

@@ -4,6 +4,7 @@ import { FetchHttpClient } from "effect/http";
 import { expect, it } from "effect-rstest";
 import { portalWeb } from "../src/ontos/portal-http";
 import { readConfiguration } from "../src/ontos/config";
+import { TEST_ACCESS_TOKEN, ownerFetch, storefrontClientEnvironment } from "./support/owner-relay";
 
 afterEach(() => {
   rs.restoreAllMocks();
@@ -18,27 +19,21 @@ for (const [ownerStatus, ownerOutcome, expected] of [
 ] as const) {
   it.effect(`consumes a provider mail token once and fixes the landing after ${ownerOutcome}`, () =>
     Effect.gen(function* verificationWireBoundary() {
-      rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "test-storefront-key");
+      rs.stubEnv(
+        "ONTOS_STOREFRONT_CLIENT_ID",
+        storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_ID,
+      );
+      rs.stubEnv(
+        "ONTOS_STOREFRONT_CLIENT_SECRET",
+        storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+      );
       rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", "71000000-0000-4000-8000-000000000098");
       rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000099");
       rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
       yield* readConfiguration(process.env);
       const calls: { headers: Headers; method: string; url: URL }[] = [];
-      const fetch: typeof globalThis.fetch = (input, init) => {
-        const request = new Request(input, init);
-        const url = new URL(request.url);
-        calls.push({ headers: request.headers, method: request.method, url });
-        const gateway = url.pathname.endsWith("/auth/api-key/gateway-context");
-        if (gateway) {
-          return Promise.resolve(
-            Response.json({
-              apiBaseUrl: "/shell-super-app-api/gateway/commerce-customer-context",
-              compositionRevision: "a".repeat(64),
-              expiresAt: 9_999_999_999,
-              token: "test-audience-assertion",
-            }),
-          );
-        }
+      const fetch = ownerFetch((request) => {
+        calls.push({ headers: request.headers, method: request.method, url: new URL(request.url) });
         if (ownerStatus === 503) {
           return Promise.resolve(
             Response.json(
@@ -81,7 +76,7 @@ for (const [ownerStatus, ownerOutcome, expected] of [
             },
           }),
         );
-      };
+      }, []);
       const response = yield* Effect.promise(
         async () =>
           await portalWeb.handler(
@@ -97,23 +92,19 @@ for (const [ownerStatus, ownerOutcome, expected] of [
             Context.make(FetchHttpClient.Fetch, fetch),
           ),
       );
-      expect(calls).toHaveLength(2);
+      expect(calls).toHaveLength(1);
       expect(response.status).toBe(303);
       expect(response.headers.get("location")).toBe(`/cs/prihlaseni?verification=${expected}`);
       expect(response.headers.get("set-cookie")).toBeNull();
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-      expect(calls).toHaveLength(2);
-      const [gateway, verification] = calls;
-      expect(gateway?.headers.get("x-api-key")).toBe("test-storefront-key");
-      expect(verification?.url.origin).toBe("https://shell.example");
-      expect(verification?.url.pathname).toContain(
-        "/shell-super-app-api/gateway/commerce-customer-context/",
-      );
+      expect(calls).toHaveLength(1);
+      const [verification] = calls;
+      expect(verification?.url.pathname).toContain("/commerce-customer-context/");
       expect(verification?.url.pathname).toContain("/api/portal-auth/verify-email");
       expect(verification?.url.searchParams.get("token")).toBe("test-token");
       expect(verification?.url.searchParams.has("callbackURL")).toBe(false);
-      expect(verification?.headers.get("authorization")).toBe("Bearer test-audience-assertion");
+      expect(verification?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
       expect(verification?.headers.get("cookie")).toBeNull();
       expect(verification?.headers.get("origin")).toBeNull();
       expect(verification?.method).toBe("GET");

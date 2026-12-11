@@ -6,7 +6,7 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import { AccessIntent } from '../../src/access/decision/authority.ts';
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { AccessPrincipalKindSource } from '../../src/access/enforcement/actor.ts';
-import { AccessDecisionLogBatch } from '../../src/access/enforcement/decision-log-batch.ts';
+import { AccessDecisionLog } from '../../src/access/enforcement/decision-log.ts';
 import {
   SubjectAccessInspection,
   SubjectAccessInspectionLive,
@@ -57,7 +57,8 @@ const live = Effect.fn('SubjectInspectionTest.live')(function* live(snapshot: Ac
             return Effect.succeed(Option.some('human'));
           },
         }),
-        Layer.succeed(AccessDecisionLogBatch, {
+        Layer.succeed(AccessDecisionLog, {
+          record: () => Effect.die('subject inspection writes its rows together'),
           recordAll: (entries) => {
             for (const entry of entries) {
               expect(entry.scope).toBe(requesterScope);

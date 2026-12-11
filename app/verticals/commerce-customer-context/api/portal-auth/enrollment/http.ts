@@ -8,23 +8,20 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import type { HttpServerRequest } from 'effect/http';
 
 import { bindGovernedActionHttp } from '@app/core-runtime/http/action-runner';
-import type {
-  ActionCoreError,
-  ActionRegistration,
-  DomainEventContractMap,
-  TrustedPrincipalContext,
-} from '@app/core-runtime';
+import type { TrustedPrincipalContext } from '@app/core-runtime';
+import { ActionRequestHashConflict } from '@app/core-runtime';
 
 import {
-  authenticateDirectOperationPrincipal,
-  verifyOperationPrincipalWithoutRedemption,
+  authenticateStorefrontRealmCaller,
+  verifyStorefrontRealmCallerWithoutRedemption,
 } from '../../auth/action-principal.ts';
 import { commerceCustomerContextApi } from '../../../shared/api.ts';
+import type { ClaimPortalEnrollmentTransitionPayload } from '../../../shared/actions/claim-portal-enrollment-transition.ts';
 import { claimPortalEnrollmentTransitionAction } from '../../../src/actions/claim-portal-enrollment-transition.action.ts';
 import { startPortalEnrollmentAction } from '../../../src/actions/start-portal-enrollment.action.ts';
 import { CommerceEnrollmentContinuation } from '../../../src/enrollment/continuation/enrollment-continuation.ts';
@@ -57,7 +54,7 @@ import {
 } from '../../../src/enrollment/journeys/retail-enrollment-restart.ts';
 import type { StartPortalEnrollmentPayload } from '../../../shared/actions/start-portal-enrollment.ts';
 import { readCurrentRetailEnrollment } from '../../../src/enrollment/attempts/registration-persistence.ts';
-import { attemptUnavailable } from '../../../src/enrollment/attempts/errors.ts';
+import { attemptUnavailable, CommerceEnrollmentAttemptUnavailable } from '../../../src/enrollment/attempts/errors.ts';
 import type { CommerceEnrollmentAttemptError } from '../../../src/enrollment/attempts/errors.ts';
 import { readCounterpartyInvitationClaimability } from '../../../src/persistence/access-persistence.ts';
 import type {
@@ -97,15 +94,16 @@ import { commercePortalAuthEnrollmentSessionSubject } from './session-subject.ts
 import { advanceEnrollmentWithinRequest } from './request-continuation.ts';
 import {
   answerEnrollmentFailure,
-  answerEnrollmentActionFailure,
   answerEnrollmentOwnerFailure,
   commercePortalAuthEnrollmentAuthenticationProblem,
+  commercePortalAuthEnrollmentIdempotencyConflictProblem,
   commercePortalAuthEnrollmentInvalidProblem,
   commercePortalAuthEnrollmentJourneyUnavailableProblem,
   commercePortalAuthEnrollmentNotFoundProblem,
   commercePortalAuthEnrollmentRateLimitedProblem,
   commercePortalAuthEnrollmentRejectedProblem,
   commercePortalAuthEnrollmentSchemaErrorLive,
+  commercePortalAuthEnrollmentSessionRequiredProblem,
   commercePortalAuthEnrollmentUnavailableProblem,
   commercePortalAuthEnrollmentUntrustedOriginProblem,
 } from './problems.ts';
@@ -222,6 +220,26 @@ export const commercePortalAuthEnrollmentExistingAccountBudget = Effect.fn(
   }
   return null;
 });
+
+const isAttemptUnavailable = Schema.is(CommerceEnrollmentAttemptUnavailable);
+const isRequestHashConflict = Schema.is(ActionRequestHashConflict);
+
+/**
+ * Every governed Action failure this route can surface collapses to three public answers. An Attempt
+ * the owner reports as retryably unavailable is the retryable 503, and an Idempotency-Key Core already
+ * holds for a different request is its request-hash conflict, the 422 a caller fixes by choosing a new
+ * key. Every other governed refusal is the owner's closed-vocabulary 403, so a caller never learns
+ * which governed rule refused it. The problem is exactly its schema; the Action runtime records the
+ * rejected invocation.
+ */
+const actionProblem = (error: { readonly _tag: string }) => {
+  if (isAttemptUnavailable(error)) {
+    return commercePortalAuthEnrollmentUnavailableProblem();
+  }
+  return isRequestHashConflict(error)
+    ? commercePortalAuthEnrollmentIdempotencyConflictProblem()
+    : commercePortalAuthEnrollmentRejectedProblem();
+};
 
 /**
  * The caller's own wire headers, forwarded to the governed Action transport verbatim. The
@@ -634,12 +652,20 @@ export const recoverEnrollmentAccountVerification = Effect.fn('CommercePortalAut
  * The durable read is Tenant-scoped inside PostgreSQL, so another Tenant's Attempt is unreachable.
  * Inside one Tenant an Attempt is still one person's enrollment, and its journey, invitation and
  * target Legal Entity are that person's business alone: the Principal that started it is the only
- * caller it belongs to, and every other one is answered exactly as an absent Attempt is.
+ * caller it belongs to, and every other one is answered exactly as an absent Attempt is. A caller
+ * whose scope names a seller — the Storefront API edge relaying a storefront of one Selling Legal
+ * Entity — reaches only the Attempts that enroll into that seller: one Storefront client serving two
+ * sellers never reads one seller's enrollment through the other.
  */
 export const commercePortalAuthEnrollmentReadableBy = (
   attempt: EnrollmentAttemptSnapshot,
-  actorPrincipalId: typeof EnrollmentPrincipalIdSchema.Type,
-): boolean => attempt.createdByPrincipalId === actorPrincipalId;
+  caller: {
+    readonly legalEntityId?: string | undefined;
+    readonly principalId: typeof EnrollmentPrincipalIdSchema.Type;
+  },
+): boolean =>
+  attempt.createdByPrincipalId === caller.principalId &&
+  (caller.legalEntityId === undefined || attempt.targetLegalEntityId === caller.legalEntityId);
 
 /**
  * The authenticated owner of the account this Existing-account start names, or a refusal.
@@ -686,7 +712,9 @@ export const commercePortalAuthEnrollmentAccountOwner = Effect.fn('CommercePorta
     const lifecycle = yield* CommercePortalAuthSessionLifecycle;
     const current = yield* commercePortalAuthEnrollmentSessionSubject(provider, lifecycle, headers);
     if (Option.isNone(current)) {
-      return yield* Effect.fail(commercePortalAuthEnrollmentAuthenticationProblem);
+      // The caller's assertion was accepted; what is missing is the account's own live session, which the caller
+      // renews by signing in again rather than by asking for a new assertion.
+      return yield* Effect.fail(commercePortalAuthEnrollmentSessionRequiredProblem);
     }
     yield* commercePortalAuthEnrollmentExistingAccountBudget(principalId, current.value.providerSubjectId);
     const accountLookup = yield* CommercePortalAuthAccountLookupService;
@@ -794,86 +822,65 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
   // Verified before any budget is spent; every budget below is keyed by the Principal it names, not
   // the assertion, so a caller can't exhaust another Principal's budget by naming it or replaying a
   // read-only assertion.
-  const caller = yield* verifyOperationPrincipalWithoutRedemption(Redacted.make(request.headers['authorization']), {
+  const caller = yield* verifyStorefrontRealmCallerWithoutRedemption(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
-  // Refused before any budget is spent or Attempt is created: an unknown, consumed, revoked or
-  // expired invitation would otherwise still produce an Attempt and provider account nothing can
-  // ever complete.
-  if (input.journey === 'COUNTERPARTY_INVITATION') {
-    const runner = yield* CommerceEnrollmentOwnerTransactionRunner;
-    yield* commercePortalAuthEnrollmentInvitationClaimable(
-      runner.run,
-      caller.tenantId,
-      input.sellingLegalEntityId,
-      input.invitationId,
-    );
-  }
-  // For Existing-account, the ownership probe spends its own (Principal, session subject) budget
-  // internally, before its directory lookup — see `commercePortalAuthEnrollmentAccountOwner`.
-  const ownerSubject =
-    restart?.subject ??
-    (commercePortalAuthEnrollmentRequiresAccountOwner(input.journey)
-      ? yield* commercePortalAuthEnrollmentAccountOwner(requestHeaders(request.headers), caller.principalId, email)
-      : undefined);
-  if (restart !== undefined) {
-    yield* commercePortalAuthEnrollmentExistingAccountBudget(caller.principalId, restart.subject.providerSubjectId);
-  }
-  // Only the journeys that actually create a provider account owe this narrower budget; see
-  // `commercePortalAuthEnrollmentAddressBudget`.
-  if (commercePortalAuthEnrollmentCreatesAccount(input.journey)) {
-    yield* commercePortalAuthEnrollmentAddressBudget(caller.principalId, email);
-  }
+  const admitStart = Effect.fnUntraced(function* admitStart() {
+    // Refused before any budget is spent or Attempt is created: an unknown, consumed, revoked or
+    // expired invitation would otherwise still produce an Attempt and provider account nothing can
+    // ever complete.
+    if (input.journey === 'COUNTERPARTY_INVITATION') {
+      const runner = yield* CommerceEnrollmentOwnerTransactionRunner;
+      yield* commercePortalAuthEnrollmentInvitationClaimable(
+        runner.run,
+        caller.tenantId,
+        input.sellingLegalEntityId,
+        input.invitationId,
+      );
+    }
+    // For Existing-account, the ownership probe spends its own (Principal, session subject) budget
+    // internally, before its directory lookup — see `commercePortalAuthEnrollmentAccountOwner`.
+    const ownerSubject =
+      restart?.subject ??
+      (commercePortalAuthEnrollmentRequiresAccountOwner(input.journey)
+        ? yield* commercePortalAuthEnrollmentAccountOwner(requestHeaders(request.headers), caller.principalId, email)
+        : undefined);
+    if (restart !== undefined) {
+      yield* commercePortalAuthEnrollmentExistingAccountBudget(caller.principalId, restart.subject.providerSubjectId);
+    }
+    // Only the journeys that actually create a provider account owe this narrower budget; see
+    // `commercePortalAuthEnrollmentAddressBudget`.
+    if (commercePortalAuthEnrollmentCreatesAccount(input.journey)) {
+      yield* commercePortalAuthEnrollmentAddressBudget(caller.principalId, email);
+    }
+    return ownerSubject;
+  });
+  const ownerSubject = yield* admitStart();
   // One redemption for the whole composed start. The gate above only read the assertion, so this is
   // the single place it is spent, and both governed Actions below are handed the principal it
   // produced rather than the header it came from.
-  const principal = yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateStorefrontRealmCaller(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
+  // Both enrollment Actions are tenant-wide, and Core runs a tenant-wide Action in the Tenant whatever company its
+  // caller selected, so the governed refusal of a caller that names a company (the edge relaying a storefront with
+  // its access token's Legal Entity) is stated here, where the Actions would run: no Attempt starts (ADR-0039).
+  if (principal.legalEntityId !== undefined) {
+    return yield* Effect.fail(commercePortalAuthEnrollmentRejectedProblem());
+  }
   const runActionHttp = runActionHttpAs(principal);
 
-  const runEnrollmentAction = <
-    PayloadSchema extends Schema.ConstraintDecoder<unknown> & Schema.ConstraintEncoder<unknown>,
-    ResultSchema extends Schema.ConstraintDecoder<unknown>,
-    DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
-    DomainEvents extends DomainEventContractMap,
-    Owner extends string,
-    Services,
-    HandlerRequirements,
-  >(
-    registration: ActionRegistration<
-      PayloadSchema,
-      ResultSchema,
-      DomainErrorSchema,
-      DomainEvents,
-      Owner,
-      Services,
-      HandlerRequirements
-    >,
-    actionPayload: PayloadSchema['Type'],
-  ) =>
-    runActionHttp({
-      endpointHeaders: actionEndpointHeaders(request, idempotencyKey),
-      internalProblem: () => commercePortalAuthEnrollmentUnavailableProblem(),
-      invalidCorrelationProblem: () => commercePortalAuthEnrollmentInvalidProblem(),
-      mapError: (error: ActionCoreError | DomainErrorSchema['Type']) => error,
-      payload: actionPayload,
-      registration,
-      requestHeaders: actionRequestHeaders(request),
-      // The start signs up a provider account after its claim Action, which only the request that
-      // committed the claim may do: a same-key retry keeps ActionAlreadyCommitted, never the saved CLAIMED.
-      savedReply: 'withhold',
-    }).pipe(
-      Effect.matchEffect({
-        onFailure: answerEnrollmentActionFailure(registration.descriptor.actionKey),
-        onSuccess: Effect.succeed,
-      }),
-    );
+  const actionTransport = {
+    endpointHeaders: actionEndpointHeaders(request, idempotencyKey),
+    internalProblem: () => commercePortalAuthEnrollmentUnavailableProblem(),
+    invalidCorrelationProblem: () => commercePortalAuthEnrollmentInvalidProblem(),
+    mapError: actionProblem,
+    requestHeaders: actionRequestHeaders(request),
+  };
 
   const continuation = yield* CommerceEnrollmentContinuation;
-  // The admitted request origin is the storefront this Attempt starts on; every later verification mail returns there.
   const storefrontOrigin = yield* Schema.decodeUnknownEffect(EnrollmentStorefrontOriginSchema)(
     request.headers['origin'],
   ).pipe(Effect.mapError(commercePortalAuthEnrollmentInvalidProblem));
@@ -884,45 +891,35 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
       ))),
     storefrontOrigin,
   };
-  const restartRunner = yield* CommerceEnrollmentOwnerTransactionRunner;
-  const started = yield* restart === undefined
-    ? runEnrollmentAction(startPortalEnrollmentAction, intent)
-    : runActionHttp({
-        endpointHeaders: actionEndpointHeaders(request, idempotencyKey),
-        internalProblem: () => commercePortalAuthEnrollmentUnavailableProblem(),
-        invalidCorrelationProblem: () => commercePortalAuthEnrollmentInvalidProblem(),
-        mapError: (error: ActionCoreError | typeof startPortalEnrollmentAction.descriptor.domainErrorSchema.Type) =>
-          error,
-        payload: intent,
-        recoverAlreadyCommitted: () => null,
-        registration: startPortalEnrollmentAction,
-        requestHeaders: actionRequestHeaders(request),
-        // A repeated restart reuses its deterministic key and must continue from the Attempt as it is now: the
-        // committed start is reread below, never answered from the saved reply of the first restart.
-        savedReply: 'withhold',
-      }).pipe(
-        Effect.catch(answerEnrollmentActionFailure(startPortalEnrollmentAction.descriptor.actionKey)),
-        Effect.filterOrElse(
-          (result) => result !== null,
-          () =>
-            readRestartEnrollmentForIntent(
-              restartRunner.run,
-              { legalEntityId: input.sellingLegalEntityId, tenantId: caller.tenantId },
-              caller.principalId,
-              restart.subject,
-              intent,
-            ).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem)),
-        ),
-      );
+  // A same-key repeat of a start is answered the Attempt Core saved for its first send: nothing is started again, and
+  // the answer says it is a repeat, so a caller that lost the first answer learns its Attempt.
+  const replay = yield* Ref.make(false);
+  const savedStart = yield* runActionHttp({
+    ...actionTransport,
+    onReplay: () => Ref.set(replay, true),
+    payload: intent,
+    registration: startPortalEnrollmentAction,
+  });
+  const replayed = yield* Ref.get(replay);
+  const started =
+    replayed && restart !== undefined
+      ? yield* readRestartEnrollmentForIntent(
+          (yield* CommerceEnrollmentOwnerTransactionRunner).run,
+          { legalEntityId: input.sellingLegalEntityId, tenantId: caller.tenantId },
+          caller.principalId,
+          restart.subject,
+          intent,
+        ).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem))
+      : savedStart;
 
-  if (started.outcome === 'EXISTING') {
+  const checkExistingAttempt = Effect.fnUntraced(function* checkExistingAttempt() {
     // Convergence names an Attempt this request did not create; only its own creator may claim its
     // next transition, so a second Principal is refused exactly as the read route refuses a foreign
     // Attempt, before any transition is claimed or any provider account is dispatched under it.
     const callerPrincipalId = yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(caller.principalId).pipe(
       Effect.mapError(commercePortalAuthEnrollmentInvalidProblem),
     );
-    if (!commercePortalAuthEnrollmentReadableBy(started.attempt, callerPrincipalId)) {
+    if (!commercePortalAuthEnrollmentReadableBy(started.attempt, { principalId: callerPrincipalId })) {
       return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
     }
     if (input.journey === 'RETAIL_SELF_ENROLLMENT') {
@@ -938,7 +935,73 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
         return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
       }
     }
+    return yield* Effect.void;
+  });
+  if (started.outcome === 'EXISTING' || replayed) {
+    yield* checkExistingAttempt();
   }
+
+  /** The start's answer: a repeat of an earlier start under this key created nothing, so it is `EXISTING`. */
+  const startAnswer = (attempt: EnrollmentAttemptSnapshot) =>
+    replayed
+      ? { attempt: commercePortalAuthEnrollmentAttemptProjection(attempt), outcome: 'EXISTING' as const, replayed }
+      : { attempt: commercePortalAuthEnrollmentAttemptProjection(attempt), outcome: started.outcome };
+
+  /**
+   * Claims the one owner transition this start owns. Its effect may only follow the request that committed the claim,
+   * so a same-key repeat is never answered the saved `CLAIMED`: Core reports the commit instead (`savedReply:
+   * 'withhold'`), and the repeat answers the transition's recorded outcome and dispatches nothing.
+   */
+  const claimTransition = (claim: ClaimPortalEnrollmentTransitionPayload) =>
+    runActionHttp({
+      ...actionTransport,
+      payload: claim,
+      recoverAlreadyCommitted: () => ({ outcome: 'COMMITTED_BEFORE' as const }),
+      registration: claimPortalEnrollmentTransitionAction,
+      savedReply: 'withhold',
+    });
+
+  /**
+   * The answer a start owes a transition that already carries its outcome: a committed claim proves only that a first
+   * send dispatched, not that the provider accepted it. A definitive refusal the journal recorded stays the 403 the
+   * first send answered, and nothing is dispatched again; any other outcome is the Attempt as the journal has it.
+   */
+  const answerRecordedTransition = Effect.fn('CommercePortalAuthEnrollmentHttp.answerRecordedTransition')(
+    function* answerRecordedTransitionEffect(
+      attempt: EnrollmentAttemptSnapshot,
+      operation: EnrollmentOwnerOperationSnapshot,
+    ) {
+      if (operation.status === 'FAILED' && operation.failureCode === PORTAL_ACCOUNT_CREATION_REJECTED_FAILURE_CODE) {
+        return yield* Effect.fail(commercePortalAuthEnrollmentRejectedProblem());
+      }
+      return startAnswer(yield* continueEnrollment(continuation, attempt));
+    },
+  );
+
+  /** A repeat whose claim committed on its first send: the transition as the journal has it, read back. */
+  const answerCommittedClaim = Effect.fn('CommercePortalAuthEnrollmentHttp.answerCommittedClaim')(
+    function* answerCommittedClaimEffect(claim: CommercePortalAuthEnrollmentTransitionClaim) {
+      const runner = yield* CommerceEnrollmentOwnerTransactionRunner;
+      const store = commerceEnrollmentOwnerAttemptStoreForRun({ tenantId: started.attempt.tenantId }, runner.run);
+      const recorded = yield* Effect.all(
+        {
+          attempt: store.read({
+            portalEnrollmentAttemptId: started.attempt.portalEnrollmentAttemptId,
+            tenantId: started.attempt.tenantId,
+          }),
+          operation: store.readOwnerOperation({
+            ownerModuleKey: claim.ownerModuleKey,
+            portalEnrollmentAttemptId: started.attempt.portalEnrollmentAttemptId,
+            tenantId: started.attempt.tenantId,
+            transitionKey: claim.transitionKey,
+          }),
+          // Two durable reads of the Attempt the first send claimed, in their own transactions.
+        },
+        { concurrency: 2 },
+      ).pipe(Effect.catch(answerEnrollmentFailure(() => commercePortalAuthEnrollmentUnavailableProblem())));
+      return yield* answerRecordedTransition(recorded.attempt, recorded.operation);
+    },
+  );
 
   if (input.journey === 'EXISTING_ACCOUNT') {
     // Counterparty was refused above, so this is the only other variant, and it carries no
@@ -957,51 +1020,64 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
       input,
       started.attempt.portalEnrollmentAttemptId,
     ).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));
+    const verified = yield* claimTransition({
+      expectedRevision: started.attempt.revision,
+      ownerInvocationId: verification.ownerInvocationId,
+      ownerModuleKey: verification.ownerModuleKey,
+      portalEnrollmentAttemptId: started.attempt.portalEnrollmentAttemptId,
+      requestDigest: verification.requestDigest,
+      transitionKey: verification.transitionKey,
+    });
+    if (verified.outcome === 'COMMITTED_BEFORE') {
+      return yield* answerCommittedClaim(verification);
+    }
+    if (verified.outcome !== 'CLAIMED') {
+      return yield* answerRecordedTransition(verified.attempt, verified.operation);
+    }
+    // Both owner rows are re-read from the journal rather than taken from the Action's answer, and
+    // through the same runner the read route uses: one committed transaction per owner phase.
+    const verifiedRunner = yield* CommerceEnrollmentOwnerTransactionRunner;
     const verifiedStore = commerceEnrollmentOwnerAttemptStoreForRun(
       { tenantId: started.attempt.tenantId },
-      restartRunner.run,
+      verifiedRunner.run,
     );
-    const current = yield* readEnrollmentForCurrentComposition(verifiedStore, restartRunner.run, {
-      portalEnrollmentAttemptId: started.attempt.portalEnrollmentAttemptId,
-      tenantId: started.attempt.tenantId,
-    }).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));
-    const journalled = yield* recoverEnrollmentAccountVerification(
-      verifiedStore,
+    const verifiedState = yield* Effect.all(
+      {
+        attempt: readEnrollmentForCurrentComposition(verifiedStore, verifiedRunner.run, {
+          portalEnrollmentAttemptId: verified.attempt.portalEnrollmentAttemptId,
+          tenantId: verified.attempt.tenantId,
+        }),
+        operation: verifiedStore.readOwnerOperation({
+          ownerModuleKey: verification.ownerModuleKey,
+          portalEnrollmentAttemptId: verified.attempt.portalEnrollmentAttemptId,
+          tenantId: verified.attempt.tenantId,
+          transitionKey: verification.transitionKey,
+        }),
+        // Two durable reads of the Attempt this request just claimed, in their own transactions.
+      },
+      { concurrency: 2 },
+    ).pipe(Effect.catch(answerEnrollmentFailure(() => commercePortalAuthEnrollmentUnavailableProblem())));
+    if (!commercePortalAuthEnrollmentOwesTransitionOutcome(verifiedState.operation, verification)) {
+      // A retry replaying this start's own `CLAIMED` answer: the subject is journalled already.
+      return yield* answerRecordedTransition(verifiedState.attempt, verifiedState.operation);
+    }
+    const verificationOutcome = yield* commercePortalAuthEnrollmentAccountVerificationOutcome(
       verification,
-      current,
+      verifiedState.attempt,
+      verifiedState.operation,
       ownerSubject,
-      (unclaimed) =>
-        runActionHttp({
-          endpointHeaders: actionEndpointHeaders(request, idempotencyKey),
-          internalProblem: () => commercePortalAuthEnrollmentUnavailableProblem(),
-          invalidCorrelationProblem: () => commercePortalAuthEnrollmentInvalidProblem(),
-          mapError: (
-            error: ActionCoreError | typeof claimPortalEnrollmentTransitionAction.descriptor.domainErrorSchema.Type,
-          ) => error,
-          payload: {
-            expectedRevision: unclaimed.revision,
-            ownerInvocationId: verification.ownerInvocationId,
-            ownerModuleKey: verification.ownerModuleKey,
-            portalEnrollmentAttemptId: unclaimed.portalEnrollmentAttemptId,
-            requestDigest: verification.requestDigest,
-            transitionKey: verification.transitionKey,
-          },
-          recoverAlreadyCommitted: () => null,
-          registration: claimPortalEnrollmentTransitionAction,
-          requestHeaders: actionRequestHeaders(request),
-        }).pipe(
-          Effect.catch(answerEnrollmentActionFailure(claimPortalEnrollmentTransitionAction.descriptor.actionKey)),
-        ),
-    ).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));
-    const continued = yield* continueEnrollment(continuation, journalled);
-    return { attempt: commercePortalAuthEnrollmentAttemptProjection(continued), outcome: started.outcome };
+    );
+    const journalled = yield* verifiedStore
+      .recordOutcome(verificationOutcome)
+      .pipe(Effect.catch(answerEnrollmentFailure(() => commercePortalAuthEnrollmentUnavailableProblem())));
+    return startAnswer(yield* continueEnrollment(continuation, journalled.attempt));
   }
 
   const claim = yield* commercePortalAuthEnrollmentAccountCreationClaim(
     input,
     started.attempt.portalEnrollmentAttemptId,
   ).pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));
-  const claimed = yield* runEnrollmentAction(claimPortalEnrollmentTransitionAction, {
+  const claimed = yield* claimTransition({
     expectedRevision: started.attempt.revision,
     ownerInvocationId: claim.ownerInvocationId,
     ownerModuleKey: claim.ownerModuleKey,
@@ -1013,9 +1089,11 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
   // A replayed or already-claimed transition has its provider effect recorded already; dispatching
   // a second one would create a second account for the same Attempt. The journey still has to be
   // advanced, so the continuation is triggered on this path too.
+  if (claimed.outcome === 'COMMITTED_BEFORE') {
+    return yield* answerCommittedClaim(claim);
+  }
   if (claimed.outcome !== 'CLAIMED') {
-    const continued = yield* continueEnrollment(continuation, claimed.attempt);
-    return { attempt: commercePortalAuthEnrollmentAttemptProjection(continued), outcome: started.outcome };
+    return yield* answerRecordedTransition(claimed.attempt, claimed.operation);
   }
 
   // Both owner rows are re-read from the journal rather than taken from the Action's answer, and
@@ -1042,9 +1120,8 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
 
   if (!commercePortalAuthEnrollmentOwesTransitionOutcome(claimedState.operation, claim)) {
     // The transition already carries a recorded outcome, so this start is a retry of one that
-    // dispatched: it answers with the Attempt as the journal now has it and dispatches nothing.
-    const continued = yield* continueEnrollment(continuation, claimedState.attempt);
-    return { attempt: commercePortalAuthEnrollmentAttemptProjection(continued), outcome: started.outcome };
+    // dispatched: it answers that outcome and dispatches nothing.
+    return yield* answerRecordedTransition(claimedState.attempt, claimedState.operation);
   }
 
   const accountCreation = yield* CommercePortalAuthAccountCreationService;
@@ -1092,8 +1169,7 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
     .recordOutcome(outcome)
     .pipe(Effect.catch(answerEnrollmentFailure(() => commercePortalAuthEnrollmentUnavailableProblem())));
 
-  const continued = yield* continueEnrollment(continuation, recorded.attempt);
-  return { attempt: commercePortalAuthEnrollmentAttemptProjection(continued), outcome: started.outcome };
+  return startAnswer(yield* continueEnrollment(continuation, recorded.attempt));
 });
 
 /**
@@ -1109,7 +1185,7 @@ export const restartCurrentEnrollment = Effect.fn('CommercePortalAuthEnrollmentH
     yield* noStoreHeaders;
     yield* requireTrustedOrigin(request.headers, () => commercePortalAuthEnrollmentUntrustedOriginProblem);
     // Read-only verification here. startEnrollment redeems this exact assertion once, for its governed Actions.
-    const principal = yield* verifyOperationPrincipalWithoutRedemption(
+    const principal = yield* verifyStorefrontRealmCallerWithoutRedemption(
       Redacted.make(request.headers['authorization']),
       {
         authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
@@ -1187,7 +1263,7 @@ export const currentEnrollmentForRequest = Effect.fn('CommercePortalAuthEnrollme
     if (resume) {
       yield* requireTrustedOrigin(request.headers, () => commercePortalAuthEnrollmentUntrustedOriginProblem);
     }
-    const authenticate = resume ? verifyOperationPrincipalWithoutRedemption : authenticateDirectOperationPrincipal;
+    const authenticate = resume ? verifyStorefrontRealmCallerWithoutRedemption : authenticateStorefrontRealmCaller;
     const principal = yield* authenticate(Redacted.make(request.headers['authorization']), {
       authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
       unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
@@ -1223,13 +1299,17 @@ export const currentEnrollmentForRequest = Effect.fn('CommercePortalAuthEnrollme
       .pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));
     if (resume && attempt.accountSubject === undefined && Option.isSome(retailRestartIdentity(attempt))) {
       return yield* restartCurrentEnrollment(request).pipe(
-        Effect.catchTag('CommercePortalAuthEnrollmentJourneyUnavailableProblem', () =>
-          Effect.fail(commercePortalAuthEnrollmentUnavailableProblem()),
+        Effect.catchTag(
+          [
+            'CommercePortalAuthEnrollmentJourneyUnavailableProblem',
+            'CommercePortalAuthEnrollmentIdempotencyConflictProblem',
+          ],
+          () => Effect.fail(commercePortalAuthEnrollmentUnavailableProblem()),
         ),
       );
     }
     if (resume) {
-      yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
+      yield* authenticateStorefrontRealmCaller(Redacted.make(request.headers['authorization']), {
         authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
         unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
       });
@@ -1254,7 +1334,7 @@ const readEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.read')(functi
   request: HttpServerRequest.HttpServerRequest,
 ) {
   yield* noStoreHeaders;
-  const principal = yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateStorefrontRealmCaller(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
@@ -1277,8 +1357,14 @@ const readEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.read')(functi
         answerEnrollmentOwnerFailure(error.retryable, error, commercePortalAuthEnrollmentNotFoundProblem),
       ),
     );
-  if (!commercePortalAuthEnrollmentReadableBy(attempt, actorPrincipalId)) {
-    // A caller that may not observe this Attempt gets the same answer as an absent one.
+  if (
+    !commercePortalAuthEnrollmentReadableBy(attempt, {
+      legalEntityId: principal.legalEntityId,
+      principalId: actorPrincipalId,
+    })
+  ) {
+    // Refused before the resume as well: a caller that may not observe this Attempt may not
+    // advance it either, and the answer is the one an absent Attempt already gives.
     return yield* Effect.fail(commercePortalAuthEnrollmentNotFoundProblem());
   }
   const provider = yield* CommercePortalAuthService;

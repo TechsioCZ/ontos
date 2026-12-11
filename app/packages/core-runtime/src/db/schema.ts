@@ -1807,7 +1807,7 @@ export const searchIndexEntries = enableCoreGovernedRls(
       }).onDelete('restrict'),
       check(
         'core_search_index_entries_document_ck',
-        sql`${table.deleted} or (coalesce(${table.facetsJson}->'schemaVersion' = '"2"'::jsonb, false) and length(btrim(${table.title})) > 0 and length(${table.title}) <= 300 and length(${table.bodyText}) <= 10818202)`,
+        sql`${table.deleted} or (length(btrim(${table.title})) > 0 and length(${table.title}) <= 300 and length(${table.bodyText}) <= 40000)`,
       ),
       check('core_search_index_entries_version_ck', sql`${table.projectionVersion} > 0`),
     ],
@@ -2147,6 +2147,7 @@ export const searchStructuredEntries = enableCoreGovernedRls(
       typoTermIds: integer('typo_term_ids').array().notNull(),
       structuredFingerprint: text('structured_fingerprint').notNull(),
       sourceRevision: text('source_revision'),
+      expiresAt: timestamp('expires_at', { withTimezone: true }),
       unitId: integer('unit_id'),
       unitEpoch: structuredUnitEpoch(),
       legalEntityId: legalEntityId(),
@@ -2526,6 +2527,12 @@ export const searchStructuredOccurrences = enableCoreGovernedRls(
         columns: [table.entryId, table.occurrenceOrdinal],
       }),
       index('core_search_structured_occurrences_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      index('core_search_structured_occurrences_member_field_idx')
+        .on(table.entryId, table.memberFrom)
+        .where(sql`${table.targetKind} = 'field' and ${table.fieldLevel} = 'member'`),
+      index('core_search_structured_occurrences_code_presence_idx')
+        .on(table.entryId)
+        .where(sql`${table.targetKind} = 'code'`),
       structuredEntryForeignKey(
         'core_search_structured_occurrences_tenant_entry_fk',
         table.tenantId,
@@ -2659,7 +2666,15 @@ export const searchStructuredValueSegments = enableCoreGovernedRls(
           table.firstSlot,
         ],
       }),
-      index('core_search_structured_value_segments_scope_idx').on(table.tenantId, table.scopeId, table.entryId),
+      index('core_search_structured_value_segments_scope_idx').on(
+        table.tenantId,
+        table.scopeId,
+        table.entryId,
+        table.valueLevel,
+        table.memberOrdinal,
+        table.valueKind,
+        table.facetKey,
+      ),
       structuredEntryForeignKey(
         'core_search_structured_value_segments_tenant_entry_fk',
         table.tenantId,

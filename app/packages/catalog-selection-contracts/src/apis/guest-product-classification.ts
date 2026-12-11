@@ -4,6 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { ProductRefSchema } from '../resources/product.ts';
 import { CatalogSearchBasisSchema } from '../domain/catalog-search-basis.ts';
 import {
   DiscoveryClassificationBasisSchema,
@@ -19,6 +20,19 @@ const StorefrontScopeIdSchema = storefrontId.pipe(
   Schema.brand('CatalogStorefrontScopeId'),
   Schema.decodeTo(storefrontId),
 );
+
+export const GuestFenceProductIdsSchema = Schema.Array(ProductRefSchema.fields.resourceId).check(
+  Schema.isMaxLength(30),
+);
+
+/**
+ * The unapplied Catalog impacts after a STALE basis whose suffix is complete and Product-local: the requested
+ * Products among them and the start of the oldest source transaction Search has not applied yet.
+ */
+export const GuestFencePendingImpactsSchema = Schema.Struct({
+  oldestImpactAt: Schema.DateTimeUtcFromString,
+  productIds: GuestFenceProductIdsSchema,
+});
 
 export const GUEST_CLASSIFICATION_OBSERVE_FENCE = 'OBSERVE_FENCE';
 const observeFence = Schema.Literal(GUEST_CLASSIFICATION_OBSERVE_FENCE);
@@ -39,7 +53,11 @@ export const GuestProductClassificationRequestSchema = Schema.Union([
   strictClassificationCodec(
     Schema.Struct({
       channel: guestChannel,
-      request: Schema.Struct({ expectedBasis: CatalogSearchBasisSchema, operation: observeFence }),
+      request: Schema.Struct({
+        expectedBasis: CatalogSearchBasisSchema,
+        operation: observeFence,
+        productIds: Schema.optionalKey(GuestFenceProductIdsSchema),
+      }),
       storefrontAppId: StorefrontScopeIdSchema,
     }),
   ),
@@ -49,6 +67,7 @@ export const GuestProductClassificationResponseSchema = Schema.Union([
   strictClassificationCodec(AssortmentProductClassificationV1ResponseSchema),
   strictClassificationCodec(
     Schema.Struct({
+      catchUp: Schema.optionalKey(GuestFencePendingImpactsSchema),
       classificationBasis: DiscoveryClassificationBasisSchema,
       operation: observeFence,
       searchBasis: Schema.Literals(['CURRENT', 'STALE']),

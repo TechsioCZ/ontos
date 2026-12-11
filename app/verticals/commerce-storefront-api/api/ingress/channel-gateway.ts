@@ -13,10 +13,12 @@ import type {
   StorefrontCustomerChannelContext,
   StorefrontDelegationScope,
   StorefrontOwnerDelegation,
+  StorefrontPublicChangeChannelContext,
 } from '@app/commerce-storefront-api-contracts/channel-request';
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
 import { ModuleStateGate } from '@app/core-runtime';
 import type { TenantModuleEntrypoint } from '@app/core-runtime';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
 import {
   GatewayPrincipalVerifierConfiguration,
@@ -68,11 +70,20 @@ import {
   clientLimitsOf,
   clientRequestRate,
 } from './channel-concurrency.ts';
-import { channelRouteBody, channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
+import { storefrontCorsHeaders } from './channel-cors.ts';
+import {
+  channelRouteBody,
+  channelRouteLimits,
+  channelRoutes,
+  edgeRoute,
+  edgeRouteKeys,
+  isChangeForm,
+} from './channel-routes.ts';
 import type {
   ChangeRouteKey,
   ChannelRouteForm,
   ChannelRouteKey,
+  EdgeRouteKey,
   QuestionRouteKey,
   ReadRouteKey,
 } from './channel-routes.ts';
@@ -251,6 +262,30 @@ export const customerAction = <const Key extends ChangeRouteKey, Request, Succes
     );
 };
 
+/**
+ * One change of a visitor, made with the storefront's own credential and forwarded once with its idempotency key. No
+ * customer session is read; a presented one is neither verified nor refused.
+ */
+export const publicAction = <const Key extends ChangeRouteKey, Request, Success, Requirements>(
+  declaration: RouteDeclaration<Key>,
+  change: (
+    request: Request,
+    channel: StorefrontPublicChangeChannelContext,
+  ) => Effect.Effect<Success, StorefrontProblem, Requirements>,
+) => {
+  declaredRoute('publicAction', declaration);
+  return (request: Request) =>
+    StorefrontChannelRequest.pipe(
+      Effect.flatMap((channel) =>
+        channel.change === undefined
+          ? channel.refuse({ code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' })
+          : change(request, { ...channel, change: channel.change }),
+      ),
+      Effect.tap(noteAnswer),
+      Effect.withSpan('ChannelIngress.publicAction', { attributes: { routeKey: declaration.routeKey } }),
+    );
+};
+
 /** Shell and owner calls follow no redirect and use no cache: a credential reaches only the named service. */
 export const channelOutboundTransport = Context.make(FetchHttpClient.RequestInit, {
   cache: 'no-store',
@@ -358,8 +393,14 @@ interface DelegationInput {
   readonly refuse: Refuse;
   /** The delay a Shell throttle stated, for the refusal to state in its turn. */
   readonly retryAfter: Ref.Ref<number | null>;
+  /** The route is a read-only storefront search, whose exchanges Shell may serve on a shared binding read. */
+  readonly searchRead: boolean;
   readonly token: VerifiedToken;
 }
+
+/** The read-only storefront search routes (owner ruling: their binding reads may be shared across requests). */
+const SEARCH_READ_ROUTES: ReadonlySet<string> = new Set(['search.full', 'search.list', 'search.suggestions']);
+const isSearchRead = (routeKey: string): boolean => SEARCH_READ_ROUTES.has(routeKey);
 
 /** Shell could not issue the credential an owner is called with: that owner could not be reached. */
 const refuseUnreachableOwner = ({ owners, refuse }: DelegationInput, cause: StorefrontProblemCause) =>
@@ -392,6 +433,9 @@ const ownerDelegation = (
 const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { correlationId } = yield* ChannelRequestIdentity;
+  // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
+  // here, so no client can make two of its requests share one (the correlation may be the client's own).
+  const storefrontRequest = yield* crypto.uuidV4();
   return Effect.fn('ChannelGateway.delegate')(function* delegate(
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
@@ -411,7 +455,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
             legalEntityScope,
             subject: { _tag: 'Assertion', sourceAssertion: token.token },
           },
-          transport,
+          { ...transport, storefrontRequest, storefrontSearchRead: input.searchRead },
         ).pipe(Effect.map((issued) => ownerDelegation(issued, transport.baseUrl))),
     ).pipe(
       Effect.provideContext(channelOutboundTransport),
@@ -553,7 +597,7 @@ const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')
   if (answer.outcome !== 'CURRENT') {
     return yield* channel.refuse(applicationAnswers[answer.outcome]);
   }
-  return yield* Effect.void;
+  return answer;
 });
 
 const challengeOf = (problem: StorefrontProblem): string =>
@@ -565,6 +609,25 @@ const addResponseHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
     Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
   );
+
+/**
+ * A request that carries `Origin` comes from a browser: it is admitted only from an origin the Current application's
+ * registration lists, and its answer then names that origin (ADR-0039). A request without one is a server call, which
+ * only the client binding of the token admits. A refused origin gets no CORS headers, so its browser reads nothing.
+ */
+const admitOrigin = (origin: string | undefined, allowedOrigins: readonly string[], refuse: Refuse) => {
+  if (origin === undefined) {
+    return Effect.void;
+  }
+  if (!allowedOrigins.includes(origin)) {
+    return refuse({ code: 'ORIGIN_NOT_ALLOWED' });
+  }
+  return Effect.forEach(
+    Object.entries(storefrontCorsHeaders(origin)),
+    ([name, value]) => addResponseHeader(name, value),
+    { concurrency: 3, discard: true },
+  );
+};
 
 const isStorefrontProblem = Schema.is(StorefrontProblemSchema);
 
@@ -606,7 +669,7 @@ const refuseLimitedClient = (refuse: Refuse, reached: string, retryAfterSeconds:
 /** The endpoint the boundary wraps: its handler needs the admitted request; its own errors stay opaque. */
 type Operation = Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled, StorefrontChannelRequest>;
 
-const decodeRouteKey = Schema.decodeUnknownOption(Schema.Literals(channelRouteKeys));
+const decodeRouteKey = Schema.decodeUnknownOption(Schema.Literals(edgeRouteKeys));
 
 type CustomerContext = Pick<StorefrontChannelRequestContext, 'change' | 'customer'>;
 
@@ -619,13 +682,13 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
     readonly expectedRevision: number | undefined;
     readonly idempotencyKey: string | undefined;
     readonly presented: string | undefined;
-    readonly routeKey: ChannelRouteKey;
+    readonly routeKey: EdgeRouteKey;
     readonly sent: Ref.Ref<boolean>;
   },
 ) {
   const { expectedRevision, idempotencyKey, presented, refuse, routeKey, sent } = input;
   const { correlationId } = yield* ChannelRequestIdentity;
-  const change = channelRoutes[routeKey].form === 'customerAction';
+  const change = edgeRoute(routeKey).form === 'customerAction';
   if (presented === undefined) {
     return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
   }
@@ -644,14 +707,18 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
 });
 
 /** After a change was forwarded, an elapsed deadline proves neither a commit nor a rollback. */
-const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: ChannelRouteKey, sent: Ref.Ref<boolean>) {
-  if (channelRoutes[routeKey].form !== 'customerAction') {
+const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: EdgeRouteKey, sent: Ref.Ref<boolean>) {
+  if (!isChangeForm(edgeRoute(routeKey).form)) {
     return mapOwnerDeadline('read');
   }
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
 });
 
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
+
+/** A visitor's change: its idempotency key, admitted with the headers, and the moment it is forwarded. */
+const publicChangeOf = (idempotencyKey: string | undefined, sent: Ref.Ref<boolean>): CustomerContext =>
+  idempotencyKey === undefined ? {} : { change: { forwarding: Ref.set(sent, true), idempotencyKey } };
 
 /**
  * Admission of one route in the design's order: size and token before anything is decoded, the client's request rate
@@ -660,7 +727,7 @@ const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 /** The route of one request and the identity it was given before any of its spans started. */
 interface AdmittedRoute {
   readonly identity: typeof ChannelRequestIdentity.Service;
-  readonly routeKey: ChannelRouteKey | undefined;
+  readonly routeKey: EdgeRouteKey | undefined;
 }
 
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
@@ -700,7 +767,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     const limits = yield* channelRouteLimits(routeKey).pipe(
       Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
     );
-    const route = channelRoutes[routeKey];
+    const route = edgeRoute(routeKey);
     const sent = yield* Ref.make(false);
 
     const [inFlightLimit, requestRate, namedLimits] = yield* Config.all([
@@ -717,7 +784,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
-      const delegation = { claimAttempt, owners, refuse: fail, retryAfter, token };
+      const delegation = { claimAttempt, owners, refuse: fail, retryAfter, searchRead: isSearchRead(routeKey), token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
@@ -729,23 +796,23 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
       };
-      yield* requireCurrentApplication(application);
-      // A public read has no customer: a presented session is neither verified nor refused.
-      const customer: CustomerContext =
-        route.form === 'publicRead'
-          ? {}
-          : yield* admitCustomer({
-              ...delegation,
-              expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
-              idempotencyKey: 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined,
-              presented: request.headers['ontos-customer-session'],
-              routeKey,
-              sent,
-            });
+      const registration = yield* requireCurrentApplication(application);
+      yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
+      const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
+      const guest = route.form === 'publicRead' || route.form === 'publicAction';
+      // A visitor has no customer: a presented session is neither verified nor refused.
+      const customer: CustomerContext = guest
+        ? publicChangeOf(idempotencyKey, sent)
+        : yield* admitCustomer({
+            ...delegation,
+            expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
+            idempotencyKey,
+            presented: request.headers['ontos-customer-session'],
+            routeKey,
+            sent,
+          });
       yield* Ref.update(facts, (current) =>
-        route.form === 'publicRead'
-          ? { ...current, actorKind: 'guest' as const }
-          : { ...current, actorKind: customerActorKind[channel] },
+        guest ? { ...current, actorKind: 'guest' as const } : { ...current, actorKind: customerActorKind[channel] },
       );
       return yield* operation.pipe(
         Effect.provideContext(
@@ -791,6 +858,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         duration: Duration.millis(limits.deadlineMillis),
         orElse: () => deadlineCause(routeKey, sent).pipe(Effect.flatMap(fail)),
       }),
+      // The instant this request stops being awaited, which each owner exchange is bounded by and states onward.
+      Effect.updateService(RequestDeadline, () => Option.some(startedAt + limits.deadlineMillis)),
     );
   });
 
@@ -823,7 +892,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   );
 });
 
-const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
+const isQuestionRoute = (routeKey: EdgeRouteKey | undefined) =>
   routeKey !== undefined && channelRouteBody(routeKey) === 'question';
 
 /**
@@ -831,10 +900,7 @@ const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
  * context is caller text that would otherwise travel on in every span, record and outbound trace header. Any other
  * route continues a valid inbound trace.
  */
-const routeTraceStart = (
-  routeKey: ChannelRouteKey | undefined,
-  headers: HttpServerRequest.HttpServerRequest['headers'],
-) =>
+const routeTraceStart = (routeKey: EdgeRouteKey | undefined, headers: HttpServerRequest.HttpServerRequest['headers']) =>
   isQuestionRoute(routeKey) ? { root: true } : { parent: Option.getOrUndefined(HttpTraceContext.fromHeaders(headers)) };
 
 /**

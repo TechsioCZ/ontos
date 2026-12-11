@@ -17,6 +17,7 @@ import { CoreSearchStaffWriters } from './contracts.ts';
 import type { CoreSearchStaffUnitInput, CoreSearchStaffWriterTransaction } from './contracts.ts';
 import type { CoreSearchStaffNotProvisioned } from './staff-not-provisioned.ts';
 import { CoreSearchStaffWriter } from './staff-writer.ts';
+import { forkBackgroundWork } from '../../runtime/background-work.ts';
 
 /*
  * The first build of an owner's OntOS Search staff units (F-8). Core provisions a contributing
@@ -24,7 +25,7 @@ import { CoreSearchStaffWriter } from './staff-writer.ts';
  * unit serves nothing until its owner builds it. Each indexed owner runs this sweep in a process that
  * holds its own database identity: on every pass it reads, without a tenant scope, the tenants whose
  * module state admits reads, and asks its own first build for each. The build opens a building epoch
- * only for a unit that never served and builds nothing (`begin-first`), so a pass over built units
+ * or resumes an interrupted build only for a unit that never served (`begin-first`), so a pass over built units
  * changes nothing and a unit provisioned later is built on the next pass. A failed build is logged and
  * retried on the next pass; it never stops the sweep.
  */
@@ -120,7 +121,7 @@ export const staffFirstBuildSweep = <Failure, Requirements>(
         onSuccess: () => Effect.void,
       }),
       Effect.repeat(Schedule.spaced(CORE_SEARCH_STAFF_FIRST_BUILD_INTERVAL)),
-      Effect.forkScoped,
+      forkBackgroundWork,
     ),
   );
 
@@ -221,8 +222,8 @@ const backfillFrom = Effect.fn('CoreSearchStaffFirstBuild.backfill')(function* b
 /**
  * The first build of one owner unit in one tenant: it opens a building epoch only while the unit never served
  * (`begin-first`), backfills every record page by page, each page in its own short transaction, and serves the built
- * epoch by compare-and-set. A unit already served or being built is left alone. A failed page fails the build before
- * the flip, so the next pass of the sweep retries it.
+ * epoch by compare-and-set. A unit that already served is left alone. A failed page leaves its building epoch
+ * open, so the next sweep resumes that epoch and replays the backfill from the start.
  */
 export const staffOwnerFirstBuild = Effect.fn('CoreSearchStaffFirstBuild.owner')(function* staffOwnerFirstBuild<
   Entry,

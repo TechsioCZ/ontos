@@ -79,6 +79,12 @@ export const prepareMediaRead = Effect.fn('MerchandiseMedia.prepare')(function* 
 
 export const mediaRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays a registered Storefront client within its selling company',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'demo.merchandise.api-media.read',
       kind: 'read',

@@ -116,3 +116,82 @@ it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
     }).pipe(Effect.scoped),
   ),
 );
+
+it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
+  suite.effect('schedules a retirement effective tomorrow: Customer Context assesses it as of now', () =>
+    Effect.gen(function* verifyScheduledRetirement() {
+      const owner = yield* makeMarketRevisionNativeFixture();
+      const admit = Effect.fn('MarketRetirementSchedule.admit')(function* admit(requestCorrelation: string) {
+        const admitted = yield* owner.issue({
+          audience: 'commerce-market-catalog',
+          compositionRevision: owner.compositionRevision,
+          legalEntityId: owner.legalEntityId,
+          requestCorrelation,
+        });
+        return {
+          authorization: Redacted.value(admitted.credential),
+          options: {
+            baseUrl: admitted.baseUrl,
+            compositionRevision: owner.compositionRevision,
+            idempotencyKey: requestCorrelation,
+          },
+          requestCorrelation,
+        };
+      });
+      const creation = yield* admit('scheduled-retirement-create');
+      const created = yield* executeCreateMarketWithAuthorization(
+        {
+          channels: ['B2C'],
+          effectivePeriod: { startsAt: DateTime.subtract(owner.now, { hours: 1 }) },
+          jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+          lifecycle: 'ACTIVE',
+          marketCode: 'SCHEDULED_RETIREMENT',
+          marketId: owner.marketRef.resourceId,
+          purpose: 'Verify a retirement scheduled for a future instant',
+          reason: 'Create the Market through its public Action',
+          sellingLegalEntityRef: owner.sellerRef,
+          supportedLocales: ['cs-CZ'],
+        },
+        creation.authorization,
+        creation.requestCorrelation,
+        creation.options,
+      );
+      assert(!Predicate.isTagged(created, actionProposalAcceptedTag), committedActionRequired);
+      const effectiveAt = DateTime.add(yield* DateTime.now, { days: 1 });
+      const retirement = yield* admit('scheduled-retirement-retire');
+      const retired = yield* executeRetireMarketWithAuthorization(
+        {
+          effectiveAt,
+          expectedCurrentDefinitionRevisionRef: created.definitionRevisionRef,
+          expectedRevision: created.revision,
+          marketRef: owner.marketRef,
+          reason: 'Retire the Market tomorrow',
+        },
+        retirement.authorization,
+        retirement.requestCorrelation,
+        retirement.options,
+      );
+      assert(!Predicate.isTagged(retired, actionProposalAcceptedTag), committedActionRequired);
+      expect(retired).toMatchObject({ changed: true, lifecycle: 'RETIRED', marketRef: owner.marketRef });
+      const lifecycleAt = Effect.fn('MarketRetirementSchedule.lifecycleAt')(function* lifecycleAt(
+        at: DateTime.Utc,
+        requestCorrelation: string,
+      ) {
+        const readback = yield* admit(requestCorrelation);
+        const current = yield* executeCurrentMarketCatalogWithAuthorization(
+          { at },
+          readback.authorization,
+          readback.requestCorrelation,
+          readback.options,
+        );
+        return current.markets.find((market) => market.marketRef.resourceId === owner.marketRef.resourceId)?.lifecycle;
+      });
+      expect(yield* lifecycleAt(yield* DateTime.now, 'scheduled-retirement-today')).toBe('ACTIVE');
+      expect(yield* lifecycleAt(DateTime.add(effectiveAt, { milliseconds: 1 }), 'scheduled-retirement-after')).toBe(
+        'RETIRED',
+      );
+      const evidence = yield* owner.evidence();
+      expect(evidence.admissions).toEqual([{ status: 'COMMITTED' }]);
+    }).pipe(Effect.scoped),
+  ),
+);

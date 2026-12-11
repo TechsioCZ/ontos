@@ -31,7 +31,7 @@ import { Schema } from 'effect';
 
 // The bundled runtime carries the composition: the Node output keeps contract packages as TypeScript sources,
 // which a plain require of the shared composition root could not load.
-import apiRuntime, { storefrontMethodCarriesBody } from '../api/index.ts';
+import apiRuntime, { storefrontMethodCarriesBody, storefrontPreflightAnswer } from '../api/index.ts';
 
 /**
  * The framework buffers and parses a JSON body of any size before routing or authentication. Only a change of a
@@ -45,15 +45,16 @@ const CONTENT_LENGTH = 'content-length';
 const TRANSFER_ENCODING = 'transfer-encoding';
 const isDeclaredLength = Schema.is(Schema.String.check(Schema.isPattern(/^\\d{1,15}$/u)));
 
-/** Every change the mounted composition publishes, at its full path; a \`:name\` selector takes one segment. */
-const publishedChanges = Object.values(apiRuntime.api.groups).flatMap((group) =>
-  Object.values<{ readonly method: string; readonly path: string }>(group.endpoints).flatMap(({ method, path }) => {
+/** Every route the mounted composition publishes, at its full path; a \`:name\` selector takes one segment. */
+const publishedRoutes = Object.values(apiRuntime.api.groups).flatMap((group) =>
+  Object.values<{ readonly method: string; readonly path: string }>(group.endpoints).map(({ method, path }) => {
     const selected = path.replaceAll(/:[A-Za-z][A-Za-z0-9]*/gu, '[^/]+');
-    return storefrontMethodCarriesBody(method)
-      ? [{ method, pathname: new RegExp(\`^/${appId}-api\${selected}$\`, 'u') }]
-      : [];
+    return { method, pathname: new RegExp(\`^/${appId}-api\${selected}$\`, 'u') };
   }),
 );
+
+/** Every change the mounted composition publishes. */
+const publishedChanges = publishedRoutes.filter(({ method }) => storefrontMethodCarriesBody(method));
 
 const isBoundedChange = (request: Request): boolean => {
   const declared = request.headers.get(CONTENT_LENGTH);
@@ -87,8 +88,15 @@ export const withoutRequestBody = (request: Request): Request => {
   return new Request(request.url, { headers, method: request.method, signal: request.signal });
 };
 
-/** Swaps the request before the rest of the chain, the BFF handler included, reads it. */
-const dropBody = <Rest>(context: { readonly req: { raw: Request } }, next: () => Rest): Rest => {
+/**
+ * Answers the CORS preflight of a published route itself (ADR-0039); otherwise swaps the request before the rest of the
+ * chain, the BFF handler included, reads it.
+ */
+const dropBody = <Rest>(context: { readonly req: { raw: Request } }, next: () => Rest): Rest | Response => {
+  const preflight = storefrontPreflightAnswer(context.req.raw, publishedRoutes);
+  if (preflight !== undefined) {
+    return new Response(null, preflight);
+  }
   context.req.raw = withoutRequestBody(context.req.raw);
   return next();
 };

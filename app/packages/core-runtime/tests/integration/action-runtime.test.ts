@@ -10,6 +10,7 @@ import {
   Exit,
   Fiber,
   Option,
+  Result,
   Schema,
   Predicate,
 } from 'effect';
@@ -60,8 +61,8 @@ import type { ScopedTransactionExecutor } from '../../src/db/scoped-transaction.
 import { changeTenantModuleStateAction } from '../../src/modules/actions/change-tenant-module-state.action.ts';
 import {
   drainApplicationCompositionAuthority,
-  lockApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
+  openGovernedTransaction,
 } from '../../src/modules/application-composition-authority.ts';
 import type { InstalledModuleCatalog } from '../../src/modules/catalog.ts';
 import { InstalledModuleCatalogService } from '../../src/modules/catalog.ts';
@@ -83,11 +84,12 @@ import {
   openActionRuntimeOptions,
   makeTestOperationOwner,
 } from '../support/action-runtime-options.ts';
-import { makeCoreDatabase } from '../../src/db/client.ts';
+import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { injectStatementFaults } from '../support/database-faults.ts';
 import type { OperationalScopeResolverService } from '../../src/operations/context.ts';
 import { OperationAuthenticationRequired, OperationContextUnavailable } from '../../src/operations/errors.ts';
 import { fixtureActionAccess } from '../support/access-declaration-fixtures.ts';
+import { ownerContractProjection } from '../../src/modules/owner-contract-projection.ts';
 
 const TestPersistenceErrorContract = Schema.TaggedStruct('TestPersistenceError', {
   reason: Schema.String,
@@ -224,6 +226,15 @@ const inventoryInstalledCatalog: InstalledModuleCatalog = Object.freeze({
   ]),
   getByDeploymentAppId: (appId: string) => (appId === 'inventory-stock' ? inventoryStockContract : undefined),
   getByModuleId: (moduleId: string) => (moduleId === 'inventory.stock' ? inventoryStockContract : undefined),
+  getContractProjection: (moduleId: string) =>
+    moduleId === 'inventory.stock'
+      ? Result.getOrThrow(
+          ownerContractProjection(
+            inventoryStockContract.manifest.requirements,
+            inventoryStockContract.manifest.publicSurface.operationContracts ?? [],
+          ),
+        )
+      : undefined,
   moduleIds: Object.freeze(['inventory.stock']),
   outboxSubscriptions: Object.freeze([]),
 });
@@ -238,7 +249,7 @@ const withDatabase = <Value, Failure, Requirements>(
   Effect.scoped(
     Effect.gen(function* databaseScope() {
       const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-      const database = yield* makeCoreDatabase(configuration);
+      const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
       return yield* execute(database);
     }),
   );
@@ -2122,8 +2133,8 @@ const testCompositionTransactionFence = () =>
         purpose: 'stabilization-1287-core-operation-fence',
       });
       yield* isolated.migrateCoreSchema();
-      const database = yield* makeCoreDatabase({ ...isolated.connections.runtime, maxConnections: 3 });
-      const adminDatabase = yield* makeCoreDatabase({ ...isolated.connections.admin, maxConnections: 3 });
+      const database = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
+      const adminDatabase = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
       yield* prepareTestOwnerRows(adminDatabase, database);
 
       const handlerStarted = yield* Deferred.make<null>();
@@ -2174,7 +2185,7 @@ const testCompositionTransactionFence = () =>
           ...openActionRuntimeOptions,
           applicationComposition: fixtureOwner.applicationComposition,
           expectedDeployment: fixtureOwner.expectedDeployment,
-          lockCompositionAuthority: lockApplicationCompositionAuthority,
+          openGovernedTransaction,
           ownerRegistration: fixtureOwner.ownerRegistration,
         },
       );

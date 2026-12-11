@@ -30,12 +30,6 @@ export type { AccessAmount } from '../decision/contract.ts';
 export { accessAmountAt, capabilityPolicyOf, gateAmountOf, gateScopeOf } from './capability.ts';
 export { seamDenial, seamRefusal, seamUnavailable } from './decisions.ts';
 export type { AccessDecisionLogEntry, AccessDecisionLogWriter } from './decision-log.ts';
-export type { AccessDecisionLogBatchWriter } from './decision-log-batch.ts';
-export {
-  AccessDecisionLogBatch,
-  AccessDecisionLogBatchLive,
-  makeDrizzleAccessDecisionLogBatch,
-} from './decision-log-batch.ts';
 export {
   AccessDecisionLog,
   AccessDecisionLogLive,
@@ -161,3 +155,5 @@ export { readScopedSourceAdmissionEnrollment } from '../workloads/source-admissi
 export type { SourceAdmissionEnrollmentFact } from '../workloads/source-admission-enrollment.ts';
 
 export { readVerifiedGatewayRecovery } from '../../auth/system-principal-context-provenance.ts';
+
+export { withAdmissionReads } from './admission-reads.ts';

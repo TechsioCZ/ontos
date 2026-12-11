@@ -40,6 +40,8 @@ export type DiscoveryRunContext<Services extends DiscoveryContextServices = Disc
   GuestAdmissionContext & {
     /** Present only inside `withDeferredAdmission`. */
     readonly deferredAdmission?: DeferredAdmission;
+    /** Present only inside `withPublicationRestart`: the serving lane this attempt bound. */
+    readonly servedPublication?: Ref.Ref<Option.Option<DiscoveryContext>>;
     readonly transaction: TransactionCapability<Services>;
   };
 

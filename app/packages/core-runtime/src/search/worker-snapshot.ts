@@ -10,7 +10,7 @@ import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
-import { CORE_SEARCH_INGESTION_REGISTRATIONS } from './ingestion.ts';
+import { CORE_SEARCH_INGESTION_REGISTRATIONS, runtimeSearchIngestionRegistrations } from './ingestion.ts';
 import type { CoreSearchIngestionRegistration } from './ingestion.ts';
 import type { CoreSearchProjectionUnavailableError } from './projection.ts';
 import { CoreSearchProjectionInvalid, CoreSearchProjectionUnavailable } from './projection.ts';
@@ -370,6 +370,9 @@ export const CoreSearchWorkerSnapshotLive = Layer.effect(
   CoreSearchWorkerSnapshot,
   Effect.gen(function* makeCoreSearchWorkerSnapshotLive() {
     const database = yield* CoreDatabase;
-    return makeCoreSearchWorkerSnapshot(makePostgresCoreSearchSnapshotBackend(database));
+    return makeCoreSearchWorkerSnapshot(
+      makePostgresCoreSearchSnapshotBackend(database),
+      yield* runtimeSearchIngestionRegistrations,
+    );
   }),
 );

@@ -22,6 +22,7 @@ import {
   readVerifiedDiscoveryPage,
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
+  withPublicationRestart,
 } from './discovery-pipeline.ts';
 import type { DiscoveryQueryInput, runDiscoveryQuery } from './discovery-pipeline.ts';
 import {
@@ -449,6 +450,8 @@ export const runProductListing: <E, R>(
       yield* ensureGroupRelease(observation);
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, listing);
+    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+      withPublicationRestart(runContext, listing),
+    );
   },
 );

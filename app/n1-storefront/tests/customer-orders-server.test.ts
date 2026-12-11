@@ -7,9 +7,10 @@ import type { OrderSchema } from "@app/merchandise/contracts/records";
 import type { StorefrontConfiguration } from "../src/ontos/config";
 import { readCustomerOrdersWithConfiguration } from "../src/ontos/customer-orders-server";
 import { portalRequestContext } from "../src/ontos/portal-server";
+import { EdgeRefusal, ownerFetch, storefrontClient } from "./support/owner-relay";
 
 const config = {
-  apiKey: "customer-orders-test-only-key",
+  ...storefrontClient,
   appId: "n1-storefront",
   legalEntityId: "71000000-0000-4000-8000-000000000099",
   shellUrl: "https://shell.example",
@@ -71,20 +72,11 @@ interface BackendOptions {
 const backend = (options: BackendOptions = {}) => {
   const calls: Request[] = [];
   let recordReads = 0;
-  const fetch: typeof globalThis.fetch = async (url, init) => {
-    const request = new Request(url, init);
-    calls.push(request.clone());
+  const fetch = ownerFetch(async (request) => {
     const path = new URL(request.url).pathname;
-    if (path.endsWith("/gateway-context")) {
-      if (options.gatewayStatus !== undefined) {
-        return Response.json({}, { status: options.gatewayStatus });
-      }
-      return Response.json({
-        apiBaseUrl: "/shell-super-app-api/gateway/portal",
-        compositionRevision: "a".repeat(64),
-        expiresAt: 1_000_000,
-        token: "portal-test-only-assertion",
-      });
+    if (path.startsWith("/commerce-customer-context/") && options.gatewayStatus !== undefined) {
+      // The edge refuses the portal relay itself.
+      throw new EdgeRefusal({ response: Response.json({}, { status: options.gatewayStatus }) });
     }
     if (path.endsWith("/customer-account")) {
       return Response.json(
@@ -99,7 +91,7 @@ const backend = (options: BackendOptions = {}) => {
             },
       );
     }
-    if (path.endsWith("/gateway-read")) {
+    if (path.includes("/reads/")) {
       recordReads += 1;
       if (options.recordsStatus !== undefined) {
         return Response.json({}, { status: options.recordsStatus });
@@ -120,7 +112,7 @@ const backend = (options: BackendOptions = {}) => {
             }))
           : orders;
       return Response.json(
-        input.query.view.storefrontCatalog === undefined
+        input.view.storefrontCatalog === undefined
           ? {
               movements: [],
               orders: wireOrders,
@@ -131,20 +123,10 @@ const backend = (options: BackendOptions = {}) => {
               market: { ...order.market, configured: true },
               products: options.catalogProducts ?? [],
             },
-        {
-          headers: {
-            "x-ontos-gateway-context": JSON.stringify({
-              apiBaseUrl: "/shell-super-app-api/gateway/merchandise",
-              compositionRevision: "a".repeat(64),
-              expiresAt: 1_000_000,
-              token: "used-test-only-assertion",
-            }),
-          },
-        },
       );
     }
     return Response.json({}, { status: 503 });
-  };
+  }, calls);
   return { calls, fetch, reads: () => recordReads };
 };
 const context = () =>
@@ -217,20 +199,21 @@ describe("fresh authenticated own-order read", () => {
             variantName: null,
           },
         ]);
-        const query = yield* Effect.promise(async () => await owner.calls[2]?.json());
+        expect(new URL(owner.calls[1]?.url ?? "https://unexpected.example").pathname).toBe(
+          "/merchandise/reads/records",
+        );
+        const query = yield* Effect.promise(async () => await owner.calls[1]?.json());
         expect(query).toEqual({
-          audience: "merchandise",
-          legalEntityId: config.legalEntityId,
-          query: {
-            view: {
-              storefront: true,
-              storefrontCustomerOrders: { customerAccountId: account.id, offset: 0 },
-            },
+          view: {
+            storefront: true,
+            storefrontCustomerOrders: { customerAccountId: account.id, offset: 0 },
           },
-          readName: "records",
         });
-        expect(owner.calls[1]?.headers.get("cookie")).toContain("commerce-portal.session");
-        expect(owner.calls[1]?.headers.get("cookie")).not.toContain("staff.session");
+        // The admission read and the customer's own orders read both carry only the portal session.
+        for (const call of owner.calls.slice(0, 2)) {
+          expect(call.headers.get("cookie")).toContain("commerce-portal.session");
+          expect(call.headers.get("cookie")).not.toContain("staff.session");
+        }
         const body = JSON.stringify(result);
         for (const privateField of [
           account.id,
@@ -281,13 +264,14 @@ describe("fresh authenticated own-order read", () => {
       expect(owner.reads()).toBe(1);
     }),
   );
-  it.effect("does not query merchandise after an admission gateway refusal", () =>
+  it.effect("does not query merchandise after the edge refuses the admission relay", () =>
     Effect.gen(function* refusedAdmission() {
       const owner = backend({ gatewayStatus: 403 });
       const failure = yield* Effect.flip(
         provided(readCustomerOrdersWithConfiguration(config, { locale: "cs" }, context()), owner),
       );
-      expect(failure.state).toBe("forbidden");
+      // A refusal of the storefront itself says nothing about the customer.
+      expect(failure.state).toBe("unavailable");
       expect(owner.reads()).toBe(0);
     }),
   );

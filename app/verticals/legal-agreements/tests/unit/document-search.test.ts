@@ -402,7 +402,10 @@ it.effect('current parent contract LIST is independent, original, scoped and eva
       ).pipe(
         Effect.provideService(AccessDecisionGate, access),
         Effect.provideService(ContextAccess, retiredAccess),
-        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(candidates) }),
+        Effect.provideService(CoreSearchQueryRuntime, {
+          search: () => Effect.succeed(candidates),
+          searchPage: () => Effect.die('This search double reads no search pages'),
+        }),
       );
     expect(yield* search()).toHaveLength(2);
     allowed = false;
@@ -431,7 +434,10 @@ it.effect('denied parent contracts cannot hide readable independent documents or
     const result = yield* loadCurrentSearchHits(scope, 'legal.agreements.document', { query: 'predavaci' }, mixed).pipe(
       Effect.provideService(AccessDecisionGate, gateAnswer('DENIED')),
       Effect.provideService(ContextAccess, retiredAccess),
-      Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(candidates) }),
+      Effect.provideService(CoreSearchQueryRuntime, {
+        search: () => Effect.succeed(candidates),
+        searchPage: () => Effect.die('This search double reads no search pages'),
+      }),
     );
     expect(result).toEqual([
       {
@@ -454,7 +460,10 @@ it.effect('unavailable parent authority fails closed before observing index cand
       state,
     ).pipe(
       Effect.provideService(AccessDecisionGate, gateAnswer('UNAVAILABLE')),
-      Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.die('Unavailable parent must not search') }),
+      Effect.provideService(CoreSearchQueryRuntime, {
+        search: () => Effect.die('Unavailable parent must not search'),
+        searchPage: () => Effect.die('This search double reads no search pages'),
+      }),
       Effect.flip,
     );
     expect(Schema.is(SearchProjectionUnavailable)(failure)).toBe(true);
@@ -498,7 +507,10 @@ it.effect(
         const wrong = yield* Schema.decodeUnknownEffect(Schema.Array(CoreSearchProjectionHitSchema))(wrongCandidate);
         expect(
           yield* loadCurrentSearchHits(scope, 'legal.agreements.document', { query: 'predavaci' }, state).pipe(
-            Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(wrong) }),
+            Effect.provideService(CoreSearchQueryRuntime, {
+              search: () => Effect.succeed(wrong),
+              searchPage: () => Effect.die('This search double reads no search pages'),
+            }),
             Effect.provideService(AccessDecisionGate, allowedAccess),
           ),
         ).toEqual([]);
@@ -510,7 +522,10 @@ it.effect(
         { query: 'predavaci' },
         state,
       ).pipe(
-        Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.die('Unscoped search must not run') }),
+        Effect.provideService(CoreSearchQueryRuntime, {
+          search: () => Effect.die('Unscoped search must not run'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
+        }),
         Effect.provideService(AccessDecisionGate, allowedAccess),
         Effect.flip,
       );
@@ -531,7 +546,10 @@ it.effect('document and contract relevance is opt-in, validated and recomputed/r
         .map((hit) => ({ ...hit, relevance: { score: 0, version: '1' as const }, title: 'protokol' }));
       const search = (includeRelevance: boolean) =>
         loadCurrentSearchHits(scope, resourceType, { includeRelevance, query: 'protokol' }, renamed).pipe(
-          Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(candidates) }),
+          Effect.provideService(CoreSearchQueryRuntime, {
+            search: () => Effect.succeed(candidates),
+            searchPage: () => Effect.die('This search double reads no search pages'),
+          }),
           Effect.provideService(AccessDecisionGate, allowedAccess),
         );
       expect(yield* search(false)).toMatchObject([{ title: 'Nový protokol kanceláře' }]);
@@ -564,7 +582,10 @@ it.effect('document and contract relevance is opt-in, validated and recomputed/r
       { includeRelevance: true, query: 'protokol' },
       second,
     ).pipe(
-      Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed(indexed) }),
+      Effect.provideService(CoreSearchQueryRuntime, {
+        search: () => Effect.succeed(indexed),
+        searchPage: () => Effect.die('This search double reads no search pages'),
+      }),
       Effect.provideService(AccessDecisionGate, allowedAccess),
     );
     expect(result.map(({ ref }) => ref.resourceId)).toEqual([otherDocumentId, documentId]);
@@ -672,6 +693,7 @@ it.layer(NodeCrypto.layer)('registered Legal document search lifecycle', (suite)
                 expect(authorization?.listAccess).toBeDefined();
                 return Effect.succeed(candidates);
               },
+              searchPage: () => Effect.die('This search double reads no search pages'),
             }),
           );
         expect(result).toMatchObject([
@@ -710,6 +732,7 @@ it.layer(NodeCrypto.layer)('registered Legal document search lifecycle', (suite)
             Effect.provideService(AccessDecisionGate, gateAnswer('DENIED')),
             Effect.provideService(CoreSearchQueryRuntime, {
               search: () => Effect.die('Denied entrypoint must not search'),
+              searchPage: () => Effect.die('This search double reads no search pages'),
             }),
             Effect.flip,
           );

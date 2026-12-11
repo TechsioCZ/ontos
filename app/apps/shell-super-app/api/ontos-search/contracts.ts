@@ -23,15 +23,15 @@ export type OntosSearchUnitReportInput = typeof OntosSearchUnitReportSchema.Enco
 export type OntosSearchResponseInput = typeof OntosSearchResponseSchema.Encoded;
 
 /**
- * The request cannot be answered as asked: a filter or mandatory predicate the unified corpus does
- * not evaluate (`filter`), mandatory predicates that contradict each other (`conflict`), text
+ * The request cannot be answered as asked: a filter the unified corpus does not
+ * evaluate (`filter`), text
  * PostgreSQL cannot store (`text`), more terms than one lexical request holds (`terms`), or a
  * continuation that is not this caller's continuation of this request under its current access
  * (`cursor`: restart from the first page). Never retried as is.
  */
 export class OntosSearchRequestRejected extends Schema.TaggedError<OntosSearchRequestRejected>()(
   'OntosSearchRequestRejected',
-  { code: Schema.Literals(['conflict', 'cursor', 'filter', 'terms', 'text']) },
+  { code: Schema.Literals(['cursor', 'filter', 'terms', 'text']) },
 ) {}
 
 /** The evidence policy of the discovery read: metadata only, never the query, its hash or a hit. */

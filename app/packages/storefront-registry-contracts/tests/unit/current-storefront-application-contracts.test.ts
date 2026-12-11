@@ -4,6 +4,7 @@ import { Effect, Exit, Schema } from 'effect';
 import {
   CurrentStorefrontApplicationRequestSchema,
   CurrentStorefrontApplicationResponseSchema,
+  StorefrontAllowedOriginsSchema,
   executeCurrentStorefrontApplicationWithAuthorization,
 } from '../../src/index.ts';
 
@@ -35,6 +36,7 @@ describe('Storefront Registry Current Storefront Application public contract', (
     const current = {
       ...request,
       allowedChannels: ['B2C', 'B2B'] as const,
+      allowedOrigins: ['https://shop.example.cz'],
       effectiveInterval: {
         effectiveFrom: '2026-09-01T00:00:00.000Z',
         effectiveTo: '2026-10-01T00:00:00.000Z',
@@ -64,6 +66,26 @@ describe('Storefront Registry Current Storefront Application public contract', (
         effectiveInterval: { ...current.effectiveInterval, effectiveTo: request.effectiveAt },
       }),
     ).toThrow();
+  });
+
+  it('admits only origins exactly as a browser sends them, unique and at most twenty', () => {
+    const admits = Schema.is(StorefrontAllowedOriginsSchema);
+    expect(admits(['https://shop.example.cz', 'https://shop.example.cz:8443', 'http://localhost:3000'])).toBe(true);
+    expect(admits([])).toBe(true);
+    for (const origin of [
+      'https://Shop.example.cz',
+      'https://shop.example.cz/',
+      'https://shop.example.cz:443',
+      'https://shop.example.cz/path',
+      'https://user@shop.example.cz',
+      'https://*.example.cz',
+      'wss://shop.example.cz',
+      'shop.example.cz',
+    ]) {
+      expect(admits([origin]), origin).toBe(false);
+    }
+    expect(admits(['https://shop.example.cz', 'https://shop.example.cz'])).toBe(false);
+    expect(admits(Array.from({ length: 21 }, (_, index) => `https://shop-${index}.example.cz`))).toBe(false);
   });
 
   it('publishes every typed non-Current outcome and rejects contradictory channel evidence', () => {

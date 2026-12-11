@@ -230,6 +230,10 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
             decisions.push(entry);
             return log.record(entry, transaction);
           },
+          recordAll: (entries, transaction) => {
+            decisions.push(...entries);
+            return log.recordAll(entries, transaction);
+          },
         }),
         Layer.succeed(LegalEntityCandidates, makeDrizzleLegalEntityCandidates(database)),
         Layer.succeed(DecisionCheck, {

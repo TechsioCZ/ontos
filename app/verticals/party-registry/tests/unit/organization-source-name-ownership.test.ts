@@ -20,6 +20,7 @@ import {
 } from '../../src/services/organization-source-name-ownership.service.ts';
 import type { OrganizationSourceNameSnapshot } from '../../src/services/organization-source-name-ownership.service.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = 'ab110000-0000-4000-8000-000000000001';
 const partyRef = Schema.decodeUnknownSync(PartyRefSchema)({
@@ -194,5 +195,5 @@ it.effect('a genuine owner no-op or exact replay produces neither another Party 
       expect(commit.evidence.domainEvents).toEqual([]);
       expect(commit.evidence.outboxMessages).toEqual([]);
     }
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );

@@ -454,7 +454,7 @@ export const structuredSomeMemberHoldsSql = (
   entry: string,
   node: TsQueryNode,
 ): SQL =>
-  sql`exists (select 1 from ${searchStructuredMembers} w where w.entry_id = ${sql.raw(entry)}.entry_id and ${structuredMemberHoldsSql(caller, 'w', node)})`;
+  sql`exists (select 1 from ${searchStructuredMembers} w where w.entry_id = ${sql.raw(entry)}.entry_id and ${structuredMemberHoldsSql(caller, 'w', node)} offset 0)`;
 
 /** Whether some facet marker of `keyIds` is in the full vector: some member or the product carries the value. */
 export const structuredMarkerHoldsSql = (scope: StructuredSqlScope, entry: string, markers: TsQueryNode): SQL => {
@@ -598,13 +598,20 @@ export interface StructuredPopulationSql {
 export const structuredPopulationSql = (
   plan: Pick<StructuredSqlPlan, 'scope' | 'visibility'>,
   restriction: SQL,
+  entryIds?: readonly string[],
 ): StructuredPopulationSql => {
   const { scope, visibility } = plan;
+  // In details, drive the population from the page keys, not a scan of all staff entries.
+  const entries =
+    entryIds === undefined
+      ? sql`${searchStructuredEntries} e`
+      : sql`unnest(${structuredUuidArray(entryIds)}) p(entry_id) cross join lateral (select e.* from ${searchStructuredEntries} e where e.entry_id = p.entry_id and ${structuredScopePredicate(scope, 'e')} offset 0) e`;
+  const inScope = entryIds === undefined ? structuredScopePredicate(scope, 'e') : SQL_TRUE;
   if (visibility === undefined) {
     return {
       columns: sql`0 as hidden, null::text as unit_key, null::text as module_key, null::text as resource_type`,
-      from: sql`${searchStructuredEntries} e`,
-      where: sql`${structuredScopePredicate(scope, 'e')} and e.unit_id is null and ${restriction}`,
+      from: entries,
+      where: sql`${inScope} and e.unit_id is null and ${restriction}`,
     };
   }
   const { units } = visibility;
@@ -616,8 +623,8 @@ export const structuredPopulationSql = (
   const unitKey = unitKeys.length === 0 ? SQL_NULL_TEXT : sql`(case ${sql.join(unitKeys, SQL_SPACE)} end)`;
   return {
     columns: sql`${mask} as hidden, ${unitKey} as unit_key, u.source_module_key as module_key, u.source_resource_type as resource_type`,
-    from: sql`${searchStructuredEntries} e join ${searchStructuredUnits} u on u.tenant_id = e.tenant_id and u.scope_id = e.scope_id and u.unit_id = e.unit_id and u.serving_epoch = e.unit_epoch`,
-    where: sql`${structuredScopePredicate(scope, 'e')} and e.unit_id is not null and ${structuredSqlAny(units.map(admitsSql))} and ${restriction}`,
+    from: sql`${entries} join ${searchStructuredUnits} u on u.tenant_id = e.tenant_id and u.scope_id = e.scope_id and u.unit_id = e.unit_id and u.serving_epoch = e.unit_epoch`,
+    where: sql`${inScope} and e.unit_id is not null and (e.expires_at is null or e.expires_at > statement_timestamp()) and ${structuredSqlAny(units.map(admitsSql))} and ${restriction}`,
   };
 };
 

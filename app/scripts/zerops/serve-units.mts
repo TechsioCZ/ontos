@@ -19,7 +19,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeRuntime } from '@effect/platform-node';
-import { Console, Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
+import { Config, Console, Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
 import { Argument, Command } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 
@@ -46,12 +46,19 @@ export class ServeUnitsError extends Schema.TaggedError<ServeUnitsError>()('Serv
 }) {}
 
 /**
- * The generated entry's contract (owner-entry.mts): `start(port, configureServer)` hands the unit's Node server to
- * `configureServer` before it listens, and resolves once the server listens on that port.
+ * The generated entry's contract (owner-entry.mts): `start(port, configureServer, reusePort)` hands the unit's Node
+ * server to `configureServer` before it listens, and resolves once the server listens on that port.
  */
 const isUnitStart = (
   cause: unknown,
-): cause is (port: number, configureServer: (server: Server) => Server) => Promise<void> => Predicate.isFunction(cause);
+): cause is (port: number, configureServer: (server: Server) => Server, reusePort: boolean) => Promise<void> =>
+  Predicate.isFunction(cause);
+
+/**
+ * How many processes of the app host serve these units (scripts/zerops/app-host.mts). Several share each unit's
+ * loopback port, so the kernel spreads the connections between them.
+ */
+const HttpProcessesConfig = Config.Int('ONTOS_HTTP_PROCESSES').pipe(Config.withDefault(1));
 
 const UnitModuleSchema = Schema.Struct({
   start: Schema.declare(isUnitStart),
@@ -78,11 +85,11 @@ const loadUnitModule = (unit: HostedUnit) =>
   );
 
 /** The Modern.js entry's Promise is converted here, at the driver edge; the rest stays Effect. */
-const startUnitServer = (unit: HostedUnit, start: (typeof UnitModuleSchema.Type)['start']) =>
+const startUnitServer = (unit: HostedUnit, start: (typeof UnitModuleSchema.Type)['start'], reusePort: boolean) =>
   Effect.tryPromise({
     catch: () => new ServeUnitsError({ reason: `${unit.id} server failed to start` }),
     try: async () => {
-      await start(unit.port, keepConnectionsAlive);
+      await start(unit.port, keepConnectionsAlive, reusePort);
     },
   });
 
@@ -114,12 +121,12 @@ const holdUnitCredentials = (
     return yield* Effect.void;
   });
 
-const serveUnit = (holders: HostedCredentialHolders) => (unit: HostedUnit) =>
+const serveUnit = (holders: HostedCredentialHolders, reusePort: boolean) => (unit: HostedUnit) =>
   Effect.gen(function* startUnit() {
     ownerWarmState.register(unit.id);
     const loaded = yield* loadUnitModule(unit);
     yield* holdUnitCredentials(holders, unit, loaded[ENTRY_CLAIM_EXPORT]);
-    yield* startUnitServer(unit, loaded.start);
+    yield* startUnitServer(unit, loaded.start, reusePort);
     return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(unit.port)}`);
   });
 
@@ -161,7 +168,12 @@ const command = Command.make('serve-units', { ids: Argument.String('app-id').pip
     if (unknown.length > 0) {
       return yield* new ServeUnitsError({ reason: `unknown units: ${unknown.join(', ')}` });
     }
-    yield* Effect.forEach(selected.filter(Predicate.isNotUndefined), serveUnit(holders), { discard: true });
+    const processes = yield* HttpProcessesConfig.pipe(
+      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_HTTP_PROCESSES must be a whole number' })),
+    );
+    yield* Effect.forEach(selected.filter(Predicate.isNotUndefined), serveUnit(holders, processes > 1), {
+      discard: true,
+    });
     // The listening servers keep serving; this process ends when the host stops it, or when its module credential
     // channel can no longer be read (the host then stops and the container restarts with fresh keys).
     return yield* moduleCredentialChannelLost;

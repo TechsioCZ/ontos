@@ -5,10 +5,10 @@ import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 import { DATABASE_IDENTITIES } from '../database/identity-enrollment.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
 import {
-  channelRouteKeys,
+  edgeRouteKeys,
   channelRouteOwnerAttempts,
 } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
-import type { ChannelRouteKey } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import type { EdgeRouteKey } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 
@@ -67,11 +67,11 @@ const LOCAL_STOREFRONT_TOKEN_LIMITS =
  * A signed-in customer's price makes Pricing relay the customer to the owners of its decision: it needs longer than a
  * route with one owner call.
  */
-const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([['retail-product-price.read', 30_000]]);
+const localRouteDeadlineMillis = new Map<EdgeRouteKey, number>([['retail-product-price.read', 30_000]]);
 
 /** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
 const localStorefrontRouteLimits = () =>
-  `{${channelRouteKeys
+  `{${edgeRouteKeys
     .map(
       (routeKey) =>
         `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${channelRouteOwnerAttempts(routeKey)}}`,

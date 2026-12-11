@@ -1,0 +1,1 @@
+ALTER TABLE "catalog"."search_source_impacts" ADD COLUMN "recorded_at" timestamp with time zone DEFAULT now() NOT NULL;

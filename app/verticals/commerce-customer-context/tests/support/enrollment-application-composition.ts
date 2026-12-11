@@ -333,6 +333,8 @@ export const makeEnrollmentApplicationCompositionSnapshot = Effect.fn('Enrollmen
     buildMarker: string,
     additionalAppIds: readonly string[],
     providerRuntimeMarkers: Readonly<Record<string, string>> = {},
+    /** Calling modules approved by their release alone, as a relaying edge is: no compiled contract is read for them. */
+    relayingReleases: Readonly<Record<string, string>> = {},
   ) {
     const providers = yield* Effect.forEach(
       additionalAppIds,
@@ -345,8 +347,9 @@ export const makeEnrollmentApplicationCompositionSnapshot = Effect.fn('Enrollmen
     );
     const shell = yield* compiledShell();
     const snapshot = yield* makeApplicationCompositionSnapshotFixture(
-      [ultramodernApiMarker.appId, ...additionalAppIds],
+      [ultramodernApiMarker.appId, ...additionalAppIds, ...Object.keys(relayingReleases)],
       {
+        ...relayingReleases,
         [ultramodernApiMarker.appId]: buildMarker,
         ...Object.fromEntries(providers.map((provider) => [provider.appId, provider.contract.deployment.buildMarker])),
       },
