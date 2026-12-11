@@ -17,14 +17,11 @@ import type {
   CoreSearchStaffVisibilityRequest,
   CoreSearchStaffVisibilityResponse,
 } from '@app/core-runtime/search/foundation/staff-visibility';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { OwnerAuthorizationOverlay, ReadHandlerUnavailable } from '@app/core-runtime';
 import { Clock, Context, DateTime, Effect, Option, Predicate } from 'effect';
 
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
 import type { addressActionPersistenceForTransaction } from '../persistence/address-persistence.ts';
-/* oxlint-disable anti-slop-effect/no-service-constructor-imports -- The staff visibility read decides each candidate by the very owner rule its detail reads run through Core, in its own read transaction; expires: 2027-03-31. */
-import { makeCommerceCustomerContextOwnerAuthorizationOverlay } from '../persistence/owner-authorization-overlay.ts';
-/* oxlint-enable anti-slop-effect/no-service-constructor-imports */
 import {
   findSavedAddressStaffRows,
   listSavedAddressStaffPage,
@@ -63,13 +60,14 @@ const FIRST_BUILD_PRINCIPAL = '7c000000-0000-4000-8000-00000000c002';
 /** The postal address of a Saved Address as one text, when it has one. */
 const postalAddressText = (row: SavedAddressStaffRow): string =>
   [row.address_line_1, row.postal_code, row.city, row.country_code]
-    .filter((part): part is string => part !== null && part !== '')
+    .flatMap(Option.toArray)
+    .filter((part) => part !== '')
     .join(', ');
 
 /** The hit title of a Saved Address: its label, its postal address, or the kind of entry it is. */
 const savedAddressTitle = (row: SavedAddressStaffRow): string => {
   const postal = postalAddressText(row);
-  return row.label ?? (postal === '' ? 'Saved address' : postal);
+  return Option.getOrElse(row.label, () => (postal === '' ? 'Saved address' : postal));
 };
 
 /** The staff entry of one active Saved Address. */
@@ -197,7 +195,10 @@ const admission = (row: SavedAddressStaffRow, decision: OwnerAuthorizationDecisi
 /** The owner facts the detail read of a Saved Address publishes for its address-book profile. */
 const savedAddressOwnerFacts = (row: SavedAddressStaffRow, scope: OperationalScope): OwnerAccessFacts =>
   row.profile_kind === 'COUNTERPARTY'
-    ? counterpartyOwnerFacts(row.counterparty_resource_id ?? '', scope.trustedStorefrontId)
+    ? counterpartyOwnerFacts(
+        Option.getOrElse(row.counterparty_resource_id, () => ''),
+        scope.trustedStorefrontId,
+      )
     : retailOwnerFacts(row.customer_profile_id, 'retail.address_book.use');
 
 /**
@@ -206,62 +207,64 @@ const savedAddressOwnerFacts = (row: SavedAddressStaffRow, scope: OperationalSco
  * admits the caller, exactly as the Saved Address detail read decides it. Any other asked record stays hidden; an
  * owner decision that cannot be taken fails the read, never a wider answer.
  */
-export const staffSearchVisibilityServicesForTransaction = (
-  transaction: ScopedTransactionExecutor,
-  scope: OperationalScope,
-) => {
-  const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
-  const visible = Effect.fn('CommerceCustomerContextStaffSearch.visible')(function* visible(
-    request: CoreSearchStaffVisibilityRequest,
-  ): Effect.fn.Return<CoreSearchStaffVisibilityResponse, ReadHandlerUnavailable> {
-    const asked = request.refs.slice(0, CORE_SEARCH_STAFF_VISIBILITY_MAX_REFS);
-    const addressIds = asked.flatMap(({ resourceId, resourceType }) =>
-      resourceType === SAVED_ADDRESS_RESOURCE_TYPE ? [resourceId] : [],
-    );
-    const rows = yield* findSavedAddressStaffRows(transaction, addressIds).pipe(Effect.mapError(unavailable));
-    const operationAt = DateTime.makeUnsafe(yield* Clock.currentTimeMillis);
-    // One owner decision per address-book profile of the page: its addresses share it.
-    const decided = new Map<string, OwnerAuthorizationDecision>();
-    const remember = (key: string, decision: OwnerAuthorizationDecision) =>
-      Effect.sync(() => {
-        decided.set(key, decision);
-      });
-    const decide = (facts: OwnerAccessFacts) => {
-      const key = Object.entries(facts)
-        .toSorted(([left], [right]) => left.localeCompare(right))
-        .map(([name, value]) => `${name}=${value}`)
-        .join('&');
-      const known = decided.get(key);
-      return known === undefined
-        ? overlay
-            .authorize(transaction, {
-              capabilityKey: SAVED_ADDRESS_READ_CAPABILITY,
-              operation: 'read',
-              operationAt,
-              operationKey: SAVED_ADDRESS_DETAIL_OPERATION,
-              ownerFacts: facts,
-              owningModuleKey: MODULE_KEY,
-              scope,
-              targets: [],
-            })
-            .pipe(
-              Effect.map(decisionOf),
-              Effect.tap((decision) => remember(key, decision)),
-            )
-        : Effect.succeed(known);
-    };
-    const admit = (row: SavedAddressStaffRow) =>
-      decide(savedAddressOwnerFacts(row, scope)).pipe(Effect.flatMap((decision) => admission(row, decision)));
-    const admitted = yield* Effect.forEach(
-      rows,
-      (row) => (row.lifecycle === 'ACTIVE' ? admit(row) : Effect.succeed(Option.none<string>())),
-      { concurrency: 1 },
-    );
-    const admittedIds = new Set(admitted.flatMap(Option.toArray));
-    const visibleRefs: CoreSearchStaffVisibilityRef[] = asked.filter(
-      ({ resourceId, resourceType }) => resourceType === SAVED_ADDRESS_RESOURCE_TYPE && admittedIds.has(resourceId),
-    );
-    return { visible: [...new Map(visibleRefs.map((ref) => [coreSearchStaffVisibilityKey(ref), ref])).values()] };
-  });
-  return { visible };
-};
+export const staffSearchVisibilityServicesForTransaction = Effect.fn('CommerceCustomerContextStaffSearch.services')(
+  function* staffSearchVisibilityServicesForTransaction(
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+  ) {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const visible = Effect.fn('CommerceCustomerContextStaffSearch.visible')(function* visible(
+      request: CoreSearchStaffVisibilityRequest,
+    ): Effect.fn.Return<CoreSearchStaffVisibilityResponse, ReadHandlerUnavailable> {
+      const asked = request.refs.slice(0, CORE_SEARCH_STAFF_VISIBILITY_MAX_REFS);
+      const addressIds = asked.flatMap(({ resourceId, resourceType }) =>
+        resourceType === SAVED_ADDRESS_RESOURCE_TYPE ? [resourceId] : [],
+      );
+      const rows = yield* findSavedAddressStaffRows(transaction, addressIds).pipe(Effect.mapError(unavailable));
+      const operationAt = DateTime.makeUnsafe(yield* Clock.currentTimeMillis);
+      // One owner decision per address-book profile of the page: its addresses share it.
+      const decided = new Map<string, OwnerAuthorizationDecision>();
+      const remember = (key: string, decision: OwnerAuthorizationDecision) =>
+        Effect.sync(() => {
+          decided.set(key, decision);
+        });
+      const decide = (facts: OwnerAccessFacts) => {
+        const key = Object.entries(facts)
+          .toSorted(([left], [right]) => left.localeCompare(right))
+          .map(([name, value]) => `${name}=${value}`)
+          .join('&');
+        const known = decided.get(key);
+        return known === undefined
+          ? overlay
+              .authorize(transaction, {
+                capabilityKey: SAVED_ADDRESS_READ_CAPABILITY,
+                operation: 'read',
+                operationAt,
+                operationKey: SAVED_ADDRESS_DETAIL_OPERATION,
+                ownerFacts: facts,
+                owningModuleKey: MODULE_KEY,
+                scope,
+                targets: [],
+              })
+              .pipe(
+                Effect.map(decisionOf),
+                Effect.tap((decision) => remember(key, decision)),
+              )
+          : Effect.succeed(known);
+      };
+      const admit = (row: SavedAddressStaffRow) =>
+        decide(savedAddressOwnerFacts(row, scope)).pipe(Effect.flatMap((decision) => admission(row, decision)));
+      const admitted = yield* Effect.forEach(
+        rows,
+        (row) => (row.lifecycle === 'ACTIVE' ? admit(row) : Effect.succeed(Option.none<string>())),
+        { concurrency: 1 },
+      );
+      const admittedIds = new Set(admitted.flatMap(Option.toArray));
+      const visibleRefs: CoreSearchStaffVisibilityRef[] = asked.filter(
+        ({ resourceId, resourceType }) => resourceType === SAVED_ADDRESS_RESOURCE_TYPE && admittedIds.has(resourceId),
+      );
+      return { visible: [...new Map(visibleRefs.map((ref) => [coreSearchStaffVisibilityKey(ref), ref])).values()] };
+    });
+    return { visible };
+  },
+);
