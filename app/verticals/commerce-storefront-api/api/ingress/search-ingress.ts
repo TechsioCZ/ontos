@@ -59,6 +59,7 @@ import { StorefrontSearchSuggestionsRequestSchema as SearchSuggestionsRequestSch
 import { executeStorefrontSearchSuggestionsWithAuthorization } from '@app/commerce-search-contracts/storefront-search-suggestions/client';
 import { executeStorefrontSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-search/client';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { outboundExchangeBound, REQUEST_DEADLINE_HEADER } from '@app/core-runtime/execution/request-deadline';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Cause, Clock, Context, Duration, Effect, Match, MutableRef, Record, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -420,8 +421,9 @@ const ownerQuestion = <Question>(
   );
 
 /**
- * The transport of one Search read: `fetch` run in the read's own context and bounded by the route's deadline, as the
- * request is, keeping the `Retry-After` of each answer. It answers what `run` answers.
+ * The transport of one Search read: `fetch` run in the read's own context and bounded by what is left of the route's
+ * deadline, which Search is told as well, so its own work and every owner it asks stop when the request does. It
+ * keeps the `Retry-After` of each answer and answers what `run` answers.
  */
 const retryAfterKeepingTransport =
   <Answer>(
@@ -431,11 +433,21 @@ const retryAfterKeepingTransport =
   ) =>
   (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Answer =>
     run(
-      Effect.tryPromise({
-        catch: (cause) => new Cause.UnknownError(cause),
-        try: transport.fetch.bind(globalThis, input, init),
+      Effect.gen(function* sendSearchRead() {
+        const boundMillis = yield* outboundExchangeBound(Duration.millis(transport.deadlineMillis));
+        const headers = new globalThis.Headers(init?.headers);
+        headers.set(REQUEST_DEADLINE_HEADER, String(boundMillis));
+        return yield* Effect.tryPromise({
+          catch: (cause) => new Cause.UnknownError(cause),
+          try: (signal): PromiseLike<Response> =>
+            transport.fetch(input, {
+              ...init,
+              headers,
+              signal:
+                init?.signal === undefined || init.signal === null ? signal : AbortSignal.any([init.signal, signal]),
+            }),
+        }).pipe(Effect.timeout(Duration.millis(boundMillis)));
       }).pipe(
-        Effect.timeout(Duration.millis(transport.deadlineMillis)),
         Effect.tap((response) => Effect.sync(() => MutableRef.set(retryAfter, response.headers.get('retry-after')))),
       ),
     );

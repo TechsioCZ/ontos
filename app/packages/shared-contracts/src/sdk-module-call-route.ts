@@ -6,6 +6,7 @@
  * read runtime, with `Crypto` and its fetch client (no cache, no redirect) composed at its root.
  */
 import { ModuleCallRoute, RouteAnswerSchema } from '@app/core-runtime/execution/module-call-route';
+import { outboundExchangeBound, REQUEST_DEADLINE_HEADER } from '@app/core-runtime/execution/request-deadline';
 import type { CallRouteRequest, RouteAnswer } from '@app/core-runtime/execution/module-call-route';
 import { ModuleOperationRouteSchema } from '@app/core-runtime/sdk';
 import { Cause, Effect, Layer, Match, Option, Predicate, Redacted, Schema } from 'effect';
@@ -92,9 +93,15 @@ const problemOf = (status: number, body: Option.Option<ProblemBody>): RouteAnswe
 };
 
 /** The headers the governed module client sends; absent values stay absent on the wire. */
-const governedHeaders = (request: CallRouteRequest, credential: Redacted.Redacted, compositionRevision: string) => ({
+const governedHeaders = (
+  request: CallRouteRequest,
+  credential: Redacted.Redacted,
+  compositionRevision: string,
+  boundMillis: number,
+) => ({
   authorization: Redacted.value(credential),
   'idempotency-key': request.idempotencyKey,
+  [REQUEST_DEADLINE_HEADER]: String(boundMillis),
   'x-correlation-id': request.execution.scope.correlationId,
   'x-ontos-composition-revision': compositionRevision,
   'x-trace-id': request.execution.scope.traceId,
@@ -129,16 +136,18 @@ export const makeModuleCallRoute = Effect.fn('ModuleCallRoute.make')(function* m
     issued: AcquiredDelegation,
   ) {
     const credential = Redacted.make(issued.authorization);
+    // The read budget bounds the whole execution; one provider exchange (request, headers and the whole
+    // body) may take at most this long, and never past the deadline of the request this execution serves.
+    // The provider is told the same bound, so its own work ends with it. A body that could not be received,
+    // like a stalled one, is unreachable; a body received whole that is not JSON is `None`.
+    const boundMillis = yield* outboundExchangeBound(PROVIDER_ANSWER_TIMEOUT);
     const httpRequest = HttpClientRequest.post(operationUrl(issued.apiBaseUrl, path)).pipe(
-      HttpClientRequest.setHeaders(governedHeaders(request, credential, issued.compositionRevision)),
+      HttpClientRequest.setHeaders(governedHeaders(request, credential, issued.compositionRevision, boundMillis)),
       HttpClientRequest.bodyJsonUnsafe(request.encodedInput),
     );
-    // The read budget bounds the whole execution; one provider exchange (request, headers and the whole
-    // body) may take at most this long. A body that could not be received, like a stalled one, is
-    // unreachable; a body received whole that is not JSON is `None`.
     const exchanged = yield* http.execute(httpRequest).pipe(
       Effect.flatMap((response) => response.text.pipe(Effect.map((text) => ({ status: response.status, text })))),
-      Effect.timeout(PROVIDER_ANSWER_TIMEOUT),
+      Effect.timeout(boundMillis),
       Effect.tapCause((cause) => logRouteFailure('A module call did not reach its provider', request, cause)),
       Effect.option,
     );

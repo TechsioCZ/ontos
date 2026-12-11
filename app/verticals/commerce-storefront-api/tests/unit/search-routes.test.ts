@@ -565,6 +565,31 @@ describe('Commerce Search routes: the question', () => {
   );
 
   it.effect.each(searchRouteKeys)(
+    'names each request to Shell with its own generated identifier and tells Search the deadline left (%s)',
+    (routeKey) =>
+      Effect.gen(function* requestIdentifiers() {
+        const edge = yield* makeEdge();
+        const named: string[][] = [];
+        for (const _attempt of [1, 2]) {
+          edge.owners.calls.length = 0;
+          const answered = yield* edge.send(routeKey, { body: questionOf(routeKey, canary) });
+          expect(answered.status).toBe(200);
+          const exchanges = edge.owners.calls.filter(({ kind }) => kind === 'exchange');
+          expect(exchanges).toHaveLength(2);
+          named.push(exchanges.map(({ headers }) => headerOf(headers, 'x-ontos-storefront-request') ?? ''));
+          const search = edge.owners.calls.find(({ kind }) => kind === 'search');
+          expect(Number(headerOf(search?.headers ?? [], 'x-ontos-deadline-ms'))).toBe(5000);
+        }
+        const [first = [], second = []] = named;
+        expect(first[0]).toMatch(uuid);
+        expect(first[1]).toBe(first[0]);
+        expect(second[0]).toMatch(uuid);
+        expect(second[1]).toBe(second[0]);
+        expect(second[0]).not.toBe(first[0]);
+      }),
+  );
+
+  it.effect.each(searchRouteKeys)(
     'never keeps a supplied correlation: the question sent as one stays in the body (%s)',
     (routeKey) =>
       Effect.gen(function* generatedCorrelation() {
