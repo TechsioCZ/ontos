@@ -1,5 +1,5 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import { Context, Effect, Option, Result } from 'effect';
+import { Clock, Context, Effect, Option, Result } from 'effect';
 
 import type { StorefrontClientBinding } from './bindings.ts';
 import { StorefrontClientRefused } from './errors.ts';
@@ -89,11 +89,58 @@ export const storefrontClientRefused = (reason: StorefrontClientRefused['reason'
 export const storefrontClientUnavailable = (cause?: unknown) =>
   new StorefrontClientUnavailable(cause === undefined ? {} : { cause });
 
+/**
+ * The storefront request an exchange belongs to: the verified calling credential and the request correlation it sent.
+ * The edge presents one storefront token in two exchanges per request (the Registry gate, then the owner it serves),
+ * and both ask Storefront Registry for the same client binding; within one request that answer is read once.
+ */
+export const StorefrontAdmissionRequest = Context.Reference<Option.Option<string>>(
+  '@app/shell-super-app/api/auth/storefront-client/admission/StorefrontAdmissionRequest',
+  { defaultValue: () => Option.none() },
+);
+
+/** One storefront request outlives no edge route deadline; a binding answer is shared no longer than that. */
+const REQUEST_BINDING_TTL_MILLIS = 15_000;
+const REQUEST_BINDING_SWEEP_SIZE = 512;
+
 export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): StorefrontClientAdmissionService => {
+  type BindingRead = ReturnType<StorefrontClientPorts['binding']>;
+  const requestBindings = new Map<string, { readonly expiresAt: number; readonly read: BindingRead }>();
+  /**
+   * The binding of one client for one storefront request: the first exchange of the request reads it, the request's
+   * other exchanges (also concurrent ones) receive that same answer. A failed read is never shared beyond the exchanges
+   * already waiting on it, and no answer is shared with another request or calling credential.
+   */
+  const bindingOfRequest = Effect.fn('StorefrontClientAdmission.bindingOfRequest')(function* bindingOfRequest(
+    identity: StorefrontClientIdentity,
+  ) {
+    const request = Option.getOrUndefined(yield* StorefrontAdmissionRequest);
+    if (request === undefined) {
+      return yield* ports.binding(identity);
+    }
+    const now = yield* Clock.currentTimeMillis;
+    const key = [request, identity.tenantId, identity.principalId].join('\u0000');
+    const held = requestBindings.get(key);
+    if (held !== undefined && held.expiresAt > now) {
+      return yield* held.read;
+    }
+    if (requestBindings.size >= REQUEST_BINDING_SWEEP_SIZE) {
+      for (const [heldKey, entry] of requestBindings) {
+        if (entry.expiresAt <= now) {
+          requestBindings.delete(heldKey);
+        }
+      }
+    }
+    const read = yield* Effect.cached(
+      ports.binding(identity).pipe(Effect.tapError(() => Effect.sync(() => requestBindings.delete(key)))),
+    );
+    requestBindings.set(key, { expiresAt: now + REQUEST_BINDING_TTL_MILLIS, read });
+    return yield* read;
+  });
   const requireCurrent: StorefrontClientAdmissionService['requireCurrent'] = Effect.fn(
     'StorefrontClientAdmission.requireCurrent',
   )(function* requireCurrentClient(input) {
-    const bound = yield* ports.binding(input);
+    const bound = yield* bindingOfRequest(input);
     if (
       Option.isNone(bound) ||
       (input.storefrontAppId !== undefined && input.storefrontAppId !== bound.value.storefrontAppId)

@@ -359,7 +359,7 @@ import { SHELL_HOST_APP_ID } from '@app/core-runtime/sdk/core';
 import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
 import { authenticateHostedOperation, hostedOperationProblems } from './core-hosted-operations.ts';
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
-import { StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
+import { StorefrontAdmissionRequest, StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
 import { StorefrontClientAdmissionLive } from './auth/storefront-client/admission.service.ts';
 import { StorefrontClientRegistryBinding, readRegistryBinding } from './auth/storefront-client/registry-binding.ts';
 import { forwardStorefrontRegistryRelease } from './auth/storefront-client/registry-release-transport.ts';
@@ -2516,12 +2516,21 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem()),
           ),
         );
+        const requestCorrelation = correlationFromRequest(request);
         return yield* issueDelegatedGatewayContextAssertion({
           payload,
-          requestCorrelation: correlationFromRequest(request),
+          requestCorrelation,
           verifiedProviderKeyId: verified.providerKeyId,
         }).pipe(
           Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
+          // The exchanges of one storefront request share its client binding read: one caller, one request
+          // correlation. A request that names no correlation shares nothing.
+          Effect.provideService(
+            StorefrontAdmissionRequest,
+            requestCorrelation === 'missing'
+              ? Option.none()
+              : Option.some(`${verified.providerKeyId}\u0000${requestCorrelation}`),
+          ),
           Effect.catchTags({
             GatewayDelegationError: (error) =>
               Match.value(error.code).pipe(

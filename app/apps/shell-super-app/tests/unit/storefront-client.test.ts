@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 
 import { parseBasicClientCredentials } from '../../api/auth/storefront-client/basic-credentials.ts';
 import {
+  StorefrontAdmissionRequest,
   StorefrontClientAdmission,
   StorefrontClientRefused,
   StorefrontClientUnavailable,
@@ -169,6 +170,44 @@ it.effect('rechecks the credential and the client of a presented access token', 
       ports({}, [{ ...binding, sellingLegalEntityIds: [secondLegalEntityId] }]),
     );
     expect(yield* refusalOf(relisted.requireCurrentAccessToken(accessTokenPrincipal, 1))).toBe('company_not_allowed');
+  }),
+);
+
+it.effect('reads the client binding once per storefront request, never across requests or callers', () =>
+  Effect.gen(function* sharesBindingPerRequest() {
+    let reads = 0;
+    let unreadable = false;
+    const admission = storefrontClientAdmissionOf(
+      ports({
+        binding: ({ principalId: asked, tenantId: tenant }) =>
+          Effect.suspend(() => {
+            reads += 1;
+            return unreadable
+              ? Effect.fail(new StorefrontClientUnavailable({}))
+              : Effect.succeed(Option.some({ ...binding, principalId: asked, tenantId: tenant }));
+          }),
+      }),
+    );
+    const exchange = (request?: string) =>
+      admission
+        .requireCurrentAccessToken(accessTokenPrincipal, 1)
+        .pipe(Effect.provideService(StorefrontAdmissionRequest, Option.fromUndefinedOr(request)));
+    // The Registry gate's and the served owner's exchange of one request: one read.
+    yield* exchange('edge-key\u0000request-1');
+    yield* exchange('edge-key\u0000request-1');
+    expect(reads).toBe(1);
+    // Another request, another caller and an exchange outside any request each read again.
+    yield* exchange('edge-key\u0000request-2');
+    yield* exchange('other-key\u0000request-1');
+    yield* exchange();
+    yield* exchange();
+    expect(reads).toBe(5);
+    // A failed read is not kept: the request's next exchange reads again.
+    unreadable = true;
+    expect(yield* refusalOf(exchange('edge-key\u0000request-3'))).toBe('StorefrontClientUnavailable');
+    unreadable = false;
+    yield* exchange('edge-key\u0000request-3');
+    expect(reads).toBe(7);
   }),
 );
 
