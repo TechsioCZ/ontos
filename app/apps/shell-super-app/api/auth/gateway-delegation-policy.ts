@@ -43,17 +43,59 @@ const bindingsSchema = Schema.Array(GatewayModuleBindingSchema).check(
   ),
 );
 
-/**
- * The bindings of the installed release. A credential binds only what its issuing host attested with the key: its
- * module, that module's build marker and the composition revision of the issuing host's release. It binds while the
- * installed release has exactly that build of that module at exactly that revision, and nothing otherwise, so during a
- * deploy overlap only the keys issued for the release that holds the authority bind; an older or newer host's keys,
- * a key without an attestation and a key of a module this release does not install all bind nothing. A binding
- * carries the registered-workload calls of exactly that attested contract (demo divergence exception 8); no
- * configuration, table or request adds one.
+/*
+ * Deriving every binding scans each attested caller's registered calls against every receiver's published operations,
+ * which the issuer did twice on every mint. The derivation reads nothing but the enrolment it is handed and the
+ * installed release, whose frozen `contracts` array is the same object for as long as the same approved text is
+ * served. So it is kept per that array (a new release is a new array and is derived anew) and per the enrolment's
+ * exact identity fields; the enrolment itself is still read from the platform store on every request, so a revoked
+ * or re-attested key is never answered from here.
  */
-export const deriveGatewayModuleBindings = (
-  enrolment: readonly Pick<AttestedModuleCredential, 'appId' | 'attestation' | 'providerKeyId'>[],
+type InstalledContracts = Parameters<typeof withRegisteredWorkloadCalls>[1]['contracts'];
+type EnrolledCredential = Pick<AttestedModuleCredential, 'appId' | 'attestation' | 'providerKeyId'>;
+
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by the frozen installed contracts: an entry lives exactly as long as that release.
+const derivedBindings = new WeakMap<InstalledContracts, Map<string, readonly GatewayModuleBinding[]>>();
+const MAX_DERIVED_ENROLMENTS = 8;
+
+/** Exactly the fields the derivation reads, in a fixed order: the release and each key's id, module and attestation. */
+const EnrolmentKeySchema = Schema.fromJsonString(
+  Schema.Tuple([
+    Schema.String,
+    // An unattested key states no attestation fields; an attested one states exactly three.
+    Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Array(Schema.String)])),
+  ]),
+);
+const encodeEnrolmentKey = Schema.encodeEffect(EnrolmentKeySchema);
+
+const enrolmentKey = (enrolment: readonly EnrolledCredential[], revision: string) =>
+  encodeEnrolmentKey([
+    revision,
+    enrolment.map(({ appId, attestation, providerKeyId }) => [
+      providerKeyId,
+      appId,
+      Option.match(attestation, {
+        onNone: () => [],
+        onSome: (attested) => [attested.appId, attested.buildMarker, attested.compositionRevision],
+      }),
+    ]),
+  ]).pipe(Effect.mapError((cause) => new GatewayDelegationPolicyUnavailable({ cause })));
+
+const rememberDerivedBindings = (
+  contracts: InstalledContracts,
+  key: string,
+  bindings: readonly GatewayModuleBinding[],
+) => {
+  const known = derivedBindings.get(contracts) ?? new Map<string, readonly GatewayModuleBinding[]>();
+  if (known.size >= MAX_DERIVED_ENROLMENTS) {
+    known.clear();
+  }
+  known.set(key, bindings);
+  derivedBindings.set(contracts, known);
+};
+
+const decodeDerivedBindings = (
+  enrolment: readonly EnrolledCredential[],
   installed: Parameters<typeof withRegisteredWorkloadCalls>[1],
 ) =>
   Schema.decodeUnknownEffect(bindingsSchema)(
@@ -82,6 +124,29 @@ export const deriveGatewayModuleBindings = (
   ).pipe(Effect.mapError((cause) => new GatewayDelegationPolicyUnavailable({ cause })));
 
 /**
+ * The bindings of the installed release. A credential binds only what its issuing host attested with the key: its
+ * module, that module's build marker and the composition revision of the issuing host's release. It binds while the
+ * installed release has exactly that build of that module at exactly that revision, and nothing otherwise, so during a
+ * deploy overlap only the keys issued for the release that holds the authority bind; an older or newer host's keys,
+ * a key without an attestation and a key of a module this release does not install all bind nothing. A binding
+ * carries the registered-workload calls of exactly that attested contract (demo divergence exception 8); no
+ * configuration, table or request adds one.
+ */
+export const deriveGatewayModuleBindings = Effect.fn('GatewayDelegationPolicy.deriveBindings')(function* derive(
+  enrolment: readonly EnrolledCredential[],
+  installed: Parameters<typeof withRegisteredWorkloadCalls>[1],
+) {
+  const key = yield* enrolmentKey(enrolment, installed.composition.revision);
+  const derived = derivedBindings.get(installed.contracts)?.get(key);
+  if (derived !== undefined) {
+    return derived;
+  }
+  const bindings = yield* decodeDerivedBindings(enrolment, installed);
+  rememberDerivedBindings(installed.contracts, key, bindings);
+  return bindings;
+});
+
+/**
  * The bindings for this request, derived from the platform's attested enrolment and the installed release, so they
  * always name the release that is live now. An unreadable enrolment or release fails the load; it is never "none".
  */
@@ -90,6 +155,20 @@ export const loadGatewayModuleBindings = Effect.gen(function* loadDerivedGateway
   // An unreadable release keeps its own failure, so a refusal names which of the two it could not read.
   const installed = yield* (yield* ShellInstalledModuleCatalog).load;
   return yield* deriveGatewayModuleBindings(enrolment, installed);
+});
+
+/**
+ * The binding of one verified key for this request, derived exactly as `loadGatewayModuleBindings` derives every
+ * binding but from that key's own enrolment: none when the key is no active, attested module credential of the
+ * installed release. A delegated mint needs only its caller's binding.
+ */
+export const loadGatewayModuleBindingOf = Effect.fn('GatewayDelegationPolicy.loadBindingOf')(function* loadBindingOf(
+  providerKeyId: string,
+) {
+  const enrolment = yield* (yield* ModuleCredentialEnrolmentSource).loadAttestedOf(providerKeyId);
+  const installed = yield* (yield* ShellInstalledModuleCatalog).load;
+  const bindings = yield* deriveGatewayModuleBindings(enrolment, installed);
+  return Option.fromUndefinedOr(bindings.find((binding) => binding.providerKeyId === providerKeyId));
 });
 
 /** Whether the verified credential is a module credential, which may never issue a subject's context. */

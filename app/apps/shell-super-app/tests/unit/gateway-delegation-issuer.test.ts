@@ -575,6 +575,11 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
   const moduleStates = moduleStatesFor(installedModulesOf(snapshot.composition.modules, input), input.moduleState);
   const callerKeyId = input.providerKeyId ?? sourceKeyId;
   const callerKind = input.callerKind ?? 'service';
+  // Issued for the catalog build of the release under test, exactly as the platform attests it.
+  const attestedCatalog = attestedForCatalogBuild(catalogEnrolment, {
+    composition: { revision: input.attestedRevision ?? selectedCatalog.composition.revision },
+    contracts: installed.contracts,
+  });
   const result = yield* Effect.exit(
     issueDelegatedGatewayContextAssertion({
       payload,
@@ -604,13 +609,9 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
       // The platform enrolled the catalog module's credential; its binding is derived from the installed release.
       Effect.provideService(ModuleCredentialEnrolmentSource, {
         load: Effect.succeed([catalogEnrolment]),
-        // Issued for the catalog build of the release under test, exactly as the platform attests it.
-        loadAttested: Effect.succeed([
-          attestedForCatalogBuild(catalogEnrolment, {
-            composition: { revision: input.attestedRevision ?? selectedCatalog.composition.revision },
-            contracts: installed.contracts,
-          }),
-        ]),
+        loadAttested: Effect.succeed([attestedCatalog]),
+        loadAttestedOf: (providerKeyId: string) =>
+          Effect.succeed(attestedCatalog.providerKeyId === providerKeyId ? [attestedCatalog] : []),
       }),
       Effect.provideService(ShellInstalledModuleCatalog, {
         load:

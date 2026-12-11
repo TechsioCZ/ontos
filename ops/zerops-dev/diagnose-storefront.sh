@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Where OntOS storefront search spends its time on DEV (zerops-dev-diagnose.yml, request line `storefront`), read-only.
+# The storefront load comes from outside: the operator drives sequential storefront Search requests with the DEV
+# Storefront Client while this runs. It waits until Assortment's coverage routine is being called, then observes one
+# window: PostgreSQL statements per login, the backends each login used (a new backend per request is a cold
+# connection), the SQL the Shell sends per request, a CPU profile of the Shell and of the busiest other app process,
+# and the plan of Assortment's coverage read as its owner function runs it. Workflow logs are public: timings,
+# statement shapes, counts and code locations only.
+# Env: DB_URL (admin URL), OUT (private output directory). WINDOW seconds per observation (default 60).
+set -euo pipefail
+umask 077
+: "${DB_URL:?}" "${OUT:?}"
+WINDOW="${WINDOW:-60}"
+here="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$OUT"
+
+psqlq() { PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -At -F $'\t' "$@"; }
+
+ssh_key="$OUT/ssh/id_ed25519"
+mkdir -p "$OUT/ssh"
+ssh-keygen -q -t ed25519 -N '' -C ontos-dev-diagnose -f "$ssh_key"
+remote() {
+  ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$ssh_key" -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="$OUT/ssh/known_hosts" -o ConnectTimeout=30 -o ServerAliveInterval=30 "${1:-app}" 'sh -l -s'
+}
+cpu_stat() { printf '%s\n' 'cat /sys/fs/cgroup/cpu.stat 2>/dev/null | tr "\n" " "; echo' | remote app 2>/dev/null | tail -n 1 || true; }
+
+psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -q -c 'create extension if not exists pg_stat_statements'
+# What one trusted-scope check costs: the gateway-grant RLS predicates call trust.current_tenant_id() and
+# trust.current_legal_entity_id(), each verifying the sealed scope. Measured as the admin login in a transaction that
+# seals a scope the way trust.establish_gateway_scope does, then rolls back (nothing is written).
+echo '### Trusted scope check cost (1000 calls each, then statements under the Assortment request role)'
+read -r s_tenant s_entity s_principal < <(psqlq -c "select p.tenant_id, l.legal_entity_id, p.principal_id
+  from core.principals p join core.legal_entities l on l.tenant_id = p.tenant_id
+  join core.tenants t on t.tenant_id = p.tenant_id where t.slug = 'ontos-demo' and p.kind = 'service' limit 1" | tr '\t' ' ') || true
+scope_regex="$(psqlq -c "select substring(prosrc from 'regexp_match\(v_sealed, ''([^'']+)''\)') from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'trust' and p.proname = 'verified_scope'")"
+if [[ -n "${s_tenant:-}" ]]; then
+  psql "$DB_URL" --no-psqlrc -At -v t="$s_tenant" -v e="$s_entity" -v pr="$s_principal" -v rx="$scope_regex" <<'SQL' 2>&1 |
+begin;
+select 'sealed ' || (set_config('ontos_trust.scope', x.p || '|' || trust.scope_mac(x.p), true) <> '')
+  from (select trust.scope_payload(pg_current_xact_id(), clock_timestamp() + interval '10 minutes', :'t'::uuid, :'e'::uuid) as p) x;
+select 'current_tenant_id ok ' || (trust.current_tenant_id() = :'t'::uuid);
+\echo -- trust.current_tenant_id() x1000
+explain (analyze, timing off, summary, costs off) select trust.current_tenant_id() from generate_series(1, 1000);
+\echo -- trust.verified_scope() x1000
+explain (analyze, timing off, summary, costs off) select trust.verified_scope() from generate_series(1, 1000);
+\echo -- trust.scope_mac() x1000
+explain (analyze, timing off, summary, costs off) select trust.scope_mac('v2|1|2|r|t|e') from generate_series(1, 1000);
+\echo -- the seal regexp x1000
+explain (analyze, timing off, summary, costs off) select pg_catalog.regexp_match(current_setting('ontos_trust.scope'), :'rx') from generate_series(1, 1000);
+\echo -- sha256 x1000
+explain (analyze, timing off, summary, costs off) select pg_catalog.sha256(pg_catalog.convert_to(g::text, 'UTF8')) from generate_series(1, 1000) g;
+set local role assortment_runtime;
+\echo -- as assortment_runtime: principal kind (RLS)
+explain (analyze, buffers, summary, costs off) select kind from core.principals where tenant_id = :'t'::uuid and principal_id = :'pr'::uuid limit 1;
+\echo -- as assortment_runtime: legal entities (RLS)
+explain (analyze, buffers, summary, costs off) select legal_entity_id from core.legal_entities where tenant_id = :'t'::uuid;
+\echo -- as assortment_runtime: scope read-back
+explain (analyze, summary, costs off) select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id;
+rollback;
+SQL
+  grep -v '^\s*$' | sed 's/^/  /'
+fi
+
+echo '### Module credential enrolment read (every delegated mint reads it)'
+psqlq <<'SQL' 2>&1 | sed 's/^/  /'
+select b.status, (b.revoked_at is null) as unrevoked, count(*) from core.principal_auth_bindings b
+  where b.tenant_id = '00000000-0000-4000-8000-000000000000'::uuid or b.tenant_id = (select tenant_id from core.tenants where slug = 'ontos-platform')
+  group by 1, 2 order by 1, 2;
+explain (analyze, buffers, summary, costs off)
+select b.principal_auth_binding_id, b.created_at::text, p.display_name, p.principal_id, b.provider_subject_id
+  from core.principal_auth_bindings b
+  join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id
+  join core.tenants t on t.tenant_id = p.tenant_id
+  where b.tenant_id = (select tenant_id from core.tenants where slug = 'ontos-platform')
+    and b.authentication_namespace_id = (select authentication_namespace_id from core.principal_auth_bindings where subject_type = 'api_key' limit 1)
+    and b.provider = 'better_auth' and b.subject_type = 'api_key' and b.status = 'active' and b.revoked_at is null
+    and p.kind = 'service' and p.status = 'active' and p.display_name like 'module:%' and t.status = 'active';
+SQL
+
+coverage_calls() {
+  psqlq -c "select coalesce(sum(calls), 0) from pg_stat_statements where query like '%read_guest_coverage_verification%'"
+}
+echo '### Waiting for storefront load (Assortment coverage calls rising)'
+first="$(coverage_calls)"
+seen=0
+for _ in $(seq 200); do
+  sleep 3
+  now="$(coverage_calls)"
+  if (( now > first )); then seen=$((seen + 1)); first="$now"; fi
+  (( seen >= 2 )) && break
+done
+(( seen >= 2 )) || { echo 'no storefront load arrived' >&2; exit 1; }
+echo "storefront load observed"
+
+snapshot() {
+  psqlq -c "select s.queryid, r.rolname, s.calls, s.total_exec_time, s.rows, s.shared_blks_hit, s.shared_blks_read,
+    regexp_replace(left(s.query, 300), '\s+', ' ', 'g') from pg_stat_statements s join pg_roles r on r.oid = s.userid
+    where s.dbid = (select oid from pg_database where datname = current_database())" >"$OUT/statements-$1.tsv"
+}
+# Busy connections per login about every 300 ms, and every backend each login used (pid and start) in the window.
+while :; do
+  psqlq -c "select extract(epoch from now()), usename, coalesce(state, '-'),
+    coalesce(wait_event_type, '-'), coalesce(wait_event, '-'), count(*) from pg_stat_activity
+    where backend_type = 'client backend' and pid <> pg_backend_pid() group by 1, 2, 3, 4, 5" >>"$OUT/activity.tsv" 2>/dev/null || true
+  psqlq -c "select usename, pid, extract(epoch from backend_start) from pg_stat_activity
+    where backend_type = 'client backend' and pid <> pg_backend_pid()" >>"$OUT/backends.tsv" 2>/dev/null || true
+  sleep 0.3
+done &
+sampler=$!
+
+phases="$OUT/phases.tsv"
+: >"$phases"
+sessions_before="$(psqlq -c "select sessions from pg_stat_database where datname = current_database()")"
+window_start="$(date +%s.%N)"
+cpu_before="$(cpu_stat)"
+snapshot start
+
+shell_pid="$(printf '%s\n' "ps -o pid,args | awk '/serve-units[.]mts shell-super-app\$/ {print \"SHELL_PID=\" \$1}'" |
+  remote | sed -n 's/^SHELL_PID=//p')"
+[[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no single Shell process: $shell_pid" >&2; exit 1; }
+# Node processes of the app container by cumulative CPU ticks: pid, ticks, RSS MB, the program's own name only.
+procs() {
+  cat <<'SH' | remote
+for p in /proc/[0-9]*; do
+  cmd="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" || continue
+  case "$cmd" in *node*) ;; *) continue ;; esac
+  set -- $(cut -d' ' -f14,15 "$p/stat" 2>/dev/null)
+  name="${cmd% }"; name="${name##*/}"; case "$name" in *[!A-Za-z0-9._-]*) name='?' ;; esac
+  echo "${p#/proc/} $(( ${1:-0} + ${2:-0} )) $(awk '/VmRSS/ {print int($2 / 1024)}' "$p/status") $name"
+done | sort -k2 -nr | head -n 15
+SH
+}
+echo '### App node processes (pid, CPU ticks so far, RSS MB, program)'
+procs | tee "$OUT/procs.txt"
+
+echo "### SQL the Shell sent per storefront request (${WINDOW} s)"
+{ printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
+  printf 'rm -f /tmp/ontos-trace-stop\n(sleep %s; touch /tmp/ontos-trace-stop) &\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$WINDOW" "$shell_pid"
+} | remote >"$OUT/trace.txt" 2>&1 || true
+sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120
+
+profile() { # profile PID NAME
+  { printf "cat >/tmp/ontos-shell-profile.mjs <<'JS'\n"; cat "$here/shell-profile.mjs"; printf 'JS\n'
+    printf 'rm -f /tmp/ontos-profile-stop\n(sleep %s; touch /tmp/ontos-profile-stop) &\nnode /tmp/ontos-shell-profile.mjs %s /tmp/ontos-profile-stop /tmp/ontos-%s.cpuprofile\n' "$WINDOW" "$1" "$2"
+  } | remote >"$OUT/profile-$2.txt" 2>&1 || true
+  echo "cat /tmp/ontos-$2.cpuprofile && rm -f /tmp/ontos-$2.cpuprofile /tmp/ontos-shell-profile.mjs /tmp/ontos-profile-stop" |
+    remote >"$OUT/$2.cpuprofile" 2>/dev/null || true
+  echo "### CPU profile of $2 (pid $1, ${WINDOW} s)"
+  sed -n '/^profile /,$p' "$OUT/profile-$2.txt" | head -n 75
+}
+profile "$shell_pid" shell
+other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
+if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+
+window_end="$(date +%s.%N)"
+snapshot window
+cpu_after="$(cpu_stat)"
+sessions_after="$(psqlq -c "select sessions from pg_stat_database where datname = current_database()")"
+kill "$sampler" 2>/dev/null || true
+wait "$sampler" 2>/dev/null || true
+printf 'window\t%s\t%s\t%s\n' "$window_start" "$window_end" 1 >>"$phases"
+
+echo "### Window $(awk -v a="$window_start" -v b="$window_end" 'BEGIN {printf "%.0f", b - a}') s"
+echo "app cgroup cpu.stat before: $cpu_before"
+echo "app cgroup cpu.stat after:  $cpu_after"
+echo "new PostgreSQL sessions in the window: $((sessions_after - sessions_before))"
+echo '### Backends each login used in the window (distinct pids, of them started in the window)'
+awk -F '\t' -v start="$window_start" '{seen[$1 FS $2] = $3} END {
+  for (key in seen) {split(key, k, FS); used[k[1]]++; if (seen[key] + 0 >= start + 0) fresh[k[1]]++}
+  for (role in used) printf "  %-28s %4d used, %4d new\n", role, used[role], fresh[role] + 0}' "$OUT/backends.tsv" | sort
+
+echo '### Assortment coverage read as its owner function plans it (generic plan, most recent seal)'
+read -r tenant entity set_id digest products < <(psqlq -c "select s.tenant_id, s.legal_entity_id, s.set_id, s.digest,
+  coalesce((select jsonb_agg(m.product_ref) from (select product_ref from assortment.guest_coverage_members m
+    where m.build_id = s.build_id order by m.product_ref limit 24) m), '[]'::jsonb)
+  from assortment.guest_coverage_seals s order by s.valid_from desc limit 1" | tr '\t' ' ') || true
+if [[ -n "${tenant:-}" ]]; then
+  payload="$(jq -cn --arg s "$set_id" --arg d "$digest" --argjson p "$products" '{setId: $s, digest: $d, productRefs: $p}')"
+  for mode in force_custom_plan force_generic_plan; do
+    echo "-- $mode"
+    psqlq -v t="$tenant" -v e="$entity" -v p="$payload" <<SQL | sed 's/^/  /'
+set search_path = pg_catalog, assortment, pg_temp;
+set plan_cache_mode = $mode;
+prepare coverage(uuid, uuid, jsonb) as
+SELECT jsonb_build_object(
+  'generation', (SELECT fence.generation::text FROM assortment.assortment_decision_set_fences AS fence WHERE fence.tenant_id = \$1),
+  'sealed', (SELECT jsonb_build_object('members', coalesce((SELECT jsonb_agg(member.product_ref ORDER BY member.product_ref)
+      FROM assortment.guest_coverage_members AS member
+      WHERE member.tenant_id = seal.tenant_id AND member.legal_entity_id = seal.legal_entity_id AND member.build_id = seal.build_id
+        AND member.product_ref = ANY (ARRAY(SELECT requested.value::uuid FROM jsonb_array_elements_text(\$3->'productRefs') AS requested))), '[]'::jsonb))
+    FROM assortment.guest_coverage_seals AS seal
+    JOIN assortment.guest_coverage_builds AS build ON build.tenant_id = seal.tenant_id AND build.legal_entity_id = seal.legal_entity_id AND build.build_id = seal.build_id
+    WHERE seal.tenant_id = \$1 AND seal.legal_entity_id = \$2 AND seal.set_id = (\$3->>'setId')::uuid AND seal.digest = \$3->>'digest'));
+explain (analyze, buffers, timing, summary) execute coverage(:'t', :'e', :'p');
+SQL
+  done
+  echo '-- table sizes'
+  psqlq -c "select relname, n_live_tup, n_dead_tup, coalesce(last_autoanalyze::text, last_analyze::text, 'never')
+    from pg_stat_user_tables where schemaname = 'assortment' and relname like 'guest_coverage%' or relname = 'assortment_decision_set_fences' order by 1" | sed 's/^/  /'
+fi
+echo '### Per-role settings that differ from the defaults'
+psqlq -c "select coalesce(r.rolname, '*'), array_to_string(s.setconfig, ' ') from pg_db_role_setting s
+  left join pg_roles r on r.oid = s.setrole order by 1" | sed 's/^/  /'
+
+rm -rf "$OUT/ssh"
+node "$here/diagnose-search-report.mjs" "$OUT"

@@ -57,6 +57,18 @@ const releaseProjectRefreshScript = (tenantId, messageIds) => [
   ),
 ].join('\n');
 
+/**
+ * Releases one dead Product title projection rebuild: a rebuild that died on a delegation refusal of the running release
+ * blocks every later release at the app host's dead-Outbox gate, while the release that corrects the refusal can
+ * rebuild the derived projection again. Only that worker's delivery is released, through the audited CLI.
+ */
+const TITLE_REBUILD_WORKER = 'commerce.search.rebuild-product-title-projection-worker';
+const releaseTitleRebuildScript = (tenantId, messageId) => [
+  ...REMOTE_PREAMBLE,
+  'export ONTOS_DATABASE_POOL_SHARED=false',
+  `node scripts/outbox-dead-delivery.mts release --tenant-id ${quoted(tenantId)} --message-id ${quoted(messageId)} --worker-key ${TITLE_REBUILD_WORKER} --operator 'DEV storefront cutover (dead-Outbox gate)' --reason 'Release a title projection rebuild that died on a delegation refusal; the corrected release rebuilds the derived projection'`,
+].join('\n');
+
 /** The storefront language the projection is built for and searched in. */
 export const DEMO_SEARCH_LANGUAGE = 'cs';
 const SHELL_AUTH = '/shell-super-app-api/auth';
@@ -514,6 +526,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       'recipient-file': { type: 'string' },
       'redrive-search': { type: 'boolean', default: false },
       'release-project-refresh': { type: 'string' },
+      'release-title-rebuild': { type: 'string' },
     },
     strict: true,
   });
@@ -524,6 +537,14 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     const moduleKeys = (values.modules ?? '').split(',').map((key) => key.trim()).filter((key) => key.length > 0);
     if (moduleKeys.length === 0) fail(USAGE);
     if (values['redrive-search'] && !moduleKeys.includes('commerce.search')) fail('--redrive-search requires commerce.search');
+    if (values['release-title-rebuild']) {
+      const messageId = values['release-title-rebuild'];
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(messageId) || values['redrive-search'] || values['release-project-refresh']) {
+        fail('--release-title-rebuild needs one lowercase Outbox message UUID and stands alone');
+      }
+      runRemote(releaseTitleRebuildScript(demo.tenantId, messageId));
+      return { released: [messageId], tenantId: demo.tenantId, workerKey: TITLE_REBUILD_WORKER };
+    }
     if (values['release-project-refresh']) {
       if (!moduleKeys.includes('commerce.search') || values['redrive-search']) {
         fail('--release-project-refresh requires commerce.search and cannot be combined with redrive');

@@ -37,7 +37,7 @@ import {
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
 } from '@app/shared-contracts';
-import { DateTime, Effect, Match, Predicate, Ref, Schema, Struct } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Ref, Schema, Struct } from 'effect';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
@@ -62,7 +62,7 @@ import { GatewayDelegationExchangeLedger } from './gateway-delegation-exchanges.
 import type { GatewayDelegationExchangeInput } from './gateway-delegation-exchanges.service.ts';
 import { admitExternalSessionDelegation } from './gateway-delegation-external-session.ts';
 import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
-import { gatewayPublishedOperationAccess, loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
+import { gatewayPublishedOperationAccess, loadGatewayModuleBindingOf } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayOriginatorEvidence } from './gateway-originator-evidence.ts';
 import {
@@ -886,11 +886,13 @@ const issueWithin = Effect.fn('GatewayDelegation.issueWithin')(function* issueWi
   input: GatewayDelegationIssueInput,
   learned: Ref.Ref<RefusalContext>,
 ) {
-  const bindings = yield* loadGatewayModuleBindings.pipe(Effect.mapError(bindingsUnavailable));
-  const binding = bindings.find((candidate) => candidate.providerKeyId === input.verifiedProviderKeyId);
-  if (binding === undefined) {
+  const bound = yield* loadGatewayModuleBindingOf(input.verifiedProviderKeyId).pipe(
+    Effect.mapError(bindingsUnavailable),
+  );
+  if (Option.isNone(bound)) {
     return yield* delegationForbidden('module_credential_unbound')();
   }
+  const binding = bound.value;
   yield* Ref.set(learned, { callerAppId: binding.sourceAppId });
   return yield* issueForBinding(input, binding, learned);
 });

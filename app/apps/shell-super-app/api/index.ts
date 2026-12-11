@@ -23,7 +23,10 @@ import {
   ModuleCredentialEnrolmentSourceLive,
   loadGatewayModuleBindings,
 } from './auth/gateway-delegation-policy.ts';
-import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
+import {
+  delegationNamespaceRegistryEffect,
+  delegationNamespaceRegistryOf,
+} from './auth/gateway-delegation-namespaces.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
   acquireSymmyRouteScopeProof,
@@ -2837,8 +2840,8 @@ const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function*
 });
 
 /**
- * A storefront client's API key never acts as a delegating caller, so its secret cannot mint a customer context around
- * the Commerce Storefront API.
+ * A storefront client's API key is accepted only by the token endpoint, so its secret can neither reach an owner nor
+ * mint a customer context around the Commerce Storefront API.
  */
 const refuseStorefrontClientKey = Effect.fn('ShellGateway.refuseStorefrontClientKey')(
   function* refuseStorefrontClientKey(identity: { readonly principalId: string; readonly tenantId: string }) {
@@ -2897,10 +2900,7 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
     observeGatewayPhase('principal-resolve'),
     Effect.catch((error) => pipe(error, principalResolutionGatewayProblem, failApiKeyGatewayProblem)),
   );
-  // Demo divergence from main (D24): the demo's ŠroubShop BFF (app/akros-storefront) is a storefront client that still
-  // reads and acts through this API-key gateway, because every carrier it calls (Market catalog, portal self-service,
-  // enrollment) admits only `commerce.storefront-client` and the Commerce Storefront API serves none of its routes.
-  // Main refuses a storefront client's key here; this trunk admits it until that BFF moves to the token endpoint.
+  yield* refuseStorefrontClientKey(identity);
   // An internal workload principal acts only with the key the platform issued it for this release.
   yield* (yield* PlatformWorkloadKeyAdmission)
     .admit({
@@ -3522,7 +3522,7 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
           }),
         );
         yield* refuseStorefrontClientCaller(verified.providerKeyId);
-        const delegationNamespaceRegistry = yield* delegationNamespaceRegistryEffect.pipe(
+        const delegationNamespaceRegistry = yield* delegationNamespaceRegistryOf(verified.providerKeyId).pipe(
           Effect.catchTag('GatewayDelegationError', (error) =>
             refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
           ),

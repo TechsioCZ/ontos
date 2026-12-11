@@ -824,6 +824,20 @@ it.live('forged, copied, replayed and overdue seals are rejected', () =>
     const sealed = yield* inTransaction(party, establish(party, assertion).pipe(Effect.andThen(currentSeal(party))));
     expect(sealed).toMatch(/^v2\|/u);
     const seal = sealed ?? '';
+    // A seal of any other shape is refused as a seal, never read field by field: a missing, an extra or an empty
+    // field, another version, or a MAC of another length.
+    const fields = seal.split('|');
+    for (const malformed of [
+      fields.slice(0, 6).join('|'),
+      [...fields.slice(0, 6), '', ...fields.slice(6)].join('|'),
+      ['v3', ...fields.slice(1)].join('|'),
+      [...fields.slice(0, 2), 'not-a-deadline', ...fields.slice(3)].join('|'),
+      [...fields.slice(0, 6), `${fields[6] ?? ''}0`].join('|'),
+    ]) {
+      yield* expectSqlState('42501')(
+        inTransaction(party, party.unsafe(setLocalSealSql, [malformed]).pipe(Effect.andThen(accessors(party)))),
+      );
+    }
     yield* expectSqlState('42501')(
       inTransaction(
         party,

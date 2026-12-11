@@ -20,7 +20,7 @@ jobs:
     name: Diagnose DEV search latency
     if: github.ref == 'refs/heads/demo/sales-crm'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     environment:
       name: sales-stable
       deployment: false
@@ -90,14 +90,19 @@ jobs:
           DB_URL="$(jq -er .databaseAdminUrl <<<"$STABLE_BOOTSTRAP_JSON")"
           echo "::add-mask::$DB_URL"
           export DB_URL OUT="$RUNNER_TEMP/diagnose-search"
-          bash ops/zerops-dev/diagnose-search.sh
+          # A request line starting with `storefront` diagnoses storefront search under load the operator drives.
+          if tail -n 1 ops/zerops-dev/diagnose-search.request | grep -q '^storefront'; then
+            bash ops/zerops-dev/diagnose-storefront.sh
+          else
+            bash ops/zerops-dev/diagnose-search.sh
+          fi
       - name: Keep the Shell CPU profile
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dev-search-diagnosis
           path: |
-            ${{ runner.temp }}/diagnose-search/shell.cpuprofile
+            ${{ runner.temp }}/diagnose-search/*.cpuprofile
             ${{ runner.temp }}/diagnose-search/times-*.txt
           if-no-files-found: ignore
           retention-days: 3

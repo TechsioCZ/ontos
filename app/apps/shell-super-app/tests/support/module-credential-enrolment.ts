@@ -36,27 +36,28 @@ export const enrolledModuleCredentials = (
     principalId: `20000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
     providerKeyId,
   }));
+  const attested = enrolment.map((credential, index) => {
+    const release = credentials[index]?.release;
+    return {
+      ...credential,
+      attestation:
+        release === undefined
+          ? Option.none()
+          : Option.some({
+              appId: ModuleAppIdSchema.make(credential.appId),
+              bootId: ModuleCredentialBootIdSchema.make('00000000-0000-4000-8000-000000000001'),
+              buildMarker: release.buildMarker,
+              compositionRevision: release.compositionRevision,
+              hostId: ModuleCredentialHostIdSchema.make('fixture-host'),
+              ontosModuleCredential: 'attested_v2' as const,
+            }),
+    };
+  });
   return Layer.succeed(ModuleCredentialEnrolmentSource, {
     load: Effect.succeed(enrolment),
-    loadAttested: Effect.succeed(
-      enrolment.map((credential, index) => {
-        const release = credentials[index]?.release;
-        return {
-          ...credential,
-          attestation:
-            release === undefined
-              ? Option.none()
-              : Option.some({
-                  appId: ModuleAppIdSchema.make(credential.appId),
-                  bootId: ModuleCredentialBootIdSchema.make('00000000-0000-4000-8000-000000000001'),
-                  buildMarker: release.buildMarker,
-                  compositionRevision: release.compositionRevision,
-                  hostId: ModuleCredentialHostIdSchema.make('fixture-host'),
-                  ontosModuleCredential: 'attested_v2' as const,
-                }),
-        };
-      }),
-    ),
+    loadAttested: Effect.succeed(attested),
+    loadAttestedOf: (providerKeyId) =>
+      Effect.succeed(attested.filter((credential) => credential.providerKeyId === providerKeyId)),
   });
 };
 
@@ -67,7 +68,7 @@ const unreadable = Effect.fail(
 /** An enrolment the Shell cannot read, which it answers as unavailable. */
 export const unreadableModuleCredentialEnrolment: Layer.Layer<ModuleCredentialEnrolmentSource> = Layer.succeed(
   ModuleCredentialEnrolmentSource,
-  { load: unreadable, loadAttested: unreadable },
+  { load: unreadable, loadAttested: unreadable, loadAttestedOf: () => unreadable },
 );
 
 /** No principal these tests use is a module's internal workload: every key passes the platform workload check. */

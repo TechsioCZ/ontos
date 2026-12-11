@@ -1,9 +1,9 @@
 import { makeAuthenticationNamespaceRegistryEffect } from '@app/core-runtime/auth/external-identity-admission';
 import { staffAuthenticationNamespaceRegistration } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 
 import { bindingsUnavailable, delegationUnavailable } from './gateway-delegation-errors.ts';
-import { loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
+import { loadGatewayModuleBindingOf, loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
 
 /**
  * The namespaces the delegation endpoint accepts: staff only, for exactly the source apps the attested module
@@ -21,3 +21,22 @@ export const delegationNamespaceRegistryEffect = loadGatewayModuleBindings.pipe(
     ).pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable'))),
   ),
 );
+
+/**
+ * The namespaces one delegated mint accepts: staff only, for exactly the source app of the verified key's own module
+ * credential, the only audience the mint resolves its subject for. Without a binding for that key it registers none,
+ * and the issuer refuses the key as unbound.
+ */
+export const delegationNamespaceRegistryOf = (providerKeyId: string) =>
+  loadGatewayModuleBindingOf(providerKeyId).pipe(
+    Effect.mapError(bindingsUnavailable),
+    Effect.flatMap((binding) =>
+      Option.match(binding, {
+        onNone: () => makeAuthenticationNamespaceRegistryEffect([]),
+        onSome: ({ sourceAppId }) =>
+          staffAuthenticationNamespaceRegistration([sourceAppId]).pipe(
+            Effect.flatMap((registration) => makeAuthenticationNamespaceRegistryEffect([registration])),
+          ),
+      }).pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable'))),
+    ),
+  );
