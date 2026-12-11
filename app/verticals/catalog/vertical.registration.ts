@@ -87,6 +87,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'manufacturer-relation-history': () => import('./src/api/manufacturer-relation-history-client.ts'),
       'mark-gtin-unresolved-recovery': () => import('./src/api/mark-gtin-unresolved-recovery-client.ts'),
       'move-product-category-recovery': () => import('./src/api/move-product-category-recovery-client.ts'),
+      'package-definition-detail': () => import('./src/api/package-definition-detail-client.ts'),
       'package-definition-history': () => import('./src/api/package-definition-history-client.ts'),
       'package-option-history': () => import('./src/api/package-option-history-client.ts'),
       'pricing-purpose-equivalence': () => import('./src/api/pricing-purpose-equivalence-client.ts'),
@@ -168,6 +169,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'set-variant-localized-facts-recovery': () => import('./src/api/set-variant-localized-facts-recovery-client.ts'),
       'sku-lookup': () => import('./src/api/sku-lookup-client.ts'),
       'update-product-recovery': () => import('./src/api/update-product-recovery-client.ts'),
+      'variant-detail': () => import('./src/api/variant-detail-client.ts'),
       'variant-history': () => import('./src/api/variant-history-client.ts'),
       // </generated-module-registration-apis>
     },

@@ -11,6 +11,10 @@ import { productCategoryHistoryRead } from '../../src/api/product-category-histo
 import { listProductCategoriesRead } from '../../src/api/list-product-categories.read.ts';
 import { listProductsRead } from '../../src/api/list-products.read.ts';
 import { productDetailRead } from '../../src/api/product-detail.read.ts';
+import {
+  packageDefinitionStaffIndexEntry,
+  variantStaffIndexEntry,
+} from '../../src/services/catalog-sellable-staff-index.service.ts';
 import { productStaffIndexEntry } from '../../src/services/catalog-staff-index.service.ts';
 import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRuntimeDeclaration } from '../../vertical.runtime-declaration.ts';
@@ -19,8 +23,8 @@ import { catalogRuntimeDeclaration } from '../../vertical.runtime-declaration.ts
  * OntOS Search adoption of the Catalog (F-3, F-4, F-8), from the registrations exactly as the
  * deployment contract publishes them. Catalog records belong to their Tenant and no legal entity. The
  * Product and the Product Category are indexed under their staff LIST reads (list-products,
- * list-product-categories), the Brand under its current-state read and the other tenant records under their own
- * detail reads. The exact-read-only units keep their own reasons.
+ * list-product-categories), the Brand under its current-state read and every other tenant record (Product Unit,
+ * Attribute Definition, Controlled Attribute Value, Product Type, Variant, Package Definition) under its own detail read.
  */
 
 const moduleId = catalogManifest.module.id;
@@ -47,8 +51,12 @@ const detailReadTypes = [
   },
   { readKey: 'commerce.catalog.api.product-type-detail', resourceType: 'commerce.catalog.product-type' },
   { readKey: 'commerce.catalog.api.product-unit-detail', resourceType: 'commerce.catalog.product-unit' },
+  { readKey: 'commerce.catalog.api.variant-detail', resourceType: 'commerce.catalog.variant' },
+  {
+    readKey: 'commerce.catalog.api.package-definition-detail',
+    resourceType: 'commerce.catalog.package-definition',
+  },
 ];
-const exactReadOnlyTypes = ['commerce.catalog.package-definition', 'commerce.catalog.variant'];
 const brandType = 'commerce.catalog.brand';
 const unregisteredTypes = ['commerce.catalog.catalog-root', 'commerce.catalog.unit'];
 
@@ -87,10 +95,75 @@ describe('Catalog OntOS Search adoption', () => {
       expect(registrationOf(resourceType)?.listRead?.readKey).toBe(readKey);
       expect(adoptionOf(resourceType)).toEqual({ kind: 'indexed' });
     }
-    for (const resourceType of exactReadOnlyTypes) {
-      expect(registrationOf(resourceType)?.declaration).toMatchObject({ exactLookup: true, searchable: false });
-      expect(adoptionOf(resourceType)?.kind).not.toBe('indexed');
-    }
+  });
+
+  it('finds a Variant by its localized names and codes, titled by its Czech name, and a Package by its codes', () => {
+    const shown = { display: true, match: true };
+    const variant = {
+      id: '6f9619ff-8b86-4011-b42d-00c04fc964f1',
+      record: {
+        gtins: ['8594001234567'],
+        lifecycleState: 'ACTIVE',
+        names: [
+          { locale: 'cs', name: 'Šroubovák modrý' },
+          { locale: 'en', name: 'Blue screwdriver' },
+        ],
+        productId: '6f9619ff-8b86-4011-b42d-00c04fc964ff',
+        revision: '4',
+        skus: ['KVX-2025-001'],
+        variantId: '6f9619ff-8b86-4011-b42d-00c04fc964f1',
+      },
+    };
+    expect(variantStaffIndexEntry(variant)).toStrictEqual(
+      Option.some({
+        fields: {
+          code: [
+            { grants: shown, locus: 'sku', value: 'KVX-2025-001' },
+            { grants: shown, locus: 'gtin', value: '8594001234567' },
+          ],
+          gtin: [{ grants: shown, value: '8594001234567' }],
+          name: [
+            { grants: shown, locus: 'cs', value: 'Šroubovák modrý' },
+            { grants: shown, locus: 'en', value: 'Blue screwdriver' },
+          ],
+          sku: [{ grants: shown, value: 'KVX-2025-001' }],
+        },
+        listAccess: { recordKey: variant.id },
+        resourceId: variant.id,
+        title: 'Šroubovák modrý',
+        version: '4',
+      }),
+    );
+    // Without a name the Variant is titled by its SKU; without a name or a code, and once retired, it is not found.
+    expect(
+      Option.getOrThrow(variantStaffIndexEntry({ ...variant, record: { ...variant.record, names: [] } })).title,
+    ).toBe('KVX-2025-001');
+    const unnamed = { ...variant.record, gtins: [], names: [], skus: [] };
+    expect(variantStaffIndexEntry({ ...variant, record: unnamed })).toStrictEqual(Option.none());
+    expect(
+      variantStaffIndexEntry({ ...variant, record: { ...variant.record, lifecycleState: 'RETIRED' } }),
+    ).toStrictEqual(Option.none());
+    const pack = {
+      id: '6f9619ff-8b86-4011-b42d-00c04fc964f2',
+      record: {
+        content: { amount: '48', unitId: '6f9619ff-8b86-4011-b42d-00c04fc964f3' },
+        gtins: [],
+        lifecycleState: 'ACTIVE',
+        names: [],
+        productId: variant.record.productId,
+        revision: '2',
+        skus: ['PAL-48-MODRA'],
+        variantId: variant.id,
+      },
+    };
+    expect(Option.getOrThrow(packageDefinitionStaffIndexEntry(pack))).toMatchObject({
+      fields: { content: { grants: shown, value: '48' }, sku: [{ grants: shown, value: 'PAL-48-MODRA' }] },
+      title: 'PAL-48-MODRA',
+      version: '2',
+    });
+    expect(packageDefinitionStaffIndexEntry({ ...pack, record: { ...pack.record, skus: [] } })).toStrictEqual(
+      Option.none(),
+    );
   });
 
   it('indexes every own and localized Product name, titled by its own name', () => {

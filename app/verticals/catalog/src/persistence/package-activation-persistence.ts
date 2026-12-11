@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -434,6 +435,13 @@ export const packageActivationPersistenceForScope = (
         variantId: definition.variantId,
       })
       .pipe(Effect.mapError(unavailable));
+    // The activated Package Definition's staff search entry shows its content from this same transaction.
+    yield* writeSellableStaffEntries(
+      transaction,
+      scope,
+      { packageDefinitionIds: [definition.packageDefinitionId] },
+      unavailable,
+    );
     return { _tag: 'activated', revision: updated.currentRevision } as const;
   }),
   promote: Effect.fn('PackageActivationPersistence.promote')(function* promote(input: PackagePromotionInput) {
@@ -598,6 +606,13 @@ export const packageActivationPersistenceForScope = (
         })
         .pipe(Effect.mapError(unavailable));
     }
+    // The promoted content reaches the Package Definition's staff search entry in this same transaction.
+    yield* writeSellableStaffEntries(
+      transaction,
+      scope,
+      { packageDefinitionIds: [definition.packageDefinitionId] },
+      unavailable,
+    );
     return { _tag: 'promoted', optionRevision: nextOptionRevision, revision: successorRevision } as const;
   }),
 });
