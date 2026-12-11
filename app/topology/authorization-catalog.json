@@ -31,7 +31,6 @@
     "commerce.pricing.source-read",
     "commerce.pricing.source-write",
     "commerce.search.discovery-projection",
-    "commerce.search.product-title-projection",
     "commerce.storefront-client",
     "commerce.storefront-registry.storefront-client",
     "commerce.symmy-demo-catalog-copy",
