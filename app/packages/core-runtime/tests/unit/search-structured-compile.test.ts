@@ -355,8 +355,14 @@ it.effect('puts word prefix in the direct tier and keeps exact-only tokens out o
     // The word prefix of "tr" must not reach the code-like token; the equal token does.
     expect(bestTier(yield* compile({ lexical: lexicalOf('tr') }), holder)).toBeNull();
     const code = yield* compile({ lexical: lexicalOf('tr-001') });
-    expect(rendered(code)).toEqual(["'t:tr-001' | 'x:tr-001'"]);
+    expect(rendered(code)).toEqual(["'t:tr-001' | 'x:tr-001' | 'x:tr-001':*"]);
     expect(bestTier(code, holder)).toBe('direct');
+    // A code-like prefix reaches the codes it starts: "kvx20" finds "KVX2025", "tr-00" finds "TR-001".
+    const typed = yield* compile({ lexical: lexicalOf('kvx20') });
+    expect(rendered(typed)).toEqual(["'t:kvx20' | 'x:kvx20' | 'x:kvx20':*"]);
+    expect(bestTier(typed, titled('Objednávka KVX2025'))).toBe('direct');
+    expect(bestTier(yield* compile({ lexical: lexicalOf('tr-00') }), holder)).toBe('direct');
+    expect(bestTier(yield* compile({ lexical: lexicalOf('kvx21') }), titled('Objednávka KVX2025'))).toBeNull();
   }),
 );
 
