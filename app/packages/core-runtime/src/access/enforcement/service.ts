@@ -1,6 +1,6 @@
 import { PrivacyDispatchLivenessSource } from './privacy-dispatch-liveness.ts';
 import { sealSelectedWorkloadDecision } from './workload-admission.ts';
-import { Effect, Layer, Option, Semaphore } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 
 import type { AccessActor } from '../../authorization/access-declaration.ts';
 import {
@@ -65,8 +65,8 @@ import { AccessDecisionLogBatch } from './decision-log-batch.ts';
 import { LegalEntityCandidates } from './legal-entities.ts';
 import { unitListAccessOf } from './list-many.ts';
 import type { ListManyInput, UnitListAccess } from './list-many.ts';
-import { openSharedCheckSnapshot } from './shared-check-snapshot.ts';
 import type { AccessWorkloadBindings, WorkloadAuthority } from './workload-port.ts';
+import { openSharedCheckSnapshot } from './shared-check-snapshot.ts';
 
 export type { AccessDecisionPorts } from './contract.ts';
 
@@ -345,36 +345,6 @@ interface GatePreamble {
  * all-in-scope predicate a row-scoped list read requires, never an absent one (O25, O73).
  */
 const ALL_IN_SCOPE: ListAccessPredicate = Object.freeze({ groups: Object.freeze([]) });
-
-/**
- * How many intent reads the units of one `listMany` may run at once. Every unit's list evaluation must
- * be running for the shared engine snapshot to be taken, so the bound is on the reads, not the units:
- * a unit waiting for the snapshot holds no read.
- */
-const LIST_MANY_READ_CONCURRENCY = 8;
-
-/** The intent port of one scope with every read bounded by the batch's read permits. */
-const boundedAuthority = (authority: DecisionAuthorityPort, reads: Semaphore.Semaphore): DecisionAuthorityPort => {
-  const bounded = reads.withPermits(1);
-  const { readConfigureBases } = authority;
-  return withOptional(
-    {
-      readCells: (query: Parameters<DecisionAuthorityPort['readCells']>[0]) => bounded(authority.readCells(query)),
-      readCompanyOwnership: (query: Parameters<DecisionAuthorityPort['readCompanyOwnership']>[0]) =>
-        bounded(authority.readCompanyOwnership(query)),
-      readConnection: (query: Parameters<DecisionAuthorityPort['readConnection']>[0]) =>
-        bounded(authority.readConnection(query)),
-      readScope: (query: Parameters<DecisionAuthorityPort['readScope']>[0]) => bounded(authority.readScope(query)),
-      readTeamIds: (query: Parameters<DecisionAuthorityPort['readTeamIds']>[0]) =>
-        bounded(authority.readTeamIds(query)),
-    },
-    'readConfigureBases',
-    readConfigureBases === undefined
-      ? undefined
-      : (query: Parameters<NonNullable<DecisionAuthorityPort['readConfigureBases']>>[0]) =>
-          bounded(readConfigureBases(query)),
-  );
-};
 
 /** The gate question of one list unit: a list names no mode, target, amount or asker of its own. */
 const listGateOf = (unit: ListGateInput): GateInput => ({
@@ -2202,82 +2172,79 @@ export const makeAccessDecisionService = (
       : Effect.suspend(() => makeAccessDecisionService(sharedPreambleReads(ports), true).listResolutions(input));
   };
 
-  /** The evidence row of one listed unit, exactly as `list` writes it; an unrecorded answer is no listing. */
-  const recordListing = (params: {
-    readonly entry: BatchedGate | EvidencedGate | undefined;
-    readonly listing: ListAccessResolution;
-    readonly unit: GateInput;
-  }): Effect.Effect<ListAccessResolution> => {
-    const { entry, listing, unit } = params;
-    if (entry === undefined) {
-      return Effect.succeed(listing);
-    }
-    return recordDecision({
-      actor: entry.actor,
-      capability: entry.capability,
-      decision: listing.decision,
-      delegation: entry.delegation,
-      entry: { mode: DEFAULT_MODE, scope: unit.scope, scopeId: entry.scopeId },
-      now: unit.now,
-    }).pipe(Effect.map((decision) => (decision === listing.decision ? listing : { decision })));
-  };
-
   /**
    * Many list units of ordinary request scopes. The seam half is the batched one `decideMany` uses
-   * (one actor read per scope, one scope read per company context), the engine half is the engine's
-   * own list path per unit over one shared engine snapshot, and the evidence rows follow in input
-   * order under the batch-seam rule: a delegated subject that is an agent or has no kind
-   * (`deny.actor_subject_invalid`) and a company-required unit without a selected company
-   * (`deny.scope_mismatch`) leave no row where `list` writes one in the tenant scope; every other
-   * answer is evidenced exactly as `list` evidences it, and an unrecordable one is UNAVAILABLE.
+   * (one actor read per scope, one scope read per company context); the engine half answers every unit
+   * of one request scope in one engine call (one cell read and one engine snapshot); and the evidence
+   * rows follow in input order, written by request scope, under the batch-seam rule: a delegated subject
+   * that is an agent or has no kind (`deny.actor_subject_invalid`) and a company-required unit without a
+   * selected company (`deny.scope_mismatch`) leave no row where `list` writes one in the tenant scope;
+   * every other answer is evidenced exactly as `list` evidences it, and an unrecordable one is UNAVAILABLE.
    */
   const listManyBatch = Effect.fn('AccessDecisionGate.listMany')(function* listManyGate(input: readonly GateInput[]) {
     const groups = gateGroupsOf(input);
-    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input }), { concurrency: 4 });
-    const units = prepared.flatMap(({ batch }) =>
-      batch === undefined ? [] : batch.entries.map((entry) => ({ entry, scope: batch.scope })),
-    );
-    const snapshot = yield* openSharedCheckSnapshot(ports.check, units.length);
-    const reads = yield* Semaphore.make(LIST_MANY_READ_CONCURRENCY);
-    // Every unit runs at once on purpose: the shared snapshot is taken once every unit has asked or
-    // finished, so a bound below the unit count would hold the snapshot forever. The intent reads,
-    // the only remote work before the snapshot, are bounded by the read permits instead.
-    const engineListings = yield* Effect.forEach(
-      units,
-      ({ entry, scope }, participant) =>
-        resolveListAccess(boundedAuthority(ports.authorityFor(scope), reads), snapshot.portOf(participant), {
-          actor: actorInputOf(scope, entry.legalEntityId, entry.actor),
-          capability: entry.capability,
-          mode: DEFAULT_MODE,
-          now: entry.gate.now,
-        }).pipe(Effect.ensuring(snapshot.finish(participant))),
-      { concurrency: Math.max(units.length, 1) },
+    const prepared = yield* Effect.forEach(groups, (group) => prepareGroup({ group, input }), { concurrency: 2 });
+    const batches = prepared.flatMap(({ batch }) => (batch === undefined ? [] : [batch]));
+    // One cell read per request scope (O66) and one engine snapshot for the whole request: every scope's engine call
+    // is held by the shared snapshot until each scope has asked, so all scopes run at once on purpose.
+    const snapshot = yield* openSharedCheckSnapshot(ports.check, batches.length);
+    const resolved = yield* Effect.forEach(
+      batches,
+      ({ entries, scope }, participant) =>
+        resolveListAccessMany(
+          ports.authorityFor(scope),
+          snapshot.portOf(participant),
+          entries.map(({ actor, capability, gate, legalEntityId }) => ({
+            actor: actorInputOf(scope, legalEntityId, actor),
+            capability,
+            mode: DEFAULT_MODE,
+            now: gate.now,
+          })),
+        ).pipe(Effect.ensuring(snapshot.finish(participant))),
+      { concurrency: Math.max(batches.length, 1) },
     );
     const listings = new Map<number, ListAccessResolution>(
       prepared.flatMap(({ decisions }) =>
         [...decisions.entries()].map(([index, decision]) => [index, seamListingOf(decision)] as const),
       ),
     );
-    for (const [participant, { entry }] of units.entries()) {
-      const listing = engineListings[participant];
-      if (listing !== undefined) {
-        listings.set(entry.index, listing);
+    for (const [batchIndex, { entries }] of batches.entries()) {
+      for (const [entryIndex, entry] of entries.entries()) {
+        const listing = resolved[batchIndex]?.[entryIndex];
+        if (listing !== undefined) {
+          listings.set(entry.index, listing);
+        }
       }
     }
     const reached = new Map<number, BatchedGate | EvidencedGate>([
-      ...units.map(({ entry }) => [entry.index, entry] as const),
+      ...batches.flatMap(({ entries }) => entries.map((entry) => [entry.index, entry] as const)),
       ...prepared.flatMap(({ evidence }) => evidence.map((entry) => [entry.index, entry] as const)),
     ]);
-    return yield* Effect.forEach(
-      input,
-      (unit, index) =>
-        recordListing({
-          entry: reached.get(index),
-          listing: listings.get(index) ?? { decision: seamUnavailable(IDENTITY_UNAVAILABLE) },
-          unit,
-        }),
-      { concurrency: 1 },
+    const listed = input.map(
+      (_unit, index) => listings.get(index) ?? { decision: seamUnavailable(IDENTITY_UNAVAILABLE) },
     );
+    const recorded = yield* recordBatchEvidence(
+      input.map((unit, index) => {
+        const { decision } = listed[index] ?? { decision: seamUnavailable(IDENTITY_UNAVAILABLE) };
+        const entry = reached.get(index);
+        if (entry === undefined) {
+          return { decision };
+        }
+        const evidence: EvidenceParams = {
+          actor: entry.actor,
+          capability: entry.capability,
+          decision,
+          delegation: entry.delegation,
+          entry: { mode: DEFAULT_MODE, scope: unit.scope, scopeId: entry.scopeId },
+          now: unit.now,
+        };
+        return { decision, evidence };
+      }),
+    );
+    return listed.map((listing, index): ListAccessResolution => {
+      const decision = recorded[index] ?? seamUnavailable(IDENTITY_UNAVAILABLE);
+      return decision === listing.decision ? listing : { decision };
+    });
   });
 
   /**
