@@ -131,19 +131,26 @@ it('reports every decision in one line and fails only on a module it could not i
       },
     ],
     reconciles: [{ deletions: 0, tenantId: demoTenantId, touches: 12 }],
+    staffSearch: [{ tenantId: demoTenantId, unbuilt: 2 }],
   };
   expect(reportLines(report)).toEqual([
     `[release-modules] tenant ${demoTenantId} ${tax}: installed (installed active by the release)`,
     `[release-modules] tenant ${N1_TENANT_ID} ${tax}: already_active (active)`,
     `[release-modules] tenant ${N1_TENANT_ID} work.tasks: left_as_set (a person set it inactive; a release never changes that)`,
     `[release-modules] tenant ${demoTenantId}: reconciled, SpiceDB +12/-0`,
+    `[release-modules] tenant ${demoTenantId}: staff search units provisioned, 2 left to their first build`,
   ]);
   expect(reportProblems(report)).toEqual([]);
   const failed = {
     modules: [{ detail: 'boom', moduleKey: tax, outcome: 'failed' as const, tenantId: demoTenantId }],
     reconciles: [{ deletions: 0, failure: 'engine down', tenantId: N1_TENANT_ID, touches: 0 }],
+    staffSearch: [{ failure: 'database down', tenantId: N1_TENANT_ID, unbuilt: 0 }],
   };
-  expect(reportProblems(failed)).toEqual([`${demoTenantId} ${tax}`, `${N1_TENANT_ID} reconcile`]);
+  expect(reportProblems(failed)).toEqual([
+    `${demoTenantId} ${tax}`,
+    `${N1_TENANT_ID} reconcile`,
+    `${N1_TENANT_ID} staff search`,
+  ]);
   // A failed reconcile says what heals it; no Outbox wake-up is written with the install any more.
   const [, failedLine] = reportLines(failed);
   expect(failedLine).toContain(`tenant ${N1_TENANT_ID}: RECONCILE FAILED (engine down)`);
