@@ -16,6 +16,7 @@ import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contract
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
 import { withDeferredAdmission } from './context.ts';
+import { withStorefrontFastPath } from './fast-path.ts';
 import { buildCoreQuery } from './core-query.ts';
 import {
   CompleteListingPlanner,
@@ -450,8 +451,14 @@ export const runProductListing: <E, R>(
       yield* ensureGroupRelease(observation);
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
-      withPublicationRestart(runContext, listing),
+    return yield* withStorefrontFastPath(
+      intent.languageTag,
+      context,
+      options.requestedMarketId,
+      listing,
+      withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+        withPublicationRestart(runContext, listing),
+      ),
     );
   },
 );

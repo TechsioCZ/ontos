@@ -11,6 +11,7 @@ import {
   withBoundOptionalGroupRelease,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
+import { withStorefrontFastPath } from './fast-path.ts';
 import { categories, content, copyAdapterBinding, explicitSetting, prepareOptionalGroup } from './full-search.ts';
 import type { OptionalGroupReaders } from './full-search.ts';
 import { assembleProducts, ensureGroupRelease, productGroup, productQueryInput } from './listing.ts';
@@ -179,7 +180,13 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       }
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
-      withPublicationRestart(runContext, suggestions),
+    return yield* withStorefrontFastPath(
+      intent.languageTag,
+      context,
+      options.requestedMarketId,
+      suggestions,
+      withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+        withPublicationRestart(runContext, suggestions),
+      ),
     );
   });

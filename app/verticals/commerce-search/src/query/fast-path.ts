@@ -1,0 +1,460 @@
+import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import {
+  decodeGuestSearchFenceRow,
+  guestSearchFenceVerdict,
+} from '@app/catalog-selection-contracts/guest-search-fence';
+import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import type { ReadPermissionDenied } from '@app/core-runtime';
+import { TransactionAborted } from '@app/core-runtime/sdk';
+import { Context, DateTime, Effect, Exit, Layer, Option, Ref, Result, Schema } from 'effect';
+
+import type { CommerceSearchCapabilities } from '../capabilities/registry.ts';
+import { readEffectiveConfiguration } from './configuration.ts';
+import type {
+  EffectiveConfigurationCache,
+  EffectiveSearchConfiguration,
+  QueryConfigurationReads,
+} from './configuration.ts';
+import { admitDiscoveryGuest, readDiscoveryContext, unadmittedLaneKey } from './context.ts';
+import type { DiscoveryContext, DiscoveryContextServices, DiscoveryRunContext } from './context.ts';
+import type { QueryUnavailable } from './outcome.ts';
+import { releaseProof, sameIdentity } from './release.ts';
+import type { DiscoveryReleaseEvidence, DiscoveryReleaseIdentity, VerifiedDiscoveryRelease } from './release.ts';
+import { decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
+import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } from './slice-directory.ts';
+
+/*
+ * Storefront search fast path (owner decision 2026-12-11, search OVERVIEW "Release protocol"). Per Search process it
+ * keeps, per storefront slice key, the Guest admission Customer Context answered (with the three owner generations
+ * read before it) and the serving lane with its effective configuration. A warm read then runs Core's page in its own
+ * snapshot and ONE governed Search transaction with ONE fence statement; the verdict is decided here. Where the fence
+ * cannot decide (Assortment policy moved, Catalog stale without a keyed suffix, an owner function unavailable) the
+ * read takes the full path of today's release check instead.
+ */
+
+/** A Guest admission is made again at least this often, whatever the generations say. */
+const ADMISSION_REUSE = { seconds: 60 } as const;
+/** How long after the oldest unapplied Catalog change a lane may still serve while the runner catches up. */
+const CATCH_UP_BOUND = { minutes: 5 } as const;
+/** Fresh attempts after a read whose memoized lane or admission moved under it (as `withPublicationRestart`). */
+const FAST_RESTARTS = 2;
+/** Distinct slice keys one process keeps; a storefront has a handful. */
+const MEMO_LIMIT = 256;
+
+interface AdmissionMemo {
+  readonly admitted: GuestStorefrontDiscoveryContext;
+  /** Local instant the admission was made; it is reused for at most `ADMISSION_REUSE`. */
+  readonly at: DateTime.Utc;
+  /** The owner generations read before the admission call. */
+  readonly generations: OwnerGenerations;
+}
+
+interface LaneMemo {
+  readonly configuration: EffectiveSearchConfiguration;
+  readonly discovery: DiscoveryContext;
+}
+
+interface Memos {
+  readonly admissions: ReadonlyMap<string, AdmissionMemo>;
+  readonly lanes: ReadonlyMap<string, LaneMemo>;
+}
+
+/** The per-process memo of the storefront fast path; absent, every storefront read takes the full path. */
+export class StorefrontFastPathMemo extends Context.Service<StorefrontFastPathMemo, Ref.Ref<Memos>>()(
+  '@app/commerce-search/query/fast-path/StorefrontFastPathMemo',
+) {}
+
+export const StorefrontFastPathMemoLive = Layer.effect(
+  StorefrontFastPathMemo,
+  Ref.make<Memos>({ admissions: new Map(), lanes: new Map() }),
+);
+
+const withEntry = <V>(map: ReadonlyMap<string, V>, key: string, value: V): ReadonlyMap<string, V> => {
+  const next = new Map(map);
+  next.delete(key);
+  next.set(key, value);
+  for (const oldest of next.keys()) {
+    if (next.size <= MEMO_LIMIT) {
+      break;
+    }
+    next.delete(oldest);
+  }
+  return next;
+};
+
+const withoutEntry = <V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> => {
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+};
+
+/** Why a fast attempt did not answer: its memo moved (run again), or the fence cannot decide (take the full path). */
+const FastSignalSchema = Schema.Literals(['none', 'moved', 'undecided']);
+type FastSignal = typeof FastSignalSchema.Type;
+const MemoPartSchema = Schema.Literals(['admission', 'lane']);
+type MemoPart = typeof MemoPartSchema.Type;
+
+type Unavailable = InstanceType<typeof QueryUnavailable>;
+
+/** What one fast attempt carries in its run context. */
+export interface StorefrontFastHandle {
+  readonly configuration: EffectiveSearchConfiguration;
+  readonly discovery: DiscoveryContext;
+  /** The page of the memoized lane was read at other Core revisions: the lane moved. */
+  readonly laneMoved: Effect.Effect<never, Unavailable>;
+  /** Decide the release of a page from the one fence statement. */
+  readonly release: <R>(
+    evidence: DiscoveryReleaseEvidence,
+    besideCoverage: Effect.Effect<unknown> | undefined,
+    recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, R>,
+  ) => Effect.Effect<VerifiedDiscoveryRelease, Unavailable, R>;
+}
+
+const memoKey = (key: DiscoveryLaneKey): string =>
+  [key.tenantId, key.sellingLegalEntityId, key.storefrontAppId, key.channel, key.languageTag, key.marketId ?? '']
+    .map((part) => `${String(part.length)}:${part}`)
+    .join('');
+
+const admissionLive = ({ admitted, at }: AdmissionMemo, now: DateTime.Utc): boolean => {
+  const materialEnd = admitted.materialBasis?.interval.validUntil;
+  return (
+    DateTime.isLessThan(now, DateTime.add(at, ADMISSION_REUSE)) &&
+    (admitted.nextApplicabilityBoundary === undefined ||
+      DateTime.isLessThan(now, admitted.nextApplicabilityBoundary)) &&
+    (materialEnd === undefined || DateTime.isLessThan(now, materialEnd))
+  );
+};
+
+const laneLive = ({ discovery: { lane } }: LaneMemo, now: DateTime.Utc): boolean =>
+  !DateTime.isLessThan(now, lane.validFrom) &&
+  DateTime.isLessThan(now, lane.validUntil) &&
+  (lane.releaseDeadline === null || DateTime.isLessThan(now, lane.releaseDeadline));
+
+const sameGenerations = (left: OwnerGenerations, right: OwnerGenerations): boolean =>
+  left.guest === right.guest && left.markets === right.markets && left.registry === right.registry;
+
+const earliest = (first: DateTime.Utc, ...rest: readonly (DateTime.Utc | undefined)[]): DateTime.Utc => {
+  let end = first;
+  for (const next of rest) {
+    if (next !== undefined) {
+      end = DateTime.min(end, next);
+    }
+  }
+  return end;
+};
+
+type OwnerDecision =
+  | { readonly kind: 'moved'; readonly part: MemoPart }
+  | { readonly kind: 'undecided' }
+  | {
+      readonly coverageEnd: DateTime.Utc;
+      readonly kind: 'release';
+      readonly rejected: VerifiedDiscoveryRelease['rejectedProductRefs'];
+    };
+
+const undecidedOwners: OwnerDecision = { kind: 'undecided' };
+
+/**
+ * The owners' verdict from the fence statement, decided in process. The admission stands while the three generations
+ * it was made under are unchanged and its ends are ahead; Assortment's seal stands while the decision-set generation
+ * is the seal's policy epoch (members cannot change without a new seal); Catalog decides with the same function and
+ * verdict Assortment's coverage verification observes, including the catch-up drop list and its 5-minute bound.
+ */
+export const decideStorefrontFence = (
+  fence: StorefrontFenceObservation,
+  admission: AdmissionMemo,
+  { catalogBasis, guest, productRefs, seal }: DiscoveryReleaseEvidence,
+  now: DateTime.Utc,
+): OwnerDecision => {
+  const { admitted } = admission;
+  if (
+    Option.isNone(fence.generations) ||
+    !sameGenerations(fence.generations.value, admission.generations) ||
+    !admissionLive(admission, now) ||
+    admitted.materialBasis?.basisKey !== seal.sliceBasisKey ||
+    admitted.marketId !== guest.marketId
+  ) {
+    return { kind: 'moved', part: 'admission' };
+  }
+  if (Option.getOrUndefined(fence.policyEpoch) !== seal.policyEpoch) {
+    return undecidedOwners;
+  }
+  const verdict = Option.getOrUndefined(
+    decodeGuestSearchFenceRow(fence.catalog).pipe(
+      Option.flatMap((row) => guestSearchFenceVerdict(row, catalogBasis, now)),
+    ),
+  );
+  const current = verdict?.searchBasis === 'CURRENT' && verdict.classificationBasis === seal.classificationBasis;
+  const catchUp = verdict?.searchBasis === 'STALE' ? verdict.catchUp : undefined;
+  if (!current && catchUp === undefined) {
+    return undecidedOwners;
+  }
+  const catchUpEnd = catchUp === undefined ? undefined : DateTime.add(catchUp.oldestImpactAt, CATCH_UP_BOUND);
+  const coverageEnd = earliest(
+    seal.validUntil,
+    admitted.nextApplicabilityBoundary,
+    admitted.materialBasis?.interval.validUntil,
+    catchUpEnd,
+  );
+  if (
+    DateTime.isLessThan(now, DateTime.max(seal.validFrom, admitted.evaluatedAt)) ||
+    !DateTime.isLessThan(now, coverageEnd)
+  ) {
+    return undecidedOwners;
+  }
+  const dropped = new Set(catchUp?.productIds);
+  return {
+    coverageEnd,
+    kind: 'release',
+    rejected: current ? undefined : productRefs.filter(({ resourceId }) => dropped.has(resourceId)),
+  };
+};
+
+type RequestedMarketId = NonNullable<VerifyGuestDiscoveryCoverageRequest['requestedMarketId']>;
+type FastServices = DiscoveryContextServices & { readonly configuration: QueryConfigurationReads };
+type FastContext = DiscoveryRunContext<FastServices>;
+type FastError = Unavailable | ReadPermissionDenied;
+type FastServicesRequired = CommerceSearchCapabilities | EffectiveConfigurationCache;
+interface Prepared {
+  readonly admission: AdmissionMemo;
+  readonly lane: LaneMemo;
+}
+interface GuestRequest {
+  readonly languageTag: string;
+  readonly requestedMarketId: RequestedMarketId | undefined;
+}
+
+/** One slice's entry inside the process memo. */
+interface MemoSlot {
+  readonly key: string;
+  readonly memos: Ref.Ref<Memos>;
+}
+
+const forget = ({ key, memos }: MemoSlot, part: MemoPart) =>
+  Ref.update(memos, ({ admissions, lanes }) =>
+    part === 'admission'
+      ? { admissions: withoutEntry(admissions, key), lanes }
+      : { admissions, lanes: withoutEntry(lanes, key) },
+  );
+
+const noGenerations = () => Option.none<OwnerGenerations>();
+
+/** The owner generations a Guest admission depends on; none when an owner function cannot answer. */
+const readGenerations = (context: FastContext) =>
+  context
+    .transaction((services) =>
+      services.storefrontFence === undefined ? Effect.succeed(noGenerations()) : services.storefrontFence.generations(),
+    )
+    .pipe(Effect.orElseSucceed(noGenerations));
+
+/**
+ * The memoized admission, made where missing. The generations are read first, then the owner admits: a write between
+ * the two moves a generation the next fence statement sees, so the admission is never kept past a change it missed.
+ */
+const admissionOf = Effect.fnUntraced(function* admissionOf(
+  slot: MemoSlot,
+  context: FastContext,
+  guest: GuestRequest,
+  now: DateTime.Utc,
+) {
+  const cached = (yield* Ref.get(slot.memos)).admissions.get(slot.key);
+  if (cached !== undefined && admissionLive(cached, now)) {
+    return Option.some(cached);
+  }
+  const generations = yield* readGenerations(context);
+  if (Option.isNone(generations)) {
+    return Option.none<AdmissionMemo>();
+  }
+  const admitted = yield* admitDiscoveryGuest(guest.languageTag, context, guest.requestedMarketId);
+  const made: AdmissionMemo = { admitted, at: now, generations: generations.value };
+  yield* Ref.update(slot.memos, ({ admissions, lanes }) => ({
+    admissions: withEntry(admissions, slot.key, made),
+    lanes,
+  }));
+  return Option.some(made);
+});
+
+const readServedLane = Effect.fnUntraced(function* readServedLane(
+  services: FastServices,
+  admitted: GuestStorefrontDiscoveryContext,
+  scope: FastContext['scope'],
+  operationAt: DateTime.Utc,
+) {
+  const discovery = yield* readDiscoveryContext(admitted, services.directory, scope, operationAt);
+  const configuration = yield* readEffectiveConfiguration(discovery, services.configuration, scope);
+  return { configuration, discovery } satisfies LaneMemo;
+});
+
+/** The memoized serving lane and configuration of the admitted slice, read where missing. */
+const laneOf = Effect.fnUntraced(function* laneOf(
+  slot: MemoSlot,
+  context: FastContext,
+  admitted: GuestStorefrontDiscoveryContext,
+  now: DateTime.Utc,
+) {
+  const cached = (yield* Ref.get(slot.memos)).lanes.get(slot.key);
+  if (cached !== undefined && laneLive(cached, now)) {
+    return Option.some(cached);
+  }
+  const read = yield* context
+    .transaction((services, { operationAt }) => readServedLane(services, admitted, context.scope, operationAt))
+    .pipe(Effect.option);
+  if (Option.isSome(read)) {
+    const made = read.value;
+    yield* Ref.update(slot.memos, ({ admissions, lanes }) => ({ admissions, lanes: withEntry(lanes, slot.key, made) }));
+  }
+  return read;
+});
+
+const agrees = (admitted: GuestStorefrontDiscoveryContext, { discovery }: LaneMemo): boolean =>
+  admitted.marketId === discovery.guest.marketId && admitted.materialBasis?.basisKey === discovery.lane.sliceBasisKey;
+
+/** The admission and lane of one fast attempt; none sends the read to the full path. */
+const prepare = Effect.fnUntraced(function* prepare(slot: MemoSlot, context: FastContext, guest: GuestRequest) {
+  const now = yield* DateTime.now;
+  const admission = Option.getOrUndefined(yield* admissionOf(slot, context, guest, now));
+  if (admission === undefined) {
+    return Option.none<Prepared>();
+  }
+  const lane = Option.getOrUndefined(yield* laneOf(slot, context, admission.admitted, now));
+  return lane === undefined || !agrees(admission.admitted, lane)
+    ? Option.none<Prepared>()
+    : Option.some<Prepared>({ admission, lane });
+});
+
+/** The ONE fence statement, in its own governed Search transaction. */
+const observeStorefrontFence = Effect.fnUntraced(function* observeStorefrontFence(
+  services: FastServices,
+  { catalogBasis, guest, identity, productRefs }: DiscoveryReleaseEvidence,
+) {
+  if (services.storefrontFence === undefined) {
+    return yield* new TransactionAborted({ reason: 'owner_unavailable' });
+  }
+  return yield* services.storefrontFence.observe(guest, identity.laneId, {
+    productIds: productRefs.map(({ resourceId }) => resourceId),
+    sourceEpoch: catalogBasis.sourceEpoch,
+  });
+});
+
+const fenceUnavailable = (scope: FastContext['scope']) => queryUnavailable(scope, 'QueryProjectionUnavailable');
+
+/** The serving lane (or the staged successor Core already holds) the fence observed for the planned page. */
+const servedLane = (
+  fence: StorefrontFenceObservation,
+  { guest, identity }: DiscoveryReleaseEvidence,
+  now: DateTime.Utc,
+) =>
+  decodeServingEntry(
+    fence.entry,
+    guest,
+    now,
+    (row) =>
+      laneAtRevisions(row, {
+        activeRevision: identity.coreActiveRevision,
+        invalidationRevision: identity.coreInvalidationRevision,
+      }),
+    { expectedState: 'SERVING', laneId: identity.laneId },
+  );
+
+const makeHandle = ({
+  context,
+  prepared: { admission, lane },
+  signal,
+  slot,
+}: {
+  readonly context: FastContext;
+  readonly prepared: Prepared;
+  readonly signal: Ref.Ref<FastSignal>;
+  readonly slot: MemoSlot;
+}): StorefrontFastHandle => {
+  const { scope } = context;
+  const moved = (part: MemoPart) =>
+    Ref.set(signal, 'moved').pipe(Effect.andThen(forget(slot, part)), Effect.andThen(fenceUnavailable(scope)));
+  const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope)));
+  const release = Effect.fnUntraced(function* releaseFromFence<RR>(
+    evidence: DiscoveryReleaseEvidence,
+    besideCoverage: Effect.Effect<unknown> | undefined,
+    recheck: (observed: DiscoveryContext) => Effect.Effect<DiscoveryReleaseIdentity, Unavailable, RR>,
+  ): Effect.fn.Return<VerifiedDiscoveryRelease, Unavailable, RR> {
+    // Owner calls of the same request (Full Search's and suggestions' Category and Content reads) end first: no
+    // transaction opens while a call is in flight.
+    if (besideCoverage !== undefined) {
+      yield* besideCoverage;
+    }
+    const observed = yield* Effect.exit(context.transaction((services) => observeStorefrontFence(services, evidence)));
+    if (Exit.isFailure(observed)) {
+      return yield* undecided;
+    }
+    const now = yield* DateTime.now;
+    const served = servedLane(observed.value, evidence, now);
+    if (Result.isFailure(served)) {
+      return yield* moved('lane');
+    }
+    const fresh = yield* Effect.exit(recheck(served.success));
+    if (Exit.isFailure(fresh) || !sameIdentity(evidence.identity, fresh.value)) {
+      return yield* moved('lane');
+    }
+    const decision = decideStorefrontFence(observed.value, admission, evidence, now);
+    if (decision.kind === 'moved') {
+      return yield* moved(decision.part);
+    }
+    if (decision.kind === 'undecided') {
+      return yield* undecided;
+    }
+    return yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected);
+  });
+  return {
+    configuration: lane.configuration,
+    discovery: lane.discovery,
+    laneMoved: moved('lane'),
+    release,
+  };
+};
+
+/**
+ * Serve a storefront read on the fast path: memoized admission and lane, Core's page, one fence statement. A read the
+ * fence cannot decide, a storefront without a memo service, a scope that is not a storefront edge relay or a slice
+ * whose admission disagrees with its lane runs `full` (today's release check) instead. A read whose memoized lane or
+ * admission moved runs again on a fresh memo, at most twice.
+ */
+export const withStorefrontFastPath = Effect.fnUntraced(function* serveStorefrontFastPath<
+  Ctx extends FastContext,
+  A,
+  E,
+  R,
+>(
+  languageTag: string,
+  context: Ctx,
+  requestedMarketId: RequestedMarketId | undefined,
+  attempt: (context: Ctx) => Effect.Effect<A, E, R>,
+  full: Effect.Effect<A, E, R>,
+): Effect.fn.Return<A, E | FastError, R | FastServicesRequired> {
+  const memo = yield* Effect.serviceOption(StorefrontFastPathMemo);
+  const relayed = unadmittedLaneKey(context.scope, languageTag, requestedMarketId);
+  if (Option.isNone(memo) || Option.isNone(relayed)) {
+    return yield* full;
+  }
+  const slot: MemoSlot = { key: memoKey(relayed.value), memos: memo.value };
+  const guest: GuestRequest = { languageTag, requestedMarketId };
+  const run = Effect.fnUntraced(function* runFastAttempt(
+    restarts: number,
+  ): Effect.fn.Return<A, E | FastError, R | FastServicesRequired> {
+    const prepared = yield* prepare(slot, context, guest);
+    if (Option.isNone(prepared)) {
+      return yield* full;
+    }
+    const signal = yield* Ref.make<FastSignal>('none');
+    const exit = yield* Effect.exit(
+      attempt({ ...context, fast: makeHandle({ context, prepared: prepared.value, signal, slot }) }),
+    );
+    const outcome = yield* Ref.get(signal);
+    if (Exit.isSuccess(exit) || outcome === 'none') {
+      return yield* exit;
+    }
+    if (outcome === 'undecided') {
+      return yield* full;
+    }
+    return restarts === FAST_RESTARTS ? yield* exit : yield* run(restarts + 1);
+  });
+  return yield* run(0);
+});
