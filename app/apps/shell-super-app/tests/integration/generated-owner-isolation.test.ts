@@ -1313,6 +1313,7 @@ it.live(
     expect(providerRevisions).toEqual(Array.from({ length: 6 }, () => catalog.composition.revision));
     capturedLogs.length = 0;
     const beforeForgedShell = { ...generated.counts };
+    const assertionsBeforeForgedShell = assertionCount;
     expect(
       isOperationContextDenied(
         yield* Effect.flip(
@@ -1336,7 +1337,7 @@ it.live(
       ),
     ).toBe(true);
     expect(generated.counts).toEqual(beforeForgedShell);
-    expect(assertionCount).toBe(9);
+    expect(assertionCount).toBe(assertionsBeforeForgedShell);
     yield* Effect.all(
       [principal(tenantA, entityA2, principalA, bindingA), principal(tenantB, entityB1, principalA, bindingA)].map(
         Effect.fnUntraced(function* runIntegration31(forgedPrincipal) {

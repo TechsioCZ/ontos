@@ -1,4 +1,7 @@
 import { Hex } from 'effect/encoding';
+import { PgClient } from '@effect/sql-pg';
+import { Reactivity } from 'effect/reactivity';
+import { CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { storefrontRegistryRegistration } from '../../vertical.registration.ts';
 import { storefrontRegistryManifest } from '../../vertical.manifest.ts';
 import { HttpApi } from 'effect/http-api';
@@ -58,6 +61,7 @@ import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } fr
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
+  gatewayAssertionRedemptionPgClient,
 } from '../../api/auth/gateway-assertion-redemption.ts';
 import { storefrontRegistryApiRuntimeFromContext } from '../../api/index.ts';
 import { storefrontRegistryApiContract } from '../../shared/api.ts';
@@ -119,7 +123,9 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
     const overlay = Option.isSome(inheritedOverlay)
       ? Layer.succeed(OwnerAuthorizationOverlay, inheritedOverlay.value)
       : Layer.empty;
-    const persistence = CorePersistenceLive;
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));
@@ -170,6 +176,8 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
     const redemption = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(databaseIdentitiesLive),
       ),
     );

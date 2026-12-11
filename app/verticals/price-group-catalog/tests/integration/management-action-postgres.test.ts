@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { UnrecordedStaffWritersLive } from '../support/unrecorded-staff-writers.ts';
 
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -574,5 +575,5 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
       );
       expect(persistedRetirement.recordedAt.getTime()).toBe(Date.parse(accepted.verifiedAt));
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(UnrecordedStaffWritersLive)),
 );
