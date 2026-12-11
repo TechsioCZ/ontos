@@ -1,4 +1,5 @@
 import { ActionAlreadyCommitted, ReadPermissionDenied, ReadPermissionUnavailable, runAction } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { DateTime, Effect, Option, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -358,7 +359,7 @@ describe('Promotion evaluator through native Core Actions and PostgreSQL', () =>
         ).toEqual([promotionId]);
         expect(Option.getOrThrow(before).merchandise.outcome).toBe('PROVEN_NONE');
       }).pipe(Effect.provide(fixture.context), Effect.provideService(PromotionExternalFactSource, external.source));
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
 
   it.live(
@@ -721,7 +722,7 @@ describe('Promotion evaluator through native Core Actions and PostgreSQL', () =>
             }),
           );
         }).pipe(Effect.provide(fixture.context), Effect.provideService(PromotionExternalFactSource, external.source));
-      }).pipe(Effect.provide(nativeServices)),
+      }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
   it.live(
     'reuses the same persisted product, cart and shipping Vouchers for repeated and different buyers without consumption',
@@ -940,7 +941,7 @@ describe('Promotion evaluator through native Core Actions and PostgreSQL', () =>
           expect(new Set(results.map((proof) => proof.request.purchase.purchaseRef)).size).toBe(3);
           expect(yield* voucherSnapshot(fixture)).toEqual(before);
         }).pipe(Effect.provide(fixture.context));
-      }).pipe(Effect.provide(nativeServices)),
+      }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
   it.live(
     'runs the original governed preview Read for real monetary and Shipping drafts without publishing or mutating owner state',
@@ -1054,6 +1055,6 @@ describe('Promotion evaluator through native Core Actions and PostgreSQL', () =>
           expect(Schema.is(ReadPermissionUnavailable)(unavailable)).toBe(true);
           expect(yield* voucherSnapshot(fixture)).toEqual(shippingBefore);
         }).pipe(Effect.provide(fixture.context), Effect.provideService(PromotionExternalFactSource, external.source));
-      }).pipe(Effect.provide(nativeServices)),
+      }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
   );
 });
