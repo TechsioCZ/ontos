@@ -454,6 +454,10 @@ export const configurationUnitRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_configuration_unit_revisions_effective_from_edge_idx').on(table.tenantId, table.effectiveFrom),
+    index('catalog_configuration_unit_revisions_effective_to_edge_idx')
+      .on(table.tenantId, table.effectiveTo)
+      .where(sql`${table.effectiveTo} is not null`),
     primaryKey({
       columns: [table.tenantId, table.unitId, table.revision],
       name: 'catalog_configuration_unit_revisions_pk',
@@ -556,6 +560,9 @@ export const products = catalogSchema.table.withRLS(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    index('catalog_products_retired_effective_at_edge_idx')
+      .on(table.tenantId, table.retiredEffectiveAt)
+      .where(sql`${table.retiredEffectiveAt} is not null`),
     unique('catalog_products_scope_id_uk').on(table.tenantId, table.productId),
     index('catalog_products_tenant_lifecycle_idx').on(table.tenantId, table.lifecycleState),
     index('catalog_products_tenant_name_idx').on(table.tenantId, table.name),
@@ -1524,6 +1531,7 @@ export const packageContentRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_package_content_revisions_effective_at_edge_idx').on(table.tenantId, table.effectiveAt),
     primaryKey({
       columns: [table.tenantId, table.packageDefinitionId, table.revision],
       name: 'catalog_package_content_revisions_pk',
@@ -1749,6 +1757,7 @@ export const commercialSkuAssignmentRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_commercial_sku_assignment_revisions_edge_idx').on(table.tenantId, table.effectiveAt),
     primaryKey({
       columns: [table.tenantId, table.normalizedCode, table.revision],
       name: 'catalog_sku_assignment_revisions_pk',
@@ -1848,6 +1857,7 @@ export const commercialGtinAssignmentRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_commercial_gtin_assignment_revisions_edge_idx').on(table.tenantId, table.effectiveAt),
     primaryKey({ columns: [table.tenantId, table.gtin, table.revision], name: 'catalog_gtin_assignment_revisions_pk' }),
     unique('catalog_gtin_assignment_revisions_invocation_uk').on(table.tenantId, table.actionInvocationId),
     foreignKey({
@@ -1901,6 +1911,7 @@ export const packageOptionRoleRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_package_option_role_revisions_effective_at_edge_idx').on(table.tenantId, table.effectiveAt),
     primaryKey({
       columns: [table.tenantId, table.packageDefinitionId, table.revision],
       name: 'catalog_package_option_role_revisions_pk',
@@ -2068,6 +2079,7 @@ export const productTypeRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_product_type_revisions_effective_at_edge_idx').on(table.tenantId, table.effectiveAt),
     unique('catalog_product_type_revisions_scope_id_uk').on(table.tenantId, table.productTypeRevisionId),
     unique('catalog_product_type_revisions_number_uk').on(table.tenantId, table.productTypeId, table.revision),
     unique('catalog_product_type_revisions_invocation_uk').on(table.tenantId, table.actionInvocationId),
@@ -2180,6 +2192,7 @@ export const attributeDefinitionRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_attribute_definition_revisions_effective_at_edge_idx').on(table.tenantId, table.effectiveAt),
     unique('catalog_attribute_definition_revisions_number_uk').on(
       table.tenantId,
       table.attributeDefinitionId,
@@ -2484,6 +2497,7 @@ export const controlledAttributeValueRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_controlled_attribute_value_revisions_edge_idx').on(table.tenantId, table.effectiveAt),
     unique('catalog_controlled_value_revisions_number_uk').on(
       table.tenantId,
       table.controlledAttributeValueId,
@@ -4111,6 +4125,10 @@ export const discoveryFieldGrantRevisions = catalogSchema.table.withRLS(
     recordedAt: recordedAt(),
   },
   (table) => [
+    index('catalog_discovery_field_grant_revisions_effective_from_edge_idx').on(table.tenantId, table.effectiveFrom),
+    index('catalog_discovery_field_grant_revisions_effective_to_edge_idx')
+      .on(table.tenantId, table.effectiveTo)
+      .where(sql`${table.effectiveTo} is not null`),
     primaryKey({
       columns: [table.tenantId, table.grantId, table.revision],
       name: 'catalog_discovery_field_grant_revisions_pk',
