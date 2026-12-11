@@ -26,6 +26,7 @@
     "./resources/stable-rule": "./src/resources/stable-rule.ts",
     "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
     "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts",
+    "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
     "./verify-guest-discovery-coverage": "./src/apis/verify-guest-discovery-coverage.ts",
     "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts"
   },

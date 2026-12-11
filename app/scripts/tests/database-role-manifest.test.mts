@@ -12,6 +12,8 @@ import {
 } from '../postgres/database-role-manifest.mts';
 import { SHARED_RUNTIME_REVOKED_SEQUENCES } from '../postgres/runtime-role-grants.mts';
 
+const nodeFs = process.getBuiltinModule('node:fs');
+
 const explicitEntries = DATABASE_ROLE_GRANT_MANIFEST.flatMap((entry) => (entry.kind === 'explicit' ? [entry] : []));
 const schemaOf = (qualifiedName: string): string => qualifiedName.slice(0, qualifiedName.indexOf('.'));
 const openSourceExecutionFenceSignature = 'trust.open_source_execution_fence(uuid,uuid)';
@@ -39,6 +41,41 @@ const sharedRuntimeTrustRoutines = [
 
 it('reserves the Catalog source impact sequence for the owner fence', () => {
   expect(SHARED_RUNTIME_REVOKED_SEQUENCES).toEqual(['catalog.search_source_impacts_impact_seq_seq']);
+});
+
+it('records every owner-published read function the owner migrations grant to the shared runtime', () => {
+  const entry = manifestEntryForRole('ontos_runtime');
+  const schemaOwner = new Map([
+    ['assortment', 'assortment'],
+    ['catalog', 'catalog'],
+    ['commerce_customer_context', 'commerce-customer-context'],
+    ['commerce_market_catalog', 'commerce-market-catalog'],
+    ['storefront_registry', 'storefront-registry'],
+  ]);
+  const functions = entry?.kind === 'legacy_shared' ? (entry.ownerReadFunctions ?? []) : [];
+  expect(functions.map(({ signature }) => signature.split('(')[0])).toEqual([
+    'catalog.guest_search_fence',
+    'assortment.decision_set_generation',
+    'storefront_registry.registry_generation',
+    'commerce_market_catalog.completeness_generation',
+    'commerce_customer_context.guest_admission_generation',
+  ]);
+  for (const { security, signature } of functions) {
+    const [schema = '', rest = ''] = signature.split('.');
+    const [name = '', args = ''] = rest.split('(');
+    const drizzle = new URL(`../../verticals/${schemaOwner.get(schema) ?? ''}/drizzle/`, import.meta.url);
+    const sql = nodeFs
+      .readdirSync(drizzle)
+      .map((directory) => nodeFs.readFileSync(new URL(`${directory}/migration.sql`, drizzle), 'utf-8'))
+      .join('\n');
+    const definition = sql.split(`CREATE FUNCTION "${schema}"."${name}"(`)[1]?.split('$function$;')[0] ?? '';
+    expect(definition, signature).toContain('STABLE');
+    expect(definition, signature).toContain(security === 'definer' ? 'SECURITY DEFINER' : 'SECURITY INVOKER');
+    expect(definition, signature).toMatch(/SET search_path = pg_catalog, (?:\w+, )?pg_temp\n/u);
+    expect(sql, signature).toContain(
+      `GRANT EXECUTE ON FUNCTION "${schema}"."${name}"(${args.replace(')', '').replaceAll(',', ', ')}) TO ontos_runtime;`,
+    );
+  }
 });
 
 it('keeps every shared runtime exception within its exact owner privileges', () => {

@@ -24,7 +24,7 @@ import {
   PARTY_REGISTRY_REQUEST_DATABASE_GRANTS,
   PARTY_REGISTRY_WORKER_DATABASE_GRANTS,
 } from '../../verticals/party-registry/src/db/database-grants.ts';
-import { SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS } from './runtime-role-grants.mts';
+import { SHARED_RUNTIME_OWNER_READ_FUNCTIONS, SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS } from './runtime-role-grants.mts';
 
 export { TRUST_ROUTINES } from '../../packages/core-runtime/src/db/database-identities.ts';
 
@@ -37,6 +37,8 @@ export type DatabaseRoleGrantManifestEntry =
       readonly databaseTemporary: true;
       readonly identity: DatabaseIdentity;
       readonly kind: 'legacy_shared';
+      /** Owner-published read functions the owners' migrations grant to this role. */
+      readonly ownerReadFunctions?: typeof SHARED_RUNTIME_OWNER_READ_FUNCTIONS;
       readonly revokedSchemas: readonly string[];
       readonly roleSettings: readonly string[];
       readonly tableGrantExceptions?: readonly DatabaseTableGrant[];
@@ -62,6 +64,7 @@ export const DATABASE_ROLE_GRANT_MANIFEST: readonly DatabaseRoleGrantManifestEnt
     databaseTemporary: true,
     identity: SHARED_RUNTIME_IDENTITY,
     kind: 'legacy_shared',
+    ownerReadFunctions: SHARED_RUNTIME_OWNER_READ_FUNCTIONS,
     revokedSchemas: ['party', 'contacts'],
     roleSettings: databaseRoleSettings(SHARED_RUNTIME_IDENTITY),
     tableGrantExceptions: SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS,
