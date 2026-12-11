@@ -19,11 +19,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
+import { loadCatalog, makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import {
   REMOTE_PREAMBLE,
-  loadCatalog,
   modulesScript,
   parseBootstrapBundle,
   runRemote,
@@ -191,7 +190,8 @@ export const relayFrom = async (shell, token, origin) => {
   return {
     allowOrigin: response.headers.get('access-control-allow-origin'),
     code: body.code,
-    ownerStatus: body.status,
+    // The edge states the owner's own status ahead of the owner's body; an edge refusal has none.
+    ownerStatus: response.headers.get('ontos-owner-status'),
     status: response.status,
   };
 };
@@ -325,7 +325,7 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
 const main = async () => {
   const { values } = parseArgs({ options: { config: { type: 'string' }, only: { type: 'string' } } });
   if (values.config === undefined) fail('Usage: storefront-access.mjs --config DEV.json [--only storefront,shop,n1]');
-  const config = loadStableConfig(values.config);
+  const config = await loadStableConfig(values.config);
   const bundle = parseBootstrapBundle(process.env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
   const store = createSecretStore({ token: process.env.ZEROPS_TOKEN });
   const only = values.only === undefined || values.only === '' ? undefined : values.only.split(',');
@@ -340,7 +340,12 @@ const main = async () => {
   }
   process.stdout.write(`${JSON.stringify({ results }, null, 2)}\n`);
   const proven = (result) =>
-    result.token === 200 && result.registeredOrigin?.status === 200 && result.unregisteredOrigin?.status === 403;
+    result.token === 200 &&
+    result.registeredOrigin?.status === 200 &&
+    result.registeredOrigin.ownerStatus === '200' &&
+    result.registeredOrigin.allowOrigin === result.origin &&
+    result.unregisteredOrigin?.status === 403 &&
+    result.unregisteredOrigin.allowOrigin === null;
   if (!results.every(proven)) process.exitCode = 1;
 };
 

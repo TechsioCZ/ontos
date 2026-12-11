@@ -52,7 +52,7 @@ snapshot() {
 
 # Connection activity about every 300 ms for the whole load.
 while :; do
-  psqlq -c "select extract(epoch from clock_timestamp()), usename, coalesce(state, '-'),
+  psqlq -c "select extract(epoch from now()), usename, coalesce(state, '-'),
     coalesce(wait_event_type, '-'), coalesce(wait_event, '-'), count(*) from pg_stat_activity
     where backend_type = 'client backend' and pid <> pg_backend_pid() group by 1, 2, 3, 4, 5" 2>/dev/null || true
   sleep 0.3
@@ -95,6 +95,23 @@ host_stats before
 shell_pid="$(printf '%s\n' "ps -o pid,args | awk '/serve-units[.]mts shell-super-app\$/ {print \"SHELL_PID=\" \$1}'" |
   remote | sed -n 's/^SHELL_PID=//p')"
 [[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no single Shell process: $shell_pid" >&2; exit 1; }
+# The SQL the Shell itself sends for each of 15 spaced sequential full searches.
+{ printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
+  printf 'rm -f /tmp/ontos-trace-stop\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$shell_pid"
+} | remote >"$OUT/trace.txt" 2>&1 &
+tracer=$!
+for _ in $(seq 100); do grep -q '^tracing' "$OUT/trace.txt" 2>/dev/null && break; sleep 0.3; done
+grep -q '^tracing' "$OUT/trace.txt" || { cat "$OUT/trace.txt" >&2; exit 1; }
+for _ in $(seq 15); do
+  curl -sS -b "$OUT/owner.jar" -o /dev/null -w '%{http_code} %{time_total}\n' -H 'content-type: application/json' \
+    --data "$(full "$owner_rev" alfazkfmieldejnaca)" "$API/shell/search" >>"$OUT/times-owner-full-traced.txt"
+  sleep 1
+done
+echo 'touch /tmp/ontos-trace-stop' | remote
+wait "$tracer" || true
+echo '### SQL the Shell sent per traced full search'
+sort -k2 -n "$OUT/times-owner-full-traced.txt" | awk '{t[NR] = $2 * 1000} END {printf "owner-full-traced n=%d p50=%.0f max=%.0f ms\n", NR, t[int((NR + 1) / 2)], t[NR]}'
+sed -n '/^statements /,$p' "$OUT/trace.txt"
 { printf "cat >/tmp/ontos-shell-profile.mjs <<'JS'\n"; cat "$here/shell-profile.mjs"; printf 'JS\n'
   printf 'rm -f /tmp/ontos-profile-stop\nnode /tmp/ontos-shell-profile.mjs %s /tmp/ontos-profile-stop /tmp/ontos-shell.cpuprofile\n' "$shell_pid"
 } | remote >"$OUT/profile.txt" 2>&1 &
