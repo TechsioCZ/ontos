@@ -9,7 +9,14 @@ const names = new Map();
 for (let i = 0; i + 1 < nameArguments.length; i += 2) names.set(nameArguments[i], nameArguments[i + 1]);
 const byPid = JSON.parse(readFileSync(file, 'utf8'));
 const records = [];
-for (const [pid, list] of Object.entries(byPid)) for (const record of list) records.push({ ...record, pid: names.get(pid) ?? pid });
+for (const [pid, traced] of Object.entries(byPid)) {
+  const list = Array.isArray(traced) ? traced : traced.records;
+  const prepared = Array.isArray(traced) ? {} : traced.names;
+  for (const record of list) {
+    const q = record.q?.startsWith('#') ? (prepared[record.q.slice(1)] ?? record.q) : record.q;
+    records.push({ ...record, pid: names.get(pid) ?? pid, ...(q === undefined ? {} : { q }) });
+  }
+}
 records.sort((a, b) => a.s - b.s);
 const storefront = /\/storefront\/v1\/(product-searches|searches|search-suggestions)$/u;
 const inbound = records.filter((r) => r.k === 'in' && r.e !== undefined);

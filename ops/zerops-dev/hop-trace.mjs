@@ -111,7 +111,6 @@ const recorder = (pid, ms) => `(() => {
   };
   globalThis.__ontosHops = { stop };
   setTimeout(stop, ${ms}).unref();
-  setTimeout(() => process.getBuiltinModule('node:inspector').close(), 200).unref();
   return 'installed';
 })()`;
 
@@ -133,13 +132,45 @@ const install = async (pid) => {
     socket.onopen = resolve;
     socket.onerror = reject;
   });
-  const answer = await new Promise((resolve) => {
-    socket.onmessage = (event) => resolve(JSON.parse(event.data));
-    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: recorder(pid, seconds * 1000), returnByValue: true } }));
-  });
+  let nextId = 0;
+  const pending = new Map();
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  };
+  const send = (method, params) =>
+    new Promise((resolve) => {
+      nextId += 1;
+      pending.set(nextId, resolve);
+      socket.send(JSON.stringify({ id: nextId, method, params }));
+    });
+  const answer = await send('Runtime.evaluate', { expression: recorder(pid, seconds * 1000), returnByValue: true });
   console.log(`hops ${pid} ${answer.result?.result?.value ?? JSON.stringify(answer.result?.exceptionDetails?.text ?? answer)}`);
+  // The statements each connection prepared before the recorder: @effect/sql-pg keeps them in a Map of
+  // { name: 'effect_<namespace>_<n>', key: <sql> } per connection. Found among all live Maps, names and SQL only.
+  const mapPrototype = await send('Runtime.evaluate', { expression: 'Map.prototype' });
+  const maps = await send('Runtime.queryObjects', { prototypeObjectId: mapPrototype.result.result.objectId });
+  const prepared = await send('Runtime.callFunctionOn', {
+    objectId: maps.result.objects.objectId,
+    returnByValue: true,
+    functionDeclaration: `function preparedNames() {
+      const names = {};
+      for (const map of this) {
+        if (!(map instanceof Map) || map.size === 0) continue;
+        const first = map.values().next().value;
+        if (!first || typeof first.name !== 'string' || !first.name.startsWith('effect_') || typeof first.key !== 'string') continue;
+        for (const entry of map.values()) names[entry.name] = entry.key.split('\\u0000')[0].replace(/\\s+/g, ' ').trim().slice(0, 140);
+      }
+      return JSON.stringify(names);
+    }`,
+  });
+  names[pid] = JSON.parse(prepared.result?.result?.value ?? '{}');
+  console.log(`prepared ${pid} ${Object.keys(names[pid]).length}`);
+  socket.send(JSON.stringify({ id: 0, method: 'Runtime.evaluate', params: { expression: "process.getBuiltinModule('node:inspector').close()" } }));
+  await sleep(200);
   socket.close();
-  // The recorder closes the inspector itself; wait until the port is free for the next process.
+  // Wait until the inspector port is free for the next process.
   for (let attempt = 0; attempt < 50; attempt += 1) {
     try {
       await fetch('http://127.0.0.1:9229/json/list');
@@ -151,6 +182,7 @@ const install = async (pid) => {
   throw new Error(`the inspector of ${pid} stayed open`);
 };
 
+const names = {};
 const started = Date.now();
 for (const pid of pids) await install(pid);
 console.log('tracing');
@@ -159,8 +191,8 @@ for (const pid of pids) {
   const file = `/tmp/ontos-hops-${pid}.json`;
   while (!existsSync(file) && Date.now() < started + seconds * 1000 + 60_000) await sleep(250);
   await sleep(500);
-  all[pid] = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+  all[pid] = { names: names[pid] ?? {}, records: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [] };
   rmSync(file, { force: true });
 }
 writeFileSync(outFile, JSON.stringify(all));
-console.log(`records ${Object.entries(all).map(([pid, records]) => `${pid}:${records.length}`).join(' ')}`);
+console.log(`records ${Object.entries(all).map(([pid, { records }]) => `${pid}:${records.length}`).join(' ')}`);
