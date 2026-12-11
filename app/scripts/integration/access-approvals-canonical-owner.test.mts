@@ -2,7 +2,7 @@ import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
-import { Array as EffectArray, Context, DateTime, Effect, FileSystem, Layer, Order, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -110,7 +110,10 @@ import {
   openSpiceDbGrpcRpc,
 } from '../../packages/core-runtime/src/permissions/spicedb-grpc-rpc.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../packages/core-runtime/src/permissions/schema.ts';
-import { createTemplateDatabase } from '../../packages/core-runtime/tests/support/access-scenarios/database.ts';
+import {
+  createTemplateDatabase,
+  readFixtureMigrationStatements,
+} from '../../packages/core-runtime/tests/support/access-scenarios/database.ts';
 import { openActionRuntimeOptions } from '../../packages/core-runtime/tests/support/action-runtime-options.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../../packages/core-runtime/tests/support/database.ts';
 import { testOperationalScopeResolver } from '../../packages/core-runtime/tests/fixtures/operational-scope.ts';
@@ -286,29 +289,13 @@ const catalogMigrationsDirectory = new URL('../../verticals/catalog/drizzle/', i
 /** The committed catalog schema, so the real `createBrand` handler has its own tables to write. */
 const applyCatalogMigrations = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyCatalogMigrationsEffect() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = EffectArray.sort(
-      yield* fileSystem.readDirectory(catalogMigrationsDirectory.pathname),
-      Order.String,
-    );
-    const statements: string[] = [];
-    for (const directory of directories) {
-      const path = `${catalogMigrationsDirectory.pathname}${directory}/migration.sql`;
-      if (!(yield* fileSystem.exists(path))) {
-        continue;
-      }
-      for (const statement of (yield* fileSystem.readFileString(path)).split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    statements.push(
+    const statements = [
+      ...(yield* readFixtureMigrationStatements(catalogMigrationsDirectory)),
       'grant usage on schema catalog to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema catalog to ontos_runtime',
       'grant usage, select on all sequences in schema catalog to ontos_runtime',
       'grant execute on all functions in schema catalog to ontos_runtime',
-    );
+    ];
     yield* Effect.forEach(statements, (statement) => admin.unsafe(statement).pipe(Effect.orDie, Effect.asVoid), {
       concurrency: 1,
       discard: true,

@@ -54,6 +54,7 @@ import { SPICEDB_CHECK_TIMEOUT_MS } from '../../../../packages/core-runtime/src/
 import { DecisionCheck } from '../../../../packages/core-runtime/src/access/decision/engine.ts';
 import { enginePortOf } from '../../../../packages/core-runtime/src/access/enforcement/enforcement-live.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../../../packages/core-runtime/src/permissions/schema.ts';
+import { readFixtureMigrationStatements } from '../../../../packages/core-runtime/tests/support/access-scenarios/database.ts';
 
 /*
  * The P14 cross-lane security fixture (#1343): the *real* Core access gate, intent, bootstrap and
@@ -190,26 +191,6 @@ export const DECISION_AT = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00
 // PostgreSQL: one template, one clone per case
 // ---------------------------------------------------------------------------------------------
 
-const migrationStatements = (directory: URL) =>
-  Effect.gen(function* readMigrations() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = yield* fileSystem.readDirectory(directory.pathname);
-    const statements: string[] = [];
-    for (const name of directories.toSorted()) {
-      const path = `${directory.pathname}${name}/migration.sql`;
-      if (!(yield* fileSystem.exists(path))) {
-        continue;
-      }
-      const contents = yield* fileSystem.readFileString(path);
-      for (const statement of contents.split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    return statements;
-  }).pipe(Effect.orDie);
-
 const runStatements = (client: PgClient.PgClient, statements: readonly string[]) =>
   Effect.forEach(statements, (statement) => client.unsafe(statement).pipe(Effect.orDie), {
     concurrency: 1,
@@ -254,8 +235,8 @@ const buildTemplateDatabase = (admin: PgClient.PgClient) =>
           .pipe(Effect.orDie),
       { concurrency: 1, discard: true },
     );
-    yield* runStatements(admin, yield* migrationStatements(coreMigrationDirectory));
-    yield* runStatements(admin, yield* migrationStatements(authMigrationDirectory));
+    yield* runStatements(admin, yield* readFixtureMigrationStatements(coreMigrationDirectory));
+    yield* runStatements(admin, yield* readFixtureMigrationStatements(authMigrationDirectory));
     yield* runStatements(admin, [
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
