@@ -1,4 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { productUnitStaffUnit, writeCatalogRecordStaffEntry } from '../services/catalog-record-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 
@@ -75,13 +77,13 @@ export type ProductUnitMutationOutcome = typeof ProductUnitMutationOutcomeSchema
 export interface ProductUnitPersistence {
   readonly create: (
     input: Input<CreateProductUnitPayload>,
-  ) => Effect.Effect<ProductUnitMutationOutcome, ProductUnitPersistenceUnavailable>;
+  ) => Effect.Effect<ProductUnitMutationOutcome, ProductUnitPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly retire: (
     input: Input<RetireProductUnitPayload>,
-  ) => Effect.Effect<ProductUnitMutationOutcome, ProductUnitPersistenceUnavailable>;
+  ) => Effect.Effect<ProductUnitMutationOutcome, ProductUnitPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly revise: (
     input: Input<ReviseProductUnitPayload>,
-  ) => Effect.Effect<ProductUnitMutationOutcome, ProductUnitPersistenceUnavailable>;
+  ) => Effect.Effect<ProductUnitMutationOutcome, ProductUnitPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly setTargetDivisibility: (
     input: Input<SetProductUnitTargetDivisibilityPayload>,
   ) => Effect.Effect<
@@ -212,6 +214,12 @@ const targetDivisibilityResult = Effect.fn('ProductUnitPersistence.targetDivisib
 );
 
 /** Core owns transaction, scope verification and RLS setting; every query also predicates tenant. */
+/** The staff search facts of a stored Product Unit row. */
+const productUnitStaffRow = (row: typeof productUnits.$inferSelect) => ({
+  id: row.unitId,
+  record: { code: row.code, lifecycleState: row.lifecycleState, name: row.label, revision: row.currentRuleRevision },
+});
+
 export const productUnitPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
@@ -290,6 +298,14 @@ export const productUnitPersistenceForScope = (
       return yield* unavailable();
     }
     yield* appendRule(row, input, rule, 'CREATED');
+    // The Product Unit's staff search entry changes in this same transaction.
+    yield* writeCatalogRecordStaffEntry(
+      productUnitStaffUnit,
+      transaction,
+      scope,
+      productUnitStaffRow(row),
+      unavailable,
+    );
     return yield* makeResult({ row, rule: { revision: 1, ...rule }, tag: 'created' });
   });
 
@@ -333,6 +349,14 @@ export const productUnitPersistenceForScope = (
       return { _tag: 'stale', actualRevision: row.currentRuleRevision };
     }
     yield* appendRule(updated, input, rule, 'REVISED');
+    // The Product Unit's staff search entry changes in this same transaction.
+    yield* writeCatalogRecordStaffEntry(
+      productUnitStaffUnit,
+      transaction,
+      scope,
+      productUnitStaffRow(updated),
+      unavailable,
+    );
     return yield* makeResult({
       row: updated,
       rule: { revision: updated.currentRuleRevision, ...rule },
@@ -379,6 +403,14 @@ export const productUnitPersistenceForScope = (
       return yield* unavailable();
     }
     yield* appendRule(updated, input, { rounding: prior.rounding, step: prior.step }, 'RETIRED');
+    // The Product Unit's staff search entry changes in this same transaction.
+    yield* writeCatalogRecordStaffEntry(
+      productUnitStaffUnit,
+      transaction,
+      scope,
+      productUnitStaffRow(updated),
+      unavailable,
+    );
     return yield* makeResult({
       row: updated,
       rule: {

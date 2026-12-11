@@ -539,6 +539,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'assortment-selection-assessment-v1': 'hidden',
     'assortment-set-composition-v1': 'hidden',
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
+    'attribute-definition-detail': {
+      title: {
+        cs: 'Detail definice atributu',
+        en: 'Attribute definition details',
+      },
+    },
     'bind-initial-variant-source-recovery': OntosMcpHidden,
     'brand-current': {
       title: {
@@ -594,6 +600,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     'confirm-gtin-recovery': 'hidden',
     'confirm-variant-combination-recovery': 'hidden',
+    'controlled-attribute-value-detail': {
+      title: {
+        cs: 'Detail řízené hodnoty atributu',
+        en: 'Controlled attribute value details',
+      },
+    },
     'correct-gtin-recovery': 'hidden',
     'correct-product-recovery': 'hidden',
     'correct-sku-recovery': 'hidden',
@@ -743,6 +755,18 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       title: {
         cs: 'Aktuální velikosti produktu',
         en: 'Current product sizes',
+      },
+    },
+    'product-type-detail': {
+      title: {
+        cs: 'Detail typu produktu',
+        en: 'Product type details',
+      },
+    },
+    'product-unit-detail': {
+      title: {
+        cs: 'Detail produktové jednotky',
+        en: 'Product unit details',
       },
     },
     'product-variant-snapshot': {

@@ -1,6 +1,7 @@
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { ActionPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { describe, expect, it } from 'effect-rstest';
@@ -78,7 +79,9 @@ describe('Catalog attribute governance Actions', () => {
       expect(snapshot.transactionCount).toBe(0);
       expect(snapshot.stages).not.toContain('handler_executed');
       expect(snapshot.committed).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    })
+      .pipe(Effect.provide(NodeCrypto.layer))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it('requires an explicit stable meaning and valid shape for a new definition', () => {
@@ -220,7 +223,9 @@ describe('Catalog attribute governance Actions', () => {
       };
       const result = yield* handleCreateControlledAttributeValue(payload, context);
       expect(result.controlledValueRef.resourceId).toBe(controlledValueRef.resourceId);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    })
+      .pipe(Effect.provide(NodeCrypto.layer))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it('accepts reviewed localized Color rename without changing the controlled-value reference', () => {
