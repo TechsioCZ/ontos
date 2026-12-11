@@ -24,6 +24,7 @@ import {
   firstTopLevelSeparator,
 } from './boundary-source-structure.mts';
 import { hasOriginalConfiguredReadPhase } from './generated-ccc-configured-read-provenance.mts';
+import { provesServiceFreeSchemaExport } from '../tools/oxlint/anti-slop/effect/rules/data-factory-proof.ts';
 import {
   hasGeneratedGovernedClientContract,
   readModuleApiClientPolicy,
@@ -16100,6 +16101,13 @@ const hasSelectedOwnerReadFactory = (owner: ReadPhaseOwner, source: string, rece
   );
 };
 
+/** Classification only: selecting one service requires the selected-service proof, never a generic fallback. */
+const selectedReadFactoryKey = (source: string): string | undefined => {
+  const factory = callArgument(source, /\bdefineRead\(/u, 2);
+  const returned = factory === undefined ? undefined : callbackReturnedExpressionStaged(factory);
+  return nativeServiceSelectionKey(returned === undefined ? undefined : outputPipeExpression(returned));
+};
+
 const hasSelectedReadReferenceGuard = (predicate: string, input: string, names: readonly string[]): boolean => {
   const roots = new Set(names);
   const tokens = tokenizeGovernedClient(predicate);
@@ -16589,6 +16597,224 @@ const hasPreloadedAssociationReadPhase = (owner: ReadPhaseOwner, source: string,
   );
 };
 
+const boundRetailSchemaDefinition = (owner: ReadPhaseOwner, source: string, binding: string) => {
+  const predicate = originalReadCallable(owner, source, binding);
+  const predicateOwner = readCallableOwner(owner, source, binding);
+  const args = predicate === undefined ? undefined : wholeCallArguments(predicate.initializer, /^Schema\.is\(/u, true);
+  const schemaBinding = args?.length === 1 ? args[0] : undefined;
+  const schema =
+    schemaBinding === undefined
+      ? undefined
+      : originalReadCallable(predicateOwner, predicate?.source ?? '', schemaBinding);
+  const schemaOwner =
+    schemaBinding === undefined
+      ? predicateOwner
+      : readCallableOwner(predicateOwner, predicate?.source ?? '', schemaBinding);
+  const fields = schema === undefined ? undefined : objectArgument(schema.initializer, /^Schema\.Struct\(/u);
+  const company = fields === undefined ? undefined : objectPropertyValue(fields, 'sellingLegalEntityRef');
+  return predicate !== undefined && schema !== undefined && fields !== undefined && company !== undefined
+    ? { company, predicate, schema, schemaOwner }
+    : undefined;
+};
+
+/** Native namespace members are immutable; computed access cannot establish their original identity. */
+const hasUnprovedReadNamespaceAccess = (tokens: readonly ReadFactoryToken[], index: number): boolean => {
+  let end = index;
+  while (
+    tokens[end + 1]?.kind === SyntaxKind.DotToken &&
+    /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(tokens[end + 2]?.value ?? '')
+  ) {
+    end += 2;
+  }
+  return (
+    tokens[end + 1]?.kind === SyntaxKind.OpenBracketToken ||
+    (end > index && READ_FACTORY_ASSIGNMENTS.has(tokens[end + 1]?.kind ?? SyntaxKind.Unknown))
+  );
+};
+
+const hasOriginalReadNamespace = (source: string, binding: string): boolean =>
+  hasRuntimeNamedSourceImport(source, binding, binding, 'effect') &&
+  hasStableReadFactoryBindingsStaged(source, new Map([[binding, 0]]), '') &&
+  !tokenizeGovernedClient(source).some(
+    (token, index, tokens) => token.value === binding && hasUnprovedReadNamespaceAccess(tokens, index),
+  );
+
+/** A bound request states a company and explicitly forbids a Party reference. Resolve its actual native schema. */
+const hasBoundRetailSubjectPredicate = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
+  const definition = boundRetailSchemaDefinition(owner, source, binding);
+  if (definition === undefined) {
+    return false;
+  }
+  const { company, predicate, schema, schemaOwner } = definition;
+  const companySchema = originalReadCallable(schemaOwner, schema.source, company);
+  const companyFields =
+    companySchema === undefined ? undefined : objectArgument(companySchema.initializer, /^Schema\.Struct\(/u);
+  return hasReadProofChecks(owner, 'bound subject predicate', {
+    binding: hasOriginalReadNamespace(predicate.source, 'Schema'),
+    company:
+      companyFields !== undefined &&
+      topLevelObjectEntries(companyFields)?.length === 4 &&
+      hasExactSourceTokens(
+        tokenizeGovernedClient(objectPropertyValue(companyFields, 'moduleId') ?? ''),
+        "Schema.Literal('core.identity')",
+      ) &&
+      hasExactSourceTokens(
+        tokenizeGovernedClient(objectPropertyValue(companyFields, 'resourceType') ?? ''),
+        "Schema.Literal('core.identity.legal-entity')",
+      ),
+    declaration: hasExactSourceTokens(
+      tokenizeGovernedClient(schema.initializer),
+      `Schema.Struct({
+      kind: Schema.Literal('RETAIL'), partyRef: Schema.optionalKey(Schema.Never), sellingLegalEntityRef: ${company}
+    })`,
+    ),
+    schema: provesServiceFreeSchemaExport(schema.source, schema.binding, {
+      filename: schemaOwner.readFile,
+      isImmutableContractSource: () => false,
+      ownerPath: owner.ownerPath,
+      sources: owner.sources,
+    }),
+  });
+};
+
+const originalReadArrow = (owner: ReadPhaseOwner, source: string, binding: string | undefined, arity: number) => {
+  const target = binding === undefined ? undefined : originalReadCallable(owner, source, binding);
+  const names = target === undefined ? undefined : readCallableParameterNames(target.initializer);
+  return target !== undefined && names?.length === arity && binding !== undefined
+    ? { ...target, names, owner: readCallableOwner(owner, source, binding) }
+    : undefined;
+};
+
+const hasSubjectCompanyEquality = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
+  const target = originalReadArrow(owner, source, binding, 2);
+  const returned = target === undefined ? undefined : callbackReturnedExpressionStaged(target.initializer);
+  return (
+    target !== undefined &&
+    returned !== undefined &&
+    hasDirectReadCallbackExpression(target.initializer, returned) &&
+    hasExactSourceTokens(
+      tokenizeGovernedClient(returned),
+      `${target.names[0]}.resourceId === ${target.names[1]}.resourceId && ${target.names[0]}.tenantId === ${target.names[1]}.tenantId`,
+    )
+  );
+};
+
+/** The Party-free branch compares both company coordinates; every other request keeps full subject equality. */
+const hasBoundSubjectReferenceEquality = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
+  const target = originalReadArrow(owner, source, binding, 2);
+  const body = target === undefined ? undefined : readCallableBlock(target.initializer);
+  const [durable, requested] = target?.names ?? [];
+  const predicate = /if\s*\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body ?? '')?.groups?.['binding'];
+  const company = /&&\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body ?? '')?.groups?.['binding'];
+  const fallback = /return\s+(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body ?? '')?.groups?.['binding'];
+  if (
+    target === undefined ||
+    body === undefined ||
+    durable === undefined ||
+    requested === undefined ||
+    predicate === undefined ||
+    company === undefined ||
+    fallback === undefined
+  ) {
+    return false;
+  }
+  return hasReadProofChecks(owner, 'bound subject equality', {
+    company: hasSubjectCompanyEquality(target.owner, target.source, company),
+    fallback: hasSubjectReferenceEquality(target.owner, target.source, fallback),
+    predicate: hasBoundRetailSubjectPredicate(target.owner, target.source, predicate),
+    result: hasExactSourceTokens(
+      tokenizeGovernedClient(body),
+      `{
+      if (${predicate}(${requested})) {
+        return (${durable}.kind === 'RETAIL' && ${company}(${durable}.sellingLegalEntityRef, ${requested}.sellingLegalEntityRef));
+      }
+      return ${fallback}(${durable}, ${requested});
+    }`,
+    ),
+  });
+};
+
+const hasDurableSubjectProjection = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
+  const target = originalReadArrow(owner, source, binding, 1);
+  const returned = target === undefined ? undefined : callbackReturnedExpressionStaged(target.initializer);
+  const result = target?.names[0];
+  return (
+    target !== undefined &&
+    returned !== undefined &&
+    result !== undefined &&
+    hasOriginalReadNamespace(target.source, 'Match') &&
+    hasDirectReadCallbackExpression(target.initializer, returned) &&
+    hasExactSourceTokens(
+      tokenizeGovernedClient(returned),
+      `Match.value(${result}).pipe(
+      Match.tag('PROFILE_AVAILABLE', ({ profile }) => profile.subject),
+      Match.tag('PROFILE_RECONCILIATION_REQUIRED', ({ targetSubject }) => targetSubject), Match.exhaustive
+    )`,
+    )
+  );
+};
+
+const hasBoundSubjectAnswerProjection = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
+  const target = originalReadArrow(owner, source, binding, 2);
+  const body = target === undefined ? undefined : readCallableBlock(target.initializer);
+  const predicate = /if\s*\(!(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body ?? '')?.groups?.['binding'];
+  const [durable, requested] = target?.names ?? [];
+  return (
+    target !== undefined &&
+    body !== undefined &&
+    predicate !== undefined &&
+    hasOriginalReadNamespace(target.source, 'Match') &&
+    hasBoundRetailSubjectPredicate(target.owner, target.source, predicate) &&
+    hasExactSourceTokens(
+      tokenizeGovernedClient(body),
+      `{
+      if (!${predicate}(${requested})) { return ${durable}; }
+      return Match.value(${durable}).pipe(
+        Match.withReturnType<CustomerProfileReadResponse>(),
+        Match.tag('PROFILE_AVAILABLE', ({ completeness, profile, unavailableSections }) => ({
+          _tag: 'BOUND_PROFILE_AVAILABLE', completeness, profile: { revision: profile.revision, state: profile.state }, unavailableSections
+        })),
+        Match.tag('PROFILE_RECONCILIATION_REQUIRED', () => ({ _tag: 'BOUND_PROFILE_RECONCILIATION_REQUIRED' })), Match.exhaustive
+      );
+    }`,
+    )
+  );
+};
+
+const hasBoundSubjectReadProjection = (
+  owner: ReadPhaseOwner,
+  source: string,
+  definition: NonNullable<ReturnType<typeof selectedSubjectReadDefinition>>,
+): boolean => {
+  const { body, found, matcher, names, signature } = definition;
+  const [input, tenant, company, services] = names;
+  const subject = /const\s+durableSubject\s*=\s*(?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(result\)/u.exec(body)?.groups?.[
+    'binding'
+  ];
+  const answer = /Effect\.succeed\((?<binding>[A-Za-z_$][A-Za-z0-9_$]*)\(/u.exec(body)?.groups?.['binding'];
+  return (
+    subject !== undefined &&
+    answer !== undefined &&
+    hasBoundSubjectReferenceEquality(owner, source, matcher) &&
+    hasDurableSubjectProjection(owner, source, subject) &&
+    hasBoundSubjectAnswerProjection(owner, source, answer) &&
+    hasExactSourceTokens(
+      tokenizeGovernedClient(body),
+      `{
+      if (${input}.profileRef.tenantId !== ${tenant} ||
+        (${input}.authorizationSubject.kind === 'RETAIL' && ${input}.authorizationSubject.sellingLegalEntityRef.resourceId !== ${company})) {
+        return Effect.fail(${found}());
+      }
+      return ${services}.${signature.method}(${input}, ${tenant}).pipe(Effect.flatMap((result) => {
+        const durableSubject = ${subject}(result);
+        return ${matcher}(durableSubject, ${input}.authorizationSubject)
+          ? Effect.succeed(${answer}(result, ${input}.authorizationSubject)) : Effect.fail(${found}());
+      }));
+    }`,
+    )
+  );
+};
+
 /** A selected owner service can return its durable subject only after both trusted guards and subject equality. */
 const hasSelectedSubjectReadHelper = (
   owner: ReadPhaseOwner,
@@ -16604,12 +16830,14 @@ const hasSelectedSubjectReadHelper = (
   return (
     hasSelectedOwnerReadFactory(owner, source, type) &&
     hasNativeZeroArgumentReadFailure(owner, source, `Effect.fail(${found}())`) &&
-    hasSubjectReferenceEquality(owner, source, matcher) &&
-    ['Effect', 'Match'].every((binding) => hasRuntimeNamedSourceImport(source, binding, binding, 'effect')) &&
+    hasRuntimeNamedSourceImport(source, 'Effect', 'Effect', 'effect') &&
     hasStableReadFactoryBindingsStaged(body, new Map(names.map((name): [string, number] => [name, 0])), '') &&
-    hasExactSourceTokens(
-      tokenizeGovernedClient(body),
-      `{
+    (hasBoundSubjectReadProjection(owner, source, definition) ||
+      (hasSubjectReferenceEquality(owner, source, matcher) &&
+        hasRuntimeNamedSourceImport(source, 'Match', 'Match', 'effect') &&
+        hasExactSourceTokens(
+          tokenizeGovernedClient(body),
+          `{
       if (${input}.profileRef.tenantId !== ${tenant} ||
         (${input}.authorizationSubject.kind === 'RETAIL' &&
           ${input}.authorizationSubject.sellingLegalEntityRef.resourceId !== ${company})) {
@@ -16627,7 +16855,7 @@ const hasSelectedSubjectReadHelper = (
         }),
       );
     }`,
-    )
+        )))
   );
 };
 
@@ -21967,7 +22195,7 @@ const hasScopedLoadedReadPhase = (
   parameters: readonly string[],
   direct: string,
 ): boolean =>
-  hasTenantQualifiedReadProgram(owner, source, parameters, direct) ||
+  (selectedReadFactoryKey(source) === undefined && hasTenantQualifiedReadProgram(owner, source, parameters, direct)) ||
   hasProjectedOwnerReadPhase(owner, source, parameters, direct) ||
   hasPickedScopeReadPhase(owner, source, parameters, direct) ||
   hasClosedScopedInputReadPhase(owner, source, parameters, direct) ||
@@ -24564,6 +24792,25 @@ const hasReadonlyServiceInvocation = (
 const hasForwardedReadArguments = (parameters: readonly string[], args: readonly string[], local: boolean): boolean =>
   hasReadPhaseArguments(parameters, args) || (local && parameters.length === 0 && args.length === 0);
 
+const hasForwardedReadProjection = (
+  owner: ReadPhaseOwner,
+  source: string,
+  phase: string,
+  pipeline: OutputPipeExpression | undefined,
+): boolean => {
+  if (phase !== 'load') {
+    return true;
+  }
+  if (selectedReadFactoryKey(source) !== undefined) {
+    return false;
+  }
+  if (pipeline === undefined) {
+    return true;
+  }
+  const transform = scopedEvidenceTransform(owner, source, pipeline.transforms[0]);
+  return transform !== undefined && hasNativeReadEvidenceMap(transform);
+};
+
 const hasForwardedReadCall = (
   source: string,
   phaseSource: string,
@@ -24603,7 +24850,8 @@ const hasForwardedReadCall = (
     (local || service) &&
     argumentsList !== undefined &&
     hasForwardedReadArguments(parameters, argumentsList, local) &&
-    hasSingleNativeReadMap(pipeline)
+    hasSingleNativeReadMap(pipeline) &&
+    hasForwardedReadProjection(owner, source, phase, pipeline)
   );
 };
 
@@ -25764,6 +26012,127 @@ const hasScopedServiceEvidenceRead = (owner: ReadPhaseOwner, source: string, pha
   );
 };
 
+const isReadFallbackScalar = Schema.is(Schema.Union([Schema.Null, Schema.Boolean, Schema.String, Schema.Finite]));
+
+const isClosedReadFallback = (value: Expression): boolean => {
+  if (value.type === 'ParenthesizedExpression') {
+    return isClosedReadFallback(value.expression);
+  }
+  if (value.type === 'Literal') {
+    return isReadFallbackScalar(value.value);
+  }
+  if (value.type === 'ObjectExpression') {
+    return value.properties.every(
+      (property) =>
+        property.type === 'Property' &&
+        property.kind === 'init' &&
+        !property.computed &&
+        !property.method &&
+        !property.shorthand &&
+        isClosedReadFallback(property.value),
+    );
+  }
+  return (
+    value.type === 'ArrayExpression' &&
+    value.elements.every(
+      (element) => element !== null && element.type !== 'SpreadElement' && isClosedReadFallback(element),
+    )
+  );
+};
+
+/** Only a closed data fallback may replace `None` before the owner's declared response schema decodes it. */
+const optionalReadViewDefinition = (owner: ReadPhaseOwner, source: string, binding: string) => {
+  const target = originalReadArrow(owner, source, binding, 1);
+  const returned = target === undefined ? undefined : callbackReturnedExpressionStaged(target.initializer);
+  const fallback = returned === undefined ? undefined : callArgument(returned, /Option\.getOrElse\(/u, 1);
+  const value = fallback === undefined ? undefined : callbackReturnedExpressionStaged(fallback);
+  const program =
+    value === undefined ? undefined : parseTypeScript('native-read-fallback.ts', `const value = ${value};`);
+  const literal = program === undefined ? undefined : topLevelConstInitializers(program).get('value');
+  const descriptor = objectArgument(source, /\bdefineRead\(/u);
+  const schema = descriptor === undefined ? undefined : objectPropertyValue(descriptor, 'resultSchema');
+  return target !== undefined &&
+    returned !== undefined &&
+    fallback !== undefined &&
+    value !== undefined &&
+    literal !== undefined &&
+    schema !== undefined
+    ? { fallback, literal, returned, schema, target, value }
+    : undefined;
+};
+
+const hasNativeOptionalReadView = (owner: ReadPhaseOwner, source: string, binding: string): boolean => {
+  const definition = optionalReadViewDefinition(owner, source, binding);
+  if (definition === undefined) {
+    return false;
+  }
+  const { fallback, literal, returned, schema, target, value } = definition;
+  return (
+    target.source === source &&
+    readCallableParameters(fallback)?.length === 0 &&
+    hasDirectReadCallbackExpression(fallback, value) &&
+    hasDirectReadCallbackExpression(target.initializer, returned) &&
+    isClosedReadFallback(literal) &&
+    ['Option', 'Schema'].every((name) => hasOriginalReadNamespace(target.source, name)) &&
+    hasExactSourceTokens(
+      tokenizeGovernedClient(returned),
+      `Schema.decodeUnknownEffect(${schema})(Option.getOrElse(${target.names[0]}, ${fallback}))`,
+    )
+  );
+};
+
+const hasOptionalReadCount = (returned: string, option: string): boolean => {
+  const record = returned.startsWith('(') ? returned.slice(1, -1).trim() : returned;
+  const evidence = objectPropertyValue(record, 'evidence');
+  return (
+    evidence !== undefined &&
+    hasExactSourceTokens(tokenizeGovernedClient(evidence), `{ resultCount: Option.isSome(${option}) ? 1 : 0 }`)
+  );
+};
+
+const hasDecodedOptionalReadEvidence = (owner: ReadPhaseOwner, source: string, projection: string): boolean => {
+  const names = readCallableParameterNames(projection);
+  const returned = callbackReturnedExpressionStaged(projection);
+  const invocation = returned === undefined ? undefined : originalReadInvocation(owner, source, returned);
+  const transform = invocation?.pipeline?.transforms.length === 1 ? invocation.pipeline.transforms[0] : undefined;
+  const evidence = transform === undefined ? undefined : nativeReadEvidenceCallback(transform);
+  return (
+    names?.length === 1 &&
+    returned !== undefined &&
+    invocation !== undefined &&
+    transform !== undefined &&
+    evidence !== undefined &&
+    hasDirectReadCallbackExpression(projection, returned) &&
+    hasExactSourceTokens(tokenizeGovernedClient(invocation.args.join(',')), names[0] ?? '') &&
+    hasNativeOptionalReadView(owner, source, invocation.binding) &&
+    hasOptionalReadCount(evidence.returned, names[0] ?? '') &&
+    hasNativeReadEvidenceMap(transform) &&
+    hasOriginalReadNamespace(source, 'Option')
+  );
+};
+
+/** A verified service's optional result is decoded into the declared wire view; failures remain failures. */
+const hasScopedDecodedServiceEvidenceRead = (owner: ReadPhaseOwner, source: string, phaseSource: string): boolean => {
+  const parameters = readCallableParameters(phaseSource) ?? [];
+  const returned = callbackReturnedExpressionStaged(phaseSource);
+  const pipeline = returned === undefined ? undefined : outputPipeExpression(returned);
+  const call = scopedEvidenceServiceCall(parameters, pipeline);
+  const projected =
+    pipeline?.transforms.length === 2 ? callArgument(pipeline.transforms[0] ?? '', /^Effect\.flatMap\(/u) : undefined;
+  const error =
+    pipeline?.transforms.length === 2 ? callArgument(pipeline.transforms[1] ?? '', /^Effect\.mapError\(/u) : undefined;
+  return (
+    returned !== undefined &&
+    call !== undefined &&
+    projected !== undefined &&
+    error !== undefined &&
+    hasScopedEvidenceReadContract(owner, source, parameters, call.member, call.args.length) &&
+    hasStablePhaseReferences(source, returned, scopedEvidenceParameters(parameters), 'load', owner) &&
+    hasDecodedOptionalReadEvidence(owner, source, projected) &&
+    hasNativeReadErrorValue(owner, source, error)
+  );
+};
+
 const hasNativeScopedReadLoad = (
   owner: ReadPhaseOwner,
   source: string,
@@ -25773,6 +26142,7 @@ const hasNativeScopedReadLoad = (
 ): boolean =>
   hasNativeEmptyReadLoad(source, phaseSource, scopedServiceFactory || emptyServiceFactory) ||
   (scopedServiceFactory && hasScopedServiceEvidenceRead(owner, source, phaseSource)) ||
+  (scopedServiceFactory && hasScopedDecodedServiceEvidenceRead(owner, source, phaseSource)) ||
   (scopedServiceFactory && hasPreloadedAssociationReadPhase(owner, source, phaseSource)) ||
   hasPortalScopedReadPhase(owner, source, phaseSource) ||
   hasContextScopedReadPhase(owner, source, phaseSource) ||

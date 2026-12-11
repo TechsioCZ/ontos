@@ -28,7 +28,7 @@ const collect = (directory: string): void => {
         collect(file);
       }
     } else if (/\.(?:[cm]?[jt]sx?|json|md)$/u.test(entry.name)) {
-      sources.set(file, readFileSync(path.join(root, file), 'utf-8'));
+      sources.set(file, readFileSync(path.join(root, file), 'utf-8').replaceAll('\r\n', '\n'));
     }
   }
 };

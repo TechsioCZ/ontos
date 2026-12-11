@@ -17,11 +17,18 @@ const collect = (directory: string): void => {
     if (entry.isDirectory() && !excluded.has(entry.name)) {
       collect(file);
     } else if (entry.isFile() && /\.(?:ts|json)$/u.test(file)) {
-      sources.set(file, readFileSync(path.join(root, file), 'utf-8'));
+      sources.set(file, readFileSync(path.join(root, file), 'utf-8').replaceAll('\r\n', '\n'));
     }
   }
 };
 collect(owner);
+for (const contracts of [
+  'packages/commerce-customer-context-contracts',
+  'packages/storefront-registry-contracts',
+  'packages/pricing-contracts',
+]) {
+  collect(contracts);
+}
 for (const file of [
   // The providers whose operations this owner's `{ run }` reads declare as calls: main's rule resolves a
   // declared call's import through the provider package's exports. customer-price-group-resolution calls
@@ -33,10 +40,14 @@ for (const file of [
   'verticals/commerce-market-catalog/package.json',
   // Native customer export declares the Party owner's canonical module-api operation.
   'verticals/party-registry/package.json',
+  'verticals/party-registry/shared/resources/party.ts',
+  'packages/party-registry-contracts/package.json',
+  'packages/party-registry-contracts/src/resources/counterparty.ts',
+  'packages/party-registry-contracts/src/resources/resource-ref-identifiers.ts',
   'packages/shared-contracts/package.json',
   'packages/shared-contracts/src/external-identity-client.ts',
 ]) {
-  sources.set(file, readFileSync(path.join(root, file), 'utf-8'));
+  sources.set(file, readFileSync(path.join(root, file), 'utf-8').replaceAll('\r\n', '\n'));
 }
 const readFile = (name: string): string => `${owner}/src/api/${name}.read.ts`;
 const disabledGuard = 'if (false)';
@@ -804,10 +815,89 @@ for (const [file, defect, before, after] of [
   [
     subjectFile,
     'request used as durable subject',
-    'sameCommerceCustomerProfileSubject(durableSubject, input.authorizationSubject)',
-    'sameCommerceCustomerProfileSubject(input.authorizationSubject, input.authorizationSubject)',
+    'matchesProfileReadSubject(durableSubject, input.authorizationSubject)',
+    'matchesProfileReadSubject(input.authorizationSubject, input.authorizationSubject)',
   ],
   [subjectFile, 'shadowed subject result', 'Effect.flatMap((result) => {', 'Effect.flatMap((services) => {'],
+  [subjectFile, 'request substituted for the durable result', 'durableSubjectOf(result)', 'durableSubjectOf(input)'],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'eager I/O before bound company comparison',
+    ') => durable.resourceId === requested.resourceId && durable.tenantId === requested.tenantId;',
+    ") => { fetch('https://foreign.invalid'); return durable.resourceId === requested.resourceId && durable.tenantId === requested.tenantId; };",
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'rebound native schema predicate',
+    'const isBoundRetail = Schema.is(BoundRetailProfileSubjectSchema);',
+    'Schema.is = foreign; const isBoundRetail = Schema.is(BoundRetailProfileSubjectSchema);',
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'rebound native subject Match',
+    'type RequestedSubject = BoundRetailProfileSubject | CommerceCustomerProfileSubject;',
+    'Match.tag = foreign; type RequestedSubject = BoundRetailProfileSubject | CommerceCustomerProfileSubject;',
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'computed mutation of the native schema predicate',
+    'const isBoundRetail = Schema.is(BoundRetailProfileSubjectSchema);',
+    "Schema['is'] = foreign; const isBoundRetail = Schema.is(BoundRetailProfileSubjectSchema);",
+  ],
+  [
+    subjectFile,
+    'request substituted for the durable answer',
+    'answerForSubject(result, input.authorizationSubject)',
+    'answerForSubject(input, input.authorizationSubject)',
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'inverted bound subject company tenant',
+    'durable.tenantId === requested.tenantId',
+    'durable.tenantId !== requested.tenantId',
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'inverted bound subject kind',
+    "durable.kind === 'RETAIL' &&",
+    "durable.kind !== 'RETAIL' &&",
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'inverted bound answer projection',
+    'if (!isBoundRetail(requested))',
+    'if (isBoundRetail(requested))',
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'Party reference leaked into the bound answer',
+    'profile: { revision: profile.revision, state: profile.state }',
+    'profile: { ...profile, revision: profile.revision, state: profile.state }',
+  ],
+  [
+    `${owner}/src/api/customer-profile-read-support.ts`,
+    'type-only native schema predicate',
+    'import { Match, Schema }',
+    'import { Match, type Schema }',
+  ],
+  [
+    `${owner}/shared/domain/profile-contracts.ts`,
+    'Party reference admitted by the bound predicate',
+    'partyRef: Schema.optionalKey(Schema.Never)',
+    'partyRef: Schema.optionalKey(PartyRefSchema)',
+  ],
+  [
+    `${owner}/shared/domain/profile-contracts.ts`,
+    'foreign company type in the bound predicate',
+    "resourceType: Schema.Literal('core.identity.legal-entity')",
+    "resourceType: Schema.Literal('foreign.company')",
+  ],
+  [
+    `${owner}/shared/domain/profile-contracts.ts`,
+    'effectful schema dependency initialization',
+    "const TenantIdSchema = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId')))",
+    "const TenantIdSchema = fetch('https://foreign.invalid')",
+  ],
   [
     `${owner}/src/api/customer-profile-read-support.ts`,
     'inverted durable subject equality',
@@ -830,6 +920,40 @@ for (const [file, defect, before, after] of [
 }
 
 const verificationRead = 'pricing-purchase-context-verification';
+const contextResolutionRead = 'purchasing-context-resolution';
+const contextResolutionFile = readFile(contextResolutionRead);
+for (const [defect, before, after] of [
+  ['foreign service receiver', 'context.services.resolve(input)', 'foreign.resolve(input)'],
+  ['foreign service request', 'context.services.resolve(input)', 'context.services.resolve(foreign.input)'],
+  ['request substituted for the resolved view', 'viewOf(resolved)', 'viewOf(input)'],
+  ['foreign projection helper', 'viewOf(resolved)', 'foreignView(resolved)'],
+  [
+    'substituted result schema',
+    'Schema.decodeUnknownEffect(PurchasingContextResolutionResponseSchema)',
+    'Schema.decodeUnknownEffect(PurchasingContextResolutionRequestSchema)',
+  ],
+  ['foreign Option fallback input', 'Option.getOrElse(resolved,', 'Option.getOrElse(foreign.resolved,'],
+  [
+    'executable fallback',
+    "() => ({ outcome: 'PURCHASE_CONTEXT_NOT_CURRENT' })",
+    "() => fetch('https://foreign.invalid')",
+  ],
+  ['request substituted for the decoded result', '}, result })),', '}, result: input })),'],
+  ['foreign evidence count', 'Option.isSome(resolved) ? 1 : 0', 'Option.isSome(input) ? 1 : 0'],
+  [
+    'success recovery instead of an error mapper',
+    'Effect.mapError(unavailable)',
+    'Effect.catchAll(() => Effect.succeed(foreign))',
+  ],
+] as const) {
+  it(`rejects ${defect} in the native decoded optional service Read`, () => {
+    const original = sources.get(contextResolutionFile) ?? '';
+    const invalid = original.replaceAll(before, after);
+    expect(invalid).not.toBe(original);
+    expect(accepts(contextResolutionRead, new Map([...sources, [contextResolutionFile, invalid]]))).toBe(false);
+  });
+}
+
 const verificationFile = readFile(verificationRead);
 const verificationLoad = 'loadVerificationSnapshot(transaction, scope, revision, input)';
 const loadInput = '.load(input)';
