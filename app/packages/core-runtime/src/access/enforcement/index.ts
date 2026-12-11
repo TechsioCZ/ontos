@@ -101,3 +101,5 @@ export { readScopedSourceAdmissionEnrollment } from '../workloads/source-admissi
 export type { SourceAdmissionEnrollmentFact } from '../workloads/source-admission-enrollment.ts';
 
 export { readVerifiedGatewayRecovery } from '../../auth/system-principal-context-provenance.ts';
+
+export { withAdmissionReads } from './admission-reads.ts';

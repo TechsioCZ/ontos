@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { Context, Effect, Layer, Schema } from 'effect';
 
+import { rememberedAdmissionRead } from '../access/enforcement/admission-reads.ts';
 import { CoreDatabase } from '../db/client.ts';
 import type { PrincipalKind } from '../db/schema.ts';
 import { actionInvocations, auditEvents, principalAuthBindings, principals, tenants } from '../db/schema.ts';
@@ -464,12 +465,17 @@ export const makePrincipalResolver = (
           },
         ),
       ),
+    // One admission (a gateway mint) resolves a key once (`rememberedAdmissionRead`), however often it asks.
     resolveBetterAuthApiKey: (betterAuthApiKeyId) =>
-      loadRecords({
-        provider: 'better_auth',
-        providerSubjectId: betterAuthApiKeyId,
-        subjectType: 'api_key',
-      }).pipe(Effect.flatMap(classifyApiKeyPrincipal)),
+      rememberedAdmissionRead(
+        `better-auth-api-key\u0000${betterAuthApiKeyId}`,
+        false,
+        loadRecords({
+          provider: 'better_auth',
+          providerSubjectId: betterAuthApiKeyId,
+          subjectType: 'api_key',
+        }).pipe(Effect.flatMap(classifyApiKeyPrincipal)),
+      ),
     resolveBetterAuthUserForPrincipal: (input) =>
       database.executor
         .select({
