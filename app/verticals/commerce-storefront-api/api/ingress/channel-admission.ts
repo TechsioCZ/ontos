@@ -9,7 +9,7 @@ import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
 
-import { channelRoutes } from './channel-routes.ts';
+import { channelRoutes, isChangeForm } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 
 /** A request refused before any owner is called; `code` is its public code. */
@@ -66,7 +66,7 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
     const guestSessionRef = yield* admitGuestSession(headers[storefrontHeaderNames.guestSession]);
     return guestSessionRef === undefined ? { channel } : { channel, guestSessionRef };
   }
-  if (route.form !== 'customerAction' && route.form !== 'publicAction') {
+  if (!isChangeForm(route.form)) {
     return { channel };
   }
   const supplied = headers['idempotency-key'];
@@ -76,8 +76,7 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   const idempotencyKey = yield* Schema.decodeUnknownEffect(StorefrontIdempotencyKeySchema)(supplied).pipe(
     Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
   );
-  // A public change creates what it changes, so it names no revision.
-  const expectedRevision = route.form === 'publicAction' ? undefined : yield* admitIfMatch(headers['if-match']);
+  const expectedRevision = yield* admitIfMatch(headers['if-match']);
   return expectedRevision === undefined ? { channel, idempotencyKey } : { channel, expectedRevision, idempotencyKey };
 });
 

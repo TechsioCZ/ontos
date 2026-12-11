@@ -69,6 +69,7 @@ const currentInput = Schema.decodeUnknownSync(CurrentMarketCatalogRequestSchema)
 
 const storefrontOwnerResponse = Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
   allowedChannels: [fixtureAssociation.channel],
+  allowedOrigins: [],
   effectiveAt,
   effectiveInterval: { effectiveFrom: '2026-09-01T00:00:00.000Z' },
   lifecycle: 'ACTIVE',

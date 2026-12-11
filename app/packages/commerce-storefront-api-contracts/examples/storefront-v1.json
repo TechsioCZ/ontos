@@ -3703,6 +3703,236 @@
           }
         }
       ]
+    },
+    "markets.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/markets",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "markets": [
+                {
+                  "currencyCode": "CZK",
+                  "locales": {
+                    "primary": "cs-CZ",
+                    "supported": [
+                      "cs-CZ",
+                      "en-GB"
+                    ]
+                  },
+                  "marketCode": "CZ",
+                  "marketId": "33333333-3333-4333-8333-333333333333",
+                  "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555",
+                  "state": "ACTIVE",
+                  "validity": {
+                    "from": "2026-01-01T00:00:00.000Z"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/markets",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Z tohoto webu není přístup k e-shopu povolen.",
+              "status": 403,
+              "title": "origin not allowed",
+              "type": "https://ontos.dev/problems/commerce-storefront/origin-not-allowed",
+              "code": "ORIGIN_NOT_ALLOWED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.originNotAllowed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "customer-enrollments.start": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/customer-enrollments",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "displayName": "Jana Nováková",
+              "email": "jana@example.cz",
+              "password": "correct horse battery staple"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "attemptId": "99999999-9999-4999-8999-999999999999",
+              "outcome": "CREATED",
+              "revision": 1,
+              "state": "IN_PROGRESS"
+            },
+            "headers": {
+              "location": "/commerce-storefront-api-api/storefront/v1/customer-enrollments/99999999-9999-4999-8999-999999999999"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/customer-enrollments",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "displayName": "Jana Nováková",
+              "email": "jana@example.cz",
+              "password": "correct horse battery staple"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "attemptId": "99999999-9999-4999-8999-999999999999",
+              "outcome": "EXISTING",
+              "revision": 2,
+              "state": "VERIFICATION_REQUIRED"
+            },
+            "headers": {
+              "location": "/commerce-storefront-api-api/storefront/v1/customer-enrollments/99999999-9999-4999-8999-999999999999",
+              "idempotent-replayed": "true"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/customer-enrollments",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-3"
+            },
+            "body": {
+              "email": "jana@example.cz",
+              "journey": "EXISTING_ACCOUNT"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "attemptId": "88888888-8888-4888-8888-888888888888",
+              "outcome": "CREATED",
+              "revision": 1,
+              "state": "IN_PROGRESS"
+            },
+            "headers": {
+              "location": "/commerce-storefront-api-api/storefront/v1/customer-enrollments/88888888-8888-4888-8888-888888888888"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/customer-enrollments",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "displayName": "Jana Nováková",
+              "email": "jana@example.cz",
+              "password": "correct horse battery staple"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Z tohoto webu není přístup k e-shopu povolen.",
+              "status": 403,
+              "title": "origin not allowed",
+              "type": "https://ontos.dev/problems/commerce-storefront/origin-not-allowed",
+              "code": "ORIGIN_NOT_ALLOWED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.originNotAllowed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "customer-enrollment-detail.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/customer-enrollments/99999999-9999-4999-8999-999999999999",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "attemptId": "99999999-9999-4999-8999-999999999999",
+              "revision": 3,
+              "state": "COMPLETE"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/customer-enrollments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Registrace nebyla nalezena.",
+              "status": 404,
+              "title": "customer enrollment not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-enrollment-not-found",
+              "code": "CUSTOMER_ENROLLMENT_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.enrollment.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

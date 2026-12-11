@@ -1,0 +1,1302 @@
+{
+  "version": "8",
+  "dialect": "postgres",
+  "id": "4a3a1374-314d-44e6-a984-094cc0d3db7c",
+  "prevIds": [
+    "6fad3471-bb7c-402f-8793-348c7593aac8"
+  ],
+  "ddl": [
+    {
+      "name": "storefront_registry",
+      "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "gateway_assertion_redemptions",
+      "entityType": "tables",
+      "schema": "storefront_registry"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "storefront_application_revisions",
+      "entityType": "tables",
+      "schema": "storefront_registry"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "storefront_applications",
+      "entityType": "tables",
+      "schema": "storefront_registry"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "storefront_client_binding_revisions",
+      "entityType": "tables",
+      "schema": "storefront_registry"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "storefront_client_bindings",
+      "entityType": "tables",
+      "schema": "storefront_registry"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "storefront_registry_generations",
+      "entityType": "tables",
+      "schema": "storefront_registry"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "audience",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "jti",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "redeemed_at",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_revision_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_number",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "allowed_channels",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lifecycle",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effective_from",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "effective_to",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "acting_principal_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "name": "allowed_origins",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_app_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "current_revision",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "storefront_client_binding_revision_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_client_binding_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_number",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lifecycle",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selling_legal_entity_ids",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "acting_principal_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "storefront_client_binding_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lifecycle",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "current_revision",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "generation",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "last_action_invocation_id",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "storefront_registry_gateway_redemptions_expiry_idx",
+      "entityType": "indexes",
+      "schema": "storefront_registry",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "storefront_application_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effective_from",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "storefront_registry_revisions_effective_idx",
+      "entityType": "indexes",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "storefront_application_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"lifecycle\" = 'ACTIVE'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "storefront_registry_client_bindings_active_application_uk",
+      "entityType": "indexes",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_application_id"
+      ],
+      "schemaTo": "storefront_registry",
+      "tableTo": "storefront_applications",
+      "columnsTo": [
+        "tenant_id",
+        "storefront_application_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "storefront_registry_revisions_application_fk",
+      "entityType": "fks",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_client_binding_id"
+      ],
+      "schemaTo": "storefront_registry",
+      "tableTo": "storefront_client_bindings",
+      "columnsTo": [
+        "tenant_id",
+        "storefront_client_binding_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "storefront_registry_client_binding_revisions_binding_fk",
+      "entityType": "fks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_application_id"
+      ],
+      "schemaTo": "storefront_registry",
+      "tableTo": "storefront_applications",
+      "columnsTo": [
+        "tenant_id",
+        "storefront_application_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "storefront_registry_client_bindings_application_fk",
+      "entityType": "fks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "columns": [
+        "storefront_application_revision_id"
+      ],
+      "nameExplicit": false,
+      "name": "storefront_application_revisions_pkey",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "storefront_application_id"
+      ],
+      "nameExplicit": false,
+      "name": "storefront_applications_pkey",
+      "schema": "storefront_registry",
+      "table": "storefront_applications",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "storefront_client_binding_revision_id"
+      ],
+      "nameExplicit": false,
+      "name": "storefront_client_binding_revisions_pkey",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "storefront_client_binding_id"
+      ],
+      "nameExplicit": false,
+      "name": "storefront_client_bindings_pkey",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id"
+      ],
+      "nameExplicit": false,
+      "name": "storefront_registry_generations_pkey",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations",
+      "entityType": "pks"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "issuer",
+        "audience",
+        "jti"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_gateway_redemptions_identity_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_application_revision_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_revisions_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_application_id",
+        "revision_number"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_revisions_number_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_revisions_invocation_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_application_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_applications_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_app_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_applications_app_id_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_client_binding_id",
+        "revision_number"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_client_binding_revisions_number_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_client_binding_revisions_invocation_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "storefront_client_binding_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_client_bindings_scope_id_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "principal_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "storefront_registry_client_bindings_principal_uk",
+      "entityType": "uniques",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "value": "\"revision_number\" > 0",
+      "name": "storefront_registry_revisions_number_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "value": "\"lifecycle\" in ('DRAFT', 'ACTIVE', 'SUSPENDED', 'RETIRED')",
+      "name": "storefront_registry_revisions_lifecycle_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "value": "\"effective_to\" is null or \"effective_to\" > \"effective_from\"",
+      "name": "storefront_registry_revisions_period_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "value": "jsonb_typeof(\"allowed_channels\") = 'array' and jsonb_array_length(\"allowed_channels\") > 0",
+      "name": "storefront_registry_revisions_channels_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "value": "\"reason\" = btrim(\"reason\") and length(\"reason\") between 1 and 500",
+      "name": "storefront_registry_revisions_reason_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "value": "jsonb_typeof(\"allowed_origins\") = 'array' and jsonb_array_length(\"allowed_origins\") <= 20",
+      "name": "storefront_registry_revisions_origins_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "value": "\"current_revision\" > 0",
+      "name": "storefront_registry_applications_revision_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "value": "\"storefront_app_id\" ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'",
+      "name": "storefront_registry_applications_app_id_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "value": "\"revision_number\" > 0",
+      "name": "storefront_registry_client_binding_revisions_number_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "value": "\"lifecycle\" in ('ACTIVE', 'REVOKED')",
+      "name": "storefront_registry_client_binding_revisions_lifecycle_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "value": "jsonb_typeof(\"selling_legal_entity_ids\") = 'array' and jsonb_array_length(\"selling_legal_entity_ids\") > 0",
+      "name": "storefront_registry_client_binding_revisions_entities_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "value": "\"reason\" = btrim(\"reason\") and length(\"reason\") between 1 and 500",
+      "name": "storefront_registry_client_binding_revisions_reason_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "value": "\"current_revision\" > 0",
+      "name": "storefront_registry_client_bindings_revision_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "value": "\"lifecycle\" in ('ACTIVE', 'REVOKED')",
+      "name": "storefront_registry_client_bindings_lifecycle_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "value": "\"generation\" >= 0",
+      "name": "storefront_registry_generations_generation_ck",
+      "entityType": "checks",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_application_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_revisions_tenant_select",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"storefront_registry\".\"storefront_application_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_revisions_tenant_insert",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_application_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"storefront_registry\".\"storefront_application_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_revisions_tenant_update",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_application_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_revisions_tenant_delete",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_application_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_applications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_applications_tenant_select",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"storefront_registry\".\"storefront_applications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_applications_tenant_insert",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_applications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"storefront_registry\".\"storefront_applications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_applications_tenant_update",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_applications\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_applications_tenant_delete",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_applications"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_client_binding_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_client_binding_revisions_tenant_select",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"storefront_registry\".\"storefront_client_binding_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_client_binding_revisions_tenant_insert",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_client_binding_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"storefront_registry\".\"storefront_client_binding_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_client_binding_revisions_tenant_update",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_client_binding_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_client_binding_revisions_tenant_delete",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_binding_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_client_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_client_bindings_tenant_select",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"storefront_registry\".\"storefront_client_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_client_bindings_tenant_insert",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_client_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"storefront_registry\".\"storefront_client_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_client_bindings_tenant_update",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_client_bindings\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_client_bindings_tenant_delete",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_client_bindings"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_registry_generations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_generations_tenant_select",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"storefront_registry\".\"storefront_registry_generations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_generations_tenant_insert",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_registry_generations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"storefront_registry\".\"storefront_registry_generations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "storefront_registry_generations_tenant_update",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"storefront_registry\".\"storefront_registry_generations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "storefront_registry_generations_tenant_delete",
+      "entityType": "policies",
+      "schema": "storefront_registry",
+      "table": "storefront_registry_generations"
+    }
+  ],
+  "renames": []
+}

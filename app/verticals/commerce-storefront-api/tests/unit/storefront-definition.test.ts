@@ -52,8 +52,8 @@ describe('Commerce Storefront API definition', () => {
         'OWNER_SERVICE_TIMEOUT',
         'CUSTOMER_DATA_UNAVAILABLE',
       ]);
-      // A public route ignores any customer session it is sent, so it never answers one.
-      if (form === 'publicRead' || form === 'publicAction') {
+      // A public read ignores any customer session it is sent, so it never answers one.
+      if (form === 'publicRead') {
         expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual([]);
       }
       if (form === 'customerAction' || form === 'publicAction') {

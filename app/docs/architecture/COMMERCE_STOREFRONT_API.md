@@ -121,12 +121,13 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 48 operations, `Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 23 changes
+(optional) on all 52 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
+`Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 25 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
-on every operation. The two documentation routes are tokenless and not operations of the document. Six changes read
-an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
-`.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create` and
-`invitation-acceptance.accept`; `storefront-rest-conventions.test.ts` lists them, so a seventh fails there. What the
+on every operation. The two documentation routes are tokenless and not operations of the document. Eight changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
+`.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
+`customer-enrollments.start` and `guest-sessions.issue`; `storefront-rest-conventions.test.ts` lists them, so a ninth
+fails there. What the
 document still leaves out (the headers an error answer carries, the statuses a route can really answer, which
 `Location` is readable, which change answers `Idempotent-Replayed`) is in the consumer page, [What the OpenAPI document
 does not tell you](./COMMERCE_STOREFRONT_API_CONSUMER.md#what-the-openapi-document-does-not-tell-you).
@@ -398,7 +399,14 @@ refuses it and answers as it does when none is presented. A customer route refus
 4. Call Storefront Registry Current application as the storefront workload with the token's
    `storefrontAppId` and Tenant. `CURRENT` continues; `NOT_FOUND`, `NOT_CURRENT` and
    `CHANNEL_NOT_ALLOWED` are 403; `UNVERIFIABLE` and `UNAVAILABLE` are 503.
-5. On a customer route, verify `Ontos-Customer-Session`. A public route does not look at it.
+5. A request that carries `Origin` is admitted only when that exact origin is in the Current answer's
+   `allowedOrigins`; otherwise it is `403` `ORIGIN_NOT_ALLOWED` with no owner call and no CORS headers. An admitted
+   one is answered with `Access-Control-Allow-Origin`, `Vary: Origin` and the exposed headers
+   ([ADR-0039](../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md)). The server guard
+   answers an `OPTIONS` preflight of a published path itself, for any well-formed origin.
+6. On a customer route, verify `Ontos-Customer-Session`. A public route or a visitor's change (`publicAction`:
+   `POST /storefront/v1/customer-enrollments` and `POST /storefront/v1/guest-sessions`) does not verify it, and only the
+   enrollment of an existing account hands it to the realm; a change of either kind needs `Idempotency-Key`.
 
 An expired session is `CUSTOMER_SESSION_INVALID` too. The portal realm's provider answers an expired
 session like an unknown one and removes it, so the realm reports no session.
@@ -951,7 +959,10 @@ Decided by the implementing agent under owner delegation, not approved by a Prod
 - All visitors of a storefront share its key namespace and the request has no body, so a reused key answers the
   earlier session, even an expired or revoked one. Send a fresh random `Idempotency-Key` for each visitor and each new
   session, and repeat it only to retry that one request.
-- The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability. The
+- Both are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
+  listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
+- The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability; no
+  other route reads it, the Market list included. The
   context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
   Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
   revision. The price is still a display price.
@@ -1447,18 +1458,19 @@ refusal: the repeat of a change the owner recorded as refused keeps the owner's 
 (`owner-outcome-mapping.ts`, `restChangeCause`; `change-semantics.test.ts`), so the first send of one stale change
 answers `412` and its repeat `409`.
 
-**Which routes ask the owner first, and which can say "repeat".** Of the 23 change routes the lookup covers 16, and
-replay marking differs for the other seven:
+**Which routes ask the owner first, and which can say "repeat".** Of the 24 change routes the lookup covers 16, and
+replay marking differs for the other eight:
 
 | Change routes                                                                          | Lookup | `Idempotent-Replayed: true`                                                                |
 | -------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------ |
 | The 16 saved address and access routes (Retail 7, Counterparty 9)                      | yes    | when the owner's record is `COMMITTED` or `REJECTED`, set before the change is forwarded   |
 | `invitation-acceptance.accept`                                                         | no     | only when the owner's outcome is `REPLAYED`                                                |
+| `customer-enrollments.start`                                                           | no     | only when the realm answers `replayed` (a repeat of this key, answered `200` `EXISTING`)   |
 | `retail-payment-term-preference.set`                                                   | no     | inferred by the edge from revisions ([Payment terms](#payment-terms))                      |
 | Invitation create, new delivery and revoke, and `retail-payment-term-preference.clear` | no     | never; the definition declares none                                                        |
 | `retail-consent-change.change`                                                         | no     | never, though the definition declares it ([Own marketing Consent](#own-marketing-consent)) |
 
-So 16 of the 23 routes are marked by the owner's record, two more by an owner signal or an edge inference, and five
+So 16 of the 24 routes are marked by the owner's record, three more by an owner signal or an edge inference, and five
 never. Where there is no lookup the owner Action answers a repeat from its own idempotency (its saved reply, its
 recorded refusal, or `ACTION_ALREADY_COMMITTED`) and the answer carries no `Idempotent-Replayed`. The same key with
 another body is `422` `ACTION_IDEMPOTENCY_CONFLICT` where the owner Action answers it (`restChangeCause` maps the

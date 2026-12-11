@@ -92,6 +92,7 @@ const applicationAnswer = (
   return answered(CurrentStorefrontApplicationResponseSchema, {
     ...identity,
     allowedChannels: world.applicationChannels,
+    allowedOrigins: [],
     effectiveInterval: { effectiveFrom: '2020-01-01T00:00:00.000Z' },
     lifecycle: 'ACTIVE',
     observedAt: request.effectiveAt,

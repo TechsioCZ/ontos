@@ -22,13 +22,17 @@ import {
  * documented copy of the API only, never to the mounted one.
  */
 
-/** The form of an endpoint's request: what it reads of the headers. A public route has no customer. */
+/**
+ * The form of an endpoint's request: what it reads of the headers. A public read or change has no customer; a public
+ * change that can answer `CUSTOMER_SESSION_INVALID` hands a presented session to its owner.
+ */
 const RequestFormSchema = Schema.Literals([
   'customerAction',
   'customerRead',
   'guestPurchaseRead',
   'publicAction',
   'publicRead',
+  'publicSessionAction',
   'versionedChange',
 ]);
 type RequestForm = typeof RequestFormSchema.Type;
@@ -40,15 +44,15 @@ const requestFormOf = (
   method: string,
   { audience, errorCodes, ownerOperations }: StorefrontEndpointAnnotations,
 ): RequestForm => {
-  const anonymous = audience.actors.every((actor) => actor === 'guest');
+  const guest = audience.actors.every((actor) => actor === 'guest');
   if (!isChange(method)) {
-    if (!anonymous) {
+    if (!guest) {
       return 'customerRead';
     }
     return storefrontAcceptsGuestSession(ownerOperations) ? 'guestPurchaseRead' : 'publicRead';
   }
-  if (anonymous) {
-    return 'publicAction';
+  if (guest) {
+    return errorCodes.includes('CUSTOMER_SESSION_INVALID') ? 'publicSessionAction' : 'publicAction';
   }
   return errorCodes.includes('ACTION_REVISION_REQUIRED') ? 'versionedChange' : 'customerAction';
 };
@@ -60,7 +64,12 @@ const headerSchemas = {
   customerRead: Schema.Struct({ ...StorefrontReadRequestHeadersSchema.fields, ...customerSessionField }),
   guestPurchaseRead: StorefrontGuestPurchaseRequestHeadersSchema,
   publicAction: StorefrontActionRequestHeadersSchema,
+  // A visitor's change reads no session; the one that relays an existing account hands a presented one to its owner.
   publicRead: StorefrontReadRequestHeadersSchema,
+  publicSessionAction: Schema.Struct({
+    ...StorefrontActionRequestHeadersSchema.fields,
+    [storefrontHeaderNames.customerSession]: Schema.optionalKey(StorefrontCustomerSessionSchema),
+  }),
   versionedChange: Schema.Struct({
     ...StorefrontVersionedChangeRequestHeadersSchema.fields,
     ...customerSessionField,
@@ -75,7 +84,7 @@ const headerDescriptions = new Map(
     [storefrontHeaderNames.correlationId]:
       'A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes.',
     [storefrontHeaderNames.customerSession]:
-      'The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads: an absent session is a `401`, and so is one the owner does not accept. A secret, never logged.',
+      'The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged.',
     [storefrontHeaderNames.guestSession]:
       'The Guest session of this anonymous visitor, the `guestSessionRef` the Guest session route answered. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`.',
     [storefrontHeaderNames.idempotencyKey]:
@@ -114,6 +123,7 @@ const parametersByForm = {
   guestPurchaseRead: requestHeaderParameters('guestPurchaseRead'),
   publicAction: requestHeaderParameters('publicAction'),
   publicRead: requestHeaderParameters('publicRead'),
+  publicSessionAction: requestHeaderParameters('publicSessionAction'),
   versionedChange: requestHeaderParameters('versionedChange'),
 } satisfies Record<RequestForm, readonly Parameter[]>;
 

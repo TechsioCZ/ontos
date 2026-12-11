@@ -48,6 +48,7 @@ const answering =
 
 const current = answering({
   allowedChannels: ['B2C'],
+  allowedOrigins: [],
   effectiveInterval: { effectiveFrom: earlier, effectiveTo: later },
   lifecycle: 'ACTIVE',
   nextApplicabilityBoundary: later,

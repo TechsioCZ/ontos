@@ -2,6 +2,7 @@
 import type { ReadServiceFactory, ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
 import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts';
+import { StorefrontAllowedOriginsSchema } from '@app/storefront-registry-contracts';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 const instant = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
@@ -9,6 +10,7 @@ const positiveRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const generation = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const StoredCurrentSchema = Schema.Struct({
   allowedChannels: Schema.Array(Schema.Literals(['B2C', 'B2B'])).check(Schema.isMinLength(1)),
+  allowedOrigins: StorefrontAllowedOriginsSchema,
   effectiveFrom: instant,
   effectiveTo: Schema.OptionFromNullOr(instant),
   generation,
@@ -39,6 +41,7 @@ const readCurrentStorefrontApplicationRoutine = defineScopedRoutine({
 
 export interface CurrentStorefrontApplicationSnapshot {
   readonly allowedChannels: readonly ('B2B' | 'B2C')[];
+  readonly allowedOrigins: readonly string[];
   readonly effectiveFrom: string;
   readonly effectiveTo?: string;
   readonly generation: number;
@@ -77,6 +80,7 @@ const decodeCurrentSnapshot = Effect.fn('CurrentStorefrontApplicationPersistence
   }: FoundSnapshotPayload): Effect.fn.Return<CurrentStorefrontApplicationPersistenceResult, PersistenceFailure> {
     const snapshotBase = {
       allowedChannels: current.allowedChannels,
+      allowedOrigins: current.allowedOrigins,
       effectiveFrom: yield* canonicalInstant(current.effectiveFrom),
       generation: current.generation,
       lifecycle: current.lifecycle,

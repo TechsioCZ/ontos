@@ -9,7 +9,7 @@ import { AccessPortalAdmissions } from '@app/core-runtime/access/portal/runtime'
 import { bindGovernedActionHttp } from '@app/core-runtime/http/action-runner';
 import type { ActionRuntime, OperationalScope, PrincipalEligibility } from '@app/core-runtime';
 
-import { authenticateDirectOperationPrincipal } from '../../auth/action-principal.ts';
+import { authenticateEnrollmentCaller } from '../../auth/action-principal.ts';
 import { claimCounterpartyAccessInvitationAction } from '../../../src/actions/claim-counterparty-access-invitation.action.ts';
 import type {
   ClaimCounterpartyAccessInvitationResultSchema,
@@ -480,7 +480,7 @@ export const commercePortalAuthEnrollmentClaimInvitation = Effect.fn(
   // Ahead of every durable phase on purpose: the claim Action requires this key, and discovering it
   // missing after the secret was redeemed would journal a request defect as a refused invitation.
   const claimIdempotencyKey = yield* requiredIdempotencyKey(idempotencyKey);
-  const principal = yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateEnrollmentCaller(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });

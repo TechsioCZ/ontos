@@ -593,6 +593,7 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     yield* storefront
       .register({
         allowedChannels: ['B2C'],
+        allowedOrigins: [],
         effectiveInterval: { effectiveFrom: DateTime.formatIso(startsAt) },
         lifecycle: 'ACTIVE',
         reason: 'Native Market revision proof',

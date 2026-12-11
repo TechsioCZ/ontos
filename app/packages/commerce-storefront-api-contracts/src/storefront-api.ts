@@ -1,12 +1,15 @@
 import { HttpApi } from 'effect/http-api';
 
 import { ContextChannelApi } from './context.ts';
+import { CustomerEnrollmentDetailChannelApi } from './customer-enrollment-detail.ts';
+import { CustomerEnrollmentsChannelApi } from './customer-enrollments.ts';
 import { CounterpartyAccessChangeChannelApi } from './counterparty-access-change.ts';
 import { CounterpartyAccessChannelApi } from './counterparty-access.ts';
 import { CounterpartyAddressBookChannelApi } from './counterparty-address-book.ts';
 import { CounterpartyPaymentTermsChannelApi } from './counterparty-payment-terms.ts';
 import { CounterpartyProfileChannelApi } from './counterparty-profile.ts';
 import { GuestSessionsChannelApi } from './guest-sessions.ts';
+import { MarketsChannelApi } from './markets.ts';
 import { MeChannelApi } from './me.ts';
 import { ProductsChannelApi } from './products.ts';
 import { RetailAddressBookChannelApi } from './retail-address-book.ts';
@@ -45,4 +48,7 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(RetailPaymentTermPreferenceChannelApi)
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailConsentChangeChannelApi)
+  .addHttpApi(MarketsChannelApi)
+  .addHttpApi(CustomerEnrollmentsChannelApi)
+  .addHttpApi(CustomerEnrollmentDetailChannelApi)
   .addHttpApi(GuestSessionsChannelApi);

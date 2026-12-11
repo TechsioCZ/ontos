@@ -488,6 +488,20 @@ the stage accounts file: its `workloads` entry binds only that file's account Pr
 `human`. Such a binding makes no working client, turns the account's API keys token-only, and
 `revoke` refuses it. Use this command in stage too.
 
+## Allow the browser origins of a storefront
+
+Which browser origins may call the Storefront API for an application is part of its Storefront Registry
+registration (ADR-0039), not deployment configuration. A storefront whose browser never calls the API directly
+needs none; a storefront backend that forwards the shopper's `Origin` (the customer enrollment does) needs the
+shopper-facing origin listed. Read the current revision with the `storefront-applications` read, then state the
+whole new set with `revise-storefront-application` against that revision (the MCP connection of the Tenant exposes
+both; in approval mode the change is a proposal a person approves in Shell). Each origin is exactly what a browser
+sends, `https://host[:port]` without a path or a trailing slash; at most 20.
+
+Verify: a request with a listed `Origin` answers `200` with `Access-Control-Allow-Origin`; with
+`Origin: https://evil.example` it answers `403` `ORIGIN_NOT_ALLOWED` without CORS headers. The Commerce Portal realm
+still checks its own `COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS`, so a new shopper origin goes on both lists.
+
 ## Verify
 
 Run from the storefront backend or an operator host, never a browser. Pass the secret from the

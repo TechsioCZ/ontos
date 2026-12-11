@@ -62,7 +62,8 @@ import { HttpApiError } from 'effect/http-api';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
 import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
-import { channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
+import { storefrontCorsHeaders } from './channel-cors.ts';
+import { channelRouteKeys, channelRouteLimits, channelRoutes, isChangeForm } from './channel-routes.ts';
 import type { ChangeRouteKey, ChannelRouteForm, ChannelRouteKey, ReadRouteKey } from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
@@ -238,7 +239,10 @@ export const customerAction = <const Key extends ChangeRouteKey, Request, Succes
     );
 };
 
-/** One change of an anonymous visitor, forwarded once as the storefront workload: there is no customer. */
+/**
+ * One change of a visitor, made with the storefront's own credential and forwarded once with its idempotency key. No
+ * customer session is read; a presented one is neither verified nor refused.
+ */
 export const publicAction = <const Key extends ChangeRouteKey, Request, Success, Requirements>(
   declaration: RouteDeclaration<Key>,
   change: (
@@ -557,7 +561,7 @@ const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')
   if (answer.outcome !== 'CURRENT') {
     return yield* channel.refuse(applicationAnswers[answer.outcome]);
   }
-  return yield* Effect.void;
+  return answer;
 });
 
 const challengeOf = (problem: StorefrontProblem): string =>
@@ -569,6 +573,25 @@ const addResponseHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
     Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
   );
+
+/**
+ * A request that carries `Origin` comes from a browser: it is admitted only from an origin the Current application's
+ * registration lists, and its answer then names that origin (ADR-0039). A request without one is a server call, which
+ * only the client binding of the token admits. A refused origin gets no CORS headers, so its browser reads nothing.
+ */
+const admitOrigin = (origin: string | undefined, allowedOrigins: readonly string[], refuse: Refuse) => {
+  if (origin === undefined) {
+    return Effect.void;
+  }
+  if (!allowedOrigins.includes(origin)) {
+    return refuse({ code: 'ORIGIN_NOT_ALLOWED' });
+  }
+  return Effect.forEach(
+    Object.entries(storefrontCorsHeaders(origin)),
+    ([name, value]) => addResponseHeader(name, value),
+    { concurrency: 3, discard: true },
+  );
+};
 
 const isStorefrontProblem = Schema.is(StorefrontProblemSchema);
 
@@ -649,14 +672,17 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
 
 /** After a change was forwarded, an elapsed deadline proves neither a commit nor a rollback. */
 const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: ChannelRouteKey, sent: Ref.Ref<boolean>) {
-  const { form } = channelRoutes[routeKey];
-  if (form !== 'customerAction' && form !== 'publicAction') {
+  if (!isChangeForm(channelRoutes[routeKey].form)) {
     return mapOwnerDeadline('read');
   }
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
 });
 
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
+
+/** A visitor's change: its idempotency key, admitted with the headers, and the moment it is forwarded. */
+const publicChangeOf = (idempotencyKey: string | undefined, sent: Ref.Ref<boolean>): CustomerContext =>
+  idempotencyKey === undefined ? {} : { change: { forwarding: Ref.set(sent, true), idempotencyKey } };
 
 /**
  * Admission of one route in the design's order: size and token before anything is decoded, the client's request rate
@@ -728,23 +754,21 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
       };
-      yield* requireCurrentApplication(application);
+      const registration = yield* requireCurrentApplication(application);
+      yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
+      const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
       const guest = route.form === 'publicRead' || route.form === 'publicAction';
-      // A public route has no customer: a presented customer session is neither verified nor refused.
-      let customer: CustomerContext = {};
-      if (route.form === 'publicAction' && 'idempotencyKey' in admittedHeaders) {
-        const forwarding = Ref.set(sent, true);
-        customer = { change: { forwarding, idempotencyKey: admittedHeaders.idempotencyKey } };
-      } else if (!guest) {
-        customer = yield* admitCustomer({
-          ...delegation,
-          expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
-          idempotencyKey: 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined,
-          presented: request.headers['ontos-customer-session'],
-          routeKey,
-          sent,
-        });
-      }
+      // A visitor has no customer: a presented session is neither verified nor refused.
+      const customer: CustomerContext = guest
+        ? publicChangeOf(idempotencyKey, sent)
+        : yield* admitCustomer({
+            ...delegation,
+            expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
+            idempotencyKey,
+            presented: request.headers['ontos-customer-session'],
+            routeKey,
+            sent,
+          });
       yield* Ref.update(facts, (current) =>
         guest ? { ...current, actorKind: 'guest' as const } : { ...current, actorKind: customerActorKind[channel] },
       );

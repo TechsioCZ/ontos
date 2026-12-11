@@ -24,6 +24,39 @@ export const StorefrontApplicationIdSchema = Schema.String.check(
 export const StorefrontChannelSchema = Schema.Literals(['B2C', 'B2B']);
 export type StorefrontChannel = typeof StorefrontChannelSchema.Type;
 
+/** The hosts a browser may reach a Storefront from over plain `http://`: only the developer's own machine. */
+const loopbackHosts: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost']);
+
+const isNormalizedOrigin = (value: string): boolean => {
+  if (!URL.canParse(value) || value.includes('*')) {
+    return false;
+  }
+  const { hostname, origin, protocol } = new URL(value);
+  return origin === value && (protocol === 'https:' || (protocol === 'http:' && loopbackHosts.has(hostname)));
+};
+
+/**
+ * One browser origin a Storefront application admits, exactly as a browser sends it in `Origin`:
+ * `https://host[:port]` with a lower-case host and no default port, path, query, fragment, user info or wildcard;
+ * `http://` only for `localhost` and `127.0.0.1`.
+ */
+export const StorefrontOriginSchema = Schema.String.check(
+  Schema.isMaxLength(300),
+  Schema.makeFilter((value) =>
+    isNormalizedOrigin(value) ? undefined : 'Expected a normalized https origin (http only for localhost)',
+  ),
+);
+export type StorefrontOrigin = typeof StorefrontOriginSchema.Type;
+
+/** The most browser origins one Storefront application revision admits. */
+export const STOREFRONT_ALLOWED_ORIGINS_LIMIT = 20;
+
+/** The browser origins of one application revision: unique, at most 20; empty admits no browser at all. */
+export const StorefrontAllowedOriginsSchema = Schema.Array(StorefrontOriginSchema).check(
+  Schema.isMaxLength(STOREFRONT_ALLOWED_ORIGINS_LIMIT),
+  Schema.makeFilter((values) => new Set(values).size === values.length || 'Allowed origins must be unique'),
+);
+
 export const StorefrontRegistryInstantSchema = Schema.String.check(
   Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u),
   Schema.makeFilter((value) => {
@@ -77,6 +110,8 @@ export const StorefrontApplicationEffectiveIntervalSchema = Schema.Struct({
 export const CurrentStorefrontApplicationCurrentSchema = Schema.Struct({
   ...requestIdentity,
   allowedChannels,
+  /** The browser origins this revision admits; the Storefront API edge refuses a request from any other `Origin`. */
+  allowedOrigins: StorefrontAllowedOriginsSchema,
   effectiveInterval: StorefrontApplicationEffectiveIntervalSchema,
   lifecycle: Schema.Literal('ACTIVE'),
   nextApplicabilityBoundary: Schema.optionalKey(StorefrontRegistryInstantSchema),

@@ -108,6 +108,12 @@ const handleClaimPortalEnrollmentTransition = Effect.fn('ClaimPortalEnrollmentTr
 
 export const claimPortalEnrollmentTransitionAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays the Storefront client that claims the transition of its own Attempt',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.portal-enrollment-transition.claim',
       kind: 'action',

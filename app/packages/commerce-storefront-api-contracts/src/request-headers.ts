@@ -63,9 +63,15 @@ export const StorefrontGuestSessionRefSchema = Schema.String.check(
 /** The owner read an anonymous purchase asks for its context. */
 export const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.storefront-purchasing-context';
 
-/** Whether a route reads the optional Guest session header: exactly the ones that ask for a Guest's purchasing context. */
+/** The owner read that proves a Product visible, which every anonymous purchase of it starts with. */
+export const STOREFRONT_PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-visibility';
+
+/**
+ * Whether a route reads the optional Guest session header: exactly the ones that ask for a Guest's purchasing context of
+ * a purchase of a visible Product. The Market list asks the same owner for display currencies only and reads none.
+ */
 export const storefrontAcceptsGuestSession = (ownerOperations: readonly string[]) =>
-  ownerOperations.includes(STOREFRONT_PURCHASING_CONTEXT);
+  ownerOperations.includes(STOREFRONT_PRODUCT_VISIBILITY) && ownerOperations.includes(STOREFRONT_PURCHASING_CONTEXT);
 
 const readHeaderFields = {
   'ontos-channel': StorefrontChannelSchema,
@@ -170,6 +176,13 @@ export const storefrontVersionedReadSuccess = <Body extends Schema.Top>(body: Bo
 /** A `201` create: the created resource, `Location` and, where it has one, its first revision. */
 export const storefrontCreatedSuccess = <Body extends Schema.Top>(body: Body) =>
   HttpApiSchema.WithHeaders(body.pipe(HttpApiSchema.status(201)), StorefrontCreatedResponseHeadersSchema);
+
+/**
+ * A `200` of a create that created nothing because the resource already existed: its `Location` and, where the answer
+ * repeats an earlier send under the same Idempotency-Key, `Idempotent-Replayed`.
+ */
+export const storefrontExistingSuccess = <Body extends Schema.Top>(body: Body) =>
+  HttpApiSchema.WithHeaders(body, StorefrontCreatedResponseHeadersSchema);
 
 /** A `200` PATCH or PUT: the changed resource and, where it has one, its new revision. */
 export const storefrontChangedSuccess = <Body extends Schema.Top>(body: Body) =>

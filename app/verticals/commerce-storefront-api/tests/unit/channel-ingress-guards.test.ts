@@ -64,6 +64,7 @@ describe('Commerce Storefront route table', () => {
         routeKey.startsWith('retail-') ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
+        routeKey.startsWith('customer-enrollment') ||
         routeKey.startsWith('guest-sessions.')
       ) {
         expect(channels).toEqual(['B2C']);

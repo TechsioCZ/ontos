@@ -18,6 +18,7 @@ const customerBoundaryCodes = [
   'CUSTOMER_SESSION_EXPIRED',
   'CUSTOMER_SESSION_INVALID',
   'INTERNAL_ERROR',
+  'ORIGIN_NOT_ALLOWED',
   'PROFILE_ACCESS_DENIED',
   'REQUEST_INVALID',
   'REQUEST_LIMIT_EXCEEDED',
@@ -38,7 +39,10 @@ export const customerReadCodes = [
   'PROFILE_RECONCILIATION_REQUIRED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
-export { STOREFRONT_PURCHASING_CONTEXT } from './request-headers.ts';
+export {
+  STOREFRONT_PRODUCT_VISIBILITY as PRODUCT_VISIBILITY,
+  STOREFRONT_PURCHASING_CONTEXT,
+} from './request-headers.ts';
 
 /** The refusals of the anonymous Product endpoints. */
 export const anonymousProductCodes = [
@@ -47,6 +51,7 @@ export const anonymousProductCodes = [
   'INTERNAL_ERROR',
   'MARKET_SELECTION_REQUIRED',
   'MARKET_UNAVAILABLE_FOR_SELECTION',
+  'ORIGIN_NOT_ALLOWED',
   'OWNER_SERVICE_TIMEOUT',
   'PRODUCT_DATA_UNAVAILABLE',
   'REQUEST_INVALID',
@@ -99,7 +104,6 @@ const accessChangeCodes = [
 export const CUSTOMER_CONTEXT = 'commerce.customer-context';
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 export const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listing';
-export const PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-visibility';
 export const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
 export const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
@@ -108,7 +112,7 @@ export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
 
 /** The storefront workload, delegated through the edge; no customer permission is involved. */
-const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
+export const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
 
 /** The open owner issues an endpoint can wait on; each is read from GitHub, never decided here. */
 export const RETAIL_PORTAL_PROFILE_BINDING = 325;
@@ -133,6 +137,11 @@ export const composed = (name: string, ...rows: readonly string[]): StorefrontAc
   rows,
 });
 export const apiContextTest = (...rows: readonly string[]) => composed('api-context', ...rows);
+/** One test of the edge itself with its owners answered by the test: it proves the edge's half of a route. */
+export const edgeTest = (name: string, ...rows: readonly string[]): StorefrontAcceptanceTest => ({
+  file: `verticals/commerce-storefront-api/tests/unit/${name}.test.ts`,
+  rows,
+});
 export const counterpartyTest = (...rows: readonly string[]) => composed('counterparty', ...rows);
 export const PROFILE_READ_ROW = 'RD-06';
 
@@ -192,43 +201,24 @@ export const publicRead = (entry: {
   waitingComponents: entry.waitingComponents ?? [],
 });
 
-/** The refusals of a change the storefront forwards for an anonymous visitor. */
-const publicChangeCodes = [
-  'ACTION_ALREADY_COMMITTED',
-  'ACTION_APPROVAL_REQUIRED',
-  'ACTION_COMMIT_UNCONFIRMED',
-  'ACTION_IDEMPOTENCY_CONFLICT',
-  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
-  'ACTION_INVALID_INPUT',
-  'ACTION_PERMISSION_DENIED',
-  'ACTION_RATE_LIMITED',
-  'ACTION_REVISION_CONFLICT',
-  'ACTION_SERVICE_UNAVAILABLE',
-  'AUTHORIZATION_UNAVAILABLE',
-  'INTERNAL_ERROR',
-  'REQUEST_INVALID',
-  'REQUEST_LIMIT_EXCEEDED',
-  'REQUEST_TOO_LARGE',
-  'STOREFRONT_AUTHENTICATION_FAILED',
-  'STOREFRONT_CHANNEL_FORBIDDEN',
-  'STOREFRONT_CONFIGURATION_UNAVAILABLE',
-  'STOREFRONT_NOT_CURRENT',
-  'STOREFRONT_NOT_PERMITTED',
-] as const satisfies readonly StorefrontProblemCode[];
-
-/** One owner Action of the storefront's own credential for an anonymous visitor, without a customer session. */
-export const publicChange = (entry: {
-  readonly action: string;
+/**
+ * One change of an anonymous visitor, made with the storefront's own credential and no customer session. The
+ * storefront states an Idempotency-Key, and the owner answers a repeat itself.
+ */
+export const publicAction = (entry: {
   readonly audience: StorefrontAudienceFacts;
+  readonly errorCodes: readonly StorefrontProblemCode[];
+  readonly ownerOperations: readonly string[];
+  readonly permission: string;
   readonly positive: readonly StorefrontAcceptanceTest[];
   readonly purpose: string;
 }): StorefrontEndpointFacts => ({
   acceptance: { negative: refusals(false), positive: entry.positive },
   audience: entry.audience,
-  errorCodes: publicChangeCodes,
+  errorCodes: entry.errorCodes,
   ownerIssues: [],
-  ownerOperations: [CURRENT_APPLICATION, entry.action],
-  permission: STOREFRONT_WORKLOAD_PERMISSION,
+  ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
+  permission: entry.permission,
   purpose: entry.purpose,
   waitingComponents: [],
 });

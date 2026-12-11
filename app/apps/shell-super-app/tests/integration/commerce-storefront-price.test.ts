@@ -8,6 +8,7 @@ import {
   StorefrontProductVariantPriceResponseSchema,
   StorefrontProductsDetailResponseSchema,
 } from '../../../../packages/commerce-storefront-api-contracts/src/products.ts';
+import { StorefrontMarketsResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/markets.ts';
 import { StorefrontRetailProductPriceReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-product-price.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
@@ -68,6 +69,7 @@ const purchasingContextKey = 'ZDI0LWNvbXBvc2VkLXB1cmNoYXNpbmctY29udGV4dCE=';
 const DetailSchema = Schema.fromJsonString(StorefrontProductsDetailResponseSchema);
 const PriceSchema = Schema.fromJsonString(StorefrontProductVariantPriceResponseSchema);
 const RetailPriceSchema = Schema.fromJsonString(StorefrontRetailProductPriceReadResponseSchema);
+const MarketsSchema = Schema.fromJsonString(StorefrontMarketsResponseSchema);
 
 const answered = Effect.fn(function* answered(world: World, answer: Answer) {
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
@@ -341,7 +343,10 @@ const decidesThroughPricing = withAccessAdminCase((accessCase) =>
   ),
 );
 
-/** ID-09: the Market, not the Storefront application, decides the price; with two Markets one must be chosen. */
+/**
+ * ID-09: the Market, not the Storefront application, decides the price; with two Markets one must be chosen, and the
+ * storefront lists both with their locales, display currency, state and validity.
+ */
 const decidesPerMarket = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* storefrontPricesPerMarket() {
@@ -363,6 +368,27 @@ const decidesPerMarket = withAccessAdminCase((accessCase) =>
 
       yield* expectProblem(world, yield* priceOf(requests, priced), 409, 'MARKET_SELECTION_REQUIRED');
       yield* expectProblem(world, yield* retail.ask(priced), 409, 'MARKET_SELECTION_REQUIRED');
+
+      // The storefront learns the two Markets it may choose from, with what it offers them by.
+      const bearer = yield* world.accessToken(world.storefront);
+      const listed = Schema.decodeUnknownSync(MarketsSchema)(
+        yield* answered(world, yield* world.storefrontCall({ bearer, path: 'markets' })),
+      );
+      expect(listed.markets.map(({ validity: _validity, ...market }) => market)).toStrictEqual(
+        [
+          { marketCode: 'D24_CZ', marketId: world.marketId },
+          { marketCode: 'D24_M2', marketId: other },
+        ]
+          .toSorted((left, right) => left.marketId.localeCompare(right.marketId))
+          .map((market) => ({
+            ...market,
+            currencyCode: 'CZK',
+            locales: { primary: 'cs-CZ', supported: ['cs-CZ'] },
+            sellingLegalEntityId: world.companyA,
+            state: 'ACTIVE',
+          })),
+      );
+      expect(listed.markets.every(({ validity }) => validity.until === undefined)).toBe(true);
 
       // The price is the chosen Market's: the first holds one, the second holds none.
       const priceIn = Effect.fn(function* priceIn(marketId: string) {

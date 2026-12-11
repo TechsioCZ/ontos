@@ -81,6 +81,10 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
     ['counterparty-invitation.create', invitation],
+    [
+      'customer-enrollments.start',
+      { displayName: 'Jana Nováková', email: 'jana@example.cz', password: 'P'.repeat(24) },
+    ],
     ['invitation-acceptance.accept', acceptance],
     ['retail-consent-change.change', { state: 'WITHDRAWN' }],
     ['retail-payment-term-preference.set', { paymentTermId: id }],
@@ -119,6 +123,7 @@ const pathOf = (route: Route, targets: Targets) => {
       route.path.includes('/counterparties/') ? targets.counterpartyProfileId : targets.retailProfileId,
     )
     .replace(':addressId', targets.addressId)
+    .replace(':attemptId', targets.id)
     .replace(':consentId', targets.id)
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
@@ -370,8 +375,9 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
   const subjectRoutes = publishedRoutes.filter(
     (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
   );
-  // context, me, Product list, detail, price and availability, the Guest session, five Content reads, and the Retail price.
-  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 13);
+  // context, Markets, me, Product list, detail, price and availability, five Content reads, the Retail price, the Guest
+  // session, and a visitor's enrollment start and read.
+  expect(subjectRoutes).toHaveLength(publishedRoutes.length - 16);
   // SEC-03: each of these requests is found again from its correlation id in the edge's and the owners' records.
   const followed: { readonly correlationId: string; readonly routeKey: string }[] = [];
   for (const route of subjectRoutes) {
