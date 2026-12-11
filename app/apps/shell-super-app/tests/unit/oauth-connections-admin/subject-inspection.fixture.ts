@@ -170,6 +170,8 @@ export const subjectInspectionFixture = (input: {
    * `installedModules`, so a state can change between two reads of one description.
    */
   readonly moduleStateAt?: (read: number, moduleKey: string) => TenantModuleState | undefined;
+  /** Observes the complete query batch before its scripted cell sets are read. */
+  readonly onCapabilityBatch?: (capabilityKeys: readonly string[]) => Effect.Effect<void, AccessDecisionUnavailable>;
   /** Runs before each capability read: a test can hold it (to observe overlap) or fail it (an unreadable carrier). */
   readonly onCapabilityRead?: (capabilityKey: string) => Effect.Effect<void, AccessDecisionUnavailable>;
   /**
@@ -216,7 +218,10 @@ export const subjectInspectionFixture = (input: {
               ),
             ),
           ),
-        readCellsMany: (queries) => Effect.forEach(queries, (query) => port.readCells(query), { concurrency: 1 }),
+        readCellsMany: Effect.fn(function* readInspectionCellBatch(queries: Parameters<typeof port.readCellsMany>[0]) {
+          yield* input.onCapabilityBatch?.(queries.map((query) => query.capabilityKey)) ?? Effect.void;
+          return yield* Effect.forEach(queries, port.readCells, { concurrency: 1 });
+        }),
         readConfigureBases: ({ actor }) =>
           Effect.succeed(input.owners?.includes(actor) === true ? [{ _tag: 'Owner' as const }] : []),
         // The fixture's one tenant owns every company its requester names.
