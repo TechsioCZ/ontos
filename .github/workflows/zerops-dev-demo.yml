@@ -1,36 +1,14 @@
 # The OntOS Demo tenant's search proof setup on DEV, outside the DEV delivery queue: it deploys nothing, so it
 # neither replaces a pending delivery nor waits behind one (a burst of demo pushes would otherwise cancel it).
+# A push to demo/sales-crm that changes ops/zerops-dev/demo-setup.request runs it with that file's request (JSON:
+# mode demo-modules|demo-storefront-client, modules, redrive_search, release_project_refresh, recipient).
 name: Zerops Dev Demo Setup
 on:
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: demo-modules activates OntOS Demo modules (and enables Commerce Search when listed); demo-storefront-client registers the Demo storefront client
-        type: choice
-        required: true
-        default: demo-modules
-        options:
-          - demo-modules
-          - demo-storefront-client
-      modules:
-        description: demo-modules only, the OntOS Demo module keys its owner activates, in order
-        type: string
-        required: false
-        default: party.registry,commerce.catalog,projects.core,commerce.storefront-registry,commerce.market-catalog,commerce.assortment,commerce.customer-context,commerce.storefront-api
-      redrive_search:
-        description: Redrive only dead OntOS Demo search deliveries after verifying discovery workload bindings (demo-modules only)
-        type: boolean
-        required: false
-        default: false
-      release_project_refresh:
-        description: Two reviewed dead OntOS Demo Projects refresh message IDs to release (comma separated; demo-modules only)
-        type: string
-        required: false
-      recipient:
-        description: demo-storefront-client only, the base64 of an RSA public key (PEM) the client credentials are sealed to
-        type: string
-        required: false
-        default: ''
+  push:
+    branches:
+      - demo/sales-crm
+    paths:
+      - ops/zerops-dev/demo-setup.request
 permissions:
   contents: read
 concurrency:
@@ -39,21 +17,31 @@ concurrency:
 jobs:
   # The OntOS Demo tenant's search proof setup, by its owner through the governed paths (ops/zerops-dev/demo-storefront.mjs):
   # demo-modules activates modules; demo-storefront-client registers the storefront, its market and its Storefront
-  # Client, and uploads the client credentials only sealed to the dispatcher's public key (logs are public).
+  # Client, and uploads the client credentials only sealed to the requester's public key (logs are public).
   demo:
     name: Set up the OntOS Demo storefront
-    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/demo/sales-crm'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment:
       name: sales-stable
       deployment: false
     steps:
-      - name: Checkout the dispatched DEV revision
+      - name: Checkout the pushed DEV revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Read the setup request
+        id: request
+        run: |
+          set -euo pipefail
+          request=ops/zerops-dev/demo-setup.request
+          jq -e '(.mode == "demo-modules" or .mode == "demo-storefront-client") and (.modules | type == "string")
+            and (.redrive_search | type == "boolean") and (.release_project_refresh | type == "string")
+            and (.recipient | type == "string")' "$request" >/dev/null
+          jq -r '"mode=\(.mode)", "modules=\(.modules)", "redrive_search=\(.redrive_search)",
+            "release_project_refresh=\(.release_project_refresh)", "recipient=\(.recipient)"' "$request" >>"$GITHUB_OUTPUT"
       # The whole workspace: the storefront step imports the owners' contract packages.
       - name: Install the app workspace
         uses: ./.github/actions/install-app
@@ -110,7 +98,7 @@ jobs:
           sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
             "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
       - name: Reconcile the Assortment discovery identity grant on live DEV
-        if: inputs.mode == 'demo-modules' && contains(inputs.modules, 'commerce.search')
+        if: steps.request.outputs.mode == 'demo-modules' && contains(steps.request.outputs.modules, 'commerce.search')
         env:
           STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
         run: |
@@ -121,11 +109,11 @@ jobs:
             'GRANT SELECT (platform_role) ON core.principals TO assortment_runtime'
       - name: Run the OntOS Demo setup
         env:
-          MODE: ${{ inputs.mode }}
-          MODULES: ${{ inputs.modules }}
-          RECIPIENT: ${{ inputs.recipient }}
-          REDRIVE_SEARCH: ${{ inputs.redrive_search }}
-          RELEASE_PROJECT_REFRESH: ${{ inputs.release_project_refresh }}
+          MODE: ${{ steps.request.outputs.mode }}
+          MODULES: ${{ steps.request.outputs.modules }}
+          RECIPIENT: ${{ steps.request.outputs.recipient }}
+          REDRIVE_SEARCH: ${{ steps.request.outputs.redrive_search }}
+          RELEASE_PROJECT_REFRESH: ${{ steps.request.outputs.release_project_refresh }}
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: |
           set -euo pipefail
@@ -145,7 +133,7 @@ jobs:
           { echo "### OntOS Demo: $MODE"; echo '~~~json'; cat "$RUNNER_TEMP/demo/result.json"; echo '~~~'; } >>"$GITHUB_STEP_SUMMARY"
       - name: Upload the sealed Storefront Client credentials
         # Also after a failed token proof: a key issued or rotated by this run is only ever delivered here.
-        if: always() && inputs.mode == 'demo-storefront-client'
+        if: always() && steps.request.outputs.mode == 'demo-storefront-client'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: storefront-search-client-sealed
