@@ -16,7 +16,7 @@ import { storefrontSearchOperation } from '@app/commerce-search-contracts/storef
 import { storefrontProductSearchRead } from '../../src/api/storefront-product-search.read.ts';
 import { storefrontSearchSuggestionsRead } from '../../src/api/storefront-search-suggestions.read.ts';
 import { storefrontSearchRead } from '../../src/api/storefront-search.read.ts';
-import { discoveryGroupCalls, discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const anotherTenant = '22222222-2222-4222-8222-222222222222';
@@ -427,18 +427,16 @@ describe('truthful public outcomes', () => {
 });
 
 describe('storefront read calls', () => {
-  it('declares the Guest, coverage and live decision calls, and the Category and Content calls of Full Search and suggestions', () => {
-    const productSearchKey = 'commerce.search.api.storefront-product-search';
-    expect(getReadCalls(storefrontProductSearchRead)).toEqual(discoveryQueryCalls(productSearchKey));
-    expect(Object.keys(getReadCalls(storefrontProductSearchRead))).toEqual(['coverage', 'decideNow', 'guest']);
+  it('declares the Guest, coverage and live decision calls of every storefront read, and no Category or Content call', () => {
     for (const [read, entrypointKey] of [
+      [storefrontProductSearchRead, 'commerce.search.api.storefront-product-search'],
       [storefrontSearchRead, 'commerce.search.api.storefront-search'],
       [storefrontSearchSuggestionsRead, 'commerce.search.api.storefront-search-suggestions'],
     ] as const) {
       const calls = getReadCalls(read);
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
-      expect(Object.keys(calls)).toEqual(['categories', 'content', 'coverage', 'decideNow', 'guest']);
-      expect(calls).toEqual(discoveryGroupCalls(entrypointKey));
+      expect(Object.keys(calls)).toEqual(['coverage', 'decideNow', 'guest']);
+      expect(calls).toEqual(discoveryQueryCalls(entrypointKey));
     }
   });
 });

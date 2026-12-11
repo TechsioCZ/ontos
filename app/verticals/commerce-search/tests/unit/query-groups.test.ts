@@ -271,6 +271,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   catchUp,
   codeScenario,
   guestDurationMs = 60_000,
+  liveDecision = 'admits-all',
   matchOnly = false,
   patch,
   policyEpoch = '1',
@@ -290,6 +291,11 @@ const fixture = Effect.fnUntraced(function* fixture({
   /** `lookup`: the Variant's codes are granted LOOKUP and DISPLAY but not MATCH; `hidden-target`: the Variant's identity is not displayable; `ambiguous`: a second, undisplayable Variant has a SKU spelled like the package GTIN. */
   readonly codeScenario?: CodeScenario;
   readonly guestDurationMs?: number;
+  /**
+   * Assortment's live decision for a page whose seal its policy moved past: every presented Product admitted, these
+   * Products withheld, or a decision at another generation than the fence observed.
+   */
+  readonly liveDecision?: 'admits-all' | 'other-generation' | { readonly withholds: readonly string[] };
   readonly matchOnly?: boolean;
   readonly patch?: SearchOptionsPatch;
   /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
@@ -674,6 +680,9 @@ const fixture = Effect.fnUntraced(function* fixture({
     oldestImpactAt: DateTime.toEpochMillis(now),
     productIds: productIds.filter((productId) => catchUp?.includes(productId) === true),
   });
+  const withheld = new Set(
+    liveDecision === 'admits-all' || liveDecision === 'other-generation' ? [] : liveDecision.withholds,
+  );
   const standIn = makeExecutionStandIn<
     {
       readonly configuration: QueryConfigurationReads;
@@ -694,6 +703,18 @@ const fixture = Effect.fnUntraced(function* fixture({
                 return { _tag: 'Ok', value: { status: 'STALE' } } as const;
               }
               const validUntil = DateTime.min(until, guestBoundary);
+              if (policyEpoch !== '1') {
+                // Assortment's policy moved past the seal: it decides the page live and drops what it withholds.
+                return {
+                  _tag: 'Ok',
+                  value: {
+                    rejectedProductRefs: input.productRefs.filter(({ resourceId }) => withheld.has(resourceId)),
+                    status: 'CATCHING_UP',
+                    validFrom,
+                    validUntil,
+                  },
+                } as const;
+              }
               return catchUp === undefined
                 ? ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil } } as const)
                 : ({
@@ -707,6 +728,20 @@ const fixture = Effect.fnUntraced(function* fixture({
                   } as const);
             }),
           ),
+        ),
+      decideNow: (input) =>
+        ownerCall(
+          'decideNow',
+          Effect.succeed({
+            _tag: 'Ok',
+            value: {
+              eligibleProductIds: input.productRefs
+                .map(({ resourceId }) => resourceId)
+                .filter((productId) => !withheld.has(productId)),
+              policyEpoch: liveDecision === 'other-generation' ? `${policyEpoch}0` : policyEpoch,
+              status: 'DECIDED',
+            },
+          } as const),
         ),
       guest: () =>
         ownerCall('guest', Effect.succeed({ _tag: 'Ok', value: { context: guest, outcome: 'ADMITTED' } } as const)),
@@ -1778,10 +1813,10 @@ describe('commerce discovery groups', () => {
             ),
         };
         expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
-        // Both groups are asked beside the coverage call, after the Product page and before the release recheck; the
-        // coverage call's CURRENT answer admits the Guest, so no separate admission runs. The failed read then
-        // observes its unchanged publication once and is not run again.
-        expect(events).toEqual(['lane', 'page', 'call:coverage', 'category', 'content', 'lane', 'lane']);
+        // Both groups are read after the Product page and before the coverage call (no Search transaction opens while
+        // a call is in flight); the coverage call's CURRENT answer admits the Guest, so no separate admission runs. The
+        // failed read then observes its unchanged publication once and is not run again.
+        expect(events).toEqual(['lane', 'page', 'category', 'content', 'call:coverage', 'lane', 'lane']);
       }),
   );
 
@@ -2487,17 +2522,30 @@ describe('storefront fast path', () => {
     ).pipe(Effect.provide(keyring)),
   );
 
-  it.effect('takes the full path when Assortment moved its policy past the seal and admits again after a move', () =>
+  it.effect(
+    'decides the page live with Assortment when its policy moved past the seal, dropping what it withholds',
+    () =>
+      Effect.gen(function* checkLiveDecision() {
+        const moved = yield* fixture({ liveDecision: { withholds: [id('5')] }, policyEpoch: '2' });
+        const answered = yield* yield* answer(moved, operations.listing, yield* makeMemo);
+        expect('products' in answered ? titlesOf(answered.products.hits) : []).toEqual(['Table 0']);
+        // One live decision after the fence statement, and no coverage call.
+        expect(moved.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence', 'call:decideNow']);
+      }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('takes the full path when Assortment decided at another generation than the fence observed', () =>
     Effect.gen(function* checkFallback() {
-      const moved = yield* fixture({ policyEpoch: '2' });
+      const moved = yield* fixture({ liveDecision: 'other-generation', policyEpoch: '2' });
       yield* yield* answer(moved, operations.listing, yield* makeMemo);
-      // The fence cannot decide: the full path's coverage proof answers.
+      // The live decision is no answer for this page: the full path's coverage proof answers.
       expect(moved.events).toEqual([
         'generations',
         'call:guest',
         'lane',
         'page',
         'fence',
+        'call:decideNow',
         'lane',
         'page',
         'call:coverage',
