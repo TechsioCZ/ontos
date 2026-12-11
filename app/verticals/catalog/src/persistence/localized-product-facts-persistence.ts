@@ -10,6 +10,7 @@ import type { VariantRef } from '@app/catalog-selection-contracts/resources/vari
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
 import { StoredCatalogLocaleSchema, CatalogLocaleSchema } from '../../shared/domain/product-descriptive-facts.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
+import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { writeProductStaffEntry } from '../services/catalog-staff-index.service.ts';
 import {
   productLocalizedFactRevisions,
@@ -316,7 +317,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
   /* oxlint-enable eslint/complexity */
   const changeVariant = Effect.fn('LocalizedFacts.changeVariant')(function* changeVariant(
     input: VariantLocalizedChange,
-  ): Effect.fn.Return<LocalizedFactOutcome, LocalizedFactsPersistenceUnavailable> {
+  ): Effect.fn.Return<LocalizedFactOutcome, LocalizedFactsPersistenceUnavailable, CoreSearchStaffWriters> {
     if (!validProduct(input.productRef, tenantId) || !validVariant(input.variantRef, tenantId) || !validChange(input)) {
       return { kind: 'INVALID' };
     }
@@ -404,6 +405,8 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         reason: input.reason,
       })
       .pipe(Effect.mapError(unavailable));
+    // The changed localized name reaches the Variant's staff search entry in this same transaction.
+    yield* writeSellableStaffEntries(transaction, scope, { variantIds: [variantId] }, unavailable);
     return { kind: 'CHANGED', revision };
   });
   return { changeProduct, changeVariant, readProduct, readVariant };

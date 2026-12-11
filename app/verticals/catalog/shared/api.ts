@@ -116,6 +116,7 @@ import { MarkGtinUnresolvedActionApi } from './apis/mark-gtin-unresolved-action.
 import { MarkGtinUnresolvedRecoveryApi } from './apis/mark-gtin-unresolved-recovery.ts';
 import { MoveProductCategoryActionApi } from './apis/move-product-category-action.ts';
 import { MoveProductCategoryRecoveryApi } from './apis/move-product-category-recovery.ts';
+import { PackageDefinitionDetailApi } from './apis/package-definition-detail.ts';
 import { PackageDefinitionHistoryApi } from './apis/package-definition-history.ts';
 import { PackageOptionHistoryApi } from './apis/package-option-history.ts';
 import { PricingPurposeEquivalenceApi } from './apis/pricing-purpose-equivalence.ts';
@@ -232,6 +233,7 @@ import { SetVariantLocalizedFactsRecoveryApi } from './apis/set-variant-localize
 import { SkuLookupApi } from './apis/sku-lookup.ts';
 import { UpdateProductActionApi } from './apis/update-product-action.ts';
 import { UpdateProductRecoveryApi } from './apis/update-product-recovery.ts';
+import { VariantDetailApi } from './apis/variant-detail.ts';
 import { VariantHistoryApi } from './apis/variant-history.ts';
 // </generated-governed-http-api-imports>
 import { ProductActionInvocationIdSchema } from './domain/product.ts';
@@ -483,6 +485,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof ControlledAttributeValueDetailApi
   | typeof ProductTypeDetailApi
   | typeof ProductUnitDetailApi
+  | typeof PackageDefinitionDetailApi
+  | typeof VariantDetailApi
   | typeof SkuLookupApi
   | typeof UpdateProductActionApi
   | typeof UpdateProductRecoveryApi
@@ -603,6 +607,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(MarkGtinUnresolvedRecoveryApi)
   .addHttpApi(MoveProductCategoryActionApi)
   .addHttpApi(MoveProductCategoryRecoveryApi)
+  .addHttpApi(PackageDefinitionDetailApi)
   .addHttpApi(PackageDefinitionHistoryApi)
   .addHttpApi(PackageOptionHistoryApi)
   .addHttpApi(PricingPurposeEquivalenceApi)
@@ -719,6 +724,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(SkuLookupApi)
   .addHttpApi(UpdateProductActionApi)
   .addHttpApi(UpdateProductRecoveryApi)
+  .addHttpApi(VariantDetailApi)
   .addHttpApi(VariantHistoryApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
@@ -1359,6 +1365,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.package-definition-detail': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: packageDefinitionBusinessTarget,
+    permission: 'commerce.catalog.read.package-definition-detail',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.package-definition-history': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -1908,6 +1922,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.update-product-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.variant-detail': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'variant',
+    permission: 'commerce.catalog.read.variant-detail',
     scope: 'tenant',
     version: '1',
   },
@@ -2713,6 +2735,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.controlled-attribute-value-detail',
     'commerce.catalog.read.product-type-detail',
     'commerce.catalog.read.product-unit-detail',
+    'commerce.catalog.read.variant-detail',
+    'commerce.catalog.read.package-definition-detail',
     'commerce.catalog.read.brand-history',
     'commerce.catalog.read.color-current',
     'commerce.catalog.read.color-history',
