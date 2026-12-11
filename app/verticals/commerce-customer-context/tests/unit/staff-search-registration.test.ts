@@ -1,7 +1,6 @@
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { admitCoreSearchStaffRegistration } from '@app/core-runtime/search/foundation/contracts';
 import { describe, expect, it } from 'effect-rstest';
-import { customerGroupHistoryRead } from '../../src/api/customer-group-history.read.ts';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 
 /*
@@ -9,8 +8,8 @@ import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
  * deployment contract publishes them. A Saved Address is indexed although its visibility depends on the
  * owner's own access facts (the Counterparty's or Retail Portal profile's grants): it is owner-checked,
  * so every Core candidate passes the module's batched staff visibility read, decided by the Saved
- * Address detail read's owner rule, before it is released. The profiles and the Customer Group are not
- * yet indexed, each with the reason.
+ * Address detail read's owner rule, before it is released. A Customer Group is indexed under its detail
+ * read, which Core decides in the group's Legal Entity. The profiles are not yet indexed, with the reason.
  */
 
 const OWNER_FACTS_REASON = 'Core Access does not evaluate the visibility dimension owner-access-facts';
@@ -43,13 +42,11 @@ describe('Commerce Customer Context staff search registration', () => {
     );
   });
 
-  it('keeps Customer Groups exact lookup only: no governed LIST read enumerates the Groups of a seller', () => {
-    expect(adoptionOf(CUSTOMER_GROUP)).toStrictEqual([
-      { kind: 'exact-lookup-only', reason: 'the unit binds no governed list read' },
-    ]);
-    expect(registrations.find(({ unit }) => unit.resourceType === CUSTOMER_GROUP)?.listRead).toBeUndefined();
-    // The one Group read that lists anything lists the memberships of one Group the caller names.
-    expect(customerGroupHistoryRead.descriptor.readKey).toBe('commerce.customer-context.api.customer-group-history');
+  it('indexes the Customer Group under its governed detail read, decided by Core in its Legal Entity', () => {
+    expect(adoptionOf(CUSTOMER_GROUP)).toStrictEqual([{ kind: 'indexed' }]);
+    const group = registrations.find(({ unit }) => unit.resourceType === CUSTOMER_GROUP);
+    expect(group?.listRead?.readKey).toBe('commerce.customer-context.api.customer-group-detail');
+    expect(group?.ownerVisibility).toBeUndefined();
   });
 
   it('indexes the Saved Address as owner-checked under its detail read and its batched visibility read', () => {

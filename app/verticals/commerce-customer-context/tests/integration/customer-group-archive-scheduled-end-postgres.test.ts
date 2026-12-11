@@ -18,6 +18,7 @@ import {
 } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { OrganizationBusinessApplicabilityCurrentSchema } from '@app/privacy/api/organization-business-applicability';
 import { CommerceOrganizationBusinessEligibility } from '../../src/integrations/organization-business-eligibility.ts';
 import type { CommerceOrganizationBusinessRequest } from '../../src/integrations/organization-business-eligibility.ts';
@@ -134,6 +135,7 @@ import { allowFixtureSourceProcessing } from '../support/source-processing-allow
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
+  Layer.provideMerge(UnrecordedStaffWritersLive),
 );
 
 const journalFingerprint = Effect.fn('GroupArchive.journalFingerprint')(function* journalFingerprint(connection: {
