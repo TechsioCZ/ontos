@@ -63,6 +63,22 @@ SQL
   grep -v '^\s*$' | sed 's/^/  /'
 fi
 
+echo '### Module credential enrolment read (every delegated mint reads it)'
+psqlq <<'SQL' 2>&1 | sed 's/^/  /'
+select b.status, (b.revoked_at is null) as unrevoked, count(*) from core.principal_auth_bindings b
+  where b.tenant_id = '00000000-0000-4000-8000-000000000000'::uuid or b.tenant_id = (select tenant_id from core.tenants where slug = 'ontos-platform')
+  group by 1, 2 order by 1, 2;
+explain (analyze, buffers, summary, costs off)
+select b.principal_auth_binding_id, b.created_at::text, p.display_name, p.principal_id, b.provider_subject_id
+  from core.principal_auth_bindings b
+  join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id
+  join core.tenants t on t.tenant_id = p.tenant_id
+  where b.tenant_id = (select tenant_id from core.tenants where slug = 'ontos-platform')
+    and b.authentication_namespace_id = (select authentication_namespace_id from core.principal_auth_bindings where subject_type = 'api_key' limit 1)
+    and b.provider = 'better_auth' and b.subject_type = 'api_key' and b.status = 'active' and b.revoked_at is null
+    and p.kind = 'service' and p.status = 'active' and p.display_name like 'module:%' and t.status = 'active';
+SQL
+
 coverage_calls() {
   psqlq -c "select coalesce(sum(calls), 0) from pg_stat_statements where query like '%read_guest_coverage_verification%'"
 }
