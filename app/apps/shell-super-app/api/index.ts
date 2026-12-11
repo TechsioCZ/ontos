@@ -130,6 +130,7 @@ import {
   AccessDecisionGate,
   SubjectAccessInspectionLive,
   SubjectInspectionIdentitySourceLive,
+  withAdmissionReads,
 } from '@app/core-runtime/access/enforcement';
 import { STOREFRONT_REQUEST_HEADER } from '@app/shared-contracts/server/gateway-context-api-key';
 
@@ -3501,88 +3502,94 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
       ),
     )
     .handle('issueDelegatedGatewayContext', ({ headers, payload, request }) =>
-      Effect.gen(function* issueDelegatedGatewayContextHandler() {
-        // A refusal before the issuer runs: one warning, and its reason in the problem the caller receives. Nothing
-        // here is authenticated yet, so the warning names no calling module and no tenant from the request body.
-        const refuse = <Problem extends GatewayContextProblem>(refusedProblem: Problem, reason: GatewayRefusalReason) =>
-          logDelegationRefusal({
-            audience: payload.audience,
-            context: {},
-            reason,
-            status: refusedProblem._tag,
-          }).pipe(Effect.andThen(failApiKeyGatewayProblem(withRefusalReason(refusedProblem, reason))));
-        yield* requireGatewayRelease(payload.compositionRevision).pipe(
-          Effect.catch((releaseError) =>
-            releaseError.reason === undefined ? Effect.fail(releaseError) : refuse(releaseError, releaseError.reason),
-          ),
-        );
-        const keys = yield* ApiKeyService;
-        const rawKey = headers['x-api-key'];
-        if (rawKey === undefined || rawKey.trim().length === 0) {
-          return yield* failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem());
-        }
-        const verified = yield* keys.verify(rawKey).pipe(
-          Effect.catch((error) => {
-            const reason = apiKeyProviderRefusalReason(error);
-            return reason === null
-              ? failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))
-              : refuse(apiKeyProviderGatewayProblem(error), reason);
-          }),
-        );
-        yield* refuseStorefrontClientCaller(verified.providerKeyId);
-        const delegationNamespaceRegistry = yield* delegationNamespaceRegistryOf(verified.providerKeyId).pipe(
-          Effect.catchTag('GatewayDelegationError', (error) =>
-            refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
-          ),
-        );
-        const requestCorrelation = correlationFromRequest(request);
-        // The issuer writes the warning of its own refusals: it knows the calling module and the subject's tenant.
-        return yield* issueDelegatedGatewayContextAssertion({
-          payload,
-          requestCorrelation,
-          verifiedProviderKeyId: verified.providerKeyId,
-        }).pipe(
-          Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
-          // The exchanges of one storefront request share its client binding read: one caller, one request the
-          // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
-          // it; an exchange that names no generated request shares nothing.
-          Effect.provideService(
-            StorefrontAdmissionRequest,
-            Option.map(
-              storefrontRequestOf(request),
-              (storefrontRequest) => `${verified.providerKeyId}\u0000${storefrontRequest}`,
+      // One mint resolves each key and asks each identity question once (`withAdmissionReads`).
+      withAdmissionReads(
+        Effect.gen(function* issueDelegatedGatewayContextHandler() {
+          // A refusal before the issuer runs: one warning, and its reason in the problem the caller receives. Nothing
+          // here is authenticated yet, so the warning names no calling module and no tenant from the request body.
+          const refuse = <Problem extends GatewayContextProblem>(
+            refusedProblem: Problem,
+            reason: GatewayRefusalReason,
+          ) =>
+            logDelegationRefusal({
+              audience: payload.audience,
+              context: {},
+              reason,
+              status: refusedProblem._tag,
+            }).pipe(Effect.andThen(failApiKeyGatewayProblem(withRefusalReason(refusedProblem, reason))));
+          yield* requireGatewayRelease(payload.compositionRevision).pipe(
+            Effect.catch((releaseError) =>
+              releaseError.reason === undefined ? Effect.fail(releaseError) : refuse(releaseError, releaseError.reason),
             ),
-          ),
-          Effect.catchTags({
-            GatewayDelegationError: (error) =>
-              failApiKeyGatewayProblem(
-                withRefusalReason(
-                  Match.value(error.code).pipe(
-                    Match.when('authentication_required', () => gatewayAuthenticationRequiredProblem()),
-                    Match.when('forbidden', () => gatewayForbiddenProblem()),
-                    Match.when('module_not_installed', () => gatewayModuleNotInstalledProblem()),
-                    Match.when('unavailable', () => gatewayAuthenticationUnavailableProblem()),
-                    Match.when('reload_required', () =>
-                      extendedProblemDetails(
-                        'GatewayReloadRequiredProblem',
-                        'The document release is no longer admitted. Reload to continue.',
-                        409,
-                        'Reload required',
-                        'https://ontos.dev/problems/gateway-reload-required',
-                        { reloadRequired: true as const },
-                      ),
-                    ),
-                    Match.exhaustive,
-                  ),
-                  error.reason,
-                ),
+          );
+          const keys = yield* ApiKeyService;
+          const rawKey = headers['x-api-key'];
+          if (rawKey === undefined || rawKey.trim().length === 0) {
+            return yield* failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem());
+          }
+          const verified = yield* keys.verify(rawKey).pipe(
+            Effect.catch((error) => {
+              const reason = apiKeyProviderRefusalReason(error);
+              return reason === null
+                ? failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))
+                : refuse(apiKeyProviderGatewayProblem(error), reason);
+            }),
+          );
+          yield* refuseStorefrontClientCaller(verified.providerKeyId);
+          const delegationNamespaceRegistry = yield* delegationNamespaceRegistryOf(verified.providerKeyId).pipe(
+            Effect.catchTag('GatewayDelegationError', (error) =>
+              refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
+            ),
+          );
+          const requestCorrelation = correlationFromRequest(request);
+          // The issuer writes the warning of its own refusals: it knows the calling module and the subject's tenant.
+          return yield* issueDelegatedGatewayContextAssertion({
+            payload,
+            requestCorrelation,
+            verifiedProviderKeyId: verified.providerKeyId,
+          }).pipe(
+            Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
+            // The exchanges of one storefront request share its client binding read: one caller, one request the
+            // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
+            // it; an exchange that names no generated request shares nothing.
+            Effect.provideService(
+              StorefrontAdmissionRequest,
+              Option.map(
+                storefrontRequestOf(request),
+                (storefrontRequest) => `${verified.providerKeyId}\u0000${storefrontRequest}`,
               ),
-            GatewayIssuerError: (error) => failApiKeyGatewayProblem(gatewayIssuerProblem(error)),
-          }),
-        );
-      }).pipe(
-        recoverUnexpectedDefect(request, 'Unexpected gateway delegation defect', () =>
-          failApiKeyGatewayProblem(gatewayInternalProblem()),
+            ),
+            Effect.catchTags({
+              GatewayDelegationError: (error) =>
+                failApiKeyGatewayProblem(
+                  withRefusalReason(
+                    Match.value(error.code).pipe(
+                      Match.when('authentication_required', () => gatewayAuthenticationRequiredProblem()),
+                      Match.when('forbidden', () => gatewayForbiddenProblem()),
+                      Match.when('module_not_installed', () => gatewayModuleNotInstalledProblem()),
+                      Match.when('unavailable', () => gatewayAuthenticationUnavailableProblem()),
+                      Match.when('reload_required', () =>
+                        extendedProblemDetails(
+                          'GatewayReloadRequiredProblem',
+                          'The document release is no longer admitted. Reload to continue.',
+                          409,
+                          'Reload required',
+                          'https://ontos.dev/problems/gateway-reload-required',
+                          { reloadRequired: true as const },
+                        ),
+                      ),
+                      Match.exhaustive,
+                    ),
+                    error.reason,
+                  ),
+                ),
+              GatewayIssuerError: (error) => failApiKeyGatewayProblem(gatewayIssuerProblem(error)),
+            }),
+          );
+        }).pipe(
+          recoverUnexpectedDefect(request, 'Unexpected gateway delegation defect', () =>
+            failApiKeyGatewayProblem(gatewayInternalProblem()),
+          ),
         ),
       ),
     ),
