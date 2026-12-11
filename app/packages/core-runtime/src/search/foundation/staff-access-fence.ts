@@ -1,0 +1,202 @@
+import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { DateTime, Effect, Option, Schema } from 'effect';
+import { isSqlError } from 'effect/sql/SqlError';
+
+import { recoverSqlTransactionError } from '../../actions/repository.ts';
+import { installOperationalScope } from '../../db/scoped-transaction.ts';
+import type { CoreDatabaseExecutor, CoreTransaction } from '../../db/types.ts';
+import { openGovernedTransaction } from '../../modules/application-composition-authority.ts';
+import type { OperationalScope } from '../../operations/context.ts';
+import { ReadEvidencePersistenceError } from '../../reads/errors.ts';
+import { persistReadEvidence } from '../../reads/repository.ts';
+import type { PersistReadEvidenceInput } from '../../reads/repository.ts';
+
+/*
+ * The staff access fence (staff search fast path, issue #1599): one statement that observes everything a caller's
+ * memoized staff search admission was decided from, so a process may serve the next search of the same caller from
+ * that admission instead of asking the access engine again, with no revocation lag.
+ *
+ * It reads, for the scope's tenant and principal: the tenant's access intent generation (advanced by every write of
+ * its access intent in the writer's own transaction), the revision and state of every access scope fence, the
+ * tenant's module states and legal entities, and the principal with its auth bindings. Their digest is equal exactly
+ * while none of them changed; a fence that is not Ready means a projection to the decision engine is in progress, and
+ * no admission is memoized or served across it. It also answers the next instant at which a time-bounded access fact
+ * of the tenant starts or ends: a memo serves only before it.
+ */
+
+/** The observation of one fence statement. */
+export interface StaffAccessFence {
+  /** Digest of every observed fact; equal exactly while none of them changed. */
+  readonly digest: string;
+  /** The next instant a time-bounded access fact of the tenant starts or ends, if any. */
+  readonly nextEdge: Option.Option<DateTime.Utc>;
+  /** The statement's own trusted time. */
+  readonly observedAt: DateTime.Utc;
+  /** Every access scope fence of the tenant is Ready: no projection to the decision engine is in progress. */
+  readonly ready: boolean;
+}
+
+const edgesOf = (table: string, from: string, until: string, tenantId: string, now: SQL): SQL =>
+  sql`select ${sql.identifier(from)} as edge from core.${sql.identifier(table)} where tenant_id = ${tenantId}::uuid and ${sql.identifier(from)} > ${now} union all select ${sql.identifier(until)} from core.${sql.identifier(table)} where tenant_id = ${tenantId}::uuid and ${sql.identifier(until)} > ${now}`;
+
+/** The one fence statement of a tenant and a principal. Columns: `digest`, `ready`, `next_edge`, `observed_at`. */
+export const staffAccessFenceStatement = (tenantId: string, principalId: string): SQL => {
+  const now = sql`statement_timestamp()`;
+  const edges = [
+    edgesOf('access_assignments', 'valid_from', 'valid_until', tenantId, now),
+    edgesOf('access_memberships', 'valid_from', 'valid_until', tenantId, now),
+    edgesOf('access_delegations', 'valid_from', 'until', tenantId, now),
+    edgesOf('access_agent_connections', 'valid_from', 'valid_until', tenantId, now),
+  ];
+  return sql`select md5(concat_ws('|',
+      coalesce((select g.generation::text from core.access_intent_generations g where g.tenant_id = ${tenantId}::uuid), '0'),
+      coalesce((select string_agg(f.scope_id::text || ':' || f.revision::text || ':' || f.state, ',' order by f.scope_id) from core.access_scope_fences f where f.tenant_id = ${tenantId}::uuid), ''),
+      coalesce((select string_agg(m.module_key || ':' || m.state, ',' order by m.module_key) from core.tenant_module_states m where m.tenant_id = ${tenantId}::uuid), ''),
+      coalesce((select string_agg(l.legal_entity_id::text || ':' || l.status, ',' order by l.legal_entity_id) from core.legal_entities l where l.tenant_id = ${tenantId}::uuid), ''),
+      coalesce((select p.status from core.principals p where p.tenant_id = ${tenantId}::uuid and p.principal_id = ${principalId}::uuid), '-'),
+      coalesce((select string_agg(b.principal_auth_binding_id::text || ':' || b.status || ':' || b.binding_revision::text, ',' order by b.principal_auth_binding_id) from core.principal_auth_bindings b where b.tenant_id = ${tenantId}::uuid and b.principal_id = ${principalId}::uuid), '')
+    )) as digest,
+    coalesce((select bool_and(f.state = 'Ready') from core.access_scope_fences f where f.tenant_id = ${tenantId}::uuid), true) as ready,
+    (select min(e.edge) from (${sql.join(edges, sql` union all `)}) e) as next_edge,
+    ${now} as observed_at`;
+};
+
+const FenceRowSchema = Schema.Struct({
+  digest: Schema.String,
+  next_edge: Schema.OptionFromNullOr(Schema.Union([Schema.Date, Schema.String])),
+  observed_at: Schema.Union([Schema.Date, Schema.String]),
+  ready: Schema.Boolean,
+});
+
+const utcOf = (value: Date | string): Option.Option<DateTime.Utc> =>
+  DateTime.make(value).pipe(Option.map(DateTime.toUtc));
+
+/**
+ * The memo cannot serve: the fence could not be observed (`unavailable`), or it moved, is not Ready or the memo ended
+ * (`stale`). Nothing was written; the caller asks the access engine again, as without a memo.
+ */
+export class StaffAccessFenceRefused extends Schema.TaggedError<StaffAccessFenceRefused>()('StaffAccessFenceRefused', {
+  cause: Schema.optionalKey(Schema.Defect()),
+  reason: Schema.Literals(['stale', 'unavailable']),
+}) {}
+
+const fenceUnavailable = (cause: unknown) => new StaffAccessFenceRefused({ cause, reason: 'unavailable' });
+
+/** The fence observation in `transaction`, whose scope is the caller's tenant. */
+export const observeStaffAccessFence = Effect.fn('StaffAccessFence.observe')(function* observeStaffAccessFence(
+  transaction: Pick<CoreTransaction, 'execute'>,
+  scope: Pick<OperationalScope, 'principalId' | 'tenantId'>,
+) {
+  const rows = yield* transaction
+    .execute(staffAccessFenceStatement(scope.tenantId, scope.principalId), 'objects')
+    .pipe(Effect.mapError(fenceUnavailable));
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(FenceRowSchema))(rows).pipe(
+    Effect.mapError(fenceUnavailable),
+  );
+  const observedAt = row === undefined ? Option.none() : utcOf(row.observed_at);
+  if (row === undefined || Option.isNone(observedAt)) {
+    return yield* new StaffAccessFenceRefused({ reason: 'unavailable' });
+  }
+  const fence: StaffAccessFence = {
+    digest: row.digest,
+    nextEdge: row.next_edge.pipe(Option.flatMap(utcOf)),
+    observedAt: observedAt.value,
+    ready: row.ready,
+  };
+  return fence;
+});
+
+/**
+ * The fence of the caller as one read-only transaction of its own, taken BEFORE an admission is decided: a write
+ * that commits after it moves the digest, so an admission memoized under this observation can only be older-safe.
+ */
+export const readStaffAccessFence = (database: Pick<CoreDatabaseExecutor, 'transaction'>, scope: OperationalScope) =>
+  database
+    .transaction(
+      (transaction) =>
+        installOperationalScope(transaction, scope).pipe(
+          Effect.mapError(fenceUnavailable),
+          Effect.andThen(observeStaffAccessFence(transaction, scope)),
+        ),
+      { accessMode: 'read only', isolationLevel: 'read committed' },
+    )
+    .pipe(
+      recoverSqlTransactionError,
+      Effect.catchIf(isSqlError, (cause) => Effect.fail(fenceUnavailable(cause))),
+    );
+
+/** What a memoized admission is current under: the fence digest it was decided at and the instant it ends. */
+export interface StaffAccessMemoBasis {
+  readonly digest: string;
+  readonly endsAt: DateTime.Utc;
+}
+
+/**
+ * The evidence of one search answered from a memoized admission, in ONE fenced, scoped write transaction: the
+ * governed opener (composition fence, post-lock authority, scope install and the read-back with its trusted time),
+ * the fence statement, then the read's one evidence row. The row commits only when the fence digest is the memo's,
+ * every scope fence is Ready and the trusted time is before the memo's end; otherwise the transaction writes nothing
+ * and fails `StaffAccessFenceRefused` (`stale`), and the answer is not released.
+ */
+type SettleArguments = readonly [
+  database: Pick<CoreDatabaseExecutor, 'transaction'>,
+  input: {
+    readonly admittedRevision: string;
+    readonly basis: StaffAccessMemoBasis;
+    readonly row: PersistReadEvidenceInput;
+  },
+];
+
+const stale = (cause?: unknown) =>
+  new StaffAccessFenceRefused(cause === undefined ? { reason: 'stale' } : { cause, reason: 'stale' });
+
+/** The governed opening and the fence observation of the evidence transaction, in that order. */
+const openAndObserve = (transaction: CoreTransaction, input: SettleArguments[1]) =>
+  openGovernedTransaction(transaction, input.row.scope, {
+    expectedRevision: input.admittedRevision,
+    kind: 'read',
+  }).pipe(
+    Effect.mapError(stale),
+    Effect.flatMap((opening) =>
+      observeStaffAccessFence(transaction, input.row.scope).pipe(
+        Effect.mapError(stale),
+        Effect.map((fence) => ({ fence, operationAt: opening.operationAt })),
+      ),
+    ),
+  );
+
+const evidenceFailure = (cause: unknown) =>
+  Object.defineProperty(
+    new ReadEvidencePersistenceError({
+      code: 'read_evidence_persistence_failed',
+      reason: 'Required read evidence could not be persisted',
+    }),
+    'cause',
+    { configurable: true, value: cause },
+  );
+
+const asSettleFailure = (
+  failure: ReadEvidencePersistenceError | StaffAccessFenceRefused,
+): ReadEvidencePersistenceError | StaffAccessFenceRefused => failure;
+
+export const settleStaffSearchEvidence = Effect.fn('StaffAccessFence.settleStaffSearchEvidence')(
+  function* settleStaffSearchEvidence(...[database, input]: SettleArguments) {
+    return yield* database
+      .transaction(
+        (transaction) =>
+          openAndObserve(transaction, input).pipe(
+            Effect.flatMap(({ fence, operationAt }) =>
+              fence.digest === input.basis.digest && fence.ready && DateTime.isLessThan(operationAt, input.basis.endsAt)
+                ? persistReadEvidence(transaction, input.row).pipe(Effect.mapError(asSettleFailure))
+                : Effect.fail(asSettleFailure(stale())),
+            ),
+          ),
+        { accessMode: 'read write', isolationLevel: 'read committed' },
+      )
+      .pipe(
+        recoverSqlTransactionError,
+        Effect.catchIf(isSqlError, (cause) => Effect.fail(evidenceFailure(cause))),
+      );
+  },
+);
