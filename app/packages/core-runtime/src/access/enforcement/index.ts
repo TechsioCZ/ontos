@@ -103,5 +103,3 @@ export type { SourceAdmissionEnrollmentFact } from '../workloads/source-admissio
 export { readVerifiedGatewayRecovery } from '../../auth/system-principal-context-provenance.ts';
 
 export { withAdmissionReads } from './admission-reads.ts';
-export type { AdmissionFlights } from './admission-flights.ts';
-export { makeAdmissionFlights } from './admission-flights.ts';
