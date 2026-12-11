@@ -30,6 +30,20 @@ export const SavedAddressStaffRowSchema = Schema.Struct({
 });
 export type SavedAddressStaffRow = typeof SavedAddressStaffRowSchema.Type;
 
+/** What the staff entry of a Saved Address indexes: its address facts as a write or a staff read left them. */
+export type SavedAddressStaffFacts = Pick<
+  SavedAddressStaffRow,
+  | 'address_line_1'
+  | 'city'
+  | 'country_code'
+  | 'label'
+  | 'legal_entity_id'
+  | 'lifecycle'
+  | 'postal_code'
+  | 'revision'
+  | 'saved_address_id'
+>;
+
 const staffSearchSavedAddressesRoutine = defineScopedRoutine({
   name: 'staff_search_saved_addresses',
   ownerModuleKey: 'commerce.customer-context',

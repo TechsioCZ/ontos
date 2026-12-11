@@ -1,4 +1,5 @@
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   defineRead,
   defineTenantModuleEntrypoint,
@@ -9,7 +10,9 @@ import {
 import { getReadServiceFactory, makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { expect, it } from 'effect-rstest';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { AddressBookUnavailable } from '../../shared/domain/address-errors.ts';
 import { createActionCollector, getActionHandler, getActionServiceFactory } from '@app/core-runtime/testing/actions';
 import type { ReadHandlerContext } from '@app/core-runtime';
@@ -188,6 +191,18 @@ it.effect('executes the registered address factories against their scoped owner 
       { name: 'read_saved_address', row: rawAddress },
     ];
     let nextQuery = 0;
+    const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
+    const recordedStaffWriters = Layer.succeed(CoreSearchStaffWriters, {
+      forTransaction: () =>
+        Effect.succeed({
+          changeEpoch: () => Effect.die('an address Action changes no staff epoch'),
+          write: (write: CoreSearchStaffEntryWriteInput) =>
+            Effect.sync(() => {
+              staffWrites.push(write);
+              return { applied: true };
+            }),
+        }),
+    });
 
     // This test-only Read composition obtains Core's scoped transaction for the actual factory contracts.
     // Invoking their ports proves wiring; it does not claim a native Action commit or provider HTTP proof.
@@ -354,14 +369,22 @@ it.effect('executes the registered address factories against their scoped owner 
       permissionDecision: 'allowed',
       scope,
     });
-    yield* harness.runtime.runRead({
-      input: {},
-      principal: scope,
-      registration: factoryProbe,
-      transport: { correlationId: scope.correlationId },
-    });
+    yield* harness.runtime
+      .runRead({
+        input: {},
+        principal: scope,
+        registration: factoryProbe,
+        transport: { correlationId: scope.correlationId },
+      })
+      .pipe(Effect.provide(recordedStaffWriters));
     expect(nextQuery).toBe(script.length);
     expect(harness.snapshot().evidenceWrites).toBe(1);
+    // Adding, updating and removing the address write its staff entry in the same transaction, from the routine rows.
+    expect(staffWrites.map((write) => [write.kind, write.resourceId, write.version])).toEqual([
+      ['upsert', savedAddressRef.resourceId, '2'],
+      ['upsert', savedAddressRef.resourceId, '2'],
+      ['tombstone', savedAddressRef.resourceId, '2'],
+    ]);
   }).pipe(Effect.scoped, Effect.provide(nodeCryptoLayer)),
 );
 
@@ -445,7 +468,7 @@ it.effect('forwards trusted attribution and attaches outbox only for a material 
     });
     expect(unchangedCollector.snapshot().domainEvents).toHaveLength(0);
     expect(unchangedCollector.snapshot().outboxMessages).toHaveLength(0);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
+  }).pipe(Effect.provide([nodeCryptoLayer, UnrecordedStaffWritersLive])),
 );
 
 it.effect('does not attach a duplicate add event when an exact business replay is reused', () =>
@@ -497,7 +520,7 @@ it.effect('does not attach a duplicate add event when an exact business replay i
     expect(evidence.dataAccessEvents).toHaveLength(1);
     expect(evidence.domainEvents).toHaveLength(0);
     expect(evidence.outboxMessages).toHaveLength(0);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
+  }).pipe(Effect.provide([nodeCryptoLayer, UnrecordedStaffWritersLive])),
 );
 
 it.effect('records the contributing Party Contact Point read for add and update', () =>
@@ -582,5 +605,5 @@ it.effect('records the contributing Party Contact Point read for add and update'
         }),
       );
     }
-  }).pipe(Effect.provide(nodeCryptoLayer)),
+  }).pipe(Effect.provide([nodeCryptoLayer, UnrecordedStaffWritersLive])),
 );
