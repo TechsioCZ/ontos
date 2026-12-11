@@ -1291,6 +1291,15 @@ export interface InMemoryCoreSearchStaffCorpusInput {
   /** Identity of the corpus scope; every page request names exactly this unit. */
   readonly corpus: CoreSearchProjectionUnit;
   /**
+   * The in-memory stand-in of the owners' visibility functions: the record ids `sqlFunction` names
+   * for `principalId` in `scope`. Absent: every owner function names nothing.
+   */
+  readonly ownerVisible?: (
+    sqlFunction: string,
+    principalId: string,
+    scope: Pick<OperationalScope, 'legalEntityId' | 'tenantId'>,
+  ) => ReadonlySet<string>;
+  /**
    * The units offered to the corpus, as Core provisions them: only the admitted ones
    * (`admitCoreSearchStaffRegistration` is `indexed`) are registered, each with its declared
    * company scope and its registration fingerprint.
@@ -1804,6 +1813,7 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         // One snapshot of the epochs, rows and dictionary ids: hits, counts and cursor are taken from it alone.
         const visibility: CoreSearchStaffVisibility = {
           authorization: servable,
+          ownerVisible: (sqlFunction) => input.ownerVisible?.(sqlFunction, scope.principalId, scope) ?? new Set(),
           servingEpochs: new Map([...epochs].map(([unitKey, { serving }]) => [unitKey, serving])),
         };
         const servingOf = (unitKey: string): string =>

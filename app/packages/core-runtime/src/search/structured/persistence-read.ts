@@ -77,7 +77,12 @@ import {
   structuredStaffVisibleKeysStatement,
   structuredTypoLookupStatement,
 } from './sql/candidates.ts';
-import type { StructuredSqlPlan, StructuredSqlScope, StructuredSqlVisibility } from './sql/candidates.ts';
+import type {
+  StructuredSqlAuthorizedUnit,
+  StructuredSqlPlan,
+  StructuredSqlScope,
+  StructuredSqlVisibility,
+} from './sql/candidates.ts';
 import { structuredCountColumn } from './sql/counts.ts';
 import {
   structuredHitMetric,
@@ -788,17 +793,26 @@ const publicTypoSource = (transaction: CoreTransaction, scope: StructuredSqlScop
 });
 
 /** The caller's authorized units as the population reads them. */
-const staffVisibility = (authorization: CoreSearchStaffAuthorization): StructuredSqlVisibility => ({
-  units: authorization.units.map((unit) => ({
-    hiddenTitle: unit.hiddenTitle,
-    hiddenWeightClasses: unit.hiddenWeightClasses,
-    legalEntityIds: unit.legalEntityIds,
-    predicate: unit.predicate,
-    registrationFingerprint: unit.registrationFingerprint,
-    tenantWide: unit.tenantWide,
-    unit: unit.unit,
-    unitKey: coreSearchStaffUnitKey(unit.unit),
-  })),
+const staffVisibility = (
+  authorization: CoreSearchStaffAuthorization,
+  principalId: string,
+): StructuredSqlVisibility => ({
+  units: authorization.units.map((unit) => {
+    const authorized: StructuredSqlAuthorizedUnit = {
+      hiddenTitle: unit.hiddenTitle,
+      hiddenWeightClasses: unit.hiddenWeightClasses,
+      legalEntityIds: unit.legalEntityIds,
+      predicate: unit.predicate,
+      registrationFingerprint: unit.registrationFingerprint,
+      tenantWide: unit.tenantWide,
+      unit: unit.unit,
+      unitKey: coreSearchStaffUnitKey(unit.unit),
+    };
+    // An owner-checked unit is admitted only through its owner's function, asked for the read's principal.
+    return unit.ownerFunction === undefined
+      ? authorized
+      : { ...authorized, owner: { principalId, sqlFunction: unit.ownerFunction } };
+  }),
 });
 
 /**
@@ -1015,7 +1029,7 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   const population =
     staff === undefined
       ? { scope: structuredScope }
-      : { scope: structuredScope, visibility: staffVisibility(staff.servable) };
+      : { scope: structuredScope, visibility: staffVisibility(staff.servable, read.scope.principalId) };
   const compiled = yield* compileStructuredQuery({
     lexicalScope: binding.lexicalScope,
     lexicon: read.lexicon,

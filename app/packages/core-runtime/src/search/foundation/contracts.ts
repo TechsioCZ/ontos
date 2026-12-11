@@ -871,6 +871,12 @@ export interface CoreSearchStaffAuthorizedUnit {
   readonly hiddenWeightClasses: readonly CoreSearchWeightClass[];
   /** The companies whose entries this decision admits. */
   readonly legalEntityIds: readonly string[];
+  /**
+   * The unit's owner visibility function (`CoreSearchStaffOwnerVisibility.sqlFunction`), present
+   * exactly for an owner-checked unit: an entry is admitted only when the function, asked for the
+   * scope's principal, names its record.
+   */
+  readonly ownerFunction?: string;
   readonly predicate: ListAccessPredicate;
   /**
    * `coreSearchStaffRegistrationFingerprint` of the registration the decision was taken under. The
@@ -888,6 +894,12 @@ export interface CoreSearchStaffAuthorization {
 /** What decides the visible population of one read: authorization and each unit's serving epoch. */
 export interface CoreSearchStaffVisibility {
   readonly authorization: CoreSearchStaffAuthorization;
+  /**
+   * The record ids an owner visibility function names for the read's principal, by function name
+   * (the in-memory stand-in of the function PostgreSQL calls in the page statement); a function it
+   * does not know names nothing.
+   */
+  readonly ownerVisible?: (sqlFunction: string) => ReadonlySet<string>;
   /** Serving epoch by `coreSearchStaffUnitKey`; a unit without one serves nothing. */
   readonly servingEpochs: ReadonlyMap<string, string>;
 }
@@ -908,6 +920,7 @@ export interface CoreSearchStaffHiddenFields {
 export const coreSearchStaffHiddenFields = (
   columns: CoreSearchStaffEntryColumns | undefined,
   visibility: CoreSearchStaffVisibility,
+  resourceId?: string,
 ): CoreSearchStaffHiddenFields | undefined => {
   if (columns === undefined) {
     return undefined;
@@ -918,10 +931,12 @@ export const coreSearchStaffHiddenFields = (
   }
   const { legalEntityId } = columns;
   const admitting = visibility.authorization.units.filter(
-    ({ legalEntityIds, predicate, tenantWide, unit }) =>
+    ({ legalEntityIds, ownerFunction, predicate, tenantWide, unit }) =>
       coreSearchStaffUnitKey(unit) === unitKey &&
       (legalEntityId === undefined ? tenantWide : legalEntityIds.includes(legalEntityId)) &&
-      evaluateListAccessPredicate(predicate, columns.listAccess),
+      evaluateListAccessPredicate(predicate, columns.listAccess) &&
+      (ownerFunction === undefined ||
+        (resourceId !== undefined && visibility.ownerVisible?.(ownerFunction).has(resourceId) === true)),
   );
   return admitting.length === 0
     ? undefined
@@ -1081,7 +1096,7 @@ export const coreSearchStaffVisibleDocuments = (
   profile: Pick<CoreSearchStructuredProfile, 'roles'>,
 ): readonly StructuredIndexDocument[] =>
   documents.flatMap((document) => {
-    const hidden = coreSearchStaffHiddenFields(document.staff, visibility);
+    const hidden = coreSearchStaffHiddenFields(document.staff, visibility, document.resourceId);
     return hidden === undefined ? [] : [coreSearchStaffCallerDocument(document, hidden, profile)];
   });
 
@@ -1249,16 +1264,21 @@ export interface CoreSearchStaffListRead {
 }
 
 /**
- * The owner's batched staff visibility read of a unit whose record visibility Core Access cannot
- * evaluate alone: given record ids of the unit, it answers which of them the caller may see, by the
- * same rules as the owner's detail read. Its presence makes the unit owner-checked: Core's page is a
- * candidate set, and no candidate leaves the server before this read admitted it.
+ * The owner's published staff visibility function of a unit whose record visibility Core Access
+ * cannot evaluate alone (DATABASE_TRUST_BOUNDARIES, "Owner-published read functions"):
+ * `<schema>.<name>(principal uuid) returns setof text`, STABLE and read-only, granted to
+ * `ontos_runtime`. It answers the record ids of the unit the principal may see in the Tenant and
+ * company of the session scope, by the same rules as the owner's detail read. Its presence makes the
+ * unit owner-checked: Core's page statement admits an entry of the unit only when the function names
+ * it, in the page's own snapshot, so hidden records never leave PostgreSQL and every count is exact.
  */
 export interface CoreSearchStaffOwnerVisibility {
-  /** The read's path under the owner's API base (`/reads/<name>`). */
-  readonly path: string;
-  readonly readKey: string;
+  /** Schema-qualified function name (`coreSearchStaffOwnerFunctionPattern`). */
+  readonly sqlFunction: string;
 }
+
+/** The grammar of an owner visibility function name: one lowercase schema and one lowercase name. */
+export const CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN = /^[a-z][a-z\d_]{0,62}\.[a-z][a-z\d_]{0,62}$/u;
 
 /**
  * One unit offered to a staff corpus: its identity, what its owner declares, the field mapping, the
@@ -1426,7 +1446,7 @@ export const coreSearchStaffRegistrationFingerprint = (
             .toSorted(([left], [right]) => compareCoreSearchText(left, right)),
           ...(listRead.legalEntityScope === undefined ? [] : [listRead.legalEntityScope]),
         ],
-    ...(ownerVisibility === undefined ? [] : [[ownerVisibility.readKey, ownerVisibility.path]]),
+    ...(ownerVisibility === undefined ? [] : [[ownerVisibility.sqlFunction]]),
   ]);
 
 /**

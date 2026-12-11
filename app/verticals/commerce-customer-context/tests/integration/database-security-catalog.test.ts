@@ -212,6 +212,7 @@ const grantedRoutines = [
   'revoke_access',
   'staff_search_customer_groups',
   'staff_search_saved_addresses',
+  'staff_search_visible_saved_addresses',
   'stage_invitation_claim_proof_delivery',
   'submit_purchase_approval_request',
   'terminate_portal_enrollment',

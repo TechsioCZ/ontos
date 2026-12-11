@@ -70,12 +70,11 @@ export interface OntosSearchUnitCarrier {
 }
 
 /**
- * The owner's batched visibility read of an owner-checked unit: the owner deployment it is served by
- * and its path there. Every Core candidate of the unit is released only when this read admits it.
+ * The owner's published visibility function of an owner-checked unit (`CoreSearchStaffOwnerVisibility`):
+ * Core's page statement admits an entry of the unit only when it names the record for the caller.
  */
 export interface OntosSearchOwnerCheck {
-  readonly appId: string;
-  readonly path: string;
+  readonly sqlFunction: string;
 }
 
 /** An indexed unit: searched for a caller its governed read declaration admits. */
@@ -314,7 +313,7 @@ const adoptUnit = (
     indexed:
       ownerVisibility === undefined
         ? indexed
-        : { ...indexed, ownerCheck: { appId: contract.deployment.appId, path: ownerVisibility.path } },
+        : { ...indexed, ownerCheck: { sqlFunction: ownerVisibility.sqlFunction } },
     kind: 'indexed',
   };
 };

@@ -190,7 +190,6 @@ import {
 import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { ModuleApiTransportLive } from '../src/module-api/transport.ts';
 import { OwnerResourceGateway, OwnerResourceGatewayLive } from './modules/owner-resource-gateway.ts';
-import { OntosSearchOwnerGatewayLive } from './modules/owner-visibility-gateway.ts';
 import {
   admitSymmyCaller,
   SymmyHostMount,
@@ -3627,11 +3626,10 @@ export const makeShellAuthenticationApiRuntime = (
   const identityLifecycleLayer = IdentityLifecycleLive.pipe(
     Layer.provide(Layer.mergeAll(actionRuntimeLayer, runtimeApiKeyServiceLive, runtimePrincipalResolverLive)),
   );
-  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; it asks an owner
-  // only the batched visibility of its owner-checked candidates, as the caller.
+  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; an owner-checked
+  // unit's owner visibility function runs inside Core's page statement, so no owner is called.
   const ontosSearchFactoryLayer = OntosSearchFactoryLive.pipe(
     Layer.provide(OntosSearchCorpusLive.pipe(Layer.provide(runtimeCorePersistenceLive))),
-    Layer.provide(OntosSearchOwnerGatewayLive.pipe(Layer.provide(shellReadAuthorityLayer))),
   );
   const shellGovernedReadsLayer = Layer.unwrap(
     Effect.gen(function* composeShellGovernedReads() {
