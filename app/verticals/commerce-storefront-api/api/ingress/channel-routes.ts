@@ -226,10 +226,17 @@ export const channelRouteKeys = Struct.keys(channelRoutes);
  * optional customer account read at the portal realm, and the owner itself.
  */
 export const DEMO_OWNER_REQUESTS_ROUTE = 'demo-owner-requests.relay';
-export type EdgeRouteKey = ChannelRouteKey | typeof DEMO_OWNER_REQUESTS_ROUTE;
+/** Demo divergence: the demo storefronts' live-changes stream, relayed from the Shell once admitted. */
+export const DEMO_LIVE_CHANGES_ROUTE = 'demo-owner-requests.live-changes';
+export type EdgeRouteKey = ChannelRouteKey | typeof DEMO_OWNER_REQUESTS_ROUTE | typeof DEMO_LIVE_CHANGES_ROUTE;
 
 const edgeRoutes = {
   ...channelRoutes,
+  [DEMO_LIVE_CHANGES_ROUTE]: {
+    channels: ['B2C', 'B2B'],
+    form: 'publicRead',
+    ownerCalls: ['storefront-registry.api.current-storefront-application', 'shell-super-app live changes'],
+  },
   [DEMO_OWNER_REQUESTS_ROUTE]: {
     body: 'question',
     channels: ['B2C', 'B2B'],
@@ -245,7 +252,7 @@ export const edgeRouteKeys = Struct.keys(edgeRoutes);
 export const edgeRoute = (routeKey: EdgeRouteKey): ChannelRouteDeclaration => edgeRoutes[routeKey];
 
 /** What a route's body is: `question` when the body is the whole free-text question of a public read. */
-export const channelRouteBody = (routeKey: EdgeRouteKey): ChannelRouteDeclaration['body'] => edgeRoutes[routeKey].body;
+export const channelRouteBody = (routeKey: EdgeRouteKey): ChannelRouteDeclaration['body'] => edgeRoute(routeKey).body;
 
 /** The least owner attempt budget a route's configuration may state. */
 export const channelRouteOwnerAttempts = (routeKey: EdgeRouteKey): number => {
