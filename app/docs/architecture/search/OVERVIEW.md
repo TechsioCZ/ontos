@@ -241,7 +241,10 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
   - a separate `release_deadline`: the earliest other time edge, e.g. a merchandising schedule or the end of the
     material basis.
 - One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**.
-  - Publication order is always: Core commit first, then `seal_lane`. Never the reverse.
+  - Publication order is always: Core commit first, then `seal_lane`. Never the reverse. Before the Core commit the
+    runner stages the exact seal it will write as the lane's `successor` (same lease, run and seal-revision fence as
+    `seal_lane`). A storefront read that finds Core already at the successor's generation and revisions serves the
+    successor, so no read falls between the Core commit and the seal.
   - A **rebuild** builds a new Core generation from fresh owner reads, activates it, seals and promotes the lane.
   - A **catch-up** applies one Catalog impact set of at most 1,000 Products as one Core covered change: one change
     key, one coverage proof, one owner checkpoint and one transaction. A larger set is a rebuild.
@@ -251,11 +254,22 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
     service and abandons its running runs in one transaction. A run of an older epoch cannot seal or promote.
     Recovery then rebuilds every tuple of that seller from the root. Other sellers are untouched.
 - **Freshness**: an owner commit wakes the runner through a Core outbox primitive. Freshness is measured from the
-  owner commit to the last affected serving lane. For up to five minutes from the seal's start, a Catalog-only
-  change with a complete Product-local impact suffix can serve unaffected hits while the runner catches up, without
-  publishing stale totals, facets, or complete-set evidence. Shared impacts, freshness gaps, or changed admission,
-  classification, or policy evidence still require a fresh seal. Bulk changes above 1,000 Products use the rebuild until an
-  owner-certified bulk protocol exists.
+  owner commit to the last affected serving lane. For up to five minutes after the oldest Catalog change the lane has
+  not applied (Catalog dates each impact in its ledger, so the age of the seal does not matter), a Catalog-only
+  change with a complete, keyed impact suffix can serve unaffected hits while the runner catches up, without
+  publishing stale totals, facets, or complete-set evidence. Every impact of the suffix must name a Product or a
+  shared Category, Brand or Attribute Definition (Catalog records that key on the shared marker; the tenant-wide
+  classification counters move only beside such a change and drop nothing). Catalog's Guest fence answers which
+  presented Products any of them touches: the Product itself, a Product assigned anywhere in a changed Category's
+  subtree, assigned to a changed Brand, or with values of a changed Attribute Definition. Those are dropped; the
+  sealed classification stands for the rest. A read refused because its publication moved runs again against the
+  new one. An Assortment policy write (a rule or Binding, such as the pair that publishes a Product) moves the
+  tenant's decision-set generation; while the runner reseals, Assortment decides every presented Product again under
+  the live policy and drops the ones it does not admit now (a Product a Category rule could decide is dropped, since
+  this decision reads no Catalog classification). A newly published Product appears once the runner indexes it.
+  Unkeyed shared impacts (field grants, labels, unit bindings, product types, units), freshness gaps, or changed
+  admission evidence still require a fresh seal. Bulk changes above 1,000 ledger impacts use the
+  rebuild until an owner-certified bulk protocol exists.
 
 Configuration (merchandising, lexicon, facets) has revisions with explicit draft, active and pin states, changed by
 compare-and-set. A preview of a proposed revision runs through the same pipeline as live search (see below).

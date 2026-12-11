@@ -443,7 +443,7 @@ const realAccess = (held: boolean): ShellAccessGate => {
   return makeAccessDecisionService({
     authorityFor: () => makeAuthority(authority).port,
     check: makeCheck({ authority }).port,
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
   });

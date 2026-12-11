@@ -117,9 +117,30 @@ window_start="$(date +%s.%N)"
 cpu_before="$(cpu_stat)"
 snapshot start
 
+# The host serves the Shell and the owners from several processes each (app/scripts/zerops/http-processes.mts); the
+# traces and profiles below follow the first Shell process and the busiest other one, the CPU per role counts them all.
 shell_pid="$(printf '%s\n' "ps -o pid,args | awk '/serve-units[.]mts shell-super-app\$/ {print \"SHELL_PID=\" \$1}'" |
-  remote | sed -n 's/^SHELL_PID=//p')"
-[[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no single Shell process: $shell_pid" >&2; exit 1; }
+  remote | sed -n 's/^SHELL_PID=//p' | head -n 1)"
+[[ "$shell_pid" =~ ^[0-9]+$ ]] || { echo "no Shell process: $shell_pid" >&2; exit 1; }
+# CPU ticks (USER_HZ, 100 a second) of every app process by role: role, processes, ticks.
+role_ticks() {
+  cat <<'SH' | remote
+for p in /proc/[0-9]*; do
+  cmd="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" || continue
+  case "$cmd" in
+    *serve-units.mts\ shell-super-app\ ) role=shell ;;
+    *serve-units.mts*) role=owners ;;
+    *app-host.mts*) role=host ;;
+    *worker.mjs*) role=outbox ;;
+    *) continue ;;
+  esac
+  set -- $(cut -d' ' -f14,15 "$p/stat" 2>/dev/null)
+  echo "$role $(( ${1:-0} + ${2:-0} ))"
+done | awk '{n[$1]++; t[$1] += $2} END {for (r in n) print r, n[r], t[r]}' | sort
+SH
+}
+roles_before="$(role_ticks)"
+roles_before_at="$(date +%s.%N)"
 # Node processes of the app container by cumulative CPU ticks: pid, ticks, RSS MB, the program's own name only.
 procs() {
   cat <<'SH' | remote
@@ -135,12 +156,6 @@ SH
 echo '### App node processes (pid, CPU ticks so far, RSS MB, program)'
 procs | tee "$OUT/procs.txt"
 
-echo "### SQL the Shell sent per storefront request (${WINDOW} s)"
-{ printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
-  printf 'rm -f /tmp/ontos-trace-stop\n(sleep %s; touch /tmp/ontos-trace-stop) &\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$WINDOW" "$shell_pid"
-} | remote >"$OUT/trace.txt" 2>&1 || true
-sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120
-
 profile() { # profile PID NAME
   { printf "cat >/tmp/ontos-shell-profile.mjs <<'JS'\n"; cat "$here/shell-profile.mjs"; printf 'JS\n'
     printf 'rm -f /tmp/ontos-profile-stop\n(sleep %s; touch /tmp/ontos-profile-stop) &\nnode /tmp/ontos-shell-profile.mjs %s /tmp/ontos-profile-stop /tmp/ontos-%s.cpuprofile\n' "$WINDOW" "$1" "$2"
@@ -148,13 +163,41 @@ profile() { # profile PID NAME
   echo "cat /tmp/ontos-$2.cpuprofile && rm -f /tmp/ontos-$2.cpuprofile /tmp/ontos-shell-profile.mjs /tmp/ontos-profile-stop" |
     remote >"$OUT/$2.cpuprofile" 2>/dev/null || true
   echo "### CPU profile of $2 (pid $1, ${WINDOW} s)"
-  sed -n '/^profile /,$p' "$OUT/profile-$2.txt" | head -n 75
+  # The summary is cut at 75 lines; the source of the busiest frames follows it in full.
+  sed -n '/^profile /,/^--- source of the busiest/p' "$OUT/profile-$2.txt" | head -n 75 || true
+  sed -n '/^--- source of the busiest/,$p' "$OUT/profile-$2.txt" || true
 }
-profile "$shell_pid" shell
 other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
-if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+relay_pid="$(awk '$4 == "app-host.mts" {print $1}' "$OUT/procs.txt" | head -n 1)"
+# `storefront hops`: time every governed hop (inbound and outbound HTTP, PostgreSQL round trips) of the relay, the
+# Shell and the owner host, then profile the owner host and the Shell; the Shell SQL trace is skipped.
+if tail -n 1 "$here/diagnose-search.request" | grep -q '^storefront hops'; then
+  echo "### Governed hops of each storefront request (${WINDOW} s; relay $relay_pid, shell $shell_pid, host $other_pid)"
+  { printf "cat >/tmp/ontos-hop-trace.mjs <<'JS'\n"; cat "$here/hop-trace.mjs"; printf 'JS\n'
+    printf 'node /tmp/ontos-hop-trace.mjs %s /tmp/ontos-hops.json %s %s %s >&2\ncat /tmp/ontos-hops.json\nrm -f /tmp/ontos-hop-trace.mjs /tmp/ontos-hops.json\n' \
+      "$WINDOW" "$relay_pid" "$shell_pid" "$other_pid"
+  } | remote >"$OUT/times-hops.txt" 2>"$OUT/hops.log" || true
+  grep -E '^(hops|records|tracing)' "$OUT/hops.log" || tail -n 5 "$OUT/hops.log"
+  node "$here/hop-report.mjs" "$OUT/times-hops.txt" "$relay_pid" relay "$shell_pid" shell "$other_pid" host || true
+  if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+  profile "$shell_pid" shell
+else
+echo "### SQL the Shell sent per storefront request (${WINDOW} s)"
+{ printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
+  printf 'rm -f /tmp/ontos-trace-stop\n(sleep %s; touch /tmp/ontos-trace-stop) &\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$WINDOW" "$shell_pid"
+} | remote >"$OUT/trace.txt" 2>&1 || true
+sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120 || true
+
+  profile "$shell_pid" shell
+  if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+fi
 
 window_end="$(date +%s.%N)"
+roles_after="$(role_ticks)"
+roles_after_at="$(date +%s.%N)"
+echo "### CPU per role in the window (epoch $roles_before_at to $roles_after_at; divide by the requests driven then)"
+join <(printf '%s\n' "$roles_before" | sort) <(printf '%s\n' "$roles_after" | sort) |
+  awk '{printf "  %-7s %d processes  %8.1f s CPU\n", $1, $4, ($5 - $3) / 100}'
 snapshot window
 cpu_after="$(cpu_stat)"
 sessions_after="$(psqlq -c "select sessions from pg_stat_database where datname = current_database()")"

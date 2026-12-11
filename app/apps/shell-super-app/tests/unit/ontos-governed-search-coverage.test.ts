@@ -2,15 +2,15 @@ import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import type { CoreSearchResourceRef } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { callOkSchema, declaredCall, moduleOperation } from '@app/core-runtime/sdk';
-import { OwnerReadAccess } from '@app/core-runtime/search/coverage/access';
+import { OwnerReadAccess } from '@app/core-runtime/search/owner-coverage/access';
 import {
   OwnerCoverageOperationKeySchema,
   OwnerReadPageSchema,
   OwnerReadRequestSchema,
   SearchOwnerModuleIdSchema,
-} from '@app/core-runtime/search/coverage/contract';
-import type { OwnerReadPage } from '@app/core-runtime/search/coverage/contract';
-import type { OwnerReadPageInput } from '@app/core-runtime/search/coverage/runtime';
+} from '@app/core-runtime/search/owner-coverage/contract';
+import type { OwnerReadPage } from '@app/core-runtime/search/owner-coverage/contract';
+import type { OwnerReadPageInput } from '@app/core-runtime/search/owner-coverage/runtime';
 import { RelationshipAccess } from '@app/core-runtime/search/relations/access';
 import {
   OwnerRelationIdSchema,

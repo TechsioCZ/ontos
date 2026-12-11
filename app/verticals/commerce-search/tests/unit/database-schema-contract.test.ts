@@ -32,6 +32,7 @@ import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
   LANE_BUILD_ROUTINE_SQL,
+  LANE_SUCCESSOR_ROUTINE_SQL,
   PROMOTE_LANE_REPLACEMENT_SQL,
   RECOVER_SELLER_SQL,
   RUNNER_WIRING_ROUTINE_SQL,
@@ -369,6 +370,7 @@ describe('Commerce Search database contract', () => {
       'retire_slice(uuid, uuid, uuid)',
       'rotate_requests(uuid, uuid, text, uuid[])',
       'seal_lane(uuid, uuid, uuid, jsonb, uuid, text, text, text, text, timestamptz, timestamptz, text, text, bigint, jsonb, bigint, bigint, timestamptz)',
+      'stage_lane_successor(uuid, uuid, uuid, jsonb, bigint, text)',
       'upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb)',
       'write_reconcile_pass(uuid, uuid, text, jsonb, bigint, bigint)',
       'write_run_record(uuid, uuid, text, uuid, text, jsonb, jsonb)',
@@ -452,8 +454,8 @@ describe('Commerce Search database contract', () => {
 
   it('installs the lane Core basis once after configuration', () => {
     const folders = migrationFolders();
-    const [configuration, folder] = folders.slice(-4, -2);
-    expect(folders).toHaveLength(8);
+    const [configuration, folder] = folders.slice(-5, -3);
+    expect(folders).toHaveLength(9);
     expect(configuration).toBe('20261205000649_configuration_lane_routines');
     expect(folder).toMatch(/_lane_core_basis$/u);
     const finalSnapshot = decodeSnapshot(snapshot(folder));
@@ -528,7 +530,7 @@ describe('Commerce Search database contract', () => {
 
   it('installs the runner wiring routines, the reconcile pass and the notice generation after the lane Core basis', () => {
     const folders = migrationFolders();
-    const [laneCoreBasis, folder] = folders.slice(-3, -1);
+    const [laneCoreBasis, folder] = folders.slice(-4, -2);
     expect(laneCoreBasis).toMatch(/_lane_core_basis$/u);
     expect(folder).toMatch(/_runner_wiring$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -565,8 +567,8 @@ describe('Commerce Search database contract', () => {
     );
   });
 
-  it('installs the lane work read as the final migration, without schema changes', () => {
-    const [runnerWiring, folder] = migrationFolders().slice(-2);
+  it('installs the lane work read after the runner wiring, without schema changes', () => {
+    const [runnerWiring, folder] = migrationFolders().slice(-3, -1);
     expect(runnerWiring).toMatch(/_runner_wiring$/u);
     expect(folder).toMatch(/_lane_build$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
@@ -575,6 +577,30 @@ describe('Commerce Search database contract', () => {
     const predecessor = decodeSnapshot(snapshot(runnerWiring));
     expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
     expect(finalSnapshot.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('installs the lane successor column and its staging routine as the final migration', () => {
+    const [laneBuild, folder] = migrationFolders().slice(-2);
+    expect(laneBuild).toMatch(/_lane_build$/u);
+    expect(folder).toMatch(/_lane_successor$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toBe(
+      `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "successor" jsonb;\n--> statement-breakpoint\n${LANE_SUCCESSOR_ROUTINE_SQL}\n`,
+    );
+    const finalSnapshot = decodeSnapshot(snapshot(folder));
+    const predecessor = decodeSnapshot(snapshot(laneBuild));
+    expect(finalSnapshot.prevIds).toEqual([predecessor.id]);
+    expect(finalSnapshot.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(finalSnapshot.ddl).toHaveLength(predecessor.ddl.length + 1);
+    expect(finalSnapshot.ddl).toContainEqual(
+      expect.objectContaining({
+        entityType: 'columns',
+        name: 'successor',
+        notNull: false,
+        table: 'slice_lanes',
+        type: 'jsonb',
+      }),
+    );
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {
@@ -986,6 +1012,7 @@ describe('Commerce Search projection schema', () => {
         'slice_basis_key:text:false',
         'slice_id:uuid:true',
         'state:text:true',
+        'successor:jsonb:false',
         'tenant_id:uuid:true',
         'valid_from:timestamp with time zone:false',
         'valid_until:timestamp with time zone:false',

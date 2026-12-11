@@ -15,16 +15,20 @@ import { Context, Effect, Option, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
 import { refuseRedirects, withoutFollowingRedirects } from './key-transport.ts';
+import { STOREFRONT_REQUEST_HEADER } from './storefront-request.ts';
 
 export interface ApiKeyGatewayContextClientOptions {
   readonly apiKey: Redacted.Redacted;
   readonly baseUrl: string | URL;
   readonly requestCorrelation: string;
+  /** The edge-generated identifier of the storefront request this exchange serves (`STOREFRONT_REQUEST_HEADER`). */
+  readonly storefrontRequest?: string;
 }
 
 interface ApiKeyGatewayContextTransportOptions {
   readonly baseUrl: string | URL;
   readonly requestCorrelation: string;
+  readonly storefrontRequest?: string;
 }
 
 const ApiKeyGatewayContextTransport = Context.Reference<Option.Option<ApiKeyGatewayContextTransportOptions>>(
@@ -39,12 +43,16 @@ const attachTransport = HttpClient.mapRequestEffect((request) =>
     Effect.map(
       Option.match({
         onNone: () => request,
-        onSome: (options) =>
-          HttpClientRequest.setHeader(
+        onSome: (options) => {
+          const correlated = HttpClientRequest.setHeader(
             HttpClientRequest.prependUrl(request, options.baseUrl.toString()),
             'x-correlation-id',
             options.requestCorrelation,
-          ),
+          );
+          return options.storefrontRequest === undefined
+            ? correlated
+            : HttpClientRequest.setHeader(correlated, STOREFRONT_REQUEST_HEADER, options.storefrontRequest);
+        },
       }),
     ),
   ),

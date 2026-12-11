@@ -127,6 +127,7 @@ const harness = (options: RunOptions = {}) => {
   const gate = makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.succeed([]),
+      readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
       // Every company these cases name is the tenant's: the registration, not ownership, decides them.
       readCompanyOwnership: () => Effect.succeed(true),
       readConnection: () => Effect.succeed(Option.none()),
@@ -134,7 +135,7 @@ const harness = (options: RunOptions = {}) => {
       readTeamIds: () => Effect.succeed([]),
     }),
     check,
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed(candidates) },
     principalKinds: kindSource(options.kind ?? 'service'),
     workloadBindings,

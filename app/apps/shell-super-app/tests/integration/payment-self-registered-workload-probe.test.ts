@@ -461,6 +461,7 @@ it.live(
         const gate = makeAccessDecisionService({
           authorityFor: () => ({
             readCells: unavailableHumanPort,
+            readCellsMany: unavailableHumanPort,
             // The three companies this fixture inserts are its Tenant's own; any other Tenant owns none of them.
             readCompanyOwnership: ({ legalEntityId: company, tenantId: owner }) =>
               Effect.succeed(
@@ -471,7 +472,7 @@ it.live(
             readTeamIds: unavailableHumanPort,
           }),
           check: { checkBulk: unavailableHumanPort },
-          decisionLog: { record: unavailableHumanPort },
+          decisionLog: { record: unavailableHumanPort, recordAll: unavailableHumanPort },
           legalEntities: { listCandidateIds: unavailableHumanPort },
           principalKinds: makeDrizzleAccessPrincipalKinds({
             ...runtime,

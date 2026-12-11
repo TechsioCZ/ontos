@@ -6,6 +6,7 @@ import type {
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { describe, expect, it } from 'effect-rstest';
 import { DateTime, Effect, Predicate, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 
 import { makeMarketRetirementImpactAuthority } from '../../src/integrations/market-retirement-impact.ts';
 
@@ -82,7 +83,7 @@ const verified: Extract<MarketAffectedUseAssessmentResponse, { readonly outcome:
 };
 
 describe('Market retirement production authority', () => {
-  it.effect(
+  it.live(
     'calls the Customer Context published client with exact Market scope and maps complete current evidence',
     () =>
       Effect.gen(function* completeEvidence() {
@@ -134,7 +135,26 @@ describe('Market retirement production authority', () => {
       }),
   );
 
-  it.effect('reserves exact fresh evidence and commits or releases with server-issued token and version', () =>
+  it.effect('assesses a retirement effective later as of now and keeps its own effective instant', () =>
+    Effect.gen(function* futureRetirement() {
+      const now = '2026-11-30T23:59:59.500Z';
+      yield* TestClock.setTime(Date.parse(now));
+      const payloads: MarketAffectedUseAssessmentRequest[] = [];
+      const authority = makeMarketRetirementImpactAuthority((payload) => {
+        payloads.push(payload);
+        return Effect.succeed({ ...verified, evaluatedAt: payload.evaluatedAt });
+      });
+
+      const result = yield* authority.assessRetirementImpact(input);
+
+      // Customer Context refuses an evaluation instant it has not reached; the Market retires at its own instant.
+      expect(payloads).toEqual([{ ...request, evaluatedAt: now }]);
+      expect(result.effectiveAt).toBe(effectiveAt);
+      expect(result.providers.map((provider) => provider.effectiveAt)).toEqual([effectiveAt]);
+    }),
+  );
+
+  it.live('reserves exact fresh evidence and commits or releases with server-issued token and version', () =>
     Effect.gen(function* reservationLifecycle() {
       const calls: {
         readonly compositionRevision: string;
@@ -238,7 +258,7 @@ describe('Market retirement production authority', () => {
     }),
   );
 
-  it.effect('fails closed when reservation evidence is unavailable or mismatched', () =>
+  it.live('fails closed when reservation evidence is unavailable or mismatched', () =>
     Effect.gen(function* reservationFailures() {
       const unavailableFailure = yield* makeMarketRetirementImpactAuthority(
         () => Effect.succeed(verified),
@@ -267,7 +287,7 @@ describe('Market retirement production authority', () => {
     }),
   );
 
-  it.effect('keeps owner rejection, stale evidence, and owner unavailability distinct', () =>
+  it.live('keeps owner rejection, stale evidence, and owner unavailability distinct', () =>
     Effect.gen(function* typedFailures() {
       const outcomes: readonly [
         MarketAffectedUseAssessmentResponse,
@@ -313,59 +333,57 @@ describe('Market retirement production authority', () => {
     }),
   );
 
-  it.effect(
-    'fails closed on transport failure, mismatched scope, stale boundaries, and incomplete source evidence',
-    () =>
-      Effect.gen(function* invalidEvidence() {
-        const cases = [
-          {
-            ...verified,
-            marketRevision: 2,
-          },
-          {
-            ...verified,
-            nextApplicabilityBoundary: effectiveAt,
-          },
-          {
-            ...verified,
-            sourceEvidence: [],
-          },
-          {
-            ...verified,
-            sourceEvidence: [sourceEvidence, sourceEvidence],
-          },
-          {
-            ...verified,
-            sourceEvidence: [
-              {
-                ...sourceEvidence,
-                completenessEvidence: {
-                  ...sourceEvidence.completenessEvidence,
-                  ownerRevision: 'customer-context:revision:older',
-                },
+  it.live('fails closed on transport failure, mismatched scope, stale boundaries, and incomplete source evidence', () =>
+    Effect.gen(function* invalidEvidence() {
+      const cases = [
+        {
+          ...verified,
+          marketRevision: 2,
+        },
+        {
+          ...verified,
+          nextApplicabilityBoundary: effectiveAt,
+        },
+        {
+          ...verified,
+          sourceEvidence: [],
+        },
+        {
+          ...verified,
+          sourceEvidence: [sourceEvidence, sourceEvidence],
+        },
+        {
+          ...verified,
+          sourceEvidence: [
+            {
+              ...sourceEvidence,
+              completenessEvidence: {
+                ...sourceEvidence.completenessEvidence,
+                ownerRevision: 'customer-context:revision:older',
               },
-            ],
-          },
-        ] satisfies readonly MarketAffectedUseAssessmentResponse[];
+            },
+          ],
+        },
+      ] satisfies readonly MarketAffectedUseAssessmentResponse[];
 
-        for (const response of cases) {
-          const failure = yield* makeMarketRetirementImpactAuthority(() => Effect.succeed(response))
-            .assessRetirementImpact(input)
-            .pipe(Effect.flip);
-          expect(
-            Predicate.isTagged(failure, 'MarketRetirementImpactAssessmentStale') ||
-              Predicate.isTagged(failure, 'MarketRetirementImpactAssessmentUnavailable'),
-          ).toBe(true);
-        }
-
-        const transportFailure = yield* makeMarketRetirementImpactAuthority(() => Effect.fail('offline'))
+      for (const response of cases) {
+        const failure = yield* makeMarketRetirementImpactAuthority(() => Effect.succeed(response))
           .assessRetirementImpact(input)
           .pipe(Effect.flip);
-        expect(Predicate.isTagged(transportFailure, 'MarketRetirementImpactAssessmentUnavailable')).toBe(true);
-      }),
+        expect(
+          Predicate.isTagged(failure, 'MarketRetirementImpactAssessmentStale') ||
+            Predicate.isTagged(failure, 'MarketRetirementImpactAssessmentUnavailable'),
+        ).toBe(true);
+      }
+
+      const transportFailure = yield* makeMarketRetirementImpactAuthority(() => Effect.fail('offline'))
+        .assessRetirementImpact(input)
+        .pipe(Effect.flip);
+      expect(Predicate.isTagged(transportFailure, 'MarketRetirementImpactAssessmentUnavailable')).toBe(true);
+    }),
   );
 
-  it.effect('refuses a parked reservation proposal instead of accepting or advancing reservation work', () =>
+  it.live('refuses a parked reservation proposal instead of accepting or advancing reservation work', () =>
     Effect.gen(function* parkedReservationProposal() {
       const parkedProposal = Schema.decodeSync(ActionProposalAcceptedSchema)({
         _tag: 'ActionProposalAccepted',

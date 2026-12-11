@@ -245,11 +245,15 @@ zerops:
         # Container-local: written at the container's first app-host start. A process restarted inside a container
         # that a newer release superseded never publishes its old release again (scripts/zerops/supersede-drain.mts).
         ONTOS_APP_HOST_BOOT_MARKER: /tmp/ontos-app-host-first-boot
-        # DEV's db18 has 150 slots shared by the serving and candidate releases, SpiceDB and
-        # the migrator. Startup touches several isolated logins and deadline-specific pools;
-        # release idle burst connections before the candidate verifies its protected logins.
-        ONTOS_DATABASE_POOL_IDLE_TIMEOUT_MILLIS: '10000'
-        ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '3'
+        # The cap bounds every pool of a process (packages/core-runtime/src/db/pool-configuration.ts): the Shell's
+        # runtime pool and Commerce Search's request pool (40 each by design) get 20, every other pool keeps its own
+        # smaller size. The app host serves the owners and the Shell from several processes each and divides this cap
+        # between the processes of a set (scripts/zerops/http-processes.mts), so the release total stays the same.
+        # DEV's db18 holds 8 to 15 GiB, so Zerops gives it 400 max_connections (ops/zerops-dev/resources.mjs). One
+        # release opens at most about 180 at its pools' maxima, idle ones close after a minute: a serving and a
+        # candidate release, SpiceDB's 30, the migrator and 7 reserved stay inside.
+        ONTOS_DATABASE_POOL_IDLE_TIMEOUT_MILLIS: '60000'
+        ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '20'
         ONTOS_DATABASE_POOL_MIN_CONNECTIONS: '2'
         ONTOS_DATABASE_POOL_SHARED: 'true'
         # The canonical demo owns the AKROS demo fixtures: the host discovers their customer source before migrations
@@ -261,6 +265,9 @@ zerops:
         ONTOS_PUBLIC_ORIGIN: https://ontos-stage.web-revolution.cz
         # The demo company's pseudonymous e-shop (ŠroubShop): its staff links, e-mail links and portal sign-in.
         ONTOS_SHOP_STOREFRONT_ORIGIN: https://ontos-stage-shop.web-revolution.cz
+        # A storefront may have 50 requests in flight (the product requirement); the edge's default 32 answered the
+        # rest 429. 64 leaves room beside a 50-request burst (docs/architecture/COMMERCE_STOREFRONT_API.md).
+        ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT: '64'
         ONTOS_STOREFRONT_ORIGIN: https://ontos-stage-akros.web-revolution.cz
         # The Commerce Storefront API edge (served at <origin>/commerce-storefront-api-api): one entry per declared route
         # (verticals/commerce-storefront-api/api/ingress/channel-routes.ts), so a route without its entry answers 503.

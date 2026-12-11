@@ -65,6 +65,9 @@ Storefront Client ID or secret and can start before client provisioning is compl
 the complete client credentials and refuses the legacy API key.
 Create machine identities and keys through Shell's managed identity operations, and register external workloads
 through `register-stage-workloads.mts`; do not add SQL grants or hand-written authorization relationships.
+For a newly registered client, register its `commerce.storefront-client` workload for the same selling company
+through that command, and activate `commerce.storefront-api` in the tenant through `activate-tenant-modules.mts`.
+Both are separate prerequisites: a token alone does not prove that the edge can relay a catalog request.
 
 Use `N1_LOCAL_BACKEND_ENV_PATH` and `N1_LOCAL_STOREFRONT_ENV_PATH` to select other private files. Credentials stay
 server-side and are never printed. The database and shared infrastructure still use the normal root environment.

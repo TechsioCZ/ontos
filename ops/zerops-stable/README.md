@@ -32,7 +32,7 @@ The retained storefront at `https://ontos-akros.web-revolution.cz` uses its exis
 
 All four explicit origin values remain auth/build identity metadata because the Shell requires them. Deployment targets, builds, routes and live probes derive from configured services, not that origin list.
 
-The DEV resource policy is `../zerops-dev/resources.mjs`: shared CPU, one runtime replica, measured storefront bounds, and retained app/datastore memory headroom. It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
+The DEV resource policy is `../zerops-dev/resources.mjs`: dedicated app cores, shared storefront CPU, one runtime replica, measured storefront bounds, retained app memory headroom, and db18 memory held inside one PostgreSQL connection step (400 `max_connections`, no restart on autoscaling). It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
 
 Explicit power operations share the deployment queue (`cancel-in-progress: false`):
 

@@ -18,6 +18,7 @@ import type {
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
 import { ModuleStateGate } from '@app/core-runtime';
 import type { TenantModuleEntrypoint } from '@app/core-runtime';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
 import {
   GatewayPrincipalVerifierConfiguration,
@@ -426,6 +427,9 @@ const ownerDelegation = (
 const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { correlationId } = yield* ChannelRequestIdentity;
+  // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
+  // here, so no client can make two of its requests share one (the correlation may be the client's own).
+  const storefrontRequest = yield* crypto.uuidV4();
   return Effect.fn('ChannelGateway.delegate')(function* delegate(
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
@@ -445,7 +449,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
             legalEntityScope,
             subject: { _tag: 'Assertion', sourceAssertion: token.token },
           },
-          transport,
+          { ...transport, storefrontRequest },
         ).pipe(Effect.map((issued) => ownerDelegation(issued, transport.baseUrl))),
     ).pipe(
       Effect.provideContext(channelOutboundTransport),
@@ -848,6 +852,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         duration: Duration.millis(limits.deadlineMillis),
         orElse: () => deadlineCause(routeKey, sent).pipe(Effect.flatMap(fail)),
       }),
+      // The instant this request stops being awaited, which each owner exchange is bounded by and states onward.
+      Effect.updateService(RequestDeadline, () => Option.some(startedAt + limits.deadlineMillis)),
     );
   });
 

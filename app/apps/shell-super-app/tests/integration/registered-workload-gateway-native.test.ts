@@ -43,6 +43,7 @@ import {
   OntosRegisteredWorkloadCallSchema,
   OntosRegisteredWorkloadCallsSchema,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
 } from '@app/core-runtime';
 import {
   AccessDecisionGate,
@@ -58,7 +59,7 @@ import { bootstrapScopesOf, writeBootstrapScopes } from '@app/core-runtime/acces
 import { LegalEntityIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { GatewayAssertionRedemptionInput } from '@app/core-runtime';
-import { DATABASE_POOLS, CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import {
   readVerifiedGatewayRecovery,
   readVerifiedGatewayOrganizationProcessingRead,
@@ -867,6 +868,7 @@ const nativeMachineGate = (
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: unavailableHumanPort,
+      readCellsMany: unavailableHumanPort,
       // A company is owned exactly by the Tenant this fixture inserted it for (core.legal_entities), so the foreign
       // company stays foreign to the gate as it is to the database.
       readCompanyOwnership: ({ legalEntityId, tenantId }) =>
@@ -876,7 +878,7 @@ const nativeMachineGate = (
       readTeamIds: unavailableHumanPort,
     }),
     check: { checkBulk: unavailableHumanPort },
-    decisionLog: { record: unavailableHumanPort },
+    decisionLog: { record: unavailableHumanPort, recordAll: unavailableHumanPort },
     legalEntities: { listCandidateIds: unavailableHumanPort },
     principalKinds: makeDrizzleAccessPrincipalKinds({ ...database, enrollment: SHELL_DATABASE_IDENTITY_ENROLLMENT }),
     workloadBindings: makeDrizzleAccessWorkloadBindings({

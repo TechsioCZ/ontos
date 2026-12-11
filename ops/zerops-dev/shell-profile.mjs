@@ -2,7 +2,7 @@
 // Usage, inside the container: node shell-profile.mjs <shell pid> <stop file> <profile file>
 // Opens the process's local inspector (SIGUSR1, 127.0.0.1 only), profiles until the stop file exists, closes the
 // inspector again and prints where the samples went. Workflow logs are public: function names and code locations only.
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const [pid, stopFile, profileFile] = process.argv.slice(2);
 if (!pid || !stopFile || !profileFile) throw new Error('usage: shell-profile.mjs <pid> <stop file> <profile file>');
@@ -103,3 +103,35 @@ console.log(`profile ${total.toFixed(0)} ms, idle ${idle.toFixed(0)} ms, busy ${
 console.log(`--- busy by area\n${top(areas, 30)}`);
 console.log(`--- self time\n${top(self, 50)}`);
 console.log(`--- inclusive time\n${top(inclusive, 90)}`);
+// The source behind the busiest frames of the application's own bundles: the line each frame starts at, and the module
+// the bundler named above it, so an anonymous frame of a bundle can be found in the repository.
+const sources = new Map();
+const linesOf = (url) => {
+  if (!sources.has(url)) {
+    try {
+      sources.set(url, readFileSync(new URL(url), 'utf8').split('\n'));
+    } catch {
+      sources.set(url, []);
+    }
+  }
+  return sources.get(url);
+};
+const frames = new Map();
+for (const node of profile.nodes) {
+  const { url } = node.callFrame;
+  if (url.startsWith('file://') && !url.includes('/node_modules/')) frames.set(keyOf(node), node.callFrame);
+}
+console.log('--- source of the busiest application frames');
+for (const [key, ms] of [...inclusive].filter(([key]) => frames.has(key)).sort((a, b) => b[1] - a[1]).slice(0, 30)) {
+  const { lineNumber, url } = frames.get(key);
+  const lines = linesOf(url);
+  let module = '';
+  for (let index = lineNumber; index >= Math.max(0, lineNumber - 3000); index -= 1) {
+    const match = /^\s*\/\/ ([^\s]+\.m?[jt]sx?)\s*$/u.exec(lines[index] ?? '');
+    if (match) {
+      module = match[1];
+      break;
+    }
+  }
+  console.log(`${ms.toFixed(1).padStart(9)} ms  ${key}  [${module}]\n             ${(lines[lineNumber] ?? '').trim().slice(0, 160)}`);
+}

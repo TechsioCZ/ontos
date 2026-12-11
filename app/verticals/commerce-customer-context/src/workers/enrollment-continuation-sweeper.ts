@@ -1,3 +1,4 @@
+import { forkBackgroundWork } from '@app/core-runtime/runtime/background-work';
 import { Clock, DateTime, Duration, Effect, Layer, Option, Ref, Schedule } from 'effect';
 import type { Cause } from 'effect';
 
@@ -546,7 +547,7 @@ export const CommerceEnrollmentSweptContinuationLive: Layer.Layer<
   Effect.gen(function* makeCommerceEnrollmentSweptContinuation() {
     const continuation = yield* CommerceEnrollmentContinuation;
     const sweeper = yield* commerceEnrollmentContinuationSweeperFor({ continuation });
-    yield* Effect.forkScoped(runCommerceEnrollmentContinuationSweepLoop(sweeper.sweep, LEASE_WINDOW_MS));
+    yield* forkBackgroundWork(runCommerceEnrollmentContinuationSweepLoop(sweeper.sweep, LEASE_WINDOW_MS));
     return sweeper.continuation;
   }),
 );

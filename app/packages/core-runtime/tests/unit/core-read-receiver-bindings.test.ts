@@ -277,7 +277,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
         const gate = makeAccessDecisionService({
           authorityFor: () => (holdsRight ? authority.port : deniedAuthority.port),
           check: check.port,
-          decisionLog: { record: () => Effect.void },
+          decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
           legalEntities: { listCandidateIds: () => Effect.succeed([]) },
           principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
         });
@@ -436,7 +436,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
         const gate = makeAccessDecisionService({
           authorityFor: () => makeAuthority(granted).port,
           check: makeCheck({ authority: granted }).port,
-          decisionLog: { record: () => Effect.void },
+          decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
           legalEntities: { listCandidateIds: () => Effect.succeed([]) },
           principalKinds: { readKind: () => Effect.succeed(Option.some('human')) },
         });

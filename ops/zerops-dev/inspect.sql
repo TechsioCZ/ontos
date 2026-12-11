@@ -93,3 +93,11 @@ join core.tenants tenant on tenant.tenant_id = purpose.tenant_id
 group by 1, 2
 order by 1
 limit 50;
+
+-- Connection headroom: db18's limit against what each login holds now (counts only).
+show max_connections;
+select usename, state, count(*) as connections
+from pg_stat_activity
+where backend_type = 'client backend'
+group by usename, state
+order by connections desc;

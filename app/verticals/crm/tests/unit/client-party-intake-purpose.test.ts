@@ -41,6 +41,7 @@ const gateFor = (kind: 'human' | 'service', bound: boolean) =>
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.succeed([]),
+      readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
       readCompanyOwnership: () => Effect.succeed(true),
       readConfigureBases: () => Effect.succeed([]),
       readConnection: () => Effect.succeed(Option.none()),
@@ -61,7 +62,7 @@ const gateFor = (kind: 'human' | 'service', bound: boolean) =>
       readTeamIds: () => Effect.succeed([]),
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))) },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([LegalEntityIdSchema.make(companyId)]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(kind)) },
     workloadBindings: {

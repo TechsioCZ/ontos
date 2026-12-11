@@ -9,6 +9,7 @@ import {
   openDatabasePool,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemption, GatewayAssertionRedemptionInput } from '@app/core-runtime';
+import { forkBackgroundWork } from '@app/core-runtime/runtime/background-work';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { Clock, Context, Duration, Effect, Layer, Redacted, Schedule, Schema } from 'effect';
@@ -136,7 +137,7 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
   GatewayAssertionRedemptionService,
   Effect.gen(function* makeGatewayAssertionRedemptionService() {
     const { client } = yield* GatewayAssertionRedemptionDatabase;
-    yield* Effect.forkScoped(sweepContinuously(client));
+    yield* forkBackgroundWork(sweepContinuously(client));
     return makeGatewayAssertionRedemption(client);
   }),
 );

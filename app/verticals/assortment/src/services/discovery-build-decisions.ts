@@ -61,7 +61,11 @@ const earliestPolicyBoundary = (rows: readonly OrdinaryCandidateRow[], operation
  * Storefront is not its owner's canonical identity cannot be compared with any Binding and is refused.
  */
 export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.readGuestSnapshot')(
-  function* readGuestSnapshot(transaction: DecisionSetReadTransaction, input: GuestPolicyContext) {
+  function* readGuestSnapshot(
+    transaction: DecisionSetReadTransaction,
+    input: GuestPolicyContext,
+    fence: 'LOCKED' | 'OBSERVED' = 'LOCKED',
+  ) {
     const { subject, trustedContext } = yield* Schema.decodeUnknownEffect(Schema.toType(GuestPolicyContextSchema), {
       onExcessProperty: 'error',
     })(input).pipe(Effect.mapError(decisionSetUnavailable));
@@ -98,18 +102,25 @@ export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.
       operationTime,
       storefrontResourceId: Option.some(trustedContext.storefrontRef.resourceId),
     };
-    const { policyEpoch, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
-      Effect.flatMap((lockedGeneration) =>
-        readAssortmentGuestVisibilityPopulationV1(transaction, population).pipe(
-          Effect.filterOrFail(
-            ({ generation }) => generation === lockedGeneration,
-            () => decisionSetUnavailable(),
-          ),
-          Effect.map(({ rows: populationRows }) => ({ policyEpoch: lockedGeneration, rows: populationRows })),
-        ),
-      ),
-      Effect.mapError(decisionSetUnavailable),
-    );
+    // A build locks the fence so its staged proofs hold until it releases it; a live observation never holds back a
+    // policy writer and is proved for the committed generation its one population read saw.
+    const { policyEpoch, rows } = yield* (
+      fence === 'OBSERVED'
+        ? readAssortmentGuestVisibilityPopulationV1(transaction, population).pipe(
+            Effect.map(({ generation, rows: populationRows }) => ({ policyEpoch: generation, rows: populationRows })),
+          )
+        : readDecisionSetFenceToken(transaction).pipe(
+            Effect.flatMap((lockedGeneration) =>
+              readAssortmentGuestVisibilityPopulationV1(transaction, population).pipe(
+                Effect.filterOrFail(
+                  ({ generation }) => generation === lockedGeneration,
+                  () => decisionSetUnavailable(),
+                ),
+                Effect.map(({ rows: populationRows }) => ({ policyEpoch: lockedGeneration, rows: populationRows })),
+              ),
+            ),
+          )
+    ).pipe(Effect.mapError(decisionSetUnavailable));
     const operationAt = DateTime.toEpochMillis(operationTime);
     const materialized = yield* Effect.forEach(
       rows.filter(({ effectiveFrom }) => effectiveFrom.getTime() <= operationAt),
@@ -130,6 +141,60 @@ export const readGuestDecisionSetSnapshot = Effect.fn('AssortmentDiscoveryBuild.
     return { policyEpoch, proveProduct, validUntil };
   },
 );
+
+type ProveGuestProduct = Effect.Success<ReturnType<typeof readGuestDecisionSetSnapshot>>['proveProduct'];
+
+/** The ordinary resolution of one Product against the slice's candidate set. */
+const resolveGuestProduct = Effect.fnUntraced(function* resolveGuestProduct(
+  proveProduct: ProveGuestProduct,
+  productRef: CatalogProductRef,
+  categoryClassification?: AssortmentCategoryClassification,
+) {
+  const set = yield* proveProduct(productRef);
+  const { decisionPurpose, subject, tenantId, trustedContext } = set.query;
+  const ordinaryInput = {
+    candidates: set.candidates,
+    completeness: set.completeness,
+    decisionPurpose,
+    factCurrentness: set.factCurrentness,
+    subject,
+    target: { kind: 'PRODUCT', productRef } as const,
+    tenantId,
+    trustedContext,
+  };
+  const input = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdinaryResolutionInputSchema), {
+    onExcessProperty: 'error',
+  })(categoryClassification === undefined ? ordinaryInput : { ...ordinaryInput, categoryClassification }).pipe(
+    Effect.mapError(discoveryDisclosureUnavailable),
+  );
+  return resolveAssortmentOrdinary(input);
+});
+
+/**
+ * Which of `productRefs` the slice's Guest policy admits now, decided at the committed policy generation one unlocked
+ * read observes. Only an ELIGIBLE resolution admits: a Product a Category candidate could decide is not admitted
+ * here, because no Catalog classification is read (the resolution is INDETERMINATE without it).
+ */
+export const decideGuestVisibilityNow = Effect.fn('AssortmentDiscoveryBuild.decideNow')(function* decideNow(
+  transaction: DecisionSetReadTransaction,
+  context: GuestPolicyContext,
+  productRefs: readonly CatalogProductRef[],
+) {
+  const { policyEpoch, proveProduct, validUntil } = yield* readGuestDecisionSetSnapshot(
+    transaction,
+    context,
+    'OBSERVED',
+  );
+  const eligible = yield* Effect.filter(
+    productRefs,
+    (productRef) =>
+      resolveGuestProduct(proveProduct, productRef).pipe(
+        Effect.map((resolution) => resolution.kind === 'RESOLVED' && resolution.outcome === 'ELIGIBLE'),
+      ),
+    { concurrency: 1 },
+  );
+  return { eligibleProductIds: eligible.map(({ resourceId }) => resourceId), policyEpoch, validUntil };
+});
 
 export interface GuestBuildProduct {
   readonly categoryClassification?: AssortmentCategoryClassification;
@@ -166,27 +231,8 @@ export const evaluateGuestBuildBatch = Effect.fn('AssortmentDiscoveryBuild.evalu
   const { policyEpoch, proveProduct, validUntil } = yield* readGuestDecisionSetSnapshot(transaction, context);
   const decisions = yield* Effect.forEach(
     products,
-    Effect.fnUntraced(function* decide(product) {
-      const { categoryClassification, productRef } = product;
-      const target = { kind: 'PRODUCT', productRef } as const;
-      const set = yield* proveProduct(productRef);
-      const { decisionPurpose, subject, tenantId, trustedContext } = set.query;
-      const ordinaryInput = {
-        candidates: set.candidates,
-        completeness: set.completeness,
-        decisionPurpose,
-        factCurrentness: set.factCurrentness,
-        subject,
-        target,
-        tenantId,
-        trustedContext,
-      };
-      const input = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdinaryResolutionInputSchema), {
-        onExcessProperty: 'error',
-      })(categoryClassification === undefined ? ordinaryInput : { ...ordinaryInput, categoryClassification }).pipe(
-        Effect.mapError(discoveryDisclosureUnavailable),
-      );
-      const resolution = resolveAssortmentOrdinary(input);
+    Effect.fnUntraced(function* decide({ categoryClassification, productRef }) {
+      const resolution = yield* resolveGuestProduct(proveProduct, productRef, categoryClassification);
       if (resolution.kind === 'INDETERMINATE') {
         return yield* discoveryDisclosureUnavailable();
       }

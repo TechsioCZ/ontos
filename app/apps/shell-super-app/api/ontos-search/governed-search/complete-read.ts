@@ -1,7 +1,7 @@
-import { OwnerReadAccess } from '@app/core-runtime/search/coverage/access';
-import type { OwnerReadOutcome } from '@app/core-runtime/search/coverage/contract';
-import { makeOwnerCoverageReader } from '@app/core-runtime/search/coverage/runtime';
-import type { OwnerReadPageInput } from '@app/core-runtime/search/coverage/runtime';
+import { OwnerReadAccess } from '@app/core-runtime/search/owner-coverage/access';
+import type { OwnerReadOutcome } from '@app/core-runtime/search/owner-coverage/contract';
+import { makeOwnerCoverageReader } from '@app/core-runtime/search/owner-coverage/runtime';
+import type { OwnerReadPageInput } from '@app/core-runtime/search/owner-coverage/runtime';
 import { Effect } from 'effect';
 
 const unsupported: OwnerReadOutcome = Object.freeze({ kind: 'unavailable', reason: 'unsupported' });

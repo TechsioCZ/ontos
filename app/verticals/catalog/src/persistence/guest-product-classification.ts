@@ -5,7 +5,14 @@ import { eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 import { GuestFenceProductIdsSchema } from '@app/catalog-selection-contracts/guest-product-classification';
 
-import { productInventoryEpochs, searchSourceImpacts } from '../database/schema.ts';
+import {
+  attributeValueSets,
+  productBrandAssignments,
+  productCategories,
+  productCategoryAssignments,
+  productInventoryEpochs,
+  searchSourceImpacts,
+} from '../database/schema.ts';
 import { assortmentProductClassificationV1SourceForScope } from './assortment-product-classification-v1.ts';
 import {
   DiscoveryClassificationUnavailable,
@@ -14,6 +21,11 @@ import {
 } from './catalog-search-classifications.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 import { catalogSearchBasisColumns, decodeCatalogSearchBasisRow } from './catalog-search-currentness.ts';
+
+const PendingImpactsRowSchema = Schema.Struct({
+  oldestImpactAt: Schema.Int,
+  productIds: GuestFenceProductIdsSchema,
+});
 
 const invalidSnapshot = (cause?: unknown) =>
   new DiscoveryClassificationUnavailable(
@@ -34,20 +46,43 @@ export const observeGuestClassificationFence = Effect.fn('Catalog.observeGuestCl
   ) {
     const { tenantId } = executor.scope;
     const now = yield* DateTime.now;
-    // Product inserts and lifecycle transitions advance inventory and also name the Product in this ledger.
-    // Shared markers and incomplete (including oversized) suffixes cannot prove unaffected membership.
+    // Product inserts and lifecycle transitions advance inventory and also name the Product in this ledger. A
+    // shared marker names the Category, Brand or Attribute Definition it changed (or the classification counters,
+    // which move only beside such a change); the presented Products under any of them are dropped as well. An
+    // unkeyed shared marker and an incomplete (including oversized) suffix cannot prove unaffected membership.
+    // The oldest recorded impact of the suffix dates the change Search has not applied yet.
     const impacts =
       productIds === undefined
         ? sql`null`
         : sql`
-      (select case when count(*) <= 1000 and count(distinct i.epoch) = basis.epoch - ${expectedBasis.sourceEpoch}::bigint
-          and bool_and(i.product_id is not null)
-        then coalesce(jsonb_agg(distinct i.product_id) filter (
-          where i.product_id in (${sql.join(productIds.length === 0 ? [sql`null`] : productIds.map((id) => sql`${id}::uuid`), sql`, `)})
-        ), '[]'::jsonb) end
-        from (select epoch, product_id from ${searchSourceImpacts}
+      (with recursive i as (
+          select epoch, product_id, shared_kind, shared_id, recorded_at from ${searchSourceImpacts}
           where tenant_id = ${tenantId}::uuid and epoch > ${expectedBasis.sourceEpoch}::bigint
-          order by epoch, impact_seq limit 1001) i)
+          order by epoch, impact_seq limit 1001
+        ), subtree(category_id) as (
+          select shared_id from i where shared_kind = 'CATEGORY'
+          union
+          select c.category_id from ${productCategories} c
+          join subtree on c.tenant_id = ${tenantId}::uuid and c.parent_category_id = subtree.category_id
+        ), presented(product_id) as (
+          select distinct unnest(${sql.param(productIds)}::uuid[])
+        )
+      select case when count(*) <= 1000 and count(distinct i.epoch) = basis.epoch - ${expectedBasis.sourceEpoch}::bigint
+          and bool_and(i.product_id is not null or i.shared_kind is not null)
+        then jsonb_build_object(
+          'oldestImpactAt', floor(extract(epoch from min(i.recorded_at)) * 1000)::bigint,
+          'productIds', (select coalesce(jsonb_agg(p.product_id), '[]'::jsonb) from presented p
+            where exists (select 1 from i where i.product_id = p.product_id)
+              or exists (select 1 from ${productCategoryAssignments} a
+                where a.tenant_id = ${tenantId}::uuid and a.product_id = p.product_id
+                  and a.category_id in (select category_id from subtree))
+              or exists (select 1 from ${productBrandAssignments} b
+                where b.tenant_id = ${tenantId}::uuid and b.product_id = p.product_id
+                  and b.brand_id in (select shared_id from i where shared_kind = 'BRAND'))
+              or exists (select 1 from ${attributeValueSets} v
+                where v.tenant_id = ${tenantId}::uuid and v.product_id = p.product_id
+                  and v.attribute_definition_id in (select shared_id from i where shared_kind = 'ATTRIBUTE')))) end
+        from i)
     `;
     const rows = yield* executor
       .select({
@@ -82,10 +117,14 @@ export const observeGuestClassificationFence = Effect.fn('Catalog.observeGuestCl
         DateTime.formatIso(now).replace('Z', '000Z') < expectedBasis.nextBoundary) &&
       row.impacts !== null
     ) {
-      const impactedProductIds = yield* Schema.decodeUnknownEffect(GuestFenceProductIdsSchema)(row.impacts).pipe(
+      const catchUp = yield* Schema.decodeUnknownEffect(PendingImpactsRowSchema)(row.impacts).pipe(
         Effect.mapError(invalidSnapshot),
       );
-      return { classificationBasis, impactedProductIds, searchBasis } as const;
+      return {
+        catchUp: { oldestImpactAt: DateTime.makeUnsafe(catchUp.oldestImpactAt), productIds: catchUp.productIds },
+        classificationBasis,
+        searchBasis,
+      } as const;
     }
     return { classificationBasis, searchBasis } as const;
   },

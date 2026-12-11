@@ -42,6 +42,7 @@ const gateOf = (registry: Registry) =>
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.succeed([]),
+      readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
       readConnection: () => Effect.succeed(Option.none()),
       // The company the workload names is the tenant's: its binding, not ownership, decides these cases.
       readCompanyOwnership: () => Effect.succeed(true),
@@ -49,7 +50,7 @@ const gateOf = (registry: Registry) =>
       readTeamIds: () => Effect.succeed([]),
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'none' as const }))) },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([LegalEntityIdSchema.make(company)]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(registry.kind ?? 'service')) },
     workloadBindings: {

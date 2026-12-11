@@ -332,6 +332,19 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
         { ...row, history: [...row.history, { revision: revision.toString(), seal: input }], revision },
       ];
     }).pipe(Effect.tap((rows) => (rows.length === 1 ? Ref.update(publications, (n) => n + 1) : Effect.void)));
+  type StagedSuccessor = Parameters<DiscoveryRebuildPorts['state']['stageLaneSuccessor']>[0];
+  const successors = yield* Ref.make<readonly StagedSuccessor[]>([]);
+  /** The staged successor of the lane, behind the same lease and seal-revision fence as the seal. */
+  const stageLaneSuccessor = (input: StagedSuccessor) =>
+    Ref.get(lane).pipe(
+      Effect.flatMap((row) =>
+        input.laneId !== row.laneId ||
+        input.runnerId !== row.lease ||
+        row.revision.toString() !== input.expectedSealRevision
+          ? Effect.succeed([])
+          : Ref.update(successors, (staged) => [...staged, input]).pipe(Effect.as([{ applied: true } as const])),
+      ),
+    );
   /** Exactly this publication at the successor of its predecessor; any other row state is not success. */
   const isLaneSealed = (input: LaneSeal) =>
     Ref.get(lane).pipe(
@@ -490,6 +503,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
           Effect.as([{ applied: true }]),
         ),
       sealLane,
+      stageLaneSuccessor,
     },
     withActivationEvidence: (_identity, runEvidence, activate) =>
       Ref.set(evidence, Option.some(runEvidence)).pipe(
@@ -562,6 +576,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
     publications,
     run,
     seals,
+    successors,
     unit,
   };
 });
@@ -805,6 +820,33 @@ it.effect('recovers the committed revision pair after losing the activation repl
 it.effect('rejects a post-activation read of another generation', () => verifyPublicationBasis('different-generation'));
 it.effect('does not accept an existing seal with different Core revisions', () =>
   verifyPublicationBasis('different-revisions'),
+);
+
+it.effect('stages the exact seal it publishes on the lane before Core activates the generation', () =>
+  Effect.gen(function* verify() {
+    const { installPrevious, lane, ports, projectionStore, successors, unit } = yield* setup('positive');
+    const run = yield* installPrevious();
+    const activeAtStaging = yield* Ref.make<readonly string[]>([]);
+    const observed: DiscoveryRebuildPorts = {
+      ...ports,
+      state: {
+        ...ports.state,
+        stageLaneSuccessor: (input) =>
+          projectionStore.readGenerationForWorker(unit, context).pipe(
+            Effect.orDie,
+            Effect.tap((state) => Ref.update(activeAtStaging, (keys) => [...keys, state.activeGenerationKey])),
+            Effect.andThen(ports.state.stageLaneSuccessor(input)),
+          ),
+      },
+    };
+    yield* Ref.set(successors, []);
+    expect(yield* rebuildDiscoveryLane(run, observed)).toBe(active);
+    // Staged while the previous generation still served, at the revisions the seal then names.
+    expect(yield* Ref.get(activeAtStaging)).toEqual([previousKey]);
+    const [staged] = yield* Ref.get(successors);
+    const published = (yield* Ref.get(lane)).history.at(-1)?.seal;
+    expect(staged).toEqual({ ...published, generationKey: run.generationKey });
+  }),
 );
 
 const verifyLostActivation = (change: 'catalog' | 'expiry' | 'none' | 'offline' | 'stale' | 'unverifiable') =>
@@ -1506,7 +1548,9 @@ const verifyCoveredPromotion = (
     expect(yield* resume).toBe(active);
     expect(yield* Ref.get(patchCalls)).toBe(mode === 'patch-loss' ? 2 : 1);
     expect(yield* Ref.get(promotionCalls)).toBe(mode === 'promotion-loss' ? 3 : 1);
-    expect(yield* Ref.get(horizonReads)).toBe(1);
+    // Once for the ordinary successor staged before a refused activation (a cold resume finds Core moved and stages
+    // none), once for the covered publication.
+    expect(yield* Ref.get(horizonReads)).toBe(1 + Number(mode !== 'cold-stage-loss'));
     // The rebuild succeeds against precisely the successor of the authenticated serving reseal.
     const { history } = yield* Ref.get(lane);
     expect(

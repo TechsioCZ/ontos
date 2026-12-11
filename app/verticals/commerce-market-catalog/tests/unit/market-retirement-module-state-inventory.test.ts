@@ -63,7 +63,7 @@ const verified: Extract<MarketAffectedUseAssessmentResponse, { readonly outcome:
   tenantId,
 };
 
-it.effect('does not require magic UNIMPLEMENTED source IDs from authoritative composition evidence', () =>
+it.live('does not require magic UNIMPLEMENTED source IDs from authoritative composition evidence', () =>
   Effect.gen(function* acceptsContractEvidence() {
     const result = yield* makeMarketRetirementImpactAuthority(() => Effect.succeed(verified)).assessRetirementImpact(
       input,
@@ -74,7 +74,7 @@ it.effect('does not require magic UNIMPLEMENTED source IDs from authoritative co
   }),
 );
 
-it.effect('fails closed when Customer Context reports installed-owner evidence unavailable', () =>
+it.live('fails closed when Customer Context reports installed-owner evidence unavailable', () =>
   Effect.gen(function* rejectsUnavailableAuthority() {
     const failure = yield* makeMarketRetirementImpactAuthority(() =>
       Effect.succeed({

@@ -10,4 +10,4 @@ export class OwnerReadAccess extends Context.Service<
     readonly context: OwnerReadContext;
     readonly policy: OwnerReadPolicy;
   }
->()('@app/core-runtime/search/coverage/access/OwnerReadAccess') {}
+>()('@app/core-runtime/search/owner-coverage/access/OwnerReadAccess') {}

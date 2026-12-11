@@ -26,6 +26,7 @@ import {
   AssortmentTrustedCommerceContextSchema,
   CatalogProductRefSchema,
 } from '../../shared/domain/decision-contracts.ts';
+import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 import {
   GuestCoverageApplicabilitySchema,
   GuestCoverageMemberSchema,
@@ -36,7 +37,11 @@ import { discoveryClassificationFromObservation } from '../adapters/discovery-ca
 import { GuestBuildOwnerUnavailable, isGuestBuildCatalogBasis } from '../adapters/guest-build-owner-calls.ts';
 import type { GuestBuildOwnerCalls, GuestBuildSliceBasis } from '../adapters/guest-build-owner-calls.ts';
 import type { DecisionSetReadTransaction } from './decision-set-reader.ts';
-import { evaluateGuestBuildBatch, readGuestPolicyValidity } from './discovery-build-decisions.ts';
+import {
+  decideGuestVisibilityNow,
+  evaluateGuestBuildBatch,
+  readGuestPolicyValidity,
+} from './discovery-build-decisions.ts';
 import type { GuestBuildProduct, GuestPolicyContext } from './discovery-build-decisions.ts';
 import { publishedGuestCoverageRejection } from './guest-coverage-basis.ts';
 import type { GuestCoverageBuildBasis } from './guest-coverage-basis.ts';
@@ -200,6 +205,22 @@ const sliceBases = Effect.fn('GuestCoverageEvaluator.sliceBases')(function* slic
   };
 });
 type SliceBases = Effect.Success<ReturnType<typeof sliceBases>>;
+
+/**
+ * Which of `productRefs` the Guest policy of the slice `basis` names admits at `operationAt`, decided under the same
+ * Guest policy context a build of that slice uses (`decideGuestVisibilityNow`).
+ */
+export const decideSliceVisibilityNow = Effect.fn('GuestCoverageEvaluator.decideSliceVisibilityNow')(
+  function* decideSliceVisibilityNow(
+    transaction: DecisionSetReadTransaction,
+    basis: GuestBuildSliceBasis,
+    operationAt: DateTime.Utc,
+    productRefs: readonly CatalogProductRef[],
+  ) {
+    const { context } = yield* sliceBases(basis, operationAt);
+    return yield* decideGuestVisibilityNow(transaction, context, productRefs);
+  },
+);
 
 interface Environment {
   readonly isCatalogBasis: (stamp: string) => boolean;

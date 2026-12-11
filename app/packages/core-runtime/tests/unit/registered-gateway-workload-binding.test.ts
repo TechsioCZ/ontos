@@ -46,6 +46,9 @@ const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
   sourceMode: 'admission',
   workloadKey,
 });
+/** Every queried cell set is empty: this fixture holds no grant. */
+const noCellSets = (queries: readonly unknown[]) => Effect.succeed(queries.map((): readonly never[] => []));
+
 const dialect = new PgDialect();
 
 it('keeps the original integration admission live without requiring an external receiver alias', () => {
@@ -234,13 +237,14 @@ it.effect(
         makeAccessDecisionService({
           authorityFor: () => ({
             readCells: () => Effect.succeed([]),
+            readCellsMany: noCellSets,
             readCompanyOwnership: () => Effect.succeed(true),
             readConnection: () => Effect.succeed(Option.none()),
             readScope: () => Effect.succeed(Option.none()),
             readTeamIds: () => Effect.succeed([]),
           }),
           check: { checkBulk: () => Effect.succeed([]) },
-          decisionLog: { record: () => Effect.void },
+          decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
           legalEntities: { listCandidateIds: () => Effect.succeed([]) },
           principalKinds: { readKind: () => Effect.succeed(Option.some('service')) },
           workloadBindings: {

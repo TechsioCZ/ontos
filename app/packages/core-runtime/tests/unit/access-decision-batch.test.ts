@@ -316,12 +316,17 @@ it.effect('answers a deterministic random sample of requests exactly as one deci
 it.effect('answers an unreadable intent of one capability as UNAVAILABLE without touching its siblings', () =>
   Effect.gen(function* answersUnreadableIntentPerRequest() {
     const authority = makeAuthority(authoritySpec);
+    // A batched read that holds the unreadable set fails whole; each set is then read on its own.
     const failing: DecisionAuthorityPort = {
       ...authority.port,
       readCells: (query) =>
         query.capabilityKey === PAY
           ? Effect.fail(accessDecisionUnavailable('the intent of this capability is unreadable'))
           : authority.port.readCells(query),
+      readCellsMany: (queries) =>
+        queries.some((query) => query.capabilityKey === PAY)
+          ? Effect.fail(accessDecisionUnavailable('the intent of this capability is unreadable'))
+          : authority.port.readCellsMany(queries),
     };
     const cases: readonly RequestCase[] = [
       { request: { capability: policy(VOID), mode: 'run' } },
@@ -404,10 +409,11 @@ it.effect('resolves the actor and reads each cell set once for a page of request
     ];
     const batched = makeCheck({ authority: authoritySpec, ...checkOverrides });
     yield* decideAccessMany(batched.port, [{ authority: authority.port, inputs: inputsOf(cases) }]);
-    // One membership resolution for the one actor, and one cell set per capability and mode: the
-    // second request for the same capability asks nothing again.
+    // One membership resolution for the one actor, and one read of every cell set (one per capability and
+    // mode): the second request for the same capability asks nothing again.
     expect(authority.calls.readScope).toBe(1);
-    expect(authority.calls.readCells).toBe(3);
+    expect(authority.calls.readCellsMany).toBe(1);
+    expect(authority.calls.readCells).toBe(0);
     expect(authority.calls.readConnection).toBe(0);
   }),
 );
@@ -424,7 +430,7 @@ const scopeOfCompany = new Map([
   [companyA, scopeId],
   [companyB, AccessScopeIdSchema.make('00000000-0000-4000-8000-0000000001b2')],
 ]);
-const grantedOnlyInA = (batchReads: boolean): DecisionAuthorityPort => {
+const grantedOnlyInA = (): DecisionAuthorityPort => {
   const { port } = makeAuthority({ cells: [voidCell] });
   const cellsIn = (query: AuthorityCellQuery) =>
     query.scopeId === scopeOfCompany.get(companyA) ? [voidCell].filter(() => query.capabilityKey === VOID) : [];
@@ -445,11 +451,7 @@ const grantedOnlyInA = (batchReads: boolean): DecisionAuthorityPort => {
         ),
       ),
   };
-  return withOptional(
-    scoped,
-    'readCellsMany',
-    batchReads ? (queries: readonly AuthorityCellQuery[]) => Effect.succeed(queries.map(cellsIn)) : undefined,
-  );
+  return { ...scoped, readCellsMany: (queries) => Effect.succeed(queries.map(cellsIn)) };
 };
 
 const askIn = (legalEntityId: typeof companyA): DecisionInput => ({
@@ -458,22 +460,18 @@ const askIn = (legalEntityId: typeof companyA): DecisionInput => ({
   request: { capability: policy(VOID), mode: 'run' },
 });
 
-for (const batchReads of [false, true]) {
-  it.effect(
-    `answers one capability in two companies from each company's own cells (${batchReads ? 'batched' : 'single'} reads)`,
-    () =>
-      Effect.gen(function* perCompanyCells() {
-        for (const order of [
-          [companyA, companyB],
-          [companyB, companyA],
-        ] as const) {
-          const [answers = []] = yield* decideAccessMany(makeCheck({ authority: { cells: [voidCell] } }).port, [
-            { authority: grantedOnlyInA(batchReads), inputs: order.map(askIn) },
-          ]);
-          const verdicts = new Map(order.map((company, index) => [company, answers[index]?.outcome]));
-          expect(verdicts.get(companyA)).toBe('ALLOWED');
-          expect(verdicts.get(companyB)).toBe('DENIED');
-        }
-      }),
-  );
-}
+it.effect(`answers one capability in two companies from each company's own cells`, () =>
+  Effect.gen(function* perCompanyCells() {
+    for (const order of [
+      [companyA, companyB],
+      [companyB, companyA],
+    ] as const) {
+      const [answers = []] = yield* decideAccessMany(makeCheck({ authority: { cells: [voidCell] } }).port, [
+        { authority: grantedOnlyInA(), inputs: order.map(askIn) },
+      ]);
+      const verdicts = new Map(order.map((company, index) => [company, answers[index]?.outcome]));
+      expect(verdicts.get(companyA)).toBe('ALLOWED');
+      expect(verdicts.get(companyB)).toBe('DENIED');
+    }
+  }),
+);

@@ -378,6 +378,7 @@ const rebuildPorts = (
     finishRun: (input) => lease((state) => state.finishRun(input)),
     recordRunPage: (input) => lease((state) => state.recordRunPage(input)),
     sealLane: (input) => lease((state) => state.sealLane(input)),
+    stageLaneSuccessor: (input) => lease((state) => state.stageLaneSuccessor(input)),
   },
   withActivationEvidence: (identity, evidence, activate) =>
     activate.pipe(Effect.updateContext(bindActivation(identity, evidence))),

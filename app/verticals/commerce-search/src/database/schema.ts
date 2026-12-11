@@ -496,6 +496,11 @@ class DiscoverySliceTables {
       sliceBasisKey: text('slice_basis_key'),
       sliceId: sliceId(),
       state: text('state').notNull(),
+      /**
+       * The publication the runner seals next, staged before its Core commit: a read that finds Core already at the
+       * successor's revisions serves it, so no read falls between the Core commit and the seal.
+       */
+      successor: jsonb('successor'),
       tenantId: tenantId(),
       validFrom: instant('valid_from'),
       validUntil: instant('valid_until'),

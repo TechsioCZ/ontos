@@ -193,6 +193,7 @@ const definitions = {
   retireSlice: define(runRoutines.retireSlice, applied),
   rotateRequests: define(runRoutines.rotateRequests, applied),
   sealLane: define(runRoutines.sealLane, applied),
+  stageLaneSuccessor: define(runRoutines.stageLaneSuccessor, applied),
   upsertSlicePlan: define(
     runRoutines.upsertSlicePlan,
     Schema.Struct({ sliceId: Schema.String.pipe(Schema.brand('DiscoverySliceId')) }),
@@ -486,6 +487,40 @@ export const sealLane = (
       ])
     : Effect.succeed([]);
 
+/**
+ * The publication `sealLane` will write, staged on the lane before the Core commit it names. It records the seal
+ * revision the lane will reach, so a read applies it only between that Core commit and the seal.
+ */
+export const stageLaneSuccessor = (
+  invoker: ScopedRoutineInvoker,
+  input: Parameters<typeof sealLane>[1] & { readonly generationKey: string },
+) =>
+  isSealRevision(input.coreActiveRevision) &&
+  isSealRevision(input.coreInvalidationRevision) &&
+  isSealRevision(input.expectedSealRevision)
+    ? invoker.invoke(definitions.stageLaneSuccessor, [
+        input.laneId,
+        {
+          analyzerIdentity: input.analyzerIdentity,
+          catalogBasis: input.catalogBasis,
+          classificationBasis: input.classificationBasis,
+          coreActiveRevision: input.coreActiveRevision,
+          coreInvalidationRevision: input.coreInvalidationRevision,
+          coverageDigest: input.coverageDigest,
+          coverageSetId: input.coverageSetId,
+          generationKey: input.generationKey,
+          policyEpoch: input.policyEpoch,
+          releaseDeadline: input.releaseDeadline === null ? null : DateTime.formatIso(input.releaseDeadline),
+          sealRevision: (BigInt(input.expectedSealRevision) + 1n).toString(),
+          sliceBasisKey: input.sliceBasisKey,
+          validFrom: input.validFrom,
+          validUntil: input.validUntil,
+        },
+        input.expectedSealRevision,
+        input.runnerId,
+      ])
+    : Effect.succeed([]);
+
 export const promoteLane = (
   invoker: ScopedRoutineInvoker,
   input: {
@@ -610,6 +645,7 @@ export const makeRunState = (
     ]),
   retireSlice: (input: { sliceId: string }) => invoker.invoke(definitions.retireSlice, [input.sliceId]),
   sealLane: (input: Parameters<typeof sealLane>[1]) => sealLane(invoker, input),
+  stageLaneSuccessor: (input: Parameters<typeof stageLaneSuccessor>[1]) => stageLaneSuccessor(invoker, input),
   upsertSlicePlan: (input: {
     languageTag: string;
     marketId: string;

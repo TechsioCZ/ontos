@@ -97,7 +97,7 @@ for (const state of ['Ready', 'Changing', 'missing'] as const) {
                   return yield* check.checkBulk(items);
                 }),
             },
-            decisionLog: { record: () => Effect.void },
+            decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
             intent: { authorityFor: () => authority, joined: () => ({ authorityFor: () => authority }) },
             principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
           },

@@ -685,17 +685,16 @@ const manyInputs = [
 ].map((input) => ({ ...input, now }));
 
 for (const variant of [
-  { batchReads: false, check: {} },
-  { batchReads: true, check: {} },
-  { batchReads: true, check: { failure: true } },
-  { batchReads: true, check: { indeterminate: true } },
-  { batchReads: true, check: { missingResults: 1 } },
+  { check: {} },
+  { check: { failure: true } },
+  { check: { indeterminate: true } },
+  { check: { missingResults: 1 } },
 ] as const) {
   it.effect(
     `answers many LISTs together exactly as each alone, from one read and one snapshot (${JSON.stringify(variant)})`,
     () =>
       Effect.gen(function* listMany() {
-        const spec = { ...manyAuthority, batchReads: variant.batchReads };
+        const spec = manyAuthority;
         const alone = yield* Effect.forEach(
           manyInputs,
           (input) =>
@@ -711,7 +710,7 @@ for (const variant of [
           Object.keys(variant.check).length === 0 ? 1 : 0,
         );
         expect(check.calls.checkBulk).toBe(1);
-        expect(variant.batchReads ? authority.calls.readCellsMany : 0).toBe(variant.batchReads ? 1 : 0);
+        expect(authority.calls.readCellsMany).toBe(1);
       }),
   );
 }
@@ -725,7 +724,7 @@ const failing = (port: ReturnType<typeof makeAuthority>['port']) => ({
       : port.readCells(query),
 });
 
-it.effect('leaves only the LIST whose cell set cannot be read UNAVAILABLE among many', () =>
+it.effect('answers a LIST of a batched cell read that failed UNAVAILABLE, never another answer', () =>
   Effect.gen(function* listManyUnreadable() {
     const alone = yield* Effect.forEach(
       manyInputs,
@@ -737,13 +736,26 @@ it.effect('leaves only the LIST whose cell set cannot be read UNAVAILABLE among 
         ),
       { concurrency: 1 },
     );
+    const port = failing(makeAuthority(manyAuthority).port);
+    // One read holds every LIST's cell sets, so the export set's failure fails that whole read.
     const together = yield* resolveListAccessMany(
-      failing(makeAuthority(manyAuthority).port),
+      {
+        ...port,
+        readCellsMany: (queries) =>
+          queries.some((query) => query.capabilityKey === capability(EXPORT_KEY))
+            ? Effect.fail(accessDecisionUnavailable('export cells unreadable'))
+            : port.readCellsMany(queries),
+      },
       makeCheck({ authority: manyAuthority }).port,
       manyInputs,
     );
-    expect(together).toEqual(alone);
+    expect(alone[3]?.decision.outcome).toBe('UNAVAILABLE');
+    expect(alone[0]?.decision.outcome).not.toBe('UNAVAILABLE');
     expect(together[3]?.decision.outcome).toBe('UNAVAILABLE');
-    expect(together[0]?.decision.outcome).not.toBe('UNAVAILABLE');
+    for (const [index, listing] of together.entries()) {
+      expect(listing.decision.outcome === 'UNAVAILABLE' ? listing.decision.outcome : listing).toEqual(
+        listing.decision.outcome === 'UNAVAILABLE' ? 'UNAVAILABLE' : alone[index],
+      );
+    }
   }),
 );
