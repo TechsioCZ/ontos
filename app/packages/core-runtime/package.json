@@ -114,6 +114,7 @@
     "./search/lexical/unsupported": "./src/search/lexical/unsupported.ts",
     "./search/lexical/morphology/live": "./src/search/lexical/morphology/live.ts",
     "./search/foundation/contracts": "./src/search/foundation/contracts.ts",
+    "./search/foundation/staff-access-fence": "./src/search/foundation/staff-access-fence.ts",
     "./search/foundation/staff-corpus": "./src/search/foundation/staff-corpus.ts",
     "./search/foundation/staff-corpus-service": "./src/search/foundation/staff-corpus-service.ts",
     "./search/foundation/staff-first-build": "./src/search/foundation/staff-first-build.ts",
