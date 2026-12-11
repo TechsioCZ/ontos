@@ -7,7 +7,7 @@ import {
   StaffSearchVisibilityResponseSchema,
 } from '../../shared/apis/staff-search-visibility.ts';
 import type { StaffSearchVisibilityRequest } from '../../shared/apis/staff-search-visibility.ts';
-import { staffSearchVisibilityServicesForTransaction } from '../services/saved-address-staff-index.service.ts';
+import { staffSearchVisibilityServicesForTransaction } from '../services/saved-address-staff-search.service.ts';
 
 /*
  * The batched OntOS Search staff visibility read of Commerce Customer Context (`CoreSearchStaffOwnerVisibility`). The

@@ -13,7 +13,7 @@ import { customerOwnPasswordChangeApiLive } from './portal-auth/password-change/
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { savedAddressStaffIndexUnit } from '../src/search/saved-address.staff-index.ts';
-import { SavedAddressStaffFirstBuildLive } from '../src/services/saved-address-staff-index.service.ts';
+import { SavedAddressStaffFirstBuildLive } from '../src/services/saved-address-staff-search.service.ts';
 import { commerceCustomerContextStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { commerceCustomerContextRegistration } from '../vertical.registration.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
