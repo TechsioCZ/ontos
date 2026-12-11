@@ -44,11 +44,11 @@ import { searchWorstCaseCorpus, searchWorstCaseStaffVisibility } from '../suppor
  *
  * - OntOS discovery (F-4): module states in one statement, one Core page in one snapshot, one
  *   set-based evidence write; no owner call, so no mint, redemption or causal depth.
- * - Storefront request (W7-4, P-4, P-5): one coverage hop for an unambiguous lane, guest then
- *   coverage otherwise (Catalog's currentness rides inside coverage), each hop one mint, one
- *   redemption and one governed callee transaction (fence, post-lock authority, scope install, read-back with the trusted time, the owner's body, commit), then the run's one evidence
- *   write. Every hop stays within Fable's per-hop allocation (foundation section 4): at most 14
- *   database round trips and 2 commits.
+ * - Storefront request (fast path, P-8 as amended 2026-12-11): warm, one Core page in its own snapshot
+ *   and ONE governed Search transaction with ONE fence statement (owner-published functions), no owner
+ *   hop, no mint, no evidence: at most 18 statements in 2 transactions. Cold, one owner hop (the Guest
+ *   admission: one mint, one redemption, one governed callee transaction) comes first. The Search side
+ *   (which calls and transactions a read opens) is gated in Commerce Search's `query-groups.test.ts`.
  *
  * The Core page statements of both consumers on real PostgreSQL are gated in
  * `tests/integration/search-plan-gates.test.ts`; the batched access decision of a discovery is the
@@ -62,10 +62,6 @@ const GATEWAY_AUDIENCE = 'party-registry';
 const operationAt = DateTime.toDateUtc(DateTime.makeUnsafe('2026-12-09T09:00:00.000Z'));
 const corpus = searchWorstCaseCorpus({ heavyProducts: 0, lightProducts: 1 });
 const salesRep = corpus.staff.callers.find(({ key }) => key === 'sales-rep-north');
-
-/** Fable's per-hop allocation (foundation section 4): database round trips and durable commits of one hop. */
-const HOP_ROUND_TRIPS = 14;
-const HOP_COMMITS = 2;
 
 const { bool, int4, int8, jsonb, text, timestamptz } = searchGateCell;
 
@@ -288,43 +284,55 @@ const ownerHop = (target: string) =>
     return yield* recorder.ownerCall(target)(Effect.andThen(recorder.mint(Effect.void), recorder.redemption(answer)));
   });
 
+/** The storefront fast path's one fence statement (owner functions and the serving lane, one snapshot). */
+const FENCE_STATEMENT = 'select 1 as fenced';
+const searchResponder = (statement: string): SearchGateAnswer =>
+  openerAnswer(SHARED_RUNTIME, statement) ??
+  (statement.includes(FENCE_STATEMENT) ? searchGateRows([{ fenced: int4(1) }]) : SEARCH_GATE_NO_ROWS);
+
+/** Search's one governed read transaction of a warm storefront read: the Core opener and the one fence statement. */
+const storefrontFence = Effect.gen(function* storefrontFenceTransaction() {
+  const backend = yield* searchGateBackend(searchResponder);
+  const client = yield* searchGateClient(backend);
+  const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+  const transactions = Context.get(
+    yield* Layer.build(KernelTransactionsLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, { executor })))),
+    KernelTransactions,
+  );
+  return yield* transactions.open(calleeRequest(searchGateScope), allowingOwner, () =>
+    executor.execute(FENCE_STATEMENT).pipe(Effect.asVoid),
+  );
+});
+
 /**
- * The owner hops of one storefront read (P-4, P-5). Catalog's search-basis verdict rides inside Assortment's
- * coverage verification, so no read pays a separate currentness hop. An unambiguous lane is served on the
- * coverage verification's fresh admission alone; every other read admits the Guest first, then (after the page)
- * verifies coverage.
+ * One storefront read on the fast path (search OVERVIEW "Release protocol"): Core's page in its own snapshot, then
+ * ONE governed Search transaction with ONE fence statement, and no evidence. Warm, it makes no owner call; cold, it
+ * first admits the Guest in its one owner hop (the generations and the lane read add Search transactions that a
+ * warm read never pays).
  */
-const STOREFRONT_PATHS = {
-  admittedFirst: ['guest', 'coverage'],
-  unambiguousLane: ['coverage'],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
-type StorefrontHops = (typeof STOREFRONT_PATHS)[keyof typeof STOREFRONT_PATHS];
-
-const storefrontEvidence = (backend: SearchGateBackend, hops: StorefrontHops) => {
-  const read = evidenceRow(searchGateScope, 'commerce-search.api.listing', discoveryHits);
-  const calls = hops.map((hop): PersistReadEvidenceInput => ({
-    ...read,
-    outcomeCode: 'call_ok',
-    outcomeStage: 'execution',
-    targetModuleKey: hop,
-  }));
-  return settleEvidence(backend, [read, ...calls], searchGateScope);
-};
-
-/** One storefront request recorded as a whole, and each of its hops on its own. */
-const storefront = (hops: StorefrontHops) =>
+const storefront = (warm: boolean) =>
   Effect.gen(function* storefrontRequest() {
-    const evidenceBackend = yield* searchGateBackend(
-      (statement) => openerAnswer(SHARED_RUNTIME, statement) ?? SEARCH_GATE_NO_ROWS,
+    const deployment = yield* ontosSearchCorpusDeployment(SEARCH_GATE_TENANT_ID);
+    const backend = yield* searchGateBackend(discoveryResponder(deployment.binding.fingerprint), 8);
+    const client = yield* searchGateClient(backend);
+    const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
+    const authorization =
+      salesRep === undefined ? { units: [] } : searchWorstCaseStaffVisibility(corpus.staff, salesRep).authorization;
+    // The Core page statements of one lane page: the staff page stands in for the storefront lane's (same store).
+    const page = makePostgresCoreSearchStaffCorpus({ executor }, deployment).queryPage(
+      staffFullSearch('záznam', deployment.binding.fingerprint),
+      authorization,
+      searchGateScope,
     );
-    const whole = yield* recordSearchCost(
-      Effect.andThen(
-        Effect.forEach(hops, ownerHop, { concurrency: 1, discard: true }),
-        storefrontEvidence(evidenceBackend, hops),
-      ),
+    return yield* recordSearchCost(
+      Effect.gen(function* storefrontExecution() {
+        if (!warm) {
+          yield* ownerHop('guest');
+        }
+        yield* page;
+        yield* storefrontFence;
+      }),
     );
-    const each = yield* Effect.forEach(hops, (hop) => recordSearchCost(ownerHop(hop)), { concurrency: 1 });
-    return { each, whole };
   }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
 
 /** What a path's ledger must be: exact governed counts, and at most the measured statements and round trips. */
@@ -417,45 +425,48 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
   }),
 );
 
-for (const [path, hops] of Object.entries(STOREFRONT_PATHS)) {
-  it.effect(
-    `a storefront request (${path}) pays the per-hop allocation for each of its ${String(hops.length)} owner hops`,
-    () =>
-      Effect.gen(function* storefrontGate() {
-        const { each, whole } = yield* storefront(hops);
-        expect(whole.exit).toEqual(Exit.void);
-        for (const [index, hop] of each.entries()) {
-          expect(Exit.isSuccess(hop.exit)).toBe(true);
-          expect(hop.ledger.roundTrips).toBeLessThanOrEqual(HOP_ROUND_TRIPS);
-          expect(hop.ledger.commits).toBeLessThanOrEqual(HOP_COMMITS);
-          expectWithin(hop.ledger, {
-            causalDepth: 1,
-            commits: 1,
-            evidenceRows: 0,
-            mints: 1,
-            ownerCallTargets: [{ count: 1, key: hops[index] ?? '' }],
-            redemptions: 1,
-            roundTrips: CALLEE_STATEMENTS + CONTROLS_PER_TRANSACTION,
-            statements: CALLEE_STATEMENTS,
-            transactions: 1,
-          });
-        }
-        const statements = hops.length * CALLEE_STATEMENTS + EVIDENCE_STATEMENTS;
-        const transactions = hops.length + 1;
-        expectWithin(whole.ledger, {
-          causalDepth: hops.length,
-          commits: transactions,
-          evidenceRows: hops.length + 1,
-          mints: hops.length,
-          ownerCallTargets: hops.toSorted((left, right) => left.localeCompare(right)).map((key) => ({ count: 1, key })),
-          redemptions: hops.length,
-          roundTrips: statements + transactions * CONTROLS_PER_TRANSACTION,
-          statements,
-          transactions,
-        });
-      }),
-  );
-}
+/** P-8 as amended 2026-12-11: a warm storefront read pays at most this many statements, in two transactions. */
+const STOREFRONT_STATEMENTS = 18;
+
+it.effect('a warm storefront read costs one Core page and one fence transaction, no owner hop, mint or evidence', () =>
+  Effect.gen(function* storefrontGate() {
+    const { exit, ledger } = yield* storefront(true);
+    expect(exit).toEqual(Exit.void);
+    const statements = STAFF_PAGE_STATEMENTS + CALLEE_STATEMENTS;
+    expect(statements).toBeLessThanOrEqual(STOREFRONT_STATEMENTS);
+    expectWithin(ledger, {
+      ...noHop,
+      commits: 2,
+      evidenceRows: 0,
+      roundTrips: statements + 2 * CONTROLS_PER_TRANSACTION,
+      statements,
+      transactions: 2,
+    });
+  }),
+);
+
+it.effect('a cold storefront read adds exactly one owner hop: the Guest admission', () =>
+  Effect.gen(function* coldStorefrontGate() {
+    const { exit, ledger } = yield* storefront(false);
+    expect(exit).toEqual(Exit.void);
+    expect(ledger.roundTrips).toBeLessThanOrEqual(
+      STAFF_PAGE_STATEMENTS + 2 * CALLEE_STATEMENTS + 3 * CONTROLS_PER_TRANSACTION,
+    );
+    expect({
+      causalDepth: ledger.causalDepth,
+      evidenceRows: ledger.evidenceRows,
+      mints: ledger.mints,
+      ownerCallTargets: ledger.ownerCallTargets,
+      transactions: ledger.transactions,
+    }).toEqual({
+      causalDepth: 1,
+      evidenceRows: 0,
+      mints: 1,
+      ownerCallTargets: [{ count: 1, key: 'guest' }],
+      transactions: 3,
+    });
+  }),
+);
 
 /* The plan judge of the integration gates -------------------------------------------------------- */
 

@@ -386,6 +386,21 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
   { intent, requestedMarketId }: Pick<DiscoveryQueryInput<never, never>, 'intent' | 'requestedMarketId'>,
   context: QueryContext,
 ) {
+  const { fast } = context;
+  if (fast !== undefined) {
+    // The storefront fast path binds the memoized lane and configuration; its fence statement proves them later.
+    if (intent.purpose === emptyQuery) {
+      return { kind: emptyQuery } as const;
+    }
+    return {
+      configuration: fast.configuration,
+      configurationSelector: activeSelector,
+      discovery: fast.discovery,
+      emitContinuation: intent.kind !== 'suggestions',
+      expectedState: servingState,
+      requestedMarketId,
+    } satisfies DiscoveryQueryBinding;
+  }
   return yield* withDiscoveryContext(
     intent.languageTag,
     context,
@@ -598,6 +613,27 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable), Effect.map(copyObservation));
   const configurationBasis = configuration.basis;
   const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
+  /** The same publication as bound: every identity stamp, the seal and the lane's bindings. */
+  const checkFresh = Effect.fnUntraced(function* checkFresh(
+    fresh: DiscoveryContext,
+    freshConfiguration: EffectiveSearchConfiguration,
+  ) {
+    const freshIdentity = yield* readReleaseIdentity(fresh, freshConfiguration, scope);
+    if (
+      (freshIdentity.configurationGeneration === identity.configurationGeneration &&
+        freshConfiguration.basis !== configurationBasis) ||
+      coreSearchStableJson(fresh.lane.attributeRoleBindings) !== attributeBindings ||
+      fresh.lane.sliceId !== lane.sliceId ||
+      fresh.lane.classificationBasis !== seal.classificationBasis ||
+      fresh.lane.coverageSetId !== seal.setId ||
+      fresh.lane.policyEpoch !== seal.policyEpoch ||
+      DateTime.Order(fresh.lane.validFrom, seal.validFrom) !== 0 ||
+      DateTime.Order(fresh.lane.validUntil, seal.validUntil) !== 0
+    ) {
+      return yield* unavailable();
+    }
+    return copyObservation(freshIdentity);
+  });
   const reread = () => {
     const observation = transaction(
       Effect.fnUntraced(function* recheckPublication(
@@ -626,32 +662,29 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
           undefined,
           selector,
         );
-        const freshIdentity = yield* readReleaseIdentity(fresh, freshConfiguration, scope);
-        if (
-          (freshIdentity.configurationGeneration === identity.configurationGeneration &&
-            freshConfiguration.basis !== configurationBasis) ||
-          coreSearchStableJson(fresh.lane.attributeRoleBindings) !== attributeBindings ||
-          fresh.lane.sliceId !== lane.sliceId ||
-          fresh.lane.classificationBasis !== seal.classificationBasis ||
-          fresh.lane.coverageSetId !== seal.setId ||
-          fresh.lane.policyEpoch !== seal.policyEpoch ||
-          DateTime.Order(fresh.lane.validFrom, seal.validFrom) !== 0 ||
-          DateTime.Order(fresh.lane.validUntil, seal.validUntil) !== 0
-        ) {
-          return yield* unavailable();
-        }
+        const freshIdentity = yield* checkFresh(fresh, freshConfiguration);
         const projection = yield* CoreSearchProjectionStore;
         const generation = yield* projection.readGeneration(unit, scope).pipe(Effect.catch(unavailable));
         if (!generation.coverageVerified || !matchesPublication(generation, freshIdentity)) {
           return yield* unavailable();
         }
-        return copyObservation(freshIdentity);
+        return freshIdentity;
       }),
     );
     return observation.pipe(Effect.matchEffect({ onFailure: unavailable, onSuccess: Effect.succeed }));
   };
+  /**
+   * The fast path's recheck of the lane its one fence statement observed: the configuration head must still name the
+   * bound configuration, which then stands for the fresh one.
+   */
+  const fenceRecheck = (observed: DiscoveryContext) =>
+    observed.configurationGeneration === configuration.generation
+      ? checkFresh({ ...observed, guest }, configuration)
+      : unavailable();
   const environment = yield* Effect.context<Effect.Services<ReturnType<typeof reread>>>();
   const rereadIdentity = () => Effect.provideContext(reread(), environment);
+  const fenceRecheckIdentity = (observed: DiscoveryContext) =>
+    Effect.provideContext(fenceRecheck(observed), environment);
   const verify = Effect.fnUntraced(function* verify(
     productRefs: DiscoveryReleaseEvidence['productRefs'],
     facets: DiscoveryReleaseEvidence['facets'],
@@ -672,8 +705,9 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     );
     const proof = yield* verifyDiscoveryRelease(
       evidence,
-      { besideCoverage, call: snapshotCall, deferredAdmission: context.deferredAdmission, scope },
+      { besideCoverage, call: snapshotCall, deferredAdmission: context.deferredAdmission, fast: context.fast, scope },
       rereadIdentity,
+      fenceRecheckIdentity,
     );
     return { evidence, proof: copyObservation(proof) };
   });
@@ -841,7 +875,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     Effect.map(copyObservation),
   );
   if (!matchesPublication(page.basis, identity)) {
-    return yield* unavailable();
+    return yield* context.fast === undefined ? unavailable() : context.fast.laneMoved;
   }
   const productRefs = yield* Schema.decodeUnknownEffect(
     Schema.Array(ProductRefSchema),

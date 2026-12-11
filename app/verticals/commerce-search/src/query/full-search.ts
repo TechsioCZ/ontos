@@ -15,6 +15,7 @@ import {
   withPublicationRestart,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
+import { withStorefrontFastPath } from './fast-path.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
 import type {
@@ -207,7 +208,13 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       yield* ensureGroupRelease(observation);
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
-      withPublicationRestart(runContext, search),
+    return yield* withStorefrontFastPath(
+      intent.languageTag,
+      context,
+      options.requestedMarketId,
+      search,
+      withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+        withPublicationRestart(runContext, search),
+      ),
     );
   });
