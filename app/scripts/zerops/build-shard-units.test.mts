@@ -56,6 +56,7 @@ it.effect('builds the Shell alone and every released module in exactly one other
 
 const NEW_MODULE = 'new-module';
 const shardSeconds = (units: readonly string[]) => units.reduce((total, unit) => total + moduleSeconds(unit), 0);
+const measuredOrShell = (unit: string) => unit === SHELL_ID || MODULE_BUILD_SECONDS.has(unit);
 
 it.effect('balances the module shards by measured build seconds, not by count', () =>
   Effect.gen(function* balancedShards() {
@@ -70,7 +71,7 @@ it.effect('balances the module shards by measured build seconds, not by count', 
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect('measures only released modules, and a new module moves no other', () =>
+it.effect('measures only released modules, and a new unmeasured module moves no measured module', () =>
   Effect.gen(function* stableShards() {
     const modules = yield* readReleaseModules;
     const shards = (yield* readBuildJob).job.env.SHARDS;
@@ -80,9 +81,9 @@ it.effect('measures only released modules, and a new module moves no other', () 
     const before = buildShardUnits(modules, shards);
     const after = buildShardUnits([...modules.slice(0, 3), NEW_MODULE, ...modules.slice(3)], shards);
     for (const [shard, units] of before.entries()) {
-      expect(after[shard]?.filter((unit) => unit !== NEW_MODULE)).toEqual(units);
+      expect(after[shard]?.filter(measuredOrShell)).toEqual(units.filter(measuredOrShell));
     }
-    expect(after.flat()).toContain(NEW_MODULE);
+    expect(after.flat().toSorted()).toEqual([SHELL_ID, ...modules, NEW_MODULE].toSorted());
     expect(buildShardUnits(modules, shards)).toEqual(before);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

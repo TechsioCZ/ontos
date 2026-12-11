@@ -8,8 +8,16 @@ const privateRoutines = new Set([
   'erase_symmy_effect_payload',
   'erase_symmy_plan_payload',
   'guard_route_enrollment_record',
+  'guard_symmy_membership_route',
+  'lock_membership_pin_authority',
   'materialize_demo_group_membership_route',
   'publish_route_execution_gate',
+  'require_membership_order_binding',
+  'require_membership_order_reservation',
+  'restrict_membership_pin_retirement',
+  'settle_fenced_membership_orders',
+  'symmy_membership_ledger_namespace',
+  'symmy_membership_lineage',
   'symmy_original_route_active',
 ]);
 // The route triggers run as the table owner so the runtime role can write route rows.
@@ -18,21 +26,29 @@ for (const definer of [
   'materialize_demo_group_membership_route',
   'advance_route_change_token',
   'publish_route_execution_gate',
+  'guard_symmy_membership_route',
+  'lock_membership_pin_authority',
+  'require_membership_order_binding',
+  'require_membership_order_reservation',
+  'restrict_membership_pin_retirement',
 ]) {
   invokerRoutines.delete(definer);
 }
 
-// Actual migrated catalog observed on stage: no connection or credentials are needed for this regression.
+// Native PostgreSQL 18 catalog observed in the isolated PR validation database; CI needs no live connection.
 const routines: readonly SymmyExecutionRoutineFacts[] = `
 advance_route_change_token can_execute_symmy_job_effect claim_symmy_job_effect claim_symmy_job_notification
-erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record lock_symmy_enrollment_snapshot
+erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record guard_symmy_membership_route
+lock_membership_pin_authority lock_symmy_enrollment_snapshot
 lock_symmy_privacy_execution mark_symmy_job_effect_blocked mark_symmy_job_effect_indeterminate
 mark_symmy_job_effect_unavailable materialize_demo_group_membership_route pin_symmy_fixture_plan
 publish_route_execution_gate purge_symmy_job_intents purge_symmy_sync_intents read_symmy_job_execution
 read_symmy_job_lifecycle read_symmy_job_notification_wake read_symmy_privacy_execution read_symmy_sync_lifecycle
 record_symmy_owner_executor record_symmy_owner_invocation record_symmy_owner_receipt record_symmy_owner_request
-record_symmy_privacy_execution record_symmy_resolved_effect settle_symmy_job_effect settle_symmy_job_notification
-symmy_original_route_active symmy_source_selector_code
+record_symmy_privacy_execution record_symmy_resolved_effect record_symmy_membership_orders
+require_membership_order_binding require_membership_order_reservation reserve_symmy_membership_order
+restrict_membership_pin_retirement settle_fenced_membership_orders settle_symmy_job_effect settle_symmy_job_notification
+symmy_membership_ledger_namespace symmy_membership_lineage symmy_original_route_active symmy_source_selector_code
 `
   .trim()
   .split(/\s+/u)
@@ -45,8 +61,8 @@ symmy_original_route_active symmy_source_selector_code
     safe_settings: true,
   }));
 
-it('accepts the real 32-routine migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(32);
+it('accepts the real 42-routine migration inventory including the private definer membership triggers', () => {
+  expect(routines).toHaveLength(42);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 
