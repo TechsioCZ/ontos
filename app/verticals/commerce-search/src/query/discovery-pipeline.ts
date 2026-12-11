@@ -344,19 +344,40 @@ const copyObservation = <A>(value: A): A => {
   return value;
 };
 
-const copyConfiguration = ({
-  provenance,
-  ...configuration
-}: EffectiveSearchConfiguration): EffectiveSearchConfiguration => ({
-  ...copyObservation(configuration),
-  provenance: new Map(copyObservation([...provenance])),
-});
+/**
+ * The configuration each copy was made from, and the snapshot of each configuration that was read. A copy is the same
+ * value as its source, so it has the source's snapshot: one serialization per configuration the cache holds, instead of
+ * two of the whole configuration for every request. Neither map keeps a configuration alive.
+ */
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by each configuration value: an entry lives exactly as long as that value. expires: 2027-06-30.
+const configurationSources = new WeakMap<EffectiveSearchConfiguration, EffectiveSearchConfiguration>();
+// oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Weakly keyed by each configuration value: an entry lives exactly as long as that value. expires: 2027-06-30.
+const configurationSnapshots = new WeakMap<EffectiveSearchConfiguration, string>();
 
-const snapshotConfiguration = ({ provenance, ...configuration }: EffectiveSearchConfiguration): string =>
-  coreSearchStableJson({
-    ...configuration,
+const sourceConfiguration = (configuration: EffectiveSearchConfiguration): EffectiveSearchConfiguration =>
+  configurationSources.get(configuration) ?? configuration;
+
+const copyConfiguration = (configuration: EffectiveSearchConfiguration): EffectiveSearchConfiguration => {
+  const { provenance, ...rest } = configuration;
+  const copy = { ...copyObservation(rest), provenance: new Map(copyObservation([...provenance])) };
+  configurationSources.set(copy, sourceConfiguration(configuration));
+  return copy;
+};
+
+const snapshotConfiguration = (configuration: EffectiveSearchConfiguration): string => {
+  const source = sourceConfiguration(configuration);
+  const kept = configurationSnapshots.get(source);
+  if (kept !== undefined) {
+    return kept;
+  }
+  const { provenance, ...rest } = source;
+  const snapshot = coreSearchStableJson({
+    ...rest,
     provenance: [...provenance.entries()].toSorted(([left], [right]) => compareCoreSearchText(left, right)),
   });
+  configurationSnapshots.set(source, snapshot);
+  return snapshot;
+};
 
 interface VerifiedPageObservation {
   readonly completeInput?: CompleteInput;
