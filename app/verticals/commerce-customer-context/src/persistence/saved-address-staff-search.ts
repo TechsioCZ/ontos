@@ -14,22 +14,20 @@ import type { CustomerContextAddressRoutineInvoker } from './address-persistence
 /** The most Saved Addresses one staff search read names: a first-build page or a visibility question. */
 export const SAVED_ADDRESS_STAFF_SEARCH_MAX_ROWS = 200;
 
-/* oxlint-disable effect-native/no-nullable-schema-field -- PostgreSQL routine rows intentionally encode SQL NULL as null and are read only to build staff search entries and visibility answers; expires: 2027-03-31. */
 export const SavedAddressStaffRowSchema = Schema.Struct({
-  address_line_1: Schema.NullOr(Schema.String),
-  city: Schema.NullOr(Schema.String),
-  counterparty_resource_id: Schema.NullOr(Schema.String),
-  country_code: Schema.NullOr(Schema.String),
+  address_line_1: Schema.OptionFromNullOr(Schema.String),
+  city: Schema.OptionFromNullOr(Schema.String),
+  counterparty_resource_id: Schema.OptionFromNullOr(Schema.String),
+  country_code: Schema.OptionFromNullOr(Schema.String),
   customer_profile_id: Schema.String,
-  label: Schema.NullOr(Schema.String),
+  label: Schema.OptionFromNullOr(Schema.String),
   legal_entity_id: Schema.String,
   lifecycle: Schema.Literals(['ACTIVE', 'REMOVED']),
-  postal_code: Schema.NullOr(Schema.String),
+  postal_code: Schema.OptionFromNullOr(Schema.String),
   profile_kind: Schema.Literals(['COUNTERPARTY', 'RETAIL']),
   revision: Schema.Int,
   saved_address_id: Schema.String,
 });
-/* oxlint-enable effect-native/no-nullable-schema-field */
 export type SavedAddressStaffRow = typeof SavedAddressStaffRowSchema.Type;
 
 const staffSearchSavedAddressesRoutine = defineScopedRoutine({

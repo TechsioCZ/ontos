@@ -26,7 +26,7 @@ RETURNS TABLE (
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, commerce_customer_context
+SET search_path = pg_catalog, commerce_customer_context, pg_temp
 AS $$
 BEGIN
   IF p_tenant_id IS DISTINCT FROM nullif(current_setting('ontos.tenant_id', true), '')::uuid
