@@ -49,35 +49,6 @@ const columns = {
   tenantId: committedOrders.tenantId,
 };
 
-const ordersWith = (transaction: Pick<ScopedTransactionExecutor, 'select'>) =>
-  transaction
-    .select(columns)
-    .from(committedOrders)
-    .innerJoin(
-      commitmentAttempts,
-      and(
-        eq(commitmentAttempts.tenantId, committedOrders.tenantId),
-        eq(commitmentAttempts.legalEntityId, committedOrders.legalEntityId),
-        eq(commitmentAttempts.attemptId, committedOrders.attemptId),
-      ),
-    )
-    .innerJoin(
-      acceptanceBundles,
-      and(
-        eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
-        eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
-        eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
-      ),
-    )
-    .leftJoin(
-      consumptionObligations,
-      and(
-        eq(consumptionObligations.tenantId, committedOrders.tenantId),
-        eq(consumptionObligations.legalEntityId, committedOrders.legalEntityId),
-        eq(consumptionObligations.orderId, committedOrders.orderId),
-      ),
-    );
-
 interface StoredOrder {
   readonly bundle: unknown;
   readonly completedAt: Date | null;
@@ -110,21 +81,51 @@ const staffRow = Effect.fn('OrderStaffRecords.row')(function* staffRow(stored: S
   return { legalEntityId: stored.legalEntityId, record, version: completed ? '2' : '1' } satisfies OrderStaffRow;
 });
 
-/** The committed Order `orderId` of the session's company, if it has one. */
-export const orderStaffRowById = (transaction: Pick<ScopedTransactionExecutor, 'select'>, orderId: string) =>
-  ordersWith(transaction)
-    .where(eq(committedOrders.orderId, orderId))
-    .limit(1)
-    .pipe(Effect.flatMap((rows) => Effect.forEach(rows, (row) => staffRow(row), { concurrency: 1 })));
+const rows = (stored: readonly StoredOrder[]) => Effect.forEach(stored, (row) => staffRow(row), { concurrency: 1 });
 
-/** One page of the session company's committed Orders after `afterOrderId`, in Order id order. */
-export const orderStaffRowPage = (
-  transaction: Pick<ScopedTransactionExecutor, 'select'>,
-  afterOrderId: string | undefined,
-  limit: number,
-) =>
-  ordersWith(transaction)
-    .where(afterOrderId === undefined ? undefined : gt(committedOrders.orderId, afterOrderId))
-    .orderBy(asc(committedOrders.orderId))
-    .limit(limit)
-    .pipe(Effect.flatMap((rows) => Effect.forEach(rows, (row) => staffRow(row), { concurrency: 1 })));
+/**
+ * The staff view of the session company's committed Orders over one owner transaction: construction is private to a
+ * Core-owned transaction, callers receive only these closed reads.
+ */
+export const orderStaffRecordsOf = (transaction: ScopedTransactionExecutor) => {
+  const ordersWith = () =>
+    transaction
+      .select(columns)
+      .from(committedOrders)
+      .innerJoin(
+        commitmentAttempts,
+        and(
+          eq(commitmentAttempts.tenantId, committedOrders.tenantId),
+          eq(commitmentAttempts.legalEntityId, committedOrders.legalEntityId),
+          eq(commitmentAttempts.attemptId, committedOrders.attemptId),
+        ),
+      )
+      .innerJoin(
+        acceptanceBundles,
+        and(
+          eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
+          eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
+          eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
+        ),
+      )
+      .leftJoin(
+        consumptionObligations,
+        and(
+          eq(consumptionObligations.tenantId, committedOrders.tenantId),
+          eq(consumptionObligations.legalEntityId, committedOrders.legalEntityId),
+          eq(consumptionObligations.orderId, committedOrders.orderId),
+        ),
+      );
+  return {
+    /** The committed Order `orderId` of the session's company, if it has one. */
+    byId: (orderId: string) =>
+      ordersWith().where(eq(committedOrders.orderId, orderId)).limit(1).pipe(Effect.flatMap(rows)),
+    /** One page of the session company's committed Orders after `afterOrderId`, in Order id order. */
+    page: (afterOrderId: string | undefined, limit: number) =>
+      ordersWith()
+        .where(afterOrderId === undefined ? undefined : gt(committedOrders.orderId, afterOrderId))
+        .orderBy(asc(committedOrders.orderId))
+        .limit(limit)
+        .pipe(Effect.flatMap(rows)),
+  };
+};

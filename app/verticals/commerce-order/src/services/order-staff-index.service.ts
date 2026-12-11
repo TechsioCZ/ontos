@@ -14,7 +14,7 @@ import {
   upsertOrderStaffIndexEntry,
 } from '../search/order.staff-index.ts';
 import type { OrderStaffIndexContradictoryGrants, OrderStaffIndexEntry } from '../search/order.staff-index.ts';
-import { orderStaffRowById, orderStaffRowPage } from './order-staff-records.ts';
+import { orderStaffRecordsOf } from './order-staff-records.ts';
 import type { OrderStaffRow } from './order-staff-records.ts';
 
 /*
@@ -85,24 +85,26 @@ export const writeOrderStaffEntry = (
   scope: OperationalScope,
   orderId: string,
 ): Effect.Effect<void, OrderCommitmentRejected, CoreSearchStaffWriters> =>
-  orderStaffRowById(transaction, orderId).pipe(
-    Effect.mapError(unavailable),
-    Effect.flatMap((rows) =>
-      Effect.forEach(
-        rows,
-        (row) =>
-          withStaffWriterOf(transaction, upsertOrderStaffIndexEntry(orderStaffIndexEntry(row), scope)).pipe(
-            Effect.catchTags({
-              CoreSearchProjectionInvalid: refused,
-              CoreSearchProjectionUnavailable: refused,
-              CoreSearchStaffNotProvisioned: refused,
-              OrderStaffIndexContradictoryGrants: refused,
-            }),
-          ),
-        { concurrency: 1, discard: true },
+  orderStaffRecordsOf(transaction)
+    .byId(orderId)
+    .pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap((rows) =>
+        Effect.forEach(
+          rows,
+          (row) =>
+            withStaffWriterOf(transaction, upsertOrderStaffIndexEntry(orderStaffIndexEntry(row), scope)).pipe(
+              Effect.catchTags({
+                CoreSearchProjectionInvalid: refused,
+                CoreSearchProjectionUnavailable: refused,
+                CoreSearchStaffNotProvisioned: refused,
+                OrderStaffIndexContradictoryGrants: refused,
+              }),
+            ),
+          { concurrency: 1, discard: true },
+        ),
       ),
-    ),
-  );
+    );
 
 /** Orders backfilled per short company transaction of a first build. */
 const PAGE_SIZE = 200;
@@ -114,7 +116,7 @@ export const OrderStaffFirstBuildLive = staffOwnerFirstBuildSweep({
   companyScoped: true,
   pageSize: PAGE_SIZE,
   principalId: '7c000000-0000-4000-8000-00000000c002',
-  readPage: (transaction, afterId, limit) => orderStaffRowPage(transaction, afterId, limit),
+  readPage: (transaction, afterId, limit) => orderStaffRecordsOf(transaction).page(afterId, limit),
   resourceId: (row) => row.record.orderRef.resourceId,
   unit: orderStaffIndexUnit,
 });

@@ -1,6 +1,8 @@
 import { ApprovalOwnerGateway } from '../../src/services/approval-owner-gateway.ts';
 import { OrderFinalSourceVerification } from '../../src/services/order-final-source-verification.service.ts';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Layer, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { CompleteOrderApprovalConsumptionPayloadSchema } from '../../shared/actions/complete-order-approval-consumption.ts';
@@ -28,10 +30,11 @@ const ref = (kind: string) => ({
   resourceType: `commerce.order.${kind}`,
   tenantId: principal.tenantId,
 });
-// The denial gates fire before any owner work; reaching these services is a defect.
+// The denial gates fire before any owner work; reaching these services (or writing a staff entry) is a defect.
 const unreachableOwnerServices = Layer.mergeAll(
   Layer.mock(ApprovalOwnerGateway, {}),
   Layer.mock(OrderFinalSourceVerification, {}),
+  UnrecordedStaffWritersLive,
 );
 type Harness = Effect.Success<ReturnType<typeof makeActionTestHarness>>;
 interface CompletionTransport {
@@ -43,7 +46,7 @@ interface Completion {
   readonly run: (
     harness: Harness,
     transport: CompletionTransport,
-  ) => Effect.Effect<unknown, unknown, ApprovalOwnerGateway | OrderFinalSourceVerification>;
+  ) => Effect.Effect<unknown, unknown, ApprovalOwnerGateway | CoreSearchStaffWriters | OrderFinalSourceVerification>;
 }
 const completions: readonly Completion[] = [
   {
