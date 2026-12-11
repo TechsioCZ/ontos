@@ -87,12 +87,18 @@ const matchToken = Effect.fn('CoreSearch.lexical.matchToken')(function* matchTok
   if (query.normalized === candidate.normalized) {
     return { kind: 'direct', ...basis };
   }
+  const { policy } = prepared.request;
+  // A prefix stays in the query token's kind: a word prefix reaches words, a code-like prefix (`kvx20`) codes.
+  if (
+    via.kind === 'original' &&
+    policy.prefix &&
+    query.expandable === candidate.expandable &&
+    candidate.normalized.startsWith(query.normalized)
+  ) {
+    return { kind: 'prefix', ...basis };
+  }
   if (!query.expandable || !candidate.expandable) {
     return undefined;
-  }
-  const { policy } = prepared.request;
-  if (via.kind === 'original' && policy.prefix && candidate.normalized.startsWith(query.normalized)) {
-    return { kind: 'prefix', ...basis };
   }
   if (policy.morphology.kind === 'enabled') {
     const queryAnalysis = yield* analyze(query, work);

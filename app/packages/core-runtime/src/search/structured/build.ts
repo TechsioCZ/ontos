@@ -54,16 +54,17 @@ type MorphologyLookup = (token: LexicalToken) => readonly number[];
  *
  * A letter-only token (`LexicalToken.expandable`) is a `t:` lexeme. Every other token (a
  * connector-bearing code or URL-like term such as `TR-001`, or one with a digit such as `120`) is
- * an `x:` lexeme: only an equal query token matches it, as in the lexical matcher, where prefix,
- * morphology and typo all need an expandable candidate. Keeping it out of `t:` is what stops the
- * word prefix `t:tr:*` from reaching `TR-001`.
+ * an `x:` lexeme: morphology and typo never reach it, as in the lexical matcher, where both need an
+ * expandable candidate. A prefix stays in the namespace of the query token: a letter-only prefix
+ * (`t:tr:*`) reaches words only, never `TR-001`; a code-like prefix (`x:kvx20:*`, `x:tr-00:*`)
+ * reaches the codes it starts, so codes, order numbers and identifiers are found as they are typed.
  *
  * - equality of a query token: `structuredEqualityProbe` (`t:<norm> | x:<norm>`);
- * - word prefix of a query token: `structuredPrefixProbe` (`t:<norm>:*` only);
+ * - prefix of a query token: `structuredPrefixProbe` (`t:<norm>:*` or `x:<norm>:*`);
  * - the member-level form of either inside the document vectors: `structuredMemberProbe`.
  */
 
-/** Surface token that only an equal query token matches; never reached by a prefix probe. */
+/** Surface token of a code or number: matched by an equal query token or by a code-like query prefix. */
 export const STRUCTURED_LEXEME_EXACT_SURFACE = 'x:';
 /** Member-level form of an exact-only surface token inside the document vectors. */
 export const STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE = 'y:';
@@ -140,9 +141,15 @@ export const structuredEqualityProbe = (normalized: string): TsQueryNode => ({
   kind: 'or',
 });
 
-/** Word-prefix probe of a query token: letter-only lexemes only, so it never reaches an exact-only token. */
-export const structuredPrefixProbe = (normalized: string): TsQueryNode =>
-  lexemeNode(`${STRUCTURED_LEXEME_SURFACE}${normalized}`, true);
+/**
+ * Prefix probe of a query token in its own surface namespace: a letter-only token reaches words only, a code-like one
+ * (a digit or a connector) reaches the codes and numbers it starts.
+ */
+export const structuredPrefixProbe = ({
+  expandable,
+  normalized,
+}: Pick<LexicalToken, 'expandable' | 'normalized'>): TsQueryNode =>
+  lexemeNode(`${expandable ? STRUCTURED_LEXEME_SURFACE : STRUCTURED_LEXEME_EXACT_SURFACE}${normalized}`, true);
 
 const weightRank = (weight: WeightClass): number => WEIGHT_ORDER.indexOf(weight);
 

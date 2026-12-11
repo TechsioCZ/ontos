@@ -155,6 +155,10 @@ it.effect('requires every slot, permits arbitrary token order and reports direct
     }
     expect(yield* search(request(slots('sten', 'chybi')), [field('Držák na stěnu')])).toEqual({ kind: 'no_match' });
     expect(yield* search(request(slots('zak')), [field('držák')])).toEqual({ kind: 'no_match' });
+    // A code-like prefix reaches the code it starts; a word prefix never reaches a code.
+    const code = yield* search(request(slots('kvx20')), [field('Objednávka KVX2025')]);
+    expect(code.kind === 'matched' ? code.paths[0].evidence.map(({ kind }) => kind) : code).toEqual(['prefix']);
+    expect(yield* search(request(slots('kvx')), [field('KVX2025')])).toEqual({ kind: 'no_match' });
     expect(yield* search(request(slots('chair', 'and', 'table')), [field('chair table')])).toEqual({
       kind: 'no_match',
     });
