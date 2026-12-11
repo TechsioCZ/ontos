@@ -34,6 +34,8 @@ type CheckAnswer = Exit.Exit<readonly AccessCheckResult[], AccessDecisionUnavail
 
 interface HeldQuestion {
   readonly answer: Deferred.Deferred<readonly AccessCheckResult[], AccessDecisionUnavailable>;
+  /** The projection token the participant asks at least as fresh as (one request, so one tenant). */
+  readonly atLeastAsFresh: string | undefined;
   readonly items: readonly AccessCheckItem[];
   readonly participant: number;
 }
@@ -115,8 +117,12 @@ const takeSnapshot = Effect.fn('SharedCheckSnapshot.take')(function* takeSnapsho
 ) {
   const questions = held.toSorted((left, right) => left.participant - right.participant);
   const items = questions.flatMap((question) => question.items);
+  // One token when every participant asked as of the same one; tokens of two tenants (or of a write that
+  // landed between two participants' reads) cannot be ordered, so the snapshot is then fully consistent.
+  const tokens = new Set(questions.map((question) => question.atLeastAsFresh));
+  const [atLeastAsFresh] = tokens.size === 1 ? tokens : [undefined];
   const noAnswers: CheckAnswer = Exit.succeed([]);
-  const shared = items.length === 0 ? noAnswers : yield* Effect.exit(check.checkBulk(items));
+  const shared = items.length === 0 ? noAnswers : yield* Effect.exit(check.checkBulk(items, atLeastAsFresh));
   const outcomes = outcomesOf(shared, questions, items.length);
   yield* Effect.forEach(questions, (question, index) => Deferred.done(question.answer, outcomes[index] ?? shared), {
     concurrency: 1,
@@ -129,18 +135,19 @@ const takeIfLast = (check: DecisionCheckPort, turn: SnapshotTurn): Effect.Effect
   Option.match(turn.take, { onNone: () => Effect.void, onSome: (held) => takeSnapshot(check, held) });
 
 const askShared = Effect.fn('SharedCheckSnapshot.ask')(function* askSharedProgram(params: {
+  readonly atLeastAsFresh: string | undefined;
   readonly check: DecisionCheckPort;
   readonly items: readonly AccessCheckItem[];
   readonly participant: number;
   readonly state: Ref.Ref<SnapshotState>;
 }) {
-  const { check, items, participant } = params;
+  const { atLeastAsFresh, check, items, participant } = params;
   const answer = yield* Deferred.make<readonly AccessCheckResult[], AccessDecisionUnavailable>();
   const turn = yield* Ref.modify(params.state, (current) =>
-    leave(current, participant, { answer, items, participant }),
+    leave(current, participant, { answer, atLeastAsFresh, items, participant }),
   );
   if (!turn.joined) {
-    return yield* check.checkBulk(items);
+    return yield* check.checkBulk(items, atLeastAsFresh);
   }
   yield* takeIfLast(check, turn);
   return yield* Deferred.await(answer);
@@ -170,7 +177,9 @@ export const openSharedCheckSnapshot = Effect.fn('SharedCheckSnapshot.open')(fun
   });
   const snapshot: SharedCheckSnapshot = {
     finish: (participant) => finishShared(check, state, participant),
-    portOf: (participant) => ({ checkBulk: (items) => askShared({ check, items, participant, state }) }),
+    portOf: (participant) => ({
+      checkBulk: (items, atLeastAsFresh) => askShared({ atLeastAsFresh, check, items, participant, state }),
+    }),
   };
   return snapshot;
 });

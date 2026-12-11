@@ -868,6 +868,26 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
       ...tenantRlsPolicies('access_scope_fences', t.tenantId),
     ],
   );
+  /**
+   * The engine token (ZedToken) of the last projection write each tenant committed. Only the operation that
+   * releases the tenant's fence after its write replaces it, so it names a revision at least as new as every
+   * committed access write of the tenant: a decision checks the graph `at_least_as_fresh` of it and is exact
+   * for every committed write while the engine may still answer from its caches.
+   */
+  const accessProjectionTokens = core.table.withRLS(
+    'access_projection_tokens',
+    {
+      projectionToken: text('projection_token').notNull(),
+      tenantId: uuid('tenant_id')
+        .primaryKey()
+        .references(() => tenants.tenantId, { onDelete: 'restrict' }),
+    },
+    (t) => [
+      check('access_projection_tokens_token_ck', sql`length(${t.projectionToken}) between 1 and 1000`),
+      ...tenantRlsPolicies('access_projection_tokens', t.tenantId),
+      ...gatewayRequestReadPolicies('access_projection_tokens', t.tenantId),
+    ],
+  );
   const accessDecisionLogs = core.table.withRLS(
     'access_decision_logs',
     {
@@ -1015,5 +1035,11 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     'access_team_members',
     'access_workload_bindings',
   ] as const;
-  return { all: ACCESS_TABLES, inventory: ACCESS_TABLE_INVENTORY, tables: accessDatabaseSchema };
+  // The token table is the projection's, not access intent: no intent trigger, guard or inventory covers it.
+  return {
+    all: ACCESS_TABLES,
+    inventory: ACCESS_TABLE_INVENTORY,
+    projectionTokens: accessProjectionTokens,
+    tables: accessDatabaseSchema,
+  };
 };

@@ -2834,6 +2834,7 @@ export const {
 } = accessTables.tables;
 
 export const accessDatabaseSchema = accessTables.tables;
+export const accessProjectionTokens = accessTables.projectionTokens;
 export const ACCESS_TABLE_INVENTORY = accessTables.inventory;
 export const ACCESS_TABLES = accessTables.all;
 
@@ -2961,11 +2962,13 @@ export const CORE_TABLE_INVENTORY = [
   'source_execution_gates',
   'source_execution_gate_actions',
   'source_execution_fences',
+  'access_projection_tokens',
   ...ACCESS_TABLE_INVENTORY,
 ] as const;
 
 export const coreDatabaseSchema = {
   ...accessDatabaseSchema,
+  accessProjectionTokens,
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
   actionInvocations,
@@ -3061,6 +3064,7 @@ export const CORE_TABLES = [
   sourceExecutionGates,
   sourceExecutionGateActions,
   sourceExecutionFences,
+  accessProjectionTokens,
   ...ACCESS_TABLES,
 ] as const;
 

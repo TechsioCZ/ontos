@@ -12,6 +12,7 @@ import {
   accessDelegations,
   accessGrantIncarnations,
   accessMemberships,
+  accessProjectionTokens,
   accessRoleRevisions,
   accessScopes,
   accessTeamMembers,
@@ -149,6 +150,12 @@ export interface TenantIntentLoaderService {
   ) => Effect.Effect<Option.Option<ResolvedAgentConnection>, AccessIntentError>;
   /** One consistent, complete picture of every scope, member, assignment and installation. */
   readonly loadProjection: (scope: OperationalScope) => Effect.Effect<TenantProjectionIntent, AccessIntentError>;
+  /**
+   * The engine token of the tenant's last committed projection write, or none before its first one. A
+   * decision checks the graph at least as fresh as it, so it sees every committed access write. A loader
+   * without it (a scripted double) leaves the engine to check fully consistent.
+   */
+  readonly loadProjectionToken?: (scope: OperationalScope) => Effect.Effect<Option.Option<string>, AccessIntentError>;
   /** The scope an actor asks in, with the membership deadlines of every holder taking part (D6). */
   readonly loadScope: (
     scope: OperationalScope,
@@ -1437,6 +1444,19 @@ const makeIntentLoaderOver = (
     },
   );
 
+  const loadProjectionToken = Effect.fn('TenantIntentLoader.loadProjectionToken')(function* loadProjectionTokenEffect(
+    scope: OperationalScope,
+  ) {
+    const { tenantId } = yield* scopeIdsOf(scope);
+    const rows = yield* readScoped<readonly { readonly projectionToken: string }[]>(scope, (transaction) =>
+      transaction
+        .select({ projectionToken: accessProjectionTokens.projectionToken })
+        .from(accessProjectionTokens)
+        .where(eq(accessProjectionTokens.tenantId, tenantId)),
+    );
+    return Option.fromUndefinedOr(rows[0]?.projectionToken);
+  });
+
   return Object.freeze({
     joined: (transaction: CoreTransaction, joinedAt?: DateTime.Utc) =>
       makeIntentLoaderOver(callerTransactions(transaction), joinedAt),
@@ -1445,6 +1465,7 @@ const makeIntentLoaderOver = (
     loadConfigureBases,
     loadConnection,
     loadProjection,
+    loadProjectionToken,
     loadScope,
     loadTeamIds,
     loadTenantContextScopeId,

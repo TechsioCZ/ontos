@@ -46,8 +46,8 @@ const permissionshipOf = (response: v1.CheckBulkPermissionsPair['response']): Ac
 
 /** The engine port over one transport; `toCheckBulkRequest` is the compiler-owned request shape. */
 export const enginePortOf = (rpc: SpiceDbRpc): DecisionCheckPort => ({
-  checkBulk: (items) =>
-    rpc.checkBulkPermissions(toCheckBulkRequest(items)).pipe(
+  checkBulk: (items, atLeastAsFresh) =>
+    rpc.checkBulkPermissions(toCheckBulkRequest(items, atLeastAsFresh)).pipe(
       Effect.mapError((cause) => accessDecisionUnavailable('The authorization engine did not answer', cause)),
       Effect.map((response): readonly { readonly permissionship: AccessCheckPermissionship }[] =>
         response.pairs.map(({ response: item }) => ({ permissionship: permissionshipOf(item) })),
