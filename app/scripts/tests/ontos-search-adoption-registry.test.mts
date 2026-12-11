@@ -191,10 +191,6 @@ const notIndexed = {
     'privacy.core.processing-activity': nothingToSearch,
     'privacy.core.processing-purpose': exactLookupOnly('effective-period'),
   },
-  promotion: {
-    'commerce.promotion.promotion': nothingToSearch,
-    'commerce.promotion.voucher': nothingToSearch,
-  },
 } satisfies Readonly<Record<string, Readonly<Record<string, CoreSearchStaffAdoption>>>>;
 
 const manifestOf = (vertical: string): ManifestUnderTest => {
