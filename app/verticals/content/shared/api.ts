@@ -21,7 +21,6 @@ import { ContentSelectionListApi } from '@app/content-contracts/content-selectio
 import { CreateContentActionApi } from './apis/create-content-action.ts';
 import { CreateVariantActionApi } from './apis/create-variant-action.ts';
 import { PublishedContentApi } from '@app/content-contracts/published-content';
-import { PublishedContentSearchApi } from '@app/content-contracts/published-content-search';
 import { PublishedContentSetApi } from '@app/content-contracts/published-content-set';
 import { PublishedWordingApi } from '@app/content-contracts/published-wording';
 import { PublishRevisionActionApi } from './apis/publish-revision-action.ts';
@@ -66,7 +65,6 @@ export const contentApi = HttpApi.make('ContentApi')
   .addHttpApi(CreateContentActionApi)
   .addHttpApi(CreateVariantActionApi)
   .addHttpApi(PublishedContentApi)
-  .addHttpApi(PublishedContentSearchApi)
   .addHttpApi(PublishedContentSetApi)
   .addHttpApi(PublishedWordingApi)
   .addHttpApi(PublishRevisionActionApi)

@@ -1,17 +1,15 @@
 import {
   PUBLIC_CATEGORY_SEARCH_LIMIT,
   PublicCategorySearchRequestSchema,
-} from '@app/catalog-selection-contracts/public-category-search';
-import type { PublicCategorySearchResponse } from '@app/catalog-selection-contracts/public-category-search';
-import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
-import { CommerceSearchContentHitSchema } from '@app/commerce-search-contracts/domain/identity';
-import type { CommerceSearchCategoryHit } from '@app/commerce-search-contracts/domain/identity';
+  publicCategorySearchRoutine,
+} from '@app/catalog-selection-contracts/public-category-search-routine';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
 import {
   PUBLISHED_CONTENT_SEARCH_LIMIT,
   PublishedContentSearchRequestSchema,
-} from '@app/content-contracts/published-content-search';
-import type { PublishedContentSearchResponse } from '@app/content-contracts/published-content-search';
-import {
   publishedContentSearchArguments,
   publishedContentSearchRoutine,
 } from '@app/content-contracts/published-content-search-routine';
@@ -23,26 +21,9 @@ import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import type { OptionalGroupReaders } from './full-search.ts';
 import { unavailableCoreQuery } from './order.ts';
 
-const categoryHits = ({ hits }: PublicCategorySearchResponse): readonly CommerceSearchCategoryHit[] =>
-  hits.map(({ categoryRef, title }) => ({ identity: { categoryRef, kind: 'category' }, title }));
-
+/** An owner's rows as Search hits; rows Search cannot read are unavailable, never an empty group. */
+const decodeCategoryHits = Schema.decodeUnknownEffect(Schema.Array(CommerceSearchCategoryHitSchema));
 const decodeContentHits = Schema.decodeUnknownEffect(Schema.Array(CommerceSearchContentHitSchema));
-
-/** Content's answer as Search hits; an answer Search cannot read is unavailable. */
-const contentHits = ({ hits }: PublishedContentSearchResponse) =>
-  decodeContentHits(
-    hits.map(({ contentRef, language, revisionId, title, useKey, variantId }) => ({
-      identity: {
-        contentRef,
-        kind: 'content',
-        language,
-        pageUse: useKey,
-        publicationRevision: revisionId,
-        representationId: variantId,
-      },
-      title,
-    })),
-  ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(unavailableCoreQuery())));
 
 /** Whether the effective policy matches the group's title; with it off the group has no text to match. */
 const titleMatched = (binding: DiscoveryQueryBinding, kind: 'CATEGORY_TITLE' | 'CONTENT_TITLE') =>
@@ -83,18 +64,21 @@ export const storefrontGroupRoutineReads = (transaction: Pick<ScopedTransactionE
           ]),
         ),
         Effect.mapError(unavailableCoreQuery),
-        Effect.map((rows) =>
-          categoryHits({
-            hits: rows.map(({ categoryId, title }) => ({
-              categoryRef: {
-                moduleId: 'commerce.catalog',
-                resourceId: categoryId,
-                resourceType: 'commerce.catalog.product-category',
-                tenantId,
+        Effect.flatMap((rows) =>
+          decodeCategoryHits(
+            rows.map(({ categoryId, title }) => ({
+              identity: {
+                categoryRef: {
+                  moduleId: 'commerce.catalog',
+                  resourceId: categoryId,
+                  resourceType: 'commerce.catalog.product-category',
+                  tenantId,
+                },
+                kind: 'category',
               },
               title,
             })),
-          }),
+          ).pipe(Effect.mapError(unavailableCoreQuery)),
         ),
       ),
     content: ({ languageTag, limit, query, wordPrefix }: GroupQuestion) =>
@@ -111,18 +95,24 @@ export const storefrontGroupRoutineReads = (transaction: Pick<ScopedTransactionE
         ),
         Effect.mapError(unavailableCoreQuery),
         Effect.flatMap(({ language, rows }) =>
-          contentHits({
-            hits: rows.map(({ contentId, ...hit }) => ({
-              ...hit,
-              contentRef: {
-                moduleId: 'commerce.content',
-                resourceId: contentId,
-                resourceType: 'commerce.content.content',
-                tenantId,
+          decodeContentHits(
+            rows.map(({ contentId, revisionId, title, useKey, variantId }) => ({
+              identity: {
+                contentRef: {
+                  moduleId: 'commerce.content',
+                  resourceId: contentId,
+                  resourceType: 'commerce.content.content',
+                  tenantId,
+                },
+                kind: 'content',
+                language,
+                pageUse: useKey,
+                publicationRevision: revisionId,
+                representationId: variantId,
               },
-              language,
+              title,
             })),
-          }),
+          ).pipe(Effect.mapError(unavailableCoreQuery)),
         ),
       ),
   };

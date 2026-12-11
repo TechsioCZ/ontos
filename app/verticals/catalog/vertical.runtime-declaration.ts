@@ -181,8 +181,6 @@ import { ProductVariantSnapshotApi } from './shared/apis/product-variant-snapsho
 import { productVariantSnapshotRead } from './src/api/product-variant-snapshot.read.ts';
 import { promotePackageDefinitionAction } from './src/actions/promote-package-definition.action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './shared/apis/promote-package-definition-recovery.ts';
-import { PublicCategorySearchApi } from '@app/catalog-selection-contracts/public-category-search';
-import { publicCategorySearchRead } from './src/api/public-category-search.read.ts';
 import { publishProductConfigurationAction } from './src/actions/publish-product-configuration.action.ts';
 import { PublishProductConfigurationRecoveryApi } from './shared/apis/publish-product-configuration-recovery.ts';
 import { QuantityBasisCompatibilityApi } from './shared/apis/quantity-basis-compatibility.ts';
@@ -514,7 +512,6 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'product-unit-detail': ProductUnitDetailApi,
       'product-variant-snapshot': ProductVariantSnapshotApi,
       'promote-package-definition-recovery': PromotePackageDefinitionRecoveryApi,
-      'public-category-search': PublicCategorySearchApi,
       'publish-product-configuration-recovery': PublishProductConfigurationRecoveryApi,
       'quantity-basis-compatibility': QuantityBasisCompatibilityApi,
       'quantity-preparation': QuantityPreparationApi,
@@ -764,11 +761,6 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: productVariantSnapshotRead,
       },
       {
-        apiKey: 'public-category-search',
-        operationKey: 'publicCategorySearch.execute',
-        registration: publicCategorySearchRead,
-      },
-      {
         apiKey: 'quantity-basis-compatibility',
         operationKey: 'quantityBasisCompatibility.execute',
         registration: quantityBasisCompatibilityRead,
@@ -960,7 +952,6 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     productTypeDetailRead,
     productUnitDetailRead,
     productVariantSnapshotRead,
-    publicCategorySearchRead,
     quantityBasisCompatibilityRead,
     quantityPreparationRead,
     selectionEvidenceRead,
