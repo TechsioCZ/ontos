@@ -1,6 +1,7 @@
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 // @effect-diagnostics asyncFunction:off -- Native proof fixture child owns a Node HTTP listener and its lifecycle at the process entrypoint; expires: 2027-03-31.
+
 import { DatabaseIdentityEnrollmentContext, makeDatabaseConfigLive } from '@app/core-runtime';
 import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
@@ -81,9 +82,8 @@ const runtimeDependenciesLive = Layer.mergeAll(
 );
 const gatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.pipe(
   Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-  Layer.provide(
-    Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
-  ),
+  Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+  Layer.provide(Reactivity.layer),
   Layer.provide(partyRegistryDatabaseConfigLive),
 );
 const testPartyRuntime = partyRegistryApiRuntime(

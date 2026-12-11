@@ -87,19 +87,14 @@ export const portalRequest = async (
   idempotencyKey?: string,
   options: PortalRequestOptions = {},
 ): Promise<Response> => {
-  const requestHeaders = new Headers({ cookie: portalCookie(cookie), origin });
-  const init: RequestInit = {
-    headers: requestHeaders,
-    method: body === undefined ? "GET" : "POST",
+  const forwarded = portalCookie(cookie);
+  const request = {
+    body: body ?? null,
+    cookie: forwarded === "" ? null : forwarded,
+    idempotencyKey: idempotencyKey ?? null,
+    origin,
   };
-  if (body !== undefined) {
-    requestHeaders.set("content-type", "application/json");
-    init.body = JSON.stringify(body);
-  }
-  if (idempotencyKey !== undefined) {
-    requestHeaders.set("idempotency-key", idempotencyKey);
-  }
-  return await ownerRequest(owner, `${base}${path}`, init, {
+  return await ownerRequest(owner, `${base}${path}`, request, {
     ...options,
     onResponse: (response) =>
       Effect.sync(() => {

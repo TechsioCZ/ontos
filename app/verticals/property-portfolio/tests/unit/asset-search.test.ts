@@ -28,6 +28,9 @@ import type { SearchSourceSnapshot } from '../../src/services/search-projection.
 import { projectSearchSnapshot } from '../../src/services/search-projector.ts';
 import { applyPropertyCommand } from '../../src/services/persistence.service.ts';
 
+/** Owner search reads hits only; a page read from its doubles is a defect. */
+const ownerSearchReadsNoPages = () => Effect.die('Owner search reads no search pages');
+
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
 const otherCompany = '20000000-0000-4000-8000-000000000002';
@@ -351,7 +354,7 @@ it.effect('omits assets outside the canonical record predicate without retired r
         .pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.die('No current admitted asset means no index observation'),
-            searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+            searchPage: ownerSearchReadsNoPages,
           }),
           Effect.ensuring(Effect.sync(() => check.mockRestore())),
         );

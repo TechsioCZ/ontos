@@ -13,7 +13,7 @@ it.effect('keeps Party Registry client configuration failure in the typed error 
             connectionString: 'postgresql://party_registry_runtime:test@localhost:5433/ontos?statement_timeout=1',
             expectedRole: 'party_registry_runtime',
           },
-          DATABASE_POOLS.operator,
+          DATABASE_POOLS.ownerPrivate,
         ),
       ),
     );

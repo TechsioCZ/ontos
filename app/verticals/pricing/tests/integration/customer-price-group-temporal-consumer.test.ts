@@ -393,7 +393,7 @@ const startReceiver = Effect.fn('TemporalNative.startReceiver')(function* startR
     Effect.flatMap((response) => {
       if (response.type === 'FAILED') {
         const stage =
-          !('code' in response) || response.code === undefined ? response.stage : `${response.stage}:${response.code}`;
+          'code' in response && response.code !== undefined ? `${response.stage}:${response.code}` : response.stage;
         return Effect.fail(fail(stage));
       }
       return Effect.succeed(response);

@@ -14,6 +14,9 @@ import { buildSearchDocuments } from '../../src/services/search-projection.ts';
 import { loadOwnerSearch } from '../../src/services/search-read.ts';
 import { searchCompanyId, searchState, searchTenantId } from '../support/search-state.ts';
 
+/** Owner search reads hits only; a page read from its doubles is a defect. */
+const ownerSearchReadsNoPages = () => Effect.die('Owner search reads no search pages');
+
 const scope = {
   authContextRef: 'job:search:run:parent-oracle',
   authMethod: 'system',
@@ -124,7 +127,7 @@ for (const resource of ['unit', 'asset'] as const) {
                         )
                       : Effect.succeed(index === 'empty' ? [] : [forged]);
                   },
-                  searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+                  searchPage: ownerSearchReadsNoPages,
                 }),
               );
         const expected = { ref, selectedLegalEntityId: searchCompanyId, title: 'Orchid' };

@@ -130,7 +130,7 @@ describe('Communications never backfills source events (E22, ADR-0013) on the re
           expect(yield* deliveriesOf([...sourceMessages, ownMessage])).toEqual([]);
 
           // 2. the composition that contains Communications is the authority in force: Core's own matcher runs
-          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.operator);
+          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
           const outboxServices = yield* Layer.build(
             OutboxRuntimeLive.pipe(
               Layer.provide(OutboxRepositoryLive),

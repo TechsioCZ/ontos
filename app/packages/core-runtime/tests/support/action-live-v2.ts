@@ -469,7 +469,7 @@ export const makeNativeActionV2Fixture = Effect.gen(function* makeNativeActionV2
       connectionString: replacedDatabase(connections.runtime.connectionString, name),
       expectedRole: connections.runtime.expectedRole,
     },
-    { ...DATABASE_POOLS.operator, maxConnections: 4 },
+    { ...DATABASE_POOLS.ownerRequest, maxConnections: 4 },
   );
   const administrative = yield* makeCoreDatabase(
     {

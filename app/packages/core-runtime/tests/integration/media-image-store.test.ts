@@ -51,7 +51,7 @@ const mediaFixture = Effect.gen(function* mediaFixtureEffect() {
   const principalId = yield* crypto.uuidV4();
   const actionInvocationId = yield* crypto.uuidV4();
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-  const database = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.operator, maxConnections: 1 });
+  const database = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
   const { executor } = database;
   yield* Effect.addFinalizer(() =>
     purgeFixtureRows([

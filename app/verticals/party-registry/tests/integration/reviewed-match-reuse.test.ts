@@ -14,6 +14,7 @@ import { executePartySourceEffectReceiptWithAuthorization } from '../../src/api/
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
+
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -225,9 +226,8 @@ it.layer(
         gateway.authorization(actor);
       const redemption = GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-        Layer.provide(
-          Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
-        ),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
       );
       const api = HttpApi.make('PartyRegistryApi')
@@ -412,7 +412,13 @@ it.layer(
             .from(partyOfficialIdentifiers)
             .where(eq(partyOfficialIdentifiers.tenantId, fixture.tenantId)),
           decisions: admin.select().from(partyMatchDecisions).where(eq(partyMatchDecisions.tenantId, fixture.tenantId)),
-          parties: admin.select().from(parties).where(eq(parties.tenantId, fixture.tenantId)),
+          // The owner's Party facts; the staff entry revision is OntOS Search bookkeeping, which create-party
+          // advances whenever it refreshes the entry of the Party it created or matched.
+          parties: admin
+            .select()
+            .from(parties)
+            .where(eq(parties.tenantId, fixture.tenantId))
+            .pipe(Effect.map((rows) => rows.map(({ staffEntryRevision: _staffEntryRevision, ...party }) => party))),
         });
       yield* Effect.logInfo('1239 stage replay');
       const beforeReplay = yield* ownerSnapshot();

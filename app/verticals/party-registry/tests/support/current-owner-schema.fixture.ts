@@ -166,7 +166,7 @@ NodeRuntime.runMain(
       const services = yield* Layer.build(
         Layer.mergeAll(
           PartyDatabaseLive.pipe(
-            Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
+            Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.ownerPrivate)),
             Layer.provide(
               Layer.effect(
                 DatabaseConfig,

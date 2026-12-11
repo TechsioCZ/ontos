@@ -5,6 +5,7 @@ import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
+
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -134,9 +135,8 @@ const makeFixture = Effect.gen(function* makeFixture() {
   const authorization = (actor = principal) => gateway.authorization(actor);
   const redemption = GatewayAssertionRedemptionLive.pipe(
     Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-    Layer.provide(
-      Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
-    ),
+    Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+    Layer.provide(Reactivity.layer),
     Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
   );
   const api = HttpApi.make('PartyRegistryApi')

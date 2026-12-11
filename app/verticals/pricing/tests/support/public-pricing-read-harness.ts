@@ -805,7 +805,7 @@ const productionReadRuntime = (
   const database = Layer.effect(DatabaseConfig, parseDatabaseConfig({ DATABASE_URL: runtimeConnectionString }));
   const persistence = CorePersistenceLive.pipe(
     Layer.provide(database),
-    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
   );
   const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const gate = ModuleStateGateLive.pipe(Layer.provide(states));

@@ -37,6 +37,7 @@ import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
   PARTY_REGISTRY_REQUEST_IDENTITY,
 } from '@app/party-registry-identity-contracts';
+import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -57,7 +58,10 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
       });
       yield* isolated.migrateCoreSchema();
       const { executor: admin } = yield* makePartyDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
-      const { executor: database } = yield* makePartyDatabase(isolated.connections.runtime, DATABASE_POOLS.operator);
+      const { executor: database } = yield* makePartyDatabase(
+        isolated.connections.runtime,
+        DATABASE_POOLS.ownerPrivate,
+      );
       const [identity] = yield* database.execute<{ readonly database: string }>(
         sql`select current_database() as database`,
         'objects',
@@ -225,7 +229,8 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
         ...fixture.manager,
         legalEntityId: fixture.legalEntityId,
       });
-      const context = yield* Layer.build(fixture.layer);
+      // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+      const context = yield* Layer.build(Layer.merge(fixture.layer, UnrecordedPartyStaffWritersLive));
       const readRuntime = yield* ReadRuntime.pipe(Effect.provideContext(context));
       const partyRef = makePartyRef(fixture.tenantId, partyId);
       const history = () =>

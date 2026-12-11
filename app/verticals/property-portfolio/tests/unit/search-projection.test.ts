@@ -25,6 +25,9 @@ import { loadOwnerSearch } from '../../src/services/search-read.ts';
 import { projectSearchSnapshot } from '../../src/services/search-projector.ts';
 import { applyPropertyCommand } from '../../src/services/persistence.service.ts';
 
+/** Owner search reads hits only; a page read from its doubles is a defect. */
+const ownerSearchReadsNoPages = () => Effect.die('Owner search reads no search pages');
+
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
 const otherCompany = '20000000-0000-4000-8000-000000000002';
@@ -313,7 +316,7 @@ it.effect('current scoped labels ignore foreign index rows and require company a
         seen.push(query);
         return Effect.succeed(forged);
       },
-      searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+      searchPage: ownerSearchReadsNoPages,
     };
     const result = yield* loadOwnerSearch(
       scope,

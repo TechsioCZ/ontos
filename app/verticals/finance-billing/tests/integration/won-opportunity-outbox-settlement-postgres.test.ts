@@ -134,7 +134,7 @@ it.layer(nativeServices, { excludeTestServices: true })('won opportunity Outbox 
       yield* isolated.migrateCoreSchema();
       const claimFixture = makeNativeOutboxWorkerFixture([registration]);
       yield* isolated.publishInitialComposition(yield* loadActiveApplicationComposition(claimFixture.authority));
-      const { executor } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.operator);
+      const { executor } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
       const { executor: admin } = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
       yield* executor.insert(tenants).values({
         defaultLocale: 'cs',

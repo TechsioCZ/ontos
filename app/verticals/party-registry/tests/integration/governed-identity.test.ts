@@ -24,6 +24,7 @@ import {
   registerTestGatewayScopeGrant,
 } from '@app/core-runtime/testing/gateway-scope-grant';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Exit, Layer, Option, Redacted, Predicate, Schema } from 'effect';
@@ -206,8 +207,12 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedPartyStaffWritersLive), { ex
           );
           yield* addTestGatewayScopeGrantCleanup(adminClient, [fixture.tenantId, other.tenantId]);
           const deniedAccess = makePartyDeniedAccess();
-          const fixtureContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(deniedAccess.layer)));
-          const otherContext = yield* Layer.build(other.layer);
+          // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+          const staffWritersLive = UnrecordedPartyStaffWritersLive;
+          const fixtureContext = yield* Layer.build(
+            Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
+          );
+          const otherContext = yield* Layer.build(Layer.merge(other.layer, staffWritersLive));
           // Each principal carries a registered gateway grant for its own tenant and Legal Entity, as a
           // redeemed Shell assertion would.
           const withGatewayScope = Effect.fn('GovernedIdentityTest.withGatewayScope')(function* withGatewayScope(
@@ -249,7 +254,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedPartyStaffWritersLive), { ex
             effect: Effect.Effect<
               A,
               E,
-              Layer.Success<typeof fixture.layer> | SecureRandom.SecureRandom | CoreSearchStaffWriters
+              Layer.Success<typeof fixture.layer> | CoreSearchStaffWriters | SecureRandom.SecureRandom
             >,
           ) => effect.pipe(Effect.provideContext(fixtureContext));
           const create = (
@@ -322,7 +327,16 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedPartyStaffWritersLive), { ex
           expect(state.assertions.length).toBe(1);
           expect(state.core.events.length).toBe(1);
           expect(state.core.outbox.length).toBe(1);
-          expect(state.core.audits.length).toBe(3);
+          // Three creations, each with the check of createParty's shop-customer refusal Policy (ADR-0035, amendment of
+          // 8 December 2026) beside its execution.
+          expect(state.core.audits.map((audit) => audit.eventType).toSorted()).toEqual([
+            'action.executed',
+            'action.executed',
+            'action.executed',
+            'action.policy_checked',
+            'action.policy_checked',
+            'action.policy_checked',
+          ]);
           assert.isOk(state.core.invocations.every((invocation) => invocation.status === 'succeeded'));
           assert.isOk(state.assertions[0]?.evidenceEvaluation?.subjectEligible);
 

@@ -6,24 +6,26 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GET, POST, PUT } from "@/app/api/ontos/enrollment/route";
 import { serveHttp } from "../support/http";
+import {
+  RELAY_PATH,
+  ownerAnswer,
+  TEST_ACCESS_TOKEN,
+  TOKEN_PATH,
+  relayedAnswer,
+  relayedCalls,
+  stubStorefrontClient,
+  tokenAnswer,
+} from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const origin = "http://localhost:3070";
 const url = `${origin}/api/ontos/enrollment`;
 const cookie = "staff.session=private; commerce-portal.session_token=customer";
-const contextPath = "/shell-super-app-api/auth/api-key/gateway-context";
-const ownerBase = "/shell-super-app-api/commerce-customer-context";
 const unavailableRead = () =>
   Response.json(
     { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
     { status: 503 },
   );
-const gatewayContext = {
-  apiBaseUrl: ownerBase,
-  compositionRevision: "a".repeat(64),
-  expiresAt: 4_000_000_000,
-  token: "enrollment-test-assertion",
-};
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let answers: (() => Response)[];
 let contextProblem: { code: string; status: number } | null;
@@ -32,39 +34,31 @@ let brokenShell: Awaited<ReturnType<typeof serveBrokenShell>> | null;
 beforeEach(async () => {
   answers = [];
   contextProblem = null;
-  network = await serveHttp((request) => {
+  network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
-    if (path === contextPath) {
-      return contextProblem
-        ? Response.json({ code: contextProblem.code }, { status: contextProblem.status })
-        : Response.json(gatewayContext);
+    if (path === TOKEN_PATH) {
+      return tokenAnswer();
+    }
+    // The edge's own refusal of the relay: no owner is asked.
+    if (contextProblem) {
+      return Response.json({ code: contextProblem.code }, { status: contextProblem.status });
     }
     const answer = answers.shift();
     if (!answer) {
       throw new Error(`Unexpected owner request: ${request.method} ${path}`);
     }
-    return answer();
+    return await relayedAnswer(answer());
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "enrollment-test-key");
+  stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
 });
 
-const expectGatewayRequest = async (request: Request) => {
-  const path = new URL(request.url).pathname;
-  if (path === contextPath) {
-    expect(request.method).toBe("POST");
-    expect(request.headers.get("x-api-key")).toBe("enrollment-test-key");
-    expect(await request.json()).toEqual({
-      audience: "commerce-customer-context",
-      legalEntityId: "71000000-0000-4000-8000-000000000024",
-    });
-  } else {
-    expect(path.startsWith(`${ownerBase}/api/portal-auth/`)).toBe(true);
-    expect(request.headers.get("authorization")).toBe(`Bearer ${gatewayContext.token}`);
-    expect(request.headers.get("x-ontos-composition-revision")).toBe(
-      gatewayContext.compositionRevision,
-    );
+const expectOwnerRequests = async (requests: readonly Request[]) => {
+  for (const owner of await relayedCalls(requests)) {
+    expect(owner.owner).toBe("commerce-customer-context");
+    expect(owner.path.startsWith("/api/portal-auth/")).toBe(true);
+    expect(owner.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
   }
 };
 
@@ -77,10 +71,10 @@ afterEach(async () => {
     vi.unstubAllEnvs();
   }
   // Assert outside the server callback so its HTTP error handling cannot absorb a failed assertion.
-  await Promise.all(network.requests.map(expectGatewayRequest));
+  await expectOwnerRequests(network.requests);
 });
 
-const requestAt = (requests: readonly Request[], index: number) => {
+const requestAt = <Entry>(requests: readonly Entry[], index: number) => {
   const request = requests[index];
   if (request === undefined) {
     throw new Error(`Missing request ${index}`);
@@ -88,10 +82,11 @@ const requestAt = (requests: readonly Request[], index: number) => {
   return request;
 };
 
-const ownerRequests = () =>
-  network.requests.filter((request) => new URL(request.url).pathname.startsWith(`${ownerBase}/`));
-const ownerPaths = () =>
-  ownerRequests().map((request) => new URL(request.url).pathname.slice(ownerBase.length));
+const ownerRequests = async () => await relayedCalls(network.requests);
+const ownerPaths = async () => {
+  const owners = await ownerRequests();
+  return owners.map((owner) => owner.path);
+};
 
 const call = async (handler: typeof GET, request: Request) => {
   const init: RequestInit = { headers: request.headers, method: request.method };
@@ -119,13 +114,13 @@ const serveBrokenShell = async (failures: number) => {
     yield* incoming.text;
     const path = incoming.url;
     paths.push(path);
-    if (path === contextPath && remainingFailures > 0) {
+    if (path === RELAY_PATH && remainingFailures > 0) {
       remainingFailures -= 1;
       NodeHttpServerRequest.toIncomingMessage(incoming).socket.destroy();
       return HttpServerResponse.empty();
     }
     return HttpServerResponse.fromWeb(
-      Response.json(path === contextPath ? gatewayContext : { state: "authenticated" }),
+      path === TOKEN_PATH ? tokenAnswer() : ownerAnswer({ state: "authenticated" }),
     );
   });
   const runtime = ManagedRuntime.make(
@@ -152,11 +147,11 @@ it("reloads progress from the verified owner without any browser registration ha
   );
   const response = await call(GET, new Request(url, { headers: { cookie } }));
   expect(await response.json()).toEqual({ revision: 7, state: "RECONCILIATION_REQUIRED" });
-  const request = requestAt(ownerRequests(), 1);
-  expect(new URL(request.url).pathname).toBe(`${ownerBase}/api/portal-auth/enrollment/current`);
+  const request = requestAt(await ownerRequests(), 1);
+  expect(request.path).toBe("/api/portal-auth/enrollment/current");
   expect(request.method).toBe("GET");
-  expect(request.headers.get("cookie")).toBe("commerce-portal.session_token=customer");
-  expect(await request.text()).toBe("");
+  expect(request.cookie).toBe("commerce-portal.session_token=customer");
+  expect(request.query).toBeUndefined();
   expect(response.headers.get("cache-control")).toBe("no-store");
 });
 
@@ -164,7 +159,7 @@ it("confirms real customer admission before navigation, including mid-session bi
   answers.push(() => Response.json({ state: "authenticated" }));
   const response = await call(GET, new Request(url, { headers: { cookie } }));
   expect(await response.json()).toEqual({ state: "ADMITTED" });
-  expect(ownerRequests()).toHaveLength(1);
+  expect(await ownerRequests()).toHaveLength(1);
 });
 
 it("admits a verified customer after an explicit account read-admission failure", async () => {
@@ -172,13 +167,13 @@ it("admits a verified customer after an explicit account read-admission failure"
   const response = await call(GET, new Request(url, { headers: { cookie } }));
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ state: "ADMITTED" });
-  expect(ownerPaths()).toEqual([
+  expect(await ownerPaths()).toEqual([
     "/api/portal-auth/customer-account",
     "/api/portal-auth/customer-account",
   ]);
-  for (const request of ownerRequests()) {
+  for (const request of await ownerRequests()) {
     expect(request.method).toBe("GET");
-    expect(request.headers.get("cookie")).toBe("commerce-portal.session_token=customer");
+    expect(request.cookie).toBe("commerce-portal.session_token=customer");
   }
 });
 
@@ -190,7 +185,7 @@ it.each([1, 3])(
     const response = await call(GET, new Request(url, { headers: { cookie } }));
     expect(response.status).toBe(503);
     expect(await response.json()).not.toHaveProperty("state");
-    expect(brokenShell.paths).toEqual([contextPath]);
+    expect(brokenShell.paths.filter((path) => path !== TOKEN_PATH)).toEqual([RELAY_PATH]);
   },
 );
 
@@ -204,10 +199,8 @@ it.each([
     const response = await call(GET, new Request(url, { headers: { cookie } }));
     expect(response.status).toBe(503);
     expect(await response.json()).not.toHaveProperty("state");
-    // The failed mint is the one ownerRequest attempt; no owner HTTP call is authorized.
-    expect(network.requests).toHaveLength(1);
-    expect(new URL(requestAt(network.requests, 0).url).pathname).toBe(contextPath);
-    expect(ownerRequests()).toHaveLength(0);
+    // The edge's refusal is the one relay attempt; nothing is retried.
+    expect(network.requests.filter((request) => request.url.endsWith(RELAY_PATH))).toHaveLength(1);
   },
 );
 
@@ -220,7 +213,7 @@ it("reads pending enrollment after an explicit read-admission failure without in
   const response = await call(GET, new Request(url, { headers: { cookie } }));
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ revision: 3, state: "VERIFICATION_REQUIRED" });
-  expect(ownerPaths()).toEqual([
+  expect(await ownerPaths()).toEqual([
     "/api/portal-auth/customer-account",
     "/api/portal-auth/enrollment/current",
     "/api/portal-auth/enrollment/current",
@@ -232,8 +225,9 @@ it("stops after three explicit account read-admission failures and keeps access 
   const response = await call(GET, new Request(url, { headers: { cookie } }));
   expect(response.status).toBe(503);
   expect(await response.json()).not.toHaveProperty("state");
-  expect(ownerRequests()).toHaveLength(3);
-  expect(ownerPaths().every((path) => path === "/api/portal-auth/customer-account")).toBe(true);
+  expect(await ownerRequests()).toHaveLength(3);
+  const paths = await ownerPaths();
+  expect(paths.every((path) => path === "/api/portal-auth/customer-account")).toBe(true);
 });
 
 it("sends only the native current-subject resume with no Attempt, Party or email authority", async () => {
@@ -250,13 +244,11 @@ it("sends only the native current-subject resume with no Attempt, Party or email
     }),
   );
   expect(response.status).toBe(200);
-  const request = requestAt(ownerRequests(), 1);
-  expect(new URL(request.url).pathname).toBe(
-    `${ownerBase}/api/portal-auth/enrollment/current/resume`,
-  );
+  const request = requestAt(await ownerRequests(), 1);
+  expect(request.path).toBe("/api/portal-auth/enrollment/current/resume");
   expect(request.method).toBe("POST");
-  expect(await request.text()).toBe("{}");
-  expect(request.headers.has("idempotency-key")).toBe(false);
+  expect(request.query).toEqual({});
+  expect(request.idempotencyKey).toBeUndefined();
 });
 
 it.each([
@@ -298,7 +290,7 @@ it.each([401, 404, 429, 503])(
     const response = await call(GET, new Request(url));
     expect(response.status).toBe(status);
     expect(await response.json()).not.toHaveProperty("state");
-    expect(ownerRequests()).toHaveLength(2);
+    expect(await ownerRequests()).toHaveLength(2);
   },
 );
 
@@ -318,8 +310,8 @@ it.each([POST, PUT])(
       }),
     );
     expect(response.status).toBe(503);
-    expect(ownerRequests()).toHaveLength(2);
-    expect(requestAt(ownerRequests(), 1).method).toBe("POST");
+    expect(await ownerRequests()).toHaveLength(2);
+    expect(requestAt(await ownerRequests(), 1).method).toBe("POST");
   },
 );
 
@@ -338,13 +330,11 @@ it("starts a native existing-account enrollment with only an empty verified-sess
     }),
   );
   expect(await response.json()).toEqual({ revision: 2, state: "IN_PROGRESS" });
-  const request = requestAt(ownerRequests(), 1);
-  expect(new URL(request.url).pathname).toBe(
-    `${ownerBase}/api/portal-auth/enrollment/current/restart`,
-  );
+  const request = requestAt(await ownerRequests(), 1);
+  expect(request.path).toBe("/api/portal-auth/enrollment/current/restart");
   expect(request.method).toBe("POST");
-  expect(await request.text()).toBe("{}");
-  expect(request.headers.has("idempotency-key")).toBe(false);
+  expect(request.query).toEqual({});
+  expect(request.idempotencyKey).toBeUndefined();
 });
 
 it.each(['{"attemptId":"old"}', '{"partyId":"foreign"}', '{"email":"foreign@example.test"}'])(

@@ -1,6 +1,5 @@
 import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 import {
-  DatabaseConfig,
   loadDatabaseIdentityConnections,
   makeActiveApplicationCompositionLayer,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -9,10 +8,7 @@ import {
   runAction,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
-import {
-  gatewayAssertionRedemptionPgClient,
-  makeGatewayAssertionRedemption,
-} from '../../src/auth/gateway-assertion-redemption-runtime.ts';
+import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 import {
   PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
   PARTY_REGISTRY_REQUEST_IDENTITY,
@@ -35,6 +31,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { partyDetailRead } from '../../src/api/party-detail.read.ts';
 import { counterpartyReadRead } from '../../src/api/counterparty-read.read.ts';
+
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
@@ -94,10 +91,12 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, Reactivity.layer, UnrecordedPartyStaff
         const adminClient = Context.get(adminContext, PgClient.PgClient);
         yield* Effect.addFinalizer(() => deleteTestCoreOutbox(adminClient, fixture.tenantId).pipe(Effect.orDie));
         yield* addTestGatewayScopeGrantCleanup(adminClient, [fixture.tenantId]);
-        const redemptionClient = yield* gatewayAssertionRedemptionPgClient.pipe(
-          Effect.provideService(DatabaseConfig, partyConfiguration),
+        const redemptionContext = yield* Layer.build(
+          PgClient.layer({ maxConnections: 1, url: Redacted.make(partyConfiguration.connectionString) }).pipe(
+            Layer.provideMerge(Reactivity.layer),
+          ),
         );
-        const redemption = makeGatewayAssertionRedemption(redemptionClient);
+        const redemption = makeGatewayAssertionRedemption(Context.get(redemptionContext, PgClient.PgClient));
         const registrar = makeGatewayScopeGrantRegistrar(
           Context.get(issuerContext, PgClient.PgClient),
           PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
@@ -109,7 +108,10 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, Reactivity.layer, UnrecordedPartyStaff
         const keyId = 'tenant-party-native';
         const verifier = bindGatewayPrincipalVerifier('party-registry', ultramodernApiMarker);
         const deniedAccess = makePartyDeniedAccess();
-        const context = yield* Layer.build(fixture.layer.pipe(Layer.provide(deniedAccess.layer)));
+        // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+        const context = yield* Layer.build(
+          Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), UnrecordedPartyStaffWritersLive),
+        );
         const runtime = yield* ReadRuntime.pipe(Effect.provideContext(context));
         const crypto = yield* SecureRandom.SecureRandom;
         const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(fixture.manager);

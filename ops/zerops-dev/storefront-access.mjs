@@ -19,12 +19,12 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { loadCatalog, makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
+import { loadCatalog, makeShellIdentityClient, parseBootstrapSpec } from '../zerops-stable/bootstrap.mjs';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
 import {
   REMOTE_PREAMBLE,
   modulesScript,
-  parseBootstrapBundle,
+  parseBundleAccounts,
   runRemote,
   workloadsScript,
 } from '../zerops-stable/gha-bootstrap.mjs';
@@ -47,17 +47,34 @@ const fail = (message) => {
 const quoted = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
 const base64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 
-/** Every storefront of the bundle with its tenant, seller, owner and public origin. */
+/**
+ * The bundle as a rerun reads it: its envelope and accounts file checked as the accounts phase checks them, and its
+ * storefront spec. The rest of the bundle is first-install input and is not held against today's topology.
+ */
+export const readBundle = (text, config) => ({
+  accounts: parseBundleAccounts(text, { config }),
+  spec: parseBootstrapSpec(JSON.parse(text).spec, loadCatalog()),
+});
+
+/**
+ * Every storefront of the bundle with a DEV origin, with its tenant, seller, owner and public origin. `serviceId` is
+ * absent for a storefront DEV keeps registered but runs no runtime of (ŠroubShop and N1 since the single-storefront
+ * consolidation): it is registered and proven, and its credentials are stored nowhere.
+ */
 export const storefrontsOf = (bundle, config) =>
   bundle.spec.tenants.flatMap((tenant) => {
     const written = bundle.accounts.tenants.find(({ slug }) => slug === tenant.slug);
     const owner = written.accounts.find(({ grants }) => grants?.owner === true) ?? fail(`${tenant.slug} has no owner`);
-    return tenant.storefronts.map(({ service, storefrontAppId }) => ({
+    return tenant.storefronts.filter(({ service }) => Object.hasOwn(config.origins, service)).map(({ service, storefrontAppId }) => ({
       legalEntityId: written.legalEntity.legalEntityId,
       origin: config.origins[service] ?? fail(`no origin for ${service}`),
-      owner: { email: owner.email, password: bundle.passwords.get(owner.email.toLowerCase()), principalId: owner.principalId },
+      owner: {
+        email: owner.email,
+        password: typeof owner.password === 'string' ? owner.password : fail(`${owner.email} has no password`),
+        principalId: owner.principalId,
+      },
       service,
-      serviceId: config.services[service] ?? fail(`no service id for ${service}`),
+      serviceId: config.services[service],
       storefrontAppId,
       tenantId: written.tenantId,
     }));
@@ -237,7 +254,7 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
     if (found[0] !== undefined && (found[0].kind !== 'service' || found[0].principalStatus !== 'active')) {
       fail(`${clientName} is not an active service principal`);
     }
-    const entries = await store.list(storefront.serviceId);
+    const entries = storefront.serviceId === undefined ? [] : await store.list(storefront.serviceId);
     const heldId = single(entries, CLIENT_ID, storefront.service);
     const heldSecret = single(entries, CLIENT_SECRET, storefront.service);
     const principalId =
@@ -306,10 +323,13 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
       log(`${storefront.service}: client key ${existing ? 'rotated' : 'issued'} (value withheld)`);
     }
     step.clientId = principalId;
-    step.secrets = {
-      [CLIENT_ID]: await storeSecret(store, storefront.serviceId, heldId, CLIENT_ID, principalId),
-      [CLIENT_SECRET]: await storeSecret(store, storefront.serviceId, heldSecret, CLIENT_SECRET, secret),
-    };
+    step.secrets =
+      storefront.serviceId === undefined
+        ? 'no DEV runtime: not stored'
+        : {
+            [CLIENT_ID]: await storeSecret(store, storefront.serviceId, heldId, CLIENT_ID, principalId),
+            [CLIENT_SECRET]: await storeSecret(store, storefront.serviceId, heldSecret, CLIENT_SECRET, secret),
+          };
     const token = await requestToken(origin, principalId, secret);
     step.token = token.status;
     if (token.status !== 200 || token.token === undefined) fail(`${clientName} client_credentials answered HTTP ${token.status}`);
@@ -326,7 +346,11 @@ const main = async () => {
   const { values } = parseArgs({ options: { config: { type: 'string' }, only: { type: 'string' } } });
   if (values.config === undefined) fail('Usage: storefront-access.mjs --config DEV.json [--only storefront,shop,n1]');
   const config = await loadStableConfig(values.config);
-  const bundle = parseBootstrapBundle(process.env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
+  const bundle = readBundle(process.env.STABLE_BOOTSTRAP_JSON, config);
+  const declared = bundle.spec.tenants.flatMap(({ storefronts }) => storefronts.map(({ service }) => service));
+  for (const service of declared.filter((name) => !Object.hasOwn(config.services, name))) {
+    process.stderr.write(`${service}: no DEV runtime; registered and proven, credentials not stored\n`);
+  }
   const store = createSecretStore({ token: process.env.ZEROPS_TOKEN });
   const only = values.only === undefined || values.only === '' ? undefined : values.only.split(',');
   const log = (line) => process.stderr.write(`${line}\n`);

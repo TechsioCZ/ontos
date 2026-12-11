@@ -33,6 +33,8 @@ import {
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
+  // The fixture tenant has no provisioned OntOS Search staff corpus; staff writes are accepted unrecorded.
+  Layer.provideMerge(UnrecordedPartyStaffWritersLive),
 );
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const email = 'atomic-retail@example.test';

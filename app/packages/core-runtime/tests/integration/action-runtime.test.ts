@@ -61,6 +61,7 @@ import { changeTenantModuleStateAction } from '../../src/modules/actions/change-
 import {
   drainApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
+  openGovernedTransaction,
 } from '../../src/modules/application-composition-authority.ts';
 import type { InstalledModuleCatalog } from '../../src/modules/catalog.ts';
 import { InstalledModuleCatalogService } from '../../src/modules/catalog.ts';
@@ -237,7 +238,7 @@ const withDatabase = <Value, Failure, Requirements>(
   Effect.scoped(
     Effect.gen(function* databaseScope() {
       const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-      const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.operator);
+      const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
       return yield* execute(database);
     }),
   );
@@ -2121,14 +2122,8 @@ const testCompositionTransactionFence = () =>
         purpose: 'stabilization-1287-core-operation-fence',
       });
       yield* isolated.migrateCoreSchema();
-      const database = yield* makeCoreDatabase(isolated.connections.runtime, {
-        ...DATABASE_POOLS.operator,
-        maxConnections: 3,
-      });
-      const adminDatabase = yield* makeCoreDatabase(isolated.connections.admin, {
-        ...DATABASE_POOLS.operator,
-        maxConnections: 3,
-      });
+      const database = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
+      const adminDatabase = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
       yield* prepareTestOwnerRows(adminDatabase, database);
 
       const handlerStarted = yield* Deferred.make<null>();
@@ -2179,6 +2174,7 @@ const testCompositionTransactionFence = () =>
           ...openActionRuntimeOptions,
           applicationComposition: fixtureOwner.applicationComposition,
           expectedDeployment: fixtureOwner.expectedDeployment,
+          openGovernedTransaction,
           ownerRegistration: fixtureOwner.ownerRegistration,
         },
       );

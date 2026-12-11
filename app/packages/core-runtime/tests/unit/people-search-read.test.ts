@@ -22,6 +22,9 @@ import { peopleSearchRead } from '../../src/people/people-search.ts';
 import { admitPeopleSystemSearch, runPeopleSearch } from '../../src/people/system-search-provider.ts';
 import { personResourceId } from '../../src/people/person-identity.ts';
 
+/** People search reads hits only; a page read from its doubles is a defect. */
+const peopleSearchReadsNoPages = () => Effect.die('People search reads no search pages');
+
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const companyId = '20000000-0000-4000-8000-000000000001';
 const target = '30000000-0000-4000-8000-000000000002';
@@ -102,7 +105,7 @@ const searchCurrentCandidates = Effect.fn(function* searchCurrentCandidates(cand
       harness.layer,
       Layer.succeed(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(hits),
-        searchPage: () => Effect.die('Unexpected paginated search in People search'),
+        searchPage: peopleSearchReadsNoPages,
       }),
     ),
   );
@@ -140,7 +143,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
                 expect(observed).toEqual(scope);
                 return Effect.succeed([hit]);
               },
-              searchPage: () => Effect.die('Unexpected paginated search in People search'),
+              searchPage: peopleSearchReadsNoPages,
             }),
           ),
         );
@@ -292,7 +295,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
             harness.layer,
             Layer.succeed(CoreSearchQueryRuntime, {
               search: () => Effect.die('Unauthorized projection query'),
-              searchPage: () => Effect.die('Unexpected paginated search in People search'),
+              searchPage: peopleSearchReadsNoPages,
             }),
           ),
         );
@@ -323,7 +326,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
           harness.layer,
           Layer.succeed(CoreSearchQueryRuntime, {
             search: () => Effect.succeed([hit]),
-            searchPage: () => Effect.die('Unexpected paginated search in People search'),
+            searchPage: peopleSearchReadsNoPages,
           }),
         ),
       );
@@ -352,7 +355,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
           harness.layer,
           Layer.succeed(CoreSearchQueryRuntime, {
             search: () => Effect.succeed(bad),
-            searchPage: () => Effect.die('Unexpected paginated search in People search'),
+            searchPage: peopleSearchReadsNoPages,
           }),
         ),
       );
@@ -375,7 +378,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
           harness.layer,
           Layer.succeed(CoreSearchQueryRuntime, {
             search: () => Effect.succeed([hit]),
-            searchPage: () => Effect.die('Unexpected paginated search in People search'),
+            searchPage: peopleSearchReadsNoPages,
           }),
         ),
       );
@@ -400,7 +403,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
             harness.layer,
             Layer.succeed(CoreSearchQueryRuntime, {
               search: () => Effect.die('A legacy grant must not query the index'),
-              searchPage: () => Effect.die('Unexpected paginated search in People search'),
+              searchPage: peopleSearchReadsNoPages,
             }),
           ),
         );
@@ -432,7 +435,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
                   indexQueries += 1;
                   return [hit];
                 }),
-              searchPage: () => Effect.die('Unexpected paginated search in People search'),
+              searchPage: peopleSearchReadsNoPages,
             }),
           ),
         );

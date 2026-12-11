@@ -3,8 +3,9 @@ import { StorefrontChannelRequest } from '@app/commerce-storefront-api-contracts
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { COMMERCE_PORTAL_COOKIE_PREFIX } from '@app/commerce-customer-context-contracts/portal-session';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { withOwnModuleCredential } from '@app/shared-contracts/gateway-context-server';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { ByteSize, Context, Duration, Effect, Option, Record, Redacted, Result, Schema, pipe } from 'effect';
+import { ByteSize, Context, Duration, Effect, Match, Option, Record, Redacted, Result, Schema, pipe } from 'effect';
 import {
   FetchHttpClient,
   HttpClient,
@@ -17,8 +18,13 @@ import { toSetCookieHeaders } from 'effect/http/Cookies';
 import type { HttpServerRequest } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
-import { DEMO_OWNER_SET_COOKIES_HEADER, DEMO_OWNER_STATUS_HEADER } from '../../shared/demo-owner-requests.ts';
-import type { DemoOwnerAnswer, DemoOwnerRequest } from '../../shared/demo-owner-requests.ts';
+import {
+  DEMO_OWNER_LOCATION_HEADER,
+  DEMO_OWNER_RETRY_AFTER_HEADER,
+  DEMO_OWNER_SET_COOKIES_HEADER,
+  DEMO_OWNER_STATUS_HEADER,
+} from '../../shared/demo-owner-requests.ts';
+import type { DemoOwnerRequest } from '../../shared/demo-owner-requests.ts';
 import { channelOutboundTransport, refuseOwnerFailure, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { portalCredential } from './customer-session.ts';
 
@@ -72,7 +78,6 @@ interface Shopper {
   readonly origin: string | undefined;
 }
 
-const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
 /** How long one owner may take to answer; the route's own deadline bounds the whole request. */
 const OWNER_TIMEOUT = Duration.seconds(25);
 
@@ -118,7 +123,7 @@ const callOwner = Effect.fn('DemoOwnerRequests.call')(function* callOwner(
     'x-correlation-id': Option.some(channel.correlationId),
     'x-ontos-composition-revision': Option.some(delegation.compositionRevision),
   });
-  const answered = yield* ownerRequestOf(call, delegation.apiBaseUrl).pipe(
+  return yield* ownerRequestOf(call, delegation.apiBaseUrl).pipe(
     Effect.map(HttpClientRequest.setHeaders(headers)),
     Effect.flatMap((request) => HttpClient.execute(request).pipe(Effect.timeout(OWNER_TIMEOUT))),
     Effect.flatMap((response) =>
@@ -140,13 +145,9 @@ const callOwner = Effect.fn('DemoOwnerRequests.call')(function* callOwner(
       ),
     ),
   );
-  const answer: DemoOwnerAnswer = {
-    ...Record.getSomes({ location: answered.location, retryAfter: answered.retryAfter }),
-    ...Record.getSomes({ body: decodeJsonText(answered.text) }),
-    status: answered.status,
-  };
-  return { answer, setCookies: answered.setCookies };
 });
+
+type OwnerAnswer = Effect.Success<ReturnType<typeof callOwner>>;
 
 const encodeCookies = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 
@@ -155,7 +156,7 @@ const encodeCookies = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Sch
  * session revocation or rotation even when it cannot read the answer's body. They are not `Set-Cookie`, so no browser
  * ever applies them to this host.
  */
-const announceOwnerAnswer = (status: number, setCookies: readonly string[]) =>
+const announceOwnerAnswer = ({ location, retryAfter, setCookies, status }: OwnerAnswer) =>
   encodeCookies(setCookies).pipe(
     Effect.orDie,
     Effect.flatMap((cookies) =>
@@ -164,6 +165,10 @@ const announceOwnerAnswer = (status: number, setCookies: readonly string[]) =>
           HttpServerResponse.setHeaders(response, {
             [DEMO_OWNER_SET_COOKIES_HEADER]: cookies,
             [DEMO_OWNER_STATUS_HEADER]: String(status),
+            ...Record.getSomes({
+              [DEMO_OWNER_LOCATION_HEADER]: location,
+              [DEMO_OWNER_RETRY_AFTER_HEADER]: retryAfter,
+            }),
           }),
         ),
       ),
@@ -186,7 +191,7 @@ const admittedAccount = Effect.fn('DemoOwnerRequests.account')(function* admitte
   if (Option.isNone(shopper.cookie)) {
     return yield* channel.refuse(sessionInvalid);
   }
-  const { answer } = yield* callOwner(
+  const answer = yield* callOwner(
     channel,
     { method: 'GET', owner: PORTAL_REALM, path: `${PORTAL_PREFIX}customer-account` },
     shopper,
@@ -194,7 +199,7 @@ const admittedAccount = Effect.fn('DemoOwnerRequests.account')(function* admitte
   if (answer.status !== 200) {
     return yield* channel.refuse(answer.status === 401 || answer.status === 403 ? sessionInvalid : unavailable);
   }
-  return yield* Schema.decodeUnknownEffect(AccountSchema)(answer.body).pipe(
+  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccountSchema))(answer.text).pipe(
     Effect.map(({ account }) => account),
     Effect.catchTag('SchemaError', () => channel.refuse(sessionInvalid)),
   );
@@ -256,6 +261,62 @@ const admitOwnerBody = (channel: StorefrontChannelRequestContext, call: DemoOwne
     }),
   });
 
+/** The Shell's live-changes stream, which this edge reaches as itself for an admitted storefront. */
+const SHELL_LIVE_CHANGES_PATH = '/shell-super-app-api/live-changes';
+const STOREFRONT_API_APP_ID = 'commerce-storefront-api';
+
+const liveRefusal = (status: number) =>
+  Match.value(status).pipe(
+    Match.when(401, () => ({ code: 'STOREFRONT_AUTHENTICATION_FAILED' }) as const),
+    Match.when(403, () => notPermitted),
+    Match.orElse(() => unavailable),
+  );
+
+/**
+ * The storefront's live-changes stream, after the boundary admitted the request (access token, module state, Channel,
+ * Current application, registered origin): the Shell's stream for the token's company and the named owners, opened
+ * with this edge's module credential and the storefront's access token, relayed frame by frame while it lasts.
+ */
+const liveChanges = Effect.fn('DemoOwnerRequests.liveChanges')(function* liveChanges({
+  query,
+  request,
+}: {
+  readonly query: { readonly owners: string };
+  readonly request: HttpServerRequest.HttpServerRequest;
+}) {
+  const channel = yield* StorefrontChannelRequest;
+  const accessToken = (request.headers['authorization'] ?? '').replace(/^Bearer /iu, '');
+  const response = yield* withOwnModuleCredential(
+    { callingAppId: STOREFRONT_API_APP_ID, requestCorrelation: channel.correlationId },
+    (transport) =>
+      HttpClient.execute(
+        HttpClientRequest.get(new URL(SHELL_LIVE_CHANGES_PATH, transport.baseUrl).href).pipe(
+          HttpClientRequest.setHeaders({
+            accept: 'text/event-stream',
+            'x-api-key': Redacted.value(transport.apiKey),
+            'x-correlation-id': channel.correlationId,
+            'x-ontos-live-audiences': query.owners,
+            'x-ontos-storefront-access-token': accessToken,
+          }),
+        ),
+      ).pipe(Effect.timeout(OWNER_TIMEOUT)),
+  ).pipe(
+    Effect.provideContext(channelOutboundTransport),
+    Effect.catch((error) =>
+      Effect.logWarning('Demo live changes could not be opened', error).pipe(
+        Effect.andThen(refuseOwnerFailure(channel, unavailable)),
+      ),
+    ),
+  );
+  if (response.status !== 200) {
+    return yield* channel.refuse(liveRefusal(response.status));
+  }
+  return HttpServerResponse.stream(response.stream, {
+    contentType: 'text/event-stream; charset=utf-8',
+    headers: { 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no' },
+  });
+});
+
 const relay = Effect.fn('DemoOwnerRequests.relay')(function* relay({
   payload,
   request,
@@ -263,7 +324,7 @@ const relay = Effect.fn('DemoOwnerRequests.relay')(function* relay({
   readonly payload: DemoOwnerRequest;
   readonly request: HttpServerRequest.HttpServerRequest;
 }): Effect.fn.Return<
-  DemoOwnerAnswer,
+  string,
   StorefrontProblem,
   HttpClient.HttpClient | HttpServerRequest.HttpServerRequest | StorefrontChannelRequest
 > {
@@ -277,13 +338,13 @@ const relay = Effect.fn('DemoOwnerRequests.relay')(function* relay({
     origin: request.headers['origin'],
   };
   yield* admitOwnerBody(channel, payload, shopper);
-  const { answer, setCookies } = yield* callOwner(channel, payload, shopper);
-  yield* announceOwnerAnswer(answer.status, setCookies);
-  return answer;
+  const answer = yield* callOwner(channel, payload, shopper);
+  yield* announceOwnerAnswer(answer);
+  return answer.text;
 });
 
 export const demoOwnerRequestsChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'demo-owner-requests',
-  (handlers) => handlers.handle('relay', relay),
+  (handlers) => handlers.handle('relay', relay).handleRaw('live-changes', liveChanges),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(demoOwnerRequestsEntrypoint)), Layer.provide(FetchHttpClient.layer));

@@ -110,6 +110,7 @@ import {
   tenantScopeIdOf,
 } from '../support/access-scenarios/scenario.ts';
 import type { AccessScenario } from '../support/access-scenarios/scenario.ts';
+import { openActionRuntimeOptions } from '../support/action-runtime-options.ts';
 import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-gateway.ts';
 import { openModuleStateGate } from '../support/open-module-state-gate.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
@@ -314,6 +315,7 @@ const buildRuntime = (input: {
         databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
         moduleEntrypointGateway: openModuleEntrypointGateway,
         moduleStateGate: openModuleStateGate,
+        openGovernedTransaction: openActionRuntimeOptions.openGovernedTransaction,
         ownerAuthorizationOverlay: overlay,
         resolveCompositionRevision: () => Effect.succeed('a'.repeat(64)),
       },

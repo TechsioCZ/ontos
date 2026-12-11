@@ -4,6 +4,7 @@ import { FetchHttpClient } from "effect/http";
 import { expect, it } from "effect-rstest";
 import { portalWeb } from "../src/ontos/portal-http";
 import { PortalOutcomeSchema, PortalRefusedProblem } from "../src/ontos/portal";
+import { TOKEN_PATH, ownerFetch } from "./support/owner-relay";
 
 afterEach(() => {
   rs.restoreAllMocks();
@@ -77,8 +78,9 @@ const registration = {
   requestId: "71000000-0000-4000-8000-000000000099",
   termsAccepted: true,
 } as const;
-const configure = () => {
-  rs.stubEnv("ONTOS_N1_STOREFRONT_API_KEY", "private-refusal-api-key");
+const configure = (clientId: string) => {
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", clientId);
+  rs.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", "private-refusal-client-secret");
   rs.stubEnv("ONTOS_STOREFRONT_TENANT_ID", "71000000-0000-4000-8000-000000000098");
   rs.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000097");
   rs.stubEnv("ONTOS_SHELL_URL", "https://shell.example");
@@ -94,33 +96,22 @@ const registrationRequest = () =>
     method: "POST",
   });
 
-for (const [failure, diagnostic, status, expectedCalls] of [
-  ["gateway-forbidden", "gateway-context-forbidden", 403, 1],
-  ["origin_not_trusted", "owner-origin-not-trusted", 403, 2],
-  ["enrollment_rejected", "owner-enrollment-rejected", 403, 2],
-  ["journey-unavailable", "owner-journey-unavailable", 403, 2],
-  ["unknown", undefined, 503, 2],
+// `gateway-forbidden`: the Shell refuses the storefront's own token, so no owner request is sent.
+for (const [failure, diagnostic, status, starts] of [
+  ["gateway-forbidden", "gateway-context-forbidden", 403, 0],
+  ["origin_not_trusted", "owner-origin-not-trusted", 403, 1],
+  ["enrollment_rejected", "owner-enrollment-rejected", 403, 1],
+  ["journey-unavailable", "owner-journey-unavailable", 403, 1],
+  ["unknown", undefined, 503, 1],
 ] as const) {
   it.effect(
     `keeps the public refusal generic and projects only its finite ${failure} boundary`,
     () =>
       Effect.gen(function* typedRefusalWireBoundary() {
-        configure();
+        configure(`refusal-diagnostics-${failure}`);
         const paths: string[] = [];
-        const fetch: typeof globalThis.fetch = (input, init) => {
-          const request = new Request(input, init);
-          const path = new URL(request.url).pathname;
-          paths.push(path);
-          if (path.endsWith("/gateway-context") && failure !== "gateway-forbidden") {
-            return Promise.resolve(
-              Response.json({
-                apiBaseUrl: "/shell-super-app-api/gateway/commerce-customer-context",
-                compositionRevision: "a".repeat(64),
-                expiresAt: 9_999_999_999,
-                token: secret,
-              }),
-            );
-          }
+        const owners = ownerFetch((request) => {
+          paths.push(new URL(request.url).pathname);
           const journey = failure === "journey-unavailable";
           let code: string = failure;
           if (failure === "unknown") {
@@ -149,6 +140,16 @@ for (const [failure, diagnostic, status, expectedCalls] of [
               { headers: { "x-private-upstream": secret }, status: journey ? 422 : 403 },
             ),
           );
+        }, []);
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+          if (
+            failure === "gateway-forbidden" &&
+            new URL(new Request(input, init).url).pathname === TOKEN_PATH
+          ) {
+            paths.push(TOKEN_PATH);
+            return Response.json({ error: "invalid_client" }, { status: 401 });
+          }
+          return await owners(input, init);
         };
         const response = yield* Effect.promise(() =>
           portalWeb.handler(registrationRequest(), Context.make(FetchHttpClient.Fetch, fetch)),
@@ -165,10 +166,8 @@ for (const [failure, diagnostic, status, expectedCalls] of [
         expect(decoded.detail).toBe("Portal account request could not be completed.");
         expect(decoded.title).toBe("Portal account");
         expect(decoded.type).toBe("urn:n1:portal-account");
-        expect(paths).toHaveLength(expectedCalls);
-        expect(paths.filter((path) => path.endsWith("/enrollment/start"))).toHaveLength(
-          expectedCalls - 1,
-        );
+        expect(paths).toHaveLength(1);
+        expect(paths.filter((path) => path.endsWith("/enrollment/start"))).toHaveLength(starts);
         expect(body).not.toContain(secret);
         expect(body).not.toContain(registration.requestId);
         expect(body).not.toContain("providerAccountReason");
@@ -179,7 +178,7 @@ for (const [failure, diagnostic, status, expectedCalls] of [
 
 it.effect("does not invent a refusal diagnostic for invalid input in the known N1 scope", () =>
   Effect.gen(function* invalidInputHasNoRefusalDiagnostic() {
-    configure();
+    configure("refusal-diagnostics-origin");
     let upstreamCalls = 0;
     const fetch: typeof globalThis.fetch = () => {
       upstreamCalls += 1;

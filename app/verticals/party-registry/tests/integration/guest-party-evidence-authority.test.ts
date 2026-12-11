@@ -4,6 +4,7 @@ import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
+
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT } from '@app/party-registry-identity-contracts';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -70,7 +71,10 @@ const nativeGuestEvidenceAuthority = Effect.fn('GuestEvidenceTest.nativeGuestEvi
       (resource) => resource.close().pipe(Effect.orDie),
     );
     const deniedAccess = makePartyDeniedAccess();
-    const context = yield* Layer.build(fixture.layer.pipe(Layer.provide(deniedAccess.layer)));
+    // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+    const context = yield* Layer.build(
+      Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), UnrecordedPartyStaffWritersLive),
+    );
     const runtime = yield* ActionRuntime.pipe(Effect.provideContext(context));
     const reads = yield* ReadRuntime.pipe(Effect.provideContext(context));
     const adminLayer = PgClient.layer({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(

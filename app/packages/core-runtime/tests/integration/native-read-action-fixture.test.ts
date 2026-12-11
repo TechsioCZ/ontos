@@ -126,7 +126,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
             .where(eq(accessScopeFences.tenantId, fixture.principal.tenantId));
           expect(fences).toHaveLength(2);
           expect(fences.every((fence) => fence.state === 'Ready')).toBe(true);
-          const database = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.operator);
+          const database = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
           const store = makeAccessWriteJournalStore({
             enrollment: defineDatabaseIdentityEnrollment([]),
             executor: database.executor,

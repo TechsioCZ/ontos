@@ -229,9 +229,8 @@ it.layer(nativeServices, { excludeTestServices: true })((suite) => {
         const upstream = AresSubjectServiceLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, provider)));
         const redemption = GatewayAssertionRedemptionLive.pipe(
           Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-          Layer.provide(
-            Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
-          ),
+          Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+          Layer.provide(Reactivity.layer),
           Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
         );
         const api = HttpApi.make('PartyRegistryApi')

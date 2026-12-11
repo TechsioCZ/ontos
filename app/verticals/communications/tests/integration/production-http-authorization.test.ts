@@ -1135,7 +1135,7 @@ describe('Communications templates, Privacy owner Reads and the owner evidence l
               'objects',
             ),
           );
-          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.operator);
+          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
           const outboxServices = yield* Layer.build(
             OutboxRuntimeLive.pipe(
               Layer.provide(OutboxRepositoryLive),

@@ -68,11 +68,12 @@ export const partyTestAccessGate = (): PartyTestAccessGate => {
     const visible = decision.outcome === 'ALLOWED' || decision.outcome === 'NEEDS_APPROVAL';
     return visible ? { decision, predicate: { groups: [] } } : { decision };
   };
+  const list: AccessDecisionService['list'] = (input) => Effect.succeed(listOf(input));
   const service: AccessDecisionService = withScriptedRebind({
     decide: (input) => Effect.succeed(answerOf(input)),
     decideMany: (input) => Effect.succeed(input.map((one) => answerOf(one))),
-    list: (input) => Effect.succeed(listOf(input)),
-    listMany: listManyOverList((input) => Effect.succeed(listOf(input))),
+    list,
+    listMany: listManyOverList(list),
     listResolutions: (input) => Effect.succeed(input.map(listOf)),
     // The trusted scope resolver asks the same seam which companies this actor may select (O28). The
     // fixture creates its companies at runtime, so the answer echoes the company the request named.

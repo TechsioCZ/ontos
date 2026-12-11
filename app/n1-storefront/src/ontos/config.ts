@@ -24,15 +24,27 @@ const isInternalHttpService = (url: URL): boolean =>
     (service) => url.hostname === service.hostname && url.port === service.port,
   );
 
+/** A required, non-empty setting. */
+const required = (env: Readonly<Record<string, string | undefined>>, field: string) => {
+  const value = env[field]?.trim();
+  return value === undefined || value.length === 0
+    ? Effect.fail(new StorefrontConfigurationUnavailable({ field }))
+    : Effect.succeed(value);
+};
+
 /** N1 has no implicit AKROS identity, credential, seller or market. */
 export const readConfiguration = (env: Readonly<Record<string, string | undefined>>) =>
   Effect.gen(function* readConfigurationProgram() {
-    const apiKey = env.ONTOS_N1_STOREFRONT_API_KEY?.trim();
+    const clientId = yield* required(env, "ONTOS_STOREFRONT_CLIENT_ID");
+    const clientSecret = yield* required(env, "ONTOS_STOREFRONT_CLIENT_SECRET");
     const legalEntityId = env.ONTOS_STOREFRONT_LEGAL_ENTITY_ID?.trim();
     const tenantId = env.ONTOS_STOREFRONT_TENANT_ID?.trim();
-    if (apiKey === undefined || apiKey.length === 0) {
+    if (clientId === undefined || clientId.length === 0) {
+      return yield* new StorefrontConfigurationUnavailable({ field: "ONTOS_STOREFRONT_CLIENT_ID" });
+    }
+    if (clientSecret === undefined || clientSecret.length === 0) {
       return yield* new StorefrontConfigurationUnavailable({
-        field: "ONTOS_N1_STOREFRONT_API_KEY",
+        field: "ONTOS_STOREFRONT_CLIENT_SECRET",
       });
     }
     if (legalEntityId === undefined || !uuid.test(legalEntityId)) {
@@ -59,7 +71,15 @@ export const readConfiguration = (env: Readonly<Record<string, string | undefine
     ) {
       return yield* new StorefrontConfigurationUnavailable({ field: "ONTOS_SHELL_URL" });
     }
-    return { apiKey, appId: "n1-storefront", legalEntityId, shellUrl: shellUrl.origin, tenantId };
+    return {
+      appId: "n1-storefront",
+      /** The registered Storefront Client this storefront takes its access token for (ADR-0039). */
+      clientId,
+      clientSecret,
+      legalEntityId,
+      shellUrl: shellUrl.origin,
+      tenantId,
+    };
   });
 
 export type StorefrontConfiguration = Effect.Success<ReturnType<typeof readConfiguration>>;

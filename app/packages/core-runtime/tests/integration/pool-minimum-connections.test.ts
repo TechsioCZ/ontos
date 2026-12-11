@@ -28,10 +28,10 @@ const sharedRuntimePool = (budget: { readonly max: number; readonly min: number 
     const database = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
     const random = yield* SecureRandom.SecureRandom;
     const applicationName = `pool-min-${yield* random.uuidV4()}`;
-    const configuration = yield* configureDatabasePool(Redacted.make(database.connectionString), {
-      ...DATABASE_POOLS.operator,
-      maxConnections: budget.max,
-    }).pipe(
+    const configuration = yield* configureDatabasePool(
+      Redacted.make(database.connectionString),
+      DATABASE_POOLS.ownerRequest,
+    ).pipe(
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromUnknown({

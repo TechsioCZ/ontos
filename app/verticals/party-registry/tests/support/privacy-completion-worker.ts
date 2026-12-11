@@ -297,7 +297,9 @@ const run = Effect.scoped(
       Layer.provide(outboxWorkerHandlerLayers.searchWorkerSnapshot),
       Layer.provide(outboxWorkerHandlerLayers.searchIngestionRegistry),
       Layer.provide(OutboxRepositoryLive),
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(Layer.mergeAll(DatabaseConfigLive, outboxWorkerDatabaseIdentityEnrollmentLive, NodeCrypto.layer)),
     );
     const context = yield* Layer.build(runtime);

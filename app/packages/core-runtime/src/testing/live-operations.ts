@@ -1701,7 +1701,7 @@ const makeLiveOperationFixtureEffect = Effect.fn('LiveOperations.makeLiveOperati
           ).pipe(Effect.mapError((cause) => fixtureFailure('Unable to load the fixture Composition', cause)));
           yield* reconcileFixtureStaffSearch(admin.executor, {
             composition: catalog,
-            databaseIdentities,
+            enrollment: databaseIdentities,
             principalId: manager.principalId,
             tenantId,
           }).pipe(Effect.mapError((cause) => fixtureFailure('Unable to provision the fixture staff search', cause)));

@@ -5,9 +5,9 @@ import { SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../db/client.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
 import { parseDatabaseConfig } from '../db/config.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
 import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
+import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { ActiveApplicationCompositionSnapshot } from '../modules/active-application-composition.ts';
 import { buildApplicationCompositionCatalog } from '../modules/application-composition-catalog.ts';
 import { reconcileTenantStaffSearch } from '../modules/tenant-module-state-service.ts';
@@ -18,13 +18,14 @@ import { staffFirstBuildScope } from '../search/foundation/staff-first-build.ts'
  * Leaves the tenant's OntOS Search staff corpus as an activation leaves it: exactly the admitted
  * staff units of `composition` for the modules whose state admits reads. A fixture that activates
  * its modules with its own SQL calls this afterwards, because owner writers refuse a staff write
- * for a unit Core has not provisioned. `principalId` is the tenant principal the system scope names.
+ * for a unit Core has not provisioned. `principalId` is the tenant principal the system scope names;
+ * `enrollment` is the database identities its scoped writes are verified against.
  */
 export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconcile')(function* reconcile(
   executor: CoreDatabaseExecutor,
   input: {
     readonly composition: TenantStaffSearchComposition;
-    readonly databaseIdentities: DatabaseIdentityEnrollment;
+    readonly enrollment: DatabaseIdentityEnrollment;
     readonly principalId: string;
     readonly tenantId: string;
   },
@@ -35,7 +36,7 @@ export const reconcileFixtureStaffSearch = Effect.fn('FixtureStaffSearch.reconci
       // The fixture administrator owns the clone but has no operational scope authority. Provision as the Core
       // runtime identity so its real grants, tenant scope and staff routines apply to every statement below.
       yield* transaction.execute(sql`set local role ${sql.identifier(SHARED_RUNTIME_IDENTITY.role)}`);
-      const scoped = yield* installOperationalScope(transaction, scope, input.databaseIdentities);
+      const scoped = yield* installOperationalScope(transaction, scope, input.enrollment);
       return yield* reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: input.tenantId });
     }),
   );
@@ -48,6 +49,7 @@ export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provisi
   readonly snapshot: ActiveApplicationCompositionSnapshot;
   readonly tenantId: string;
 }) {
+  const enrollment = yield* DatabaseIdentityEnrollmentContext;
   const { composition, configuration } = yield* Effect.all(
     {
       composition: buildApplicationCompositionCatalog(input.snapshot.composition),
@@ -55,13 +57,12 @@ export const provisionFixtureStaffSearch = Effect.fn('FixtureStaffSearch.provisi
     },
     { concurrency: 1 },
   );
-  const databaseIdentities = yield* DatabaseIdentityEnrollmentContext;
   return yield* Effect.scoped(
     makeCoreDatabase(configuration, DATABASE_POOLS.operator).pipe(
       Effect.flatMap(({ executor }) =>
         reconcileFixtureStaffSearch(executor, {
           composition,
-          databaseIdentities,
+          enrollment,
           principalId: input.principalId,
           tenantId: input.tenantId,
         }),

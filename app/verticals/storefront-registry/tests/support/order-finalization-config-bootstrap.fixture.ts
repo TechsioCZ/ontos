@@ -1,6 +1,7 @@
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 // @effect-diagnostics nodeBuiltinImport:off -- Native proof bootstrap child reads its private config file before any Effect layer exists; expires: 2027-03-31.
+
 import { readFileSync, writeSync } from 'node:fs';
 import {
   ActionRuntime,
@@ -51,6 +52,7 @@ import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,
 } from '../../shared/actions/register-storefront-application.ts';
+import { UnrecordedStaffWritersLive } from './unrecorded-staff-writers.ts';
 
 const bounded = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 const requestContext = {
@@ -89,8 +91,8 @@ const main = Effect.scoped(
     }
     const database = Layer.succeed(DatabaseConfig, configuration);
     const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       Layer.provide(database),
-      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
     );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
@@ -123,6 +125,8 @@ const main = Effect.scoped(
     const live = Layer.mergeAll(
       actions,
       ActionPrincipalVerifierLive,
+      // The fixture proves order finalization configuration; the application's staff search entry is not its subject.
+      UnrecordedStaffWritersLive,
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
         Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),

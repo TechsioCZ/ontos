@@ -101,6 +101,8 @@ import {
   resolvePrivacyApplicability,
 } from '../../shared/domain/privacy-applicability.ts';
 import { PrivacyPartyRefSchema } from '../../shared/domain/party-reference.ts';
+import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/domain/privacy-subject';
+import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import {
   PrivacyIsoTimestampSchema,
   PrivacySourcePersonReferenceSchema,
@@ -108,8 +110,6 @@ import {
   privacySourceSubjectIdentityKey,
 } from '../../shared/domain/privacy-subject.ts';
 import type { PrivacySubjectOwnerEvidence, PrivacySourcePersonReference } from '../../shared/domain/privacy-subject.ts';
-import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/domain/privacy-subject';
-import type { PrivacySourceRecordIdentity } from '@app/privacy-contracts/domain/privacy-subject';
 import {
   applicabilityDecisions,
   applicabilityPolicies,
@@ -749,8 +749,8 @@ const seedNativeProcessing = Effect.fn('PrivacyNativeFixture.seedSourceProcessin
       return yield* unavailable();
     }
     const [adminConfiguration, runtimeConfiguration] = yield* Effect.all([
-      configureDatabasePool(Redacted.make(admin.connectionString), { ...DATABASE_POOLS.operator, maxConnections: 1 }),
-      configureDatabasePool(Redacted.make(runtime.connectionString), { ...DATABASE_POOLS.operator, maxConnections: 1 }),
+      configureDatabasePool(Redacted.make(admin.connectionString), DATABASE_POOLS.operator),
+      configureDatabasePool(Redacted.make(runtime.connectionString), DATABASE_POOLS.ownerRequest),
     ]).pipe(Effect.mapError(unavailable));
     const adminClient = yield* PgClient.make({ ...adminConfiguration, maxConnections: 1 }).pipe(
       Effect.mapError(unavailable),

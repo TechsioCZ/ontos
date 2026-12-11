@@ -1,6 +1,7 @@
 import { DATABASE_POOLS } from '@app/core-runtime';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
+
 import { fileURLToPath } from 'node:url';
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
 

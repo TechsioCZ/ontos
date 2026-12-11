@@ -60,6 +60,7 @@ import {
   outboxWorkerHandlerLayers,
   outboxWorkerLayer,
   outboxWorkerRepositoryLive,
+  outboxWorkerStaffWritersLive,
 } from '../../src/worker-host/layer.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
@@ -120,8 +121,10 @@ const partyWorkerRuntimeLive = outboxWorkerLayer.pipe(
   Layer.provide(outboxWorkerHandlerLayers.searchProjectionStore),
   Layer.provide(outboxWorkerHandlerLayers.searchWorkerSnapshot),
   Layer.provide(outboxWorkerHandlerLayers.searchIngestionRegistry),
+  Layer.provide(outboxWorkerStaffWritersLive),
   Layer.provide(outboxWorkerRepositoryLive),
   Layer.provide(outboxWorkerCorePersistenceLive),
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
   Layer.provide(outboxWorkerDatabaseConfigLive),
   Layer.provide(outboxWorkerDatabaseIdentityEnrollmentLive),
   Layer.provide(NodeCrypto.layer),
@@ -272,8 +275,12 @@ it.layer(
             ).pipe(Effect.orDie),
           );
           const deniedAccess = makePartyDeniedAccess();
-          const fixtureContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(deniedAccess.layer)));
-          const otherContext = yield* Layer.build(other.layer);
+          // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
+          const staffWritersLive = UnrecordedPartyStaffWritersLive;
+          const fixtureContext = yield* Layer.build(
+            Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
+          );
+          const otherContext = yield* Layer.build(Layer.merge(other.layer, staffWritersLive));
           // Each principal carries a registered gateway grant, as a redeemed Shell assertion would.
           const withGatewayScope = Effect.fn('PartyIdentityRuntimeTest.withGatewayScope')(function* withGatewayScope(
             principal: EncodedFixturePrincipal,

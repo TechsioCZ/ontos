@@ -404,7 +404,7 @@ it.effect('current parent contract LIST is independent, original, scoped and eva
         Effect.provideService(ContextAccess, retiredAccess),
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.succeed(candidates),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
       );
     expect(yield* search()).toHaveLength(2);
@@ -436,7 +436,7 @@ it.effect('denied parent contracts cannot hide readable independent documents or
       Effect.provideService(ContextAccess, retiredAccess),
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(candidates),
-        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
     );
     expect(result).toEqual([
@@ -462,7 +462,7 @@ it.effect('unavailable parent authority fails closed before observing index cand
       Effect.provideService(AccessDecisionGate, gateAnswer('UNAVAILABLE')),
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.die('Unavailable parent must not search'),
-        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
       Effect.flip,
     );
@@ -509,7 +509,7 @@ it.effect(
           yield* loadCurrentSearchHits(scope, 'legal.agreements.document', { query: 'predavaci' }, state).pipe(
             Effect.provideService(CoreSearchQueryRuntime, {
               search: () => Effect.succeed(wrong),
-              searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+              searchPage: () => Effect.die('This search double reads no search pages'),
             }),
             Effect.provideService(AccessDecisionGate, allowedAccess),
           ),
@@ -524,7 +524,7 @@ it.effect(
       ).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.die('Unscoped search must not run'),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
         Effect.provideService(AccessDecisionGate, allowedAccess),
         Effect.flip,
@@ -548,7 +548,7 @@ it.effect('document and contract relevance is opt-in, validated and recomputed/r
         loadCurrentSearchHits(scope, resourceType, { includeRelevance, query: 'protokol' }, renamed).pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.succeed(candidates),
-            searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+            searchPage: () => Effect.die('This search double reads no search pages'),
           }),
           Effect.provideService(AccessDecisionGate, allowedAccess),
         );
@@ -584,7 +584,7 @@ it.effect('document and contract relevance is opt-in, validated and recomputed/r
     ).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(indexed),
-        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
       Effect.provideService(AccessDecisionGate, allowedAccess),
     );
@@ -693,7 +693,7 @@ it.layer(NodeCrypto.layer)('registered Legal document search lifecycle', (suite)
                 expect(authorization?.listAccess).toBeDefined();
                 return Effect.succeed(candidates);
               },
-              searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+              searchPage: () => Effect.die('This search double reads no search pages'),
             }),
           );
         expect(result).toMatchObject([
@@ -732,7 +732,7 @@ it.layer(NodeCrypto.layer)('registered Legal document search lifecycle', (suite)
             Effect.provideService(AccessDecisionGate, gateAnswer('DENIED')),
             Effect.provideService(CoreSearchQueryRuntime, {
               search: () => Effect.die('Denied entrypoint must not search'),
-              searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+              searchPage: () => Effect.die('This search double reads no search pages'),
             }),
             Effect.flip,
           );

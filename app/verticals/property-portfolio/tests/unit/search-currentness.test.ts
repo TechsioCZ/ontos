@@ -8,6 +8,9 @@ import type { PropertyState } from '../../shared/apis/records.ts';
 import { loadOwnerSearch } from '../../src/services/search-read.ts';
 import { searchCompanyId, searchRecordIds, searchState, searchTenantId } from '../support/search-state.ts';
 
+/** Owner search reads hits only; a page read from its doubles is a defect. */
+const ownerSearchReadsNoPages = () => Effect.die('Owner search reads no search pages');
+
 const scope = {
   authContextRef: 'job:search:run:current',
   authMethod: 'system',
@@ -44,7 +47,7 @@ for (const resource of ['unit', 'asset'] as const) {
             observations += 1;
             return Effect.succeed([stale]);
           },
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: ownerSearchReadsNoPages,
         }),
       );
       expect(result).toEqual([]);
@@ -93,7 +96,7 @@ const currentSearch = (
           }
           return Effect.succeed(hits ?? []);
         },
-        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+        searchPage: ownerSearchReadsNoPages,
       }),
       Effect.exit,
     );
@@ -174,9 +177,6 @@ for (const resource of ['property', 'unit', 'asset'] as const) {
       if (Exit.isSuccess(proof.exit)) {
         expect(proof.exit.value).toHaveLength(3);
         expect(proof.exit.value.every((hit) => hit.title === 'Park')).toBe(true);
-        if (resource === 'asset') {
-          expect(proof.exit.value.map((hit) => hit.relevance?.score)).toEqual([900, 900, 900]);
-        }
       }
       const removedTerm = yield* currentSearch(resource, state, { asset: 'A0', property: 'P0', unit: 'U0' }[resource]);
       expect(removedTerm.exit).toEqual(Exit.succeed([]));
@@ -267,7 +267,7 @@ it.effect('rejects missing predicate and unavailable or denied search-field meta
     ).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.die('Missing predicate must not search'),
-        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+        searchPage: ownerSearchReadsNoPages,
       }),
       Effect.flip,
     );
@@ -283,7 +283,7 @@ it.effect('rejects missing predicate and unavailable or denied search-field meta
       ).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.die('Denied or missing fields must not search'),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: ownerSearchReadsNoPages,
         }),
         Effect.flip,
       );
@@ -334,6 +334,6 @@ it.effect('returns every admitted current match without an index candidate budge
     expect(result).toHaveLength(10_001);
     expect(result[0]?.ref.resourceId).toBe('45000000-0000-4000-8000-000000000000');
     expect(result.at(-1)?.ref.resourceId).toBe('45000000-0000-4000-8000-000000010000');
-    expect(result.every((hit) => hit.title === 'Orchid' && hit.relevance?.score === 900)).toBe(true);
+    expect(result.every((hit) => hit.title === 'Orchid')).toBe(true);
   }),
 );

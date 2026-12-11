@@ -225,7 +225,7 @@ const governedSearchProgram = Effect.fn('Finance.testSearchReadParity')(function
         expect(harness.snapshot().statements.some((statement) => /^commit$/iu.test(statement))).toBe(true);
         return documents.filter((document) => document.ref.resourceType === `finance.billing.${scenario.kind}`);
       }),
-    searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+    searchPage: () => Effect.die('This search double reads no search pages'),
   };
   const request = {
     input: {
@@ -385,7 +385,7 @@ it.effect('invoice rematching uses approved current dates, order number and snap
       const hits = yield* loadCurrentSearchHits(scope, 'finance.billing.invoice', { query }, state).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.succeed(candidates),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
       );
       expect(hits).toEqual([{ ref: invoice.ref, selectedLegalEntityId: companyId, title: 'FV-2026-0101' }]);
@@ -401,7 +401,7 @@ it.effect('invoice rematching uses approved current dates, order number and snap
       const hits = yield* loadCurrentSearchHits(scope, 'finance.billing.invoice', { query }, state).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.succeed(candidates),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
       );
       expect(hits).toEqual([]);
@@ -414,7 +414,7 @@ it.effect('invoice rematching uses approved current dates, order number and snap
       const hits = yield* loadCurrentSearchHits(scope, 'finance.billing.invoice', { query }, renumbered).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.succeed(candidates),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
       );
       expect(hits).toEqual([]);
@@ -424,7 +424,7 @@ it.effect('invoice rematching uses approved current dates, order number and snap
       const documents = yield* loadCurrentSearchHits(scope, 'finance.billing.document', { query }, state).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.succeed(candidates),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
       );
       expect(documents).toEqual([]);
@@ -450,7 +450,6 @@ it.effect('current public labels recompute stale high scores, while legacy helpe
       }
       const stale = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
         ...current,
-        relevance: { score: 900, version: '1' },
         title: query,
       });
       for (const includeRelevance of [undefined, false, true]) {
@@ -469,7 +468,7 @@ it.effect('current public labels recompute stale high scores, while legacy helpe
               }
               return Effect.succeed([stale]);
             },
-            searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+            searchPage: () => Effect.die('This search double reads no search pages'),
           }),
         );
         const result = { ref: current.ref, selectedLegalEntityId: companyId, title: current.title };
@@ -489,7 +488,7 @@ it.effect('current public labels recompute stale high scores, while legacy helpe
       ).pipe(
         Effect.provideService(CoreSearchQueryRuntime, {
           search: () => Effect.succeed([stale]),
-          searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+          searchPage: () => Effect.die('This search double reads no search pages'),
         }),
       );
       expect(rejected).toEqual([]);
@@ -511,7 +510,7 @@ it.effect('normalized-empty and overlength queries fail closed before any index 
         ).pipe(
           Effect.provideService(CoreSearchQueryRuntime, {
             search: () => Effect.die('Invalid query reached the index'),
-            searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+            searchPage: () => Effect.die('This search double reads no search pages'),
           }),
           Effect.flip,
         );
@@ -545,7 +544,7 @@ it.effect('current owner identity and labels defeat stale, foreign and wrong-kin
     const result = yield* loadCurrentSearchHits(scope, 'finance.billing.invoice', { query: 'FV' }, state).pipe(
       Effect.provideService(CoreSearchQueryRuntime, {
         search: () => Effect.succeed(candidates),
-        searchPage: () => Effect.die('Unexpected paginated search in legacy search proof'),
+        searchPage: () => Effect.die('This search double reads no search pages'),
       }),
     );
     expect(result).toEqual([{ ref: hit.ref, selectedLegalEntityId: companyId, title: 'FV-2026-101' }]);

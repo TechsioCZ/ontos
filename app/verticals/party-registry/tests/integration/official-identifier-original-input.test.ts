@@ -1,6 +1,7 @@
 import { DATABASE_POOLS, DatabaseConfig, findPostgresFailure } from '@app/core-runtime';
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://party.ontos.test"}
+
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
@@ -109,9 +110,8 @@ it.layer(
         const authorization = (actor = principal) => gateway.authorization(actor);
         const redemption = GatewayAssertionRedemptionLive.pipe(
           Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-          Layer.provide(
-            Layer.effect(PgClient.PgClient, gatewayAssertionRedemptionPgClient).pipe(Layer.provide(Reactivity.layer)),
-          ),
+          Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+          Layer.provide(Reactivity.layer),
           Layer.provide(Layer.succeed(DatabaseConfig, connections.runtime)),
         );
         const api = HttpApi.make('PartyRegistryApi')

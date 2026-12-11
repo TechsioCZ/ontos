@@ -32,7 +32,7 @@ const currentDatabaseUser = Effect.gen(function* readDatabaseIdentity() {
 const runtimeIdentityLive = Layer.effect(RuntimeDatabaseIdentity, currentDatabaseUser).pipe(
   Layer.provide(CoreDatabaseLive),
   Layer.provide(DatabaseConfigLive),
-  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
 );
 
 it.live('keeps administrator and runtime identities distinct in one memoized operator composition', () =>
@@ -51,10 +51,10 @@ it.live('keeps administrator and runtime identities distinct in one memoized ope
 
 const nativeSessionClient = Effect.gen(function* nativeSessionClient() {
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
-  const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString), {
-    ...DATABASE_POOLS.operator,
-    maxConnections: 1,
-  });
+  const poolConfiguration = yield* configureDatabasePool(
+    Redacted.make(configuration.connectionString),
+    DATABASE_POOLS.ownerRequest,
+  );
   const reactivity = yield* Reactivity.make;
   const client = yield* PgClient.makeClient(poolConfiguration).pipe(
     Effect.provideService(Reactivity.Reactivity, reactivity),
@@ -103,9 +103,8 @@ it.live('applies PostgreSQL connect and statement deadlines', () =>
   Effect.gen(function* poolDeadlines1() {
     const databaseConfiguration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
     const clientConfiguration = yield* configureDatabasePool(Redacted.make(databaseConfiguration.connectionString), {
-      ...DATABASE_POOLS.operator,
+      ...DATABASE_POOLS.ownerRequest,
       deadlines: { connectTimeoutMillis: 200, statement_timeout: 120 },
-      maxConnections: 1,
     });
     const reactivity = yield* Reactivity.make;
     // One physical session per client, so backend identity and transaction state are observable.
