@@ -202,6 +202,8 @@ const setup = Effect.fn('CatalogSearchSourceFence.setup')(function* setup(withOp
     yield* seedOption(admin, tenant, a, unit);
   }
   yield* applySql(fence.sql);
+  // Later forward migrations (the shared keys replace the keyed trigger functions) complete the installed fence.
+  yield* applySql(files.slice(files.indexOf(fence) + 1).flatMap(({ sql }) => sql));
   yield* Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(admin, entry), { discard: true });
   const runtime = yield* connect(isolated.connections.runtime.connectionString);
   const simpleTransaction = (sql: string) => executeSimpleTransaction(isolated.connections.admin.connectionString, sql);
