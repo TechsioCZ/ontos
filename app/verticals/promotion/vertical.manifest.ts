@@ -13,7 +13,10 @@ import { endPromotionAction } from './src/actions/end-promotion.action.ts';
 import { issuePromotionProofAction } from './src/actions/issue-promotion-proof.action.ts';
 import { PreviewPromotionsApi } from './shared/apis/preview-promotions.ts';
 import { previewPromotionsRead } from './src/api/preview-promotions.read.ts';
+import { PromotionDetailApi } from './shared/apis/promotion-detail.ts';
+import { promotionDetailRead } from './src/api/promotion-detail.read.ts';
 import { promotionResourceDescriptor } from './shared/resources/promotion.ts';
+import { promotionStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { provisionVoucherAction } from './src/actions/provision-voucher.action.ts';
 import { publishPromotionAction } from './src/actions/publish-promotion.action.ts';
 import { ReadPromotionPoliciesApi } from './shared/apis/read-promotion-policies.ts';
@@ -26,6 +29,8 @@ import { retirePromotionAction } from './src/actions/retire-promotion.action.ts'
 import { setBasisPolicyAction } from './src/actions/set-basis-policy.action.ts';
 import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
 import { setShippingRankingAction } from './src/actions/set-shipping-ranking.action.ts';
+import { VoucherDetailApi } from './shared/apis/voucher-detail.ts';
+import { voucherDetailRead } from './src/api/voucher-detail.read.ts';
 import { voucherResourceDescriptor } from './shared/resources/voucher.ts';
 // </generated-module-manifest-imports>
 
@@ -64,9 +69,11 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
     api: {
       // <generated-module-manifest-apis>
       'preview-promotions': PreviewPromotionsApi,
+      'promotion-detail': PromotionDetailApi,
       'read-promotion-policies': ReadPromotionPoliciesApi,
       'read-promotions': ReadPromotionsApi,
       'read-vouchers': ReadVouchersApi,
+      'voucher-detail': VoucherDetailApi,
       // </generated-module-manifest-apis>
     },
     components: {
@@ -77,6 +84,7 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       { apiKey: 'preview-promotions', operationKey: 'previewPromotions.execute', registration: previewPromotionsRead },
+      { apiKey: 'promotion-detail', operationKey: 'promotionDetail.execute', registration: promotionDetailRead },
       {
         apiKey: 'read-promotion-policies',
         operationKey: 'readPromotionPolicies.execute',
@@ -84,6 +92,7 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       },
       { apiKey: 'read-promotions', operationKey: 'readPromotions.execute', registration: readPromotionsRead },
       { apiKey: 'read-vouchers', operationKey: 'readVouchers.execute', registration: readVouchersRead },
+      { apiKey: 'voucher-detail', operationKey: 'voucherDetail.execute', registration: voucherDetailRead },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
@@ -125,42 +134,10 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       ],
       timelines: [],
     },
-    // OntOS Search adoption (F-4): exact-lookup only. A Promotion has no name or title and no staff read returns a
-    // Voucher code, so there is no staff-searchable text; staff read one Promotion by its promotionId
-    // (read-promotions) and one Voucher by its voucherId (read-vouchers). The registry reports both blocked with
-    // their reason until a Shell resource detail binds those reads.
-    staffSearch: [
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: false,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'promotion-id' },
-        unit: {
-          moduleId: promotionResourceDescriptor.owningModuleId,
-          resourceType: promotionResourceDescriptor.key,
-          writerModuleKey: promotionResourceDescriptor.owningModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: ['legal-entity', 'record-key'],
-          exactLookup: true,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'required',
-          searchable: false,
-        },
-        fields: { body: [], identifiers: [], secondary: [], title: 'voucher-id' },
-        unit: {
-          moduleId: voucherResourceDescriptor.owningModuleId,
-          resourceType: voucherResourceDescriptor.key,
-          writerModuleKey: voucherResourceDescriptor.owningModuleId,
-        },
-      },
-    ],
+    // OntOS Search adoption (F-4): Promotions and Vouchers are indexed, each under its own governed detail read
+    // decided in the company the Promotion sells in (promotion-detail: name and state; voucher-detail: the code, its
+    // state and its Promotion's name). Only the Voucher read shows a code to staff.
+    staffSearch: [...promotionStaffSearchRegistrations],
   },
   requirements: {
     coreCapabilities: [],
