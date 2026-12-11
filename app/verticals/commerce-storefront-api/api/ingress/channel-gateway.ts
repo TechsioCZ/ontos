@@ -18,6 +18,7 @@ import type {
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
 import { ModuleStateGate } from '@app/core-runtime';
 import type { TenantModuleEntrypoint } from '@app/core-runtime';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
 import {
   GatewayPrincipalVerifierConfiguration,
@@ -425,6 +426,9 @@ const ownerDelegation = (
 const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { correlationId } = yield* ChannelRequestIdentity;
+  // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
+  // here, so no client can make two of its requests share one (the correlation may be the client's own).
+  const storefrontRequest = yield* crypto.uuidV4();
   return Effect.fn('ChannelGateway.delegate')(function* delegate(
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
@@ -444,7 +448,12 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
         legalEntityScope,
         subject: { _tag: 'Assertion', sourceAssertion: token.token },
       },
-      { apiKey: configuration.apiKey, baseUrl: configuration.shellBaseUrl, requestCorrelation: correlationId },
+      {
+        apiKey: configuration.apiKey,
+        baseUrl: configuration.shellBaseUrl,
+        requestCorrelation: correlationId,
+        storefrontRequest,
+      },
     ).pipe(
       Effect.provideContext(channelOutboundTransport),
       Effect.catch((error) => refuseExchange(input, error)),
@@ -841,6 +850,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         duration: Duration.millis(limits.deadlineMillis),
         orElse: () => deadlineCause(routeKey, sent).pipe(Effect.flatMap(fail)),
       }),
+      // The instant this request stops being awaited, which each owner exchange is bounded by and states onward.
+      // oxlint-disable-next-line effect-native/no-effect-provide-in-library -- The deadline is a fact of this one request, known only once its route limits are; it cannot come from the composition root. expires: 2027-06-30.
+      Effect.provideService(RequestDeadline, Option.some(startedAt + limits.deadlineMillis)),
     );
   });
 
