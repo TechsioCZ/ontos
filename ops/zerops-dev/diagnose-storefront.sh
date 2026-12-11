@@ -135,12 +135,6 @@ SH
 echo '### App node processes (pid, CPU ticks so far, RSS MB, program)'
 procs | tee "$OUT/procs.txt"
 
-echo "### SQL the Shell sent per storefront request (${WINDOW} s)"
-{ printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
-  printf 'rm -f /tmp/ontos-trace-stop\n(sleep %s; touch /tmp/ontos-trace-stop) &\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$WINDOW" "$shell_pid"
-} | remote >"$OUT/trace.txt" 2>&1 || true
-sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120
-
 profile() { # profile PID NAME
   { printf "cat >/tmp/ontos-shell-profile.mjs <<'JS'\n"; cat "$here/shell-profile.mjs"; printf 'JS\n'
     printf 'rm -f /tmp/ontos-profile-stop\n(sleep %s; touch /tmp/ontos-profile-stop) &\nnode /tmp/ontos-shell-profile.mjs %s /tmp/ontos-profile-stop /tmp/ontos-%s.cpuprofile\n' "$WINDOW" "$1" "$2"
@@ -150,9 +144,29 @@ profile() { # profile PID NAME
   echo "### CPU profile of $2 (pid $1, ${WINDOW} s)"
   sed -n '/^profile /,$p' "$OUT/profile-$2.txt" | head -n 75
 }
-profile "$shell_pid" shell
 other_pid="$(awk -v shell="$shell_pid" '$1 != shell && $4 != "worker.mjs" && $4 != "app-host.mts"' "$OUT/procs.txt" | sort -k3 -nr | awk 'NR == 1 {print $1}')"
-if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+relay_pid="$(awk '$4 == "app-host.mts" {print $1}' "$OUT/procs.txt" | head -n 1)"
+# `storefront hops`: time every governed hop (inbound and outbound HTTP, PostgreSQL round trips) of the relay, the
+# Shell and the owner host, then profile the owner host; the Shell SQL trace and profile are skipped.
+if tail -n 1 "$here/diagnose-search.request" | grep -q '^storefront hops'; then
+  echo "### Governed hops of each storefront request (${WINDOW} s; relay $relay_pid, shell $shell_pid, host $other_pid)"
+  { printf "cat >/tmp/ontos-hop-trace.mjs <<'JS'\n"; cat "$here/hop-trace.mjs"; printf 'JS\n'
+    printf 'node /tmp/ontos-hop-trace.mjs %s /tmp/ontos-hops.json %s %s %s >&2\ncat /tmp/ontos-hops.json\nrm -f /tmp/ontos-hop-trace.mjs /tmp/ontos-hops.json\n' \
+      "$WINDOW" "$relay_pid" "$shell_pid" "$other_pid"
+  } | remote >"$OUT/hops.json" 2>"$OUT/hops.log" || true
+  grep -E '^(hops|records|tracing)' "$OUT/hops.log" || tail -n 5 "$OUT/hops.log"
+  node "$here/hop-report.mjs" "$OUT/hops.json" "$relay_pid" relay "$shell_pid" shell "$other_pid" host || true
+  if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+else
+echo "### SQL the Shell sent per storefront request (${WINDOW} s)"
+{ printf "cat >/tmp/ontos-shell-sql-trace.mjs <<'JS'\n"; cat "$here/shell-sql-trace.mjs"; printf 'JS\n'
+  printf 'rm -f /tmp/ontos-trace-stop\n(sleep %s; touch /tmp/ontos-trace-stop) &\nnode /tmp/ontos-shell-sql-trace.mjs %s /tmp/ontos-trace-stop\nrm -f /tmp/ontos-shell-sql-trace.mjs /tmp/ontos-trace-stop\n' "$WINDOW" "$shell_pid"
+} | remote >"$OUT/trace.txt" 2>&1 || true
+sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120
+
+  profile "$shell_pid" shell
+  if [[ "$other_pid" =~ ^[0-9]+$ ]]; then profile "$other_pid" host; fi
+fi
 
 window_end="$(date +%s.%N)"
 snapshot window
