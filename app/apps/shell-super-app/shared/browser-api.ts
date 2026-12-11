@@ -934,16 +934,18 @@ export type OntosSearchResult = typeof OntosSearchResultSchema.Type;
 
 /**
  * The answer of one discovery page. `total` is the exact number of hits over the caller's whole
- * current authorized population, equal on every page (never the remaining rows); `next` is the
- * continuation after the last hit and is absent exactly on the last page; `partial` is true exactly
- * when a returned report other than `nothing-to-search` names coverage the caller lacks.
+ * current authorized population, equal on every page (never the remaining rows); it is absent when
+ * that population holds a unit whose owner decides each record's visibility, because only the owner
+ * knows how many candidates the caller may see. `next` is the continuation after the last hit and is
+ * absent exactly on the last page (a short page with `next` means more hits may follow); `partial`
+ * is true exactly when a returned report other than `nothing-to-search` names coverage the caller lacks.
  */
 export const OntosSearchResponseSchema = Schema.Struct({
   next: Schema.optionalKey(searchContinuation),
   partial: Schema.Boolean,
   reports: Schema.Array(OntosSearchUnitReportSchema),
   results: Schema.Array(OntosSearchResultSchema),
-  total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type OntosSearchResponse = typeof OntosSearchResponseSchema.Type;
 

@@ -133,7 +133,19 @@ describe("repeat order resolution", () => {
   });
 
   it("repeats ordinary items but asks to configure cut items again", () => {
-    const cutLine = { ...orderLine("a", 2), cut: { cutLengthMm: 1000, pieceCount: 2 } };
+    const cutLine = {
+      ...orderLine("a", 2),
+      cut: {
+        bars: 1,
+        cutCount: 2,
+        cutLengthMm: 1000,
+        cuttingGrossMinor: 3630,
+        cuttingVatMinor: 630,
+        kerfMm: 0,
+        pieceCount: 2,
+        productionLengthMm: 6000,
+      },
+    };
     const resolution = resolveReorder(
       { lines: [cutLine, orderLine("b", 20)] },
       catalog(variantRecord("a"), variantRecord("b")),

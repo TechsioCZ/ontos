@@ -90,36 +90,61 @@ export const storefrontClientUnavailable = (cause?: unknown) =>
   new StorefrontClientUnavailable(cause === undefined ? {} : { cause });
 
 /**
- * The storefront request an exchange belongs to: the verified calling credential and the request correlation it sent.
- * The edge presents one storefront token in two exchanges per request (the Registry gate, then the owner it serves),
- * and both ask Storefront Registry for the same client binding; within one request that answer is read once.
+ * Which exchanges share one storefront client's binding read, and for how long. The edge presents one storefront token
+ * in several exchanges per request (the Registry gate, then the owners it serves), and each asks Storefront Registry
+ * for the same client binding.
+ *
+ * - Within one storefront request (`storefrontRequestShare`): read once for the request's exchanges.
+ * - A read-only storefront search (`storefrontSearchReadShare`): read once per calling credential and client for five
+ *   seconds across requests, so a revoked binding may keep serving searches up to five seconds (owner ruling).
+ *
+ * A failed read is never kept. Every other exchange reads the binding itself.
  */
-export const StorefrontAdmissionRequest = Context.Reference<Option.Option<string>>(
+export interface StorefrontBindingShare {
+  readonly key: string;
+  readonly ttlMillis: number;
+}
+
+export const StorefrontAdmissionRequest = Context.Reference<Option.Option<StorefrontBindingShare>>(
   '@app/shell-super-app/api/auth/storefront-client/admission/StorefrontAdmissionRequest',
   { defaultValue: () => Option.none() },
 );
 
 /** One storefront request outlives no edge route deadline; a binding answer is shared no longer than that. */
 const REQUEST_BINDING_TTL_MILLIS = 15_000;
+/** How long a read-only storefront search keeps serving on a binding read another search made. */
+const SEARCH_READ_BINDING_TTL_MILLIS = 5000;
 const REQUEST_BINDING_SWEEP_SIZE = 512;
+
+/** The exchanges of one storefront request of one verified calling credential. */
+export const storefrontRequestShare = (callerKeyId: string, storefrontRequest: string): StorefrontBindingShare => ({
+  key: `request\u0000${callerKeyId}\u0000${storefrontRequest}`,
+  ttlMillis: REQUEST_BINDING_TTL_MILLIS,
+});
+
+/** Every read-only storefront search exchange of one verified calling credential. */
+export const storefrontSearchReadShare = (callerKeyId: string): StorefrontBindingShare => ({
+  key: `search\u0000${callerKeyId}`,
+  ttlMillis: SEARCH_READ_BINDING_TTL_MILLIS,
+});
 
 export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): StorefrontClientAdmissionService => {
   type BindingRead = ReturnType<StorefrontClientPorts['binding']>;
   const requestBindings = new Map<string, { readonly expiresAt: number; readonly read: BindingRead }>();
   /**
-   * The binding of one client for one storefront request: the first exchange of the request reads it, the request's
-   * other exchanges (also concurrent ones) receive that same answer. A failed read is never shared beyond the exchanges
-   * already waiting on it, and no answer is shared with another request or calling credential.
+   * The binding of one client within one share (`StorefrontBindingShare`): the first exchange reads it, the share's
+   * other exchanges (also concurrent ones) receive that same answer until it expires. A failed read is never shared
+   * beyond the exchanges already waiting on it, and no answer is shared with another share or calling credential.
    */
   const bindingOfRequest = Effect.fn('StorefrontClientAdmission.bindingOfRequest')(function* bindingOfRequest(
     identity: StorefrontClientIdentity,
   ) {
-    const request = Option.getOrUndefined(yield* StorefrontAdmissionRequest);
-    if (request === undefined) {
+    const share = Option.getOrUndefined(yield* StorefrontAdmissionRequest);
+    if (share === undefined) {
       return yield* ports.binding(identity);
     }
     const now = yield* Clock.currentTimeMillis;
-    const key = [request, identity.tenantId, identity.principalId].join('\u0000');
+    const key = [share.key, identity.tenantId, identity.principalId].join('\u0000');
     const held = requestBindings.get(key);
     if (held !== undefined && held.expiresAt > now) {
       return yield* held.read;
@@ -134,7 +159,7 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
     const read = yield* Effect.cached(
       ports.binding(identity).pipe(Effect.tapError(() => Effect.sync(() => requestBindings.delete(key)))),
     );
-    requestBindings.set(key, { expiresAt: now + REQUEST_BINDING_TTL_MILLIS, read });
+    requestBindings.set(key, { expiresAt: now + share.ttlMillis, read });
     return yield* read;
   });
   const requireCurrent: StorefrontClientAdmissionService['requireCurrent'] = Effect.fn(

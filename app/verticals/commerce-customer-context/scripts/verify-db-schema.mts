@@ -200,6 +200,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'revalidate_purchase_approval',
   'revoke_access',
   'set_portal_enrollment_verification_state',
+  'staff_search_saved_addresses',
   'stage_invitation_claim_proof_delivery',
   'submit_purchase_approval_request',
   'terminate_portal_enrollment',

@@ -746,6 +746,8 @@ it.effect(
       expect(result.ledgerClaims).toBe(1);
       expect(result.signingAttempts).toBe(1);
       expect(result.registrarInputs).toHaveLength(1);
+      // The calling module reaches the approved owner release at its own backend, not through the Shell's relay.
+      expect(exit.value.apiBaseUrl).toBe('https://party-registry.example.test/party-registry-api');
     }),
 );
 

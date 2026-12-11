@@ -15,7 +15,11 @@ import { Context, Effect, Option, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
 import { refuseRedirects, withoutFollowingRedirects } from './key-transport.ts';
-import { STOREFRONT_REQUEST_HEADER } from './storefront-request.ts';
+import {
+  STOREFRONT_REQUEST_HEADER,
+  STOREFRONT_SEARCH_READ,
+  STOREFRONT_SEARCH_READ_HEADER,
+} from './storefront-request.ts';
 
 export interface ApiKeyGatewayContextClientOptions {
   readonly apiKey: Redacted.Redacted;
@@ -23,12 +27,15 @@ export interface ApiKeyGatewayContextClientOptions {
   readonly requestCorrelation: string;
   /** The edge-generated identifier of the storefront request this exchange serves (`STOREFRONT_REQUEST_HEADER`). */
   readonly storefrontRequest?: string;
+  /** The exchange serves a read-only storefront search (`STOREFRONT_SEARCH_READ_HEADER`). */
+  readonly storefrontSearchRead?: boolean;
 }
 
 interface ApiKeyGatewayContextTransportOptions {
   readonly baseUrl: string | URL;
   readonly requestCorrelation: string;
   readonly storefrontRequest?: string;
+  readonly storefrontSearchRead?: boolean;
 }
 
 const ApiKeyGatewayContextTransport = Context.Reference<Option.Option<ApiKeyGatewayContextTransportOptions>>(
@@ -49,9 +56,13 @@ const attachTransport = HttpClient.mapRequestEffect((request) =>
             'x-correlation-id',
             options.requestCorrelation,
           );
-          return options.storefrontRequest === undefined
-            ? correlated
-            : HttpClientRequest.setHeader(correlated, STOREFRONT_REQUEST_HEADER, options.storefrontRequest);
+          const named =
+            options.storefrontRequest === undefined
+              ? correlated
+              : HttpClientRequest.setHeader(correlated, STOREFRONT_REQUEST_HEADER, options.storefrontRequest);
+          return options.storefrontSearchRead === true
+            ? HttpClientRequest.setHeader(named, STOREFRONT_SEARCH_READ_HEADER, STOREFRONT_SEARCH_READ)
+            : named;
         },
       }),
     ),

@@ -273,14 +273,14 @@ const judge = (
     reports: page.reports.map((report) => `${report.moduleId}:${report.state}`).join(',') || 'none',
     results: page.results.length,
     title: hit?.title ?? null,
-    total: page.total,
+    total: page.total ?? null,
   };
   return {
     fields,
     passes:
       expectation === VISIBLE
         ? hit !== undefined
-        : hit === undefined && (!exactCount || (page.total === 0 && page.results.length === 0)),
+        : hit === undefined && (!exactCount || ((page.total ?? 0) === 0 && page.results.length === 0)),
   };
 };
 

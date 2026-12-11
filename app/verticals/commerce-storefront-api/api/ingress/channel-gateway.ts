@@ -393,8 +393,14 @@ interface DelegationInput {
   readonly refuse: Refuse;
   /** The delay a Shell throttle stated, for the refusal to state in its turn. */
   readonly retryAfter: Ref.Ref<number | null>;
+  /** The route is a read-only storefront search, whose exchanges Shell may serve on a shared binding read. */
+  readonly searchRead: boolean;
   readonly token: VerifiedToken;
 }
+
+/** The read-only storefront search routes (owner ruling: their binding reads may be shared across requests). */
+const SEARCH_READ_ROUTES: ReadonlySet<string> = new Set(['search.full', 'search.list', 'search.suggestions']);
+const isSearchRead = (routeKey: string): boolean => SEARCH_READ_ROUTES.has(routeKey);
 
 /** Shell could not issue the credential an owner is called with: that owner could not be reached. */
 const refuseUnreachableOwner = ({ owners, refuse }: DelegationInput, cause: StorefrontProblemCause) =>
@@ -449,7 +455,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
             legalEntityScope,
             subject: { _tag: 'Assertion', sourceAssertion: token.token },
           },
-          { ...transport, storefrontRequest },
+          { ...transport, storefrontRequest, storefrontSearchRead: input.searchRead },
         ).pipe(Effect.map((issued) => ownerDelegation(issued, transport.baseUrl))),
     ).pipe(
       Effect.provideContext(channelOutboundTransport),
@@ -778,7 +784,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
-      const delegation = { claimAttempt, owners, refuse: fail, retryAfter, token };
+      const delegation = { claimAttempt, owners, refuse: fail, retryAfter, searchRead: isSearchRead(routeKey), token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
