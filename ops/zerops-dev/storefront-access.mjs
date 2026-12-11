@@ -325,7 +325,7 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
 const main = async () => {
   const { values } = parseArgs({ options: { config: { type: 'string' }, only: { type: 'string' } } });
   if (values.config === undefined) fail('Usage: storefront-access.mjs --config DEV.json [--only storefront,shop,n1]');
-  const config = loadStableConfig(values.config);
+  const config = await loadStableConfig(values.config);
   const bundle = parseBootstrapBundle(process.env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
   const store = createSecretStore({ token: process.env.ZEROPS_TOKEN });
   const only = values.only === undefined || values.only === '' ? undefined : values.only.split(',');
