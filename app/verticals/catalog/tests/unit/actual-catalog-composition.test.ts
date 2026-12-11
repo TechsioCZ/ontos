@@ -1,4 +1,6 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { fileURLToPath } from 'node:url';
+import { resolveUiKitShare, UI_KIT_PACKAGE } from '../../../../module-federation.shared.ts';
 import { Effect, Layer, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -16,7 +18,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
         const source = `/*${'x'.repeat(256 * 1024)}*/ process.stdout.write('complete');`;
         const child = yield* catalogSourceObservationProcess(
           source,
-          new URL('../../../../', import.meta.url).pathname,
+          fileURLToPath(new URL('../../../../', import.meta.url)),
           {},
         );
         const [output, code, errors] = yield* Effect.all(
@@ -36,7 +38,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
       () =>
         Effect.gen(function* completeSourceComposition() {
           const snapshot = yield* deriveActualCatalogCompositionSnapshot(
-            new URL('../../../../', import.meta.url).pathname,
+            fileURLToPath(new URL('../../../../', import.meta.url)),
           );
           const catalog = snapshot.composition.modules.find(
             ({ deployment }) => deployment.appId === ultramodernDeliveryUnit.appId,
@@ -47,6 +49,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
           });
           expect(catalog?.contractDocument).toContain('commerce.catalog');
           expect(snapshot.composition.shell.sharedSingletons.length).toBeGreaterThan(0);
+          const kit = resolveUiKitShare(
+            new URL('../../../../apps/shell-super-app/module-federation.config.ts', import.meta.url).href,
+          );
+          expect(snapshot.composition.shell.sharedSingletons).toContainEqual({
+            packageName: UI_KIT_PACKAGE,
+            version: kit.version,
+          });
         }),
       30_000,
     );

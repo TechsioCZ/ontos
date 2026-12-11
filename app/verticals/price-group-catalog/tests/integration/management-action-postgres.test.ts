@@ -3,14 +3,17 @@ import { UnrecordedStaffWritersLive } from '../support/unrecorded-staff-writers.
 
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { NodeCrypto } from '@effect/platform-node';
+import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import {
   ActionAlreadyCommitted,
   ActionRequestHashConflict,
   getActionAccessTargetResolver,
   scopedRoutineInvokerFromTransaction,
 } from '@app/core-runtime';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -32,7 +35,7 @@ import { openActionRuntimeOptions } from '../../../../packages/core-runtime/test
 import { makeScriptedBoundAccessGate } from '../../../../packages/core-runtime/src/testing/access-gate.ts';
 import {
   makeTestDatabaseFromClient,
-  testDatabaseClients,
+  makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
@@ -114,7 +117,17 @@ const contextAccess: ContextAccessService = {
 it.live('commits a scheduled retirement with server-trusted acceptance chronology through the Action runtime', () =>
   Effect.scoped(
     Effect.gen(function* scheduledRetirementAction() {
-      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+      const release = yield* makeOwnerApplicationCompositionFixture({
+        ownerRegistration: priceGroupCatalogRegistration,
+      });
+      const isolated = yield* makeIsolatedNativeDatabaseFixture({
+        compositionSnapshot: release.snapshot,
+        databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+        mode: 'schema-only',
+        purpose: 'stabilization-2234-price-group-management',
+      });
+      const adminClient = yield* makeTestPgClient(isolated.connections.admin.connectionString);
+      const runtimeClient = yield* makeTestPgClient(isolated.connections.runtime.connectionString);
       const admin = yield* makeTestDatabaseFromClient(adminClient, priceGroupCatalogRelations);
       const database = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
 
@@ -222,8 +235,10 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
         {
           ...openActionRuntimeOptions,
           accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+          applicationComposition: release.applicationComposition,
           contextAccess,
           databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+          expectedDeployment: release.expectedDeployment,
 
           ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
           ownerRegistration: priceGroupCatalogRegistration,
@@ -470,7 +485,9 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
         {
           ...openActionRuntimeOptions,
           accessDecision: makeScriptedBoundAccessGate('denied').bound,
+          applicationComposition: release.applicationComposition,
           contextAccess,
+          expectedDeployment: release.expectedDeployment,
           ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
           ownerRegistration: priceGroupCatalogRegistration,
         },
@@ -575,5 +592,14 @@ it.live('commits a scheduled retirement with server-trusted acceptance chronolog
       );
       expect(persistedRetirement.recordedAt.getTime()).toBe(Date.parse(accepted.verifiedAt));
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(UnrecordedStaffWritersLive)),
+  ).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+        NodeCrypto.layer,
+        Reactivity.layer,
+        UnrecordedStaffWritersLive,
+      ),
+    ),
+  ),
 );

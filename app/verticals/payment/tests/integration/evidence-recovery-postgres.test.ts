@@ -767,6 +767,7 @@ it.live('#1151 Late callback is admitted by a compatible new runtime and preserv
 it.live('#1151 Business waiting does not fabricate a perpetual execution lease or a pending task', () =>
   native(
     Effect.gen(function* businessWaiting() {
+      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
       const collect = yield* evidence.startOperation({

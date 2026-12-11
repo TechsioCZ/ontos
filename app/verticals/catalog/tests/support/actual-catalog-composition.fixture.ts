@@ -18,9 +18,9 @@ import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 
 class ActualCatalogCompositionUnavailable extends Schema.TaggedError<ActualCatalogCompositionUnavailable>()(
   'ActualCatalogCompositionUnavailable',
-  { stage: Schema.String },
+  { cause: Schema.optionalKey(Schema.Defect()), stage: Schema.String },
 ) {}
-const unavailable = (stage: string) => new ActualCatalogCompositionUnavailable({ stage });
+const unavailable = (stage: string, cause?: unknown) => new ActualCatalogCompositionUnavailable({ cause, stage });
 const compareApiKeys = (left: string, right: string): -1 | 0 | 1 => {
   const compared = left.localeCompare(right);
   if (compared < 0) {
@@ -134,7 +134,7 @@ export const observeCatalogSourceShellFederation = Effect.fn('ActualCatalogCompo
     const program = `import { createRequire } from 'node:module';
       import { readFileSync } from 'node:fs';
       import { Schema } from 'effect';
-      import { createSharedRuntimeConfig } from './module-federation.shared.ts';
+      import { createSharedRuntimeConfig, resolveUiKitShare } from './module-federation.shared.ts';
       const require = createRequire(process.cwd() + '/apps/shell-super-app/package.json');
       const version = (name) => Schema.decodeUnknownSync(Schema.Struct({ version: Schema.NonEmptyString }))(
         require(name + '/package.json')).version;
@@ -149,7 +149,7 @@ export const observeCatalogSourceShellFederation = Effect.fn('ActualCatalogCompo
         '@modern-js/runtime': version('@modern-js/runtime'),
         '@tanstack/react-router': dependencies['@tanstack/react-router'],
         react: version('react'), 'react-dom': version('react-dom')
-      });
+      }, { role: 'host', uiKit: resolveUiKitShare(new URL('./apps/shell-super-app/module-federation.config.ts', import.meta.url).href) });
       const output = Schema.fromJsonString(Schema.Struct({
         name: Schema.NonEmptyString, exposes: Schema.Array(Schema.Never),
         shared: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString,
@@ -218,9 +218,12 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
   const observedBuildPair = available.catalog && available.shell;
   const environment = {
     APP_ENV_PATH: '/dev/null',
-    HOME: yield* Config.String('HOME'),
+    HOME: yield* Config.String('HOME').pipe(Config.orElse(() => Config.String('USERPROFILE'))),
     PATH: yield* Config.String('PATH'),
-    TMPDIR: yield* Config.String('TMPDIR').pipe(Config.withDefault('/tmp')),
+    TMPDIR: yield* Config.String('TMPDIR').pipe(
+      Config.orElse(() => Config.String('TEMP')),
+      Config.withDefault('/tmp'),
+    ),
   };
   const metadata = yield* Effect.all({
     catalog: observedBuildPair
@@ -308,12 +311,16 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
       return yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(composition);
     })); process.stdout.write(text); } finally { await runtime.dispose(); }`;
   const child = yield* catalogSourceObservationProcess(program, appRoot, environment, [inputPath]);
-  const [output, code] = yield* Effect.all(
-    [child.stdout.pipe(Stream.decodeText(), Stream.runCollect), child.exitCode, Stream.runDrain(child.stderr)],
+  const [output, code, diagnostics] = yield* Effect.all(
+    [
+      child.stdout.pipe(Stream.decodeText(), Stream.runCollect),
+      child.exitCode,
+      child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+    ],
     { concurrency: 3 },
   );
   if (code !== 0) {
-    return yield* unavailable('publisher-source-observation');
+    return yield* unavailable('publisher-source-observation', diagnostics);
   }
   const snapshot = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
     output.join(''),

@@ -183,6 +183,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1270-set-effective-revision'
         | 'stabilization-1252-retired-sibling'
         | 'stabilization-1273-group-archive-scheduled-end'
+        | 'stabilization-2234-price-group-management'
         | 'stabilization-1272-party-controller'
         | 'stabilization-1225-whole-candidate'
         | 'stabilization-1225-cart-population'
