@@ -20,7 +20,7 @@ planning issue.
 | **Storefront Application**     | External to the standard OntOS Shell deployment. Owns framework, routes, rendering, layout, interaction, branding, assets, and SEO. A customer may have separate B2C/B2B storefronts.                       |
 | **Storefront-local BFF/proxy** | Deployed with one storefront. Holds its Storefront Client credential server-side, provides a same-origin browser edge, and performs presentation-oriented request shaping/aggregation.                      |
 | **Commerce Storefront API**    | Thin OntOS channel edge over public Commerce module contracts. Authenticates, resolves trusted Commerce Purchasing Context, authorizes, translates, aggregates bounded reads, and invokes governed Actions. |
-| **Commerce Operations**        | Purpose-built staff application over published MicroVertical clients and governed entrypoints. Uses staff authentication; owns no canonical commerce facts.                                                 |
+| **Commerce Operations**        | Staff workflows in the existing OntOS Admin over published MicroVertical clients and governed entrypoints. Uses staff authentication and owns no canonical commerce facts.                                  |
 | **Agentic Shopping Adapter**   | Future peer channel adapter over native Commerce contracts, for example MCP or UCP. It is not implemented by this decision.                                                                                 |
 
 Shell/Core remains business-neutral. Do not add commerce orchestration, Commerce Portal Account lifecycle, Storefront rendering, provider mapping, or Commerce Operations workflows to Shell/Core merely because several modules or channels need them.
@@ -96,7 +96,7 @@ Registration, matching Contact Points, Party correction/merge, account ownership
 
 ## Commerce Operations
 
-Commerce Operations is separate from Shell navigation/layout and from external Storefront Applications, but it uses the staff authentication boundary. It composes focused Order, Purchasing Approval, Fulfillment, Claim, reconciliation, recovery, and Assisted Support workflows through published typed clients and governed entrypoints.
+Commerce Operations uses the existing OntOS Admin navigation, layout and staff authentication boundary described in [ADR-0017](../../../docs/adr/0017-commerce-application-boundaries.md#application-surfaces). Commerce modules provide their approved screens and compose workflows through published typed clients and governed entrypoints. Storefront Applications remain external. A backend operation alone does not establish that an Admin screen exists or that a staff session may invoke it.
 
 It must preserve owner-local validation, Permission, Business Policy, Action, audit, evidence, and failure semantics. It cannot directly edit module tables, import private implementation, bypass module state/dependency closure, silently impersonate a Commerce Portal Account or customer Principal, or become a second orchestration/fact owner.
 
