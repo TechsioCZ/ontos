@@ -1,4 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -69,7 +70,7 @@ describe('Brand persistence', () => {
         [brands, expect.objectContaining({ brandId: brandRef.resourceId, tenantId })],
         [brandRevisions, expect.objectContaining({ changeKind: 'CREATED', revision: 1, tenantId })],
       ]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('rejects stale rename without writes', () =>
@@ -95,7 +96,7 @@ describe('Brand persistence', () => {
           Match.orElse(() => 0),
         ),
       ).toBe(1);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('sets one Product Brand claim and records its first revision', () =>

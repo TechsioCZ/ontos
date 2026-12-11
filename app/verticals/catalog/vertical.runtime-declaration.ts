@@ -37,6 +37,8 @@ import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/as
 import { assortmentProductCurrentRead } from './src/api/assortment-product-current.read.ts';
 import { AssortmentSelectionAssessmentV1Api } from './shared/apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './shared/apis/assortment-set-composition-v1.ts';
+import { AttributeDefinitionDetailApi } from './shared/apis/attribute-definition-detail.ts';
+import { attributeDefinitionDetailRead } from './src/api/attribute-definition-detail.read.ts';
 import { bindInitialVariantSourceAction } from './src/actions/bind-initial-variant-source.action.ts';
 import { BindInitialVariantSourceActionApi } from './shared/apis/bind-initial-variant-source-action.ts';
 import { BindInitialVariantSourceRecoveryApi } from './shared/apis/bind-initial-variant-source-recovery.ts';
@@ -75,6 +77,8 @@ import { confirmVariantCombinationAction } from './src/actions/confirm-variant-c
 import { ConfirmVariantCombinationActionApi } from './shared/apis/confirm-variant-combination-action.ts';
 import { ConfirmVariantCombinationRecoveryApi } from './shared/apis/confirm-variant-combination-recovery.ts';
 import { confirmVariantCombinationRecoveryRead } from './src/api/confirm-variant-combination-recovery.read.ts';
+import { ControlledAttributeValueDetailApi } from './shared/apis/controlled-attribute-value-detail.ts';
+import { controlledAttributeValueDetailRead } from './src/api/controlled-attribute-value-detail.read.ts';
 import { correctGtinAction } from './src/actions/correct-gtin.action.ts';
 import { CorrectGtinRecoveryApi } from './shared/apis/correct-gtin-recovery.ts';
 import { correctProductAction } from './src/actions/correct-product.action.ts';
@@ -167,6 +171,10 @@ import { ProductHistoryApi } from './shared/apis/product-history.ts';
 import { ProductRelationshipCurrentApi } from './shared/apis/product-relationship-current.ts';
 import { ProductRelationshipHistoryApi } from './shared/apis/product-relationship-history.ts';
 import { ProductSizeCurrentApi } from './shared/apis/product-size-current.ts';
+import { ProductTypeDetailApi } from './shared/apis/product-type-detail.ts';
+import { productTypeDetailRead } from './src/api/product-type-detail.read.ts';
+import { ProductUnitDetailApi } from './shared/apis/product-unit-detail.ts';
+import { productUnitDetailRead } from './src/api/product-unit-detail.read.ts';
 import { ProductVariantSnapshotApi } from './shared/apis/product-variant-snapshot.ts';
 import { productVariantSnapshotRead } from './src/api/product-variant-snapshot.read.ts';
 import { promotePackageDefinitionAction } from './src/actions/promote-package-definition.action.ts';
@@ -420,6 +428,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'assortment-product-current': AssortmentProductCurrentApi,
       'assortment-selection-assessment-v1': AssortmentSelectionAssessmentV1Api,
       'assortment-set-composition-v1': AssortmentSetCompositionV1Api,
+      'attribute-definition-detail': AttributeDefinitionDetailApi,
       'bind-initial-variant-source-action': BindInitialVariantSourceActionApi,
       'bind-initial-variant-source-recovery': BindInitialVariantSourceRecoveryApi,
       'brand-current': BrandCurrentApi,
@@ -442,6 +451,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'confirm-gtin-recovery': ConfirmGtinRecoveryApi,
       'confirm-variant-combination-action': ConfirmVariantCombinationActionApi,
       'confirm-variant-combination-recovery': ConfirmVariantCombinationRecoveryApi,
+      'controlled-attribute-value-detail': ControlledAttributeValueDetailApi,
       'correct-gtin-recovery': CorrectGtinRecoveryApi,
       'correct-product-action': CorrectProductActionApi,
       'correct-product-recovery': CorrectProductRecoveryApi,
@@ -495,6 +505,8 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'product-relationship-current': ProductRelationshipCurrentApi,
       'product-relationship-history': ProductRelationshipHistoryApi,
       'product-size-current': ProductSizeCurrentApi,
+      'product-type-detail': ProductTypeDetailApi,
+      'product-unit-detail': ProductUnitDetailApi,
       'product-variant-snapshot': ProductVariantSnapshotApi,
       'promote-package-definition-recovery': PromotePackageDefinitionRecoveryApi,
       'public-category-search': PublicCategorySearchApi,
@@ -585,6 +597,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: assortmentProductCurrentRead,
       },
       {
+        apiKey: 'attribute-definition-detail',
+        operationKey: 'attributeDefinitionDetail.execute',
+        registration: attributeDefinitionDetailRead,
+      },
+      {
         apiKey: 'bind-initial-variant-source-action',
         operationKey: 'bindInitialVariantSourceAction.execute',
         registration: bindInitialVariantSourceAction,
@@ -634,6 +651,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'confirm-variant-combination-recovery',
         operationKey: 'confirmVariantCombinationRecovery.execute',
         registration: confirmVariantCombinationRecoveryRead,
+      },
+      {
+        apiKey: 'controlled-attribute-value-detail',
+        operationKey: 'controlledAttributeValueDetail.execute',
+        registration: controlledAttributeValueDetailRead,
       },
       {
         apiKey: 'correct-product-action',
@@ -723,6 +745,8 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: pricingPurposeEquivalenceRead,
       },
       { apiKey: 'product-detail', operationKey: 'productDetail.execute', registration: productDetailRead },
+      { apiKey: 'product-type-detail', operationKey: 'productTypeDetail.execute', registration: productTypeDetailRead },
+      { apiKey: 'product-unit-detail', operationKey: 'productUnitDetail.execute', registration: productUnitDetailRead },
       {
         apiKey: 'product-variant-snapshot',
         operationKey: 'productVariantSnapshot.execute',
@@ -893,6 +917,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     assortmentProductClassificationBatchV1Read,
     assortmentProductClassificationV1Read,
     assortmentProductCurrentRead,
+    attributeDefinitionDetailRead,
     bindInitialVariantSourceRecoveryRead,
     catalogDocumentCurrentRead,
     catalogProductInventoryRead,
@@ -902,6 +927,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     catalogSourceProductsRead,
     confirmGtinRecoveryRead,
     confirmVariantCombinationRecoveryRead,
+    controlledAttributeValueDetailRead,
     correctProductRecoveryRead,
     createProductRecoveryRead,
     createVariantRecoveryRead,
@@ -918,6 +944,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     manufacturerRelationCurrentRead,
     pricingPurposeEquivalenceRead,
     productDetailRead,
+    productTypeDetailRead,
+    productUnitDetailRead,
     productVariantSnapshotRead,
     publicCategorySearchRead,
     quantityBasisCompatibilityRead,

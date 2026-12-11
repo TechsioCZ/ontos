@@ -1,4 +1,5 @@
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
@@ -101,7 +102,7 @@ describe('revise Attribute Definition Action', () => {
         }),
       );
       expect(yield* handleReviseAttributeDefinition(payload, context)).toMatchObject({ changed: false, revision: 2 });
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it('requires exact permission and idempotency and declares typed failure', () => {

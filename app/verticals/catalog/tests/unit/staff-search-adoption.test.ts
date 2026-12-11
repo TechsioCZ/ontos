@@ -19,11 +19,11 @@ import { catalogRuntimeDeclaration } from '../../vertical.runtime-declaration.ts
  * OntOS Search adoption of the Catalog (F-3, F-4, F-8), from the registrations exactly as the
  * deployment contract publishes them. Catalog records belong to their Tenant and no legal entity. The
  * Product and the Product Category are indexed under their staff LIST reads (list-products,
- * list-product-categories). Brand, the blocked units and the exact-read-only units keep their own reasons.
+ * list-product-categories), the Brand under its current-state read and the other tenant records under their own
+ * detail reads. The exact-read-only units keep their own reasons.
  */
 
 const moduleId = catalogManifest.module.id;
-const NOT_EVALUATED = 'Core Access does not evaluate the visibility dimension';
 const byText = (left: string, right: string): number => left.localeCompare(right);
 const registrations = projectOntosStaffSearchRegistrations(catalogManifest) ?? [];
 const registrationOf = (resourceType: string) => registrations.find(({ unit }) => unit.resourceType === resourceType);
@@ -36,11 +36,17 @@ const indexedTypes = [
   { listRead: listProductsRead, resourceType: 'commerce.catalog.product' },
   { listRead: listProductCategoriesRead, resourceType: 'commerce.catalog.product-category' },
 ];
-const blockedTypes = [
-  'commerce.catalog.attribute-definition',
-  'commerce.catalog.controlled-attribute-value',
-  'commerce.catalog.product-type',
-  'commerce.catalog.product-unit',
+const detailReadTypes = [
+  {
+    readKey: 'commerce.catalog.api.attribute-definition-detail',
+    resourceType: 'commerce.catalog.attribute-definition',
+  },
+  {
+    readKey: 'commerce.catalog.api.controlled-attribute-value-detail',
+    resourceType: 'commerce.catalog.controlled-attribute-value',
+  },
+  { readKey: 'commerce.catalog.api.product-type-detail', resourceType: 'commerce.catalog.product-type' },
+  { readKey: 'commerce.catalog.api.product-unit-detail', resourceType: 'commerce.catalog.product-unit' },
 ];
 const exactReadOnlyTypes = ['commerce.catalog.package-definition', 'commerce.catalog.variant'];
 const brandType = 'commerce.catalog.brand';
@@ -65,10 +71,21 @@ describe('Catalog OntOS Search adoption', () => {
       expect(registrationOf(resourceType)?.listRead?.readKey).toBe(listRead.descriptor.readKey);
       expect(adoptionOf(resourceType)).toEqual({ kind: 'indexed' });
     }
-    expect(registrationOf(brandType)?.declaration.legalEntityScope).toBe('required');
-    expect(adoptionOf(brandType)).toEqual({ kind: 'exact-lookup-only', reason: `${NOT_EVALUATED} every-legal-entity` });
-    for (const resourceType of blockedTypes) {
-      expect(adoptionOf(resourceType)).toEqual({ kind: 'blocked', reason: `${NOT_EVALUATED} no-governed-staff-read` });
+    // A Brand is decided by the Brand read in the selected company although a Brand names none.
+    expect(registrationOf(brandType)?.declaration).toMatchObject({
+      dimensions: ['record-key', 'unrecorded-legal-entity'],
+      legalEntityScope: 'forbidden',
+    });
+    expect(registrationOf(brandType)?.listRead?.readKey).toBe('commerce.catalog.api.brand-current');
+    expect(adoptionOf(brandType)).toEqual({ kind: 'indexed' });
+    // The tenant records Catalog lists nowhere are decided under their own detail reads.
+    for (const { readKey, resourceType } of detailReadTypes) {
+      expect(registrationOf(resourceType)?.declaration).toMatchObject({
+        dimensions: ['record-key'],
+        legalEntityScope: 'forbidden',
+      });
+      expect(registrationOf(resourceType)?.listRead?.readKey).toBe(readKey);
+      expect(adoptionOf(resourceType)).toEqual({ kind: 'indexed' });
     }
     for (const resourceType of exactReadOnlyTypes) {
       expect(registrationOf(resourceType)?.declaration).toMatchObject({ exactLookup: true, searchable: false });

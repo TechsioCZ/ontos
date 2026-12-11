@@ -1,4 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { productTypeStaffUnit, writeCatalogRecordStaffEntry } from '../services/catalog-record-staff-index.service.ts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
@@ -57,7 +59,7 @@ export interface ProductTypeRevisePersistence {
   ) => Effect.Effect<
     ReviseProductTypePersistenceOutcome,
     ProductTypeImpactBasisUnavailable | CatalogPersistenceUnavailable,
-    SecureRandom.SecureRandom
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
   >;
 }
 
@@ -243,11 +245,19 @@ export const productTypeRevisePersistenceForScope = (
             eq(productTypes.currentRevision, input.expectedCurrentRevision),
           ),
         )
-        .returning({ currentRevision: productTypes.currentRevision })
+        .returning({ currentRevision: productTypes.currentRevision, name: productTypes.name })
         .pipe(Effect.mapError(unavailable));
       if (updated?.currentRevision !== nextRevision) {
         return { _tag: 'stale_basis', reason: 'The Product Type Current revision changed' };
       }
+      // The revised Product Type's staff search entry changes in this same transaction.
+      yield* writeCatalogRecordStaffEntry(
+        productTypeStaffUnit,
+        transaction,
+        scope,
+        { id: input.productTypeRef.resourceId, record: { name: updated.name, revision: nextRevision } },
+        unavailable,
+      );
 
       const result = yield* Schema.decodeEffect(ReviseProductTypeResultSchema)({
         effectiveFrom: input.effectiveFrom,

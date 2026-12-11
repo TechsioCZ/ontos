@@ -1,4 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 
@@ -471,7 +472,7 @@ describe('Attribute rule revision value migration (#434)', () => {
       });
       expect(stores.definitionRevisions).toHaveLength(1);
       expect(stores.definitionRevisions[0]).toMatchObject({ canonicalUnit: 'mm', name: 'Width', revision: 2 });
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('refuses to reinterpret an unproven unit change and returns typed remediation', () =>
@@ -489,7 +490,7 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.revisions).toHaveLength(1);
       expect(stores.definitionRevisions).toEqual([]);
       expect(stores.updates).toEqual([]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('atomically converts every exactly convertible shared value and preserves prior snapshots', () =>
@@ -532,7 +533,7 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(new Set(stores.migratedInvocationIds).size).toBe(2);
       expect(stores.migratedInvocationIds).not.toContain(invocationId);
       expect(stores.definitionRevisions).toHaveLength(1);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('writes nothing when any subject in a shared unit change needs remediation', () =>
@@ -551,7 +552,7 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.revisions).toHaveLength(2);
       expect(stores.definitionRevisions).toEqual([]);
       expect(stores.updates).toEqual([]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('keeps definition identity for a same-meaning TEXT rule revision without rewriting values', () =>
@@ -566,7 +567,7 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.definitionRevisions[0]).toMatchObject({ applicableLevels: ['PRODUCT'], revision: 2 });
       expect(stores.revisions).toHaveLength(1);
       expect(stores.items).toEqual([]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('blocks the migration while the injected Cart population holds an impacted open selection', () =>
@@ -578,7 +579,7 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(Schema.is(AttributePersistenceConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'REMEDIATION_REQUIRED' });
       expect(stores.definitionRevisions).toEqual([]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('fails closed without the injected Cart open-selection owner contract', () =>
@@ -587,7 +588,7 @@ describe('Attribute rule revision value migration (#434)', () => {
       const failure = yield* persistence.reviseDefinitionRules(revisionInput()).pipe(Effect.flip);
       expect(Schema.is(AttributePersistenceConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'OPEN_SELECTION_IMPACT_UNAVAILABLE' });
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('fails closed when the injected Cart population read is unavailable', () =>
@@ -603,6 +604,6 @@ describe('Attribute rule revision value migration (#434)', () => {
       const failure = yield* persistence.reviseDefinitionRules(revisionInput()).pipe(Effect.flip);
       expect(Schema.is(AttributePersistenceConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'OPEN_SELECTION_IMPACT_UNAVAILABLE' });
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });

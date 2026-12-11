@@ -1,5 +1,6 @@
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
@@ -179,7 +180,7 @@ describe('Product Unit governed Actions', () => {
       const error = yield* failed.runtime.runAction(request).pipe(Effect.flip);
       expect(error).toMatchObject({ code: 'action_transaction_failed' });
       expect(failed.snapshot().committed).toHaveLength(0);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
   it('requires tenant-scoped, idempotent, explicitly authorized writes', () => {
     for (const action of [
@@ -241,7 +242,7 @@ describe('Product Unit governed Actions', () => {
         'product_unit_unavailable',
         'product_unit_unavailable',
       ]);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('rejects foreign Tenant references before persistence', () =>
@@ -268,6 +269,6 @@ describe('Product Unit governed Actions', () => {
       ).pipe(Effect.flip);
       expect(error.code).toBe('product_unit_invalid');
       expect(targetError.code).toBe('product_unit_invalid');
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });
