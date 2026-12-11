@@ -88,11 +88,11 @@ const matchToken = Effect.fn('CoreSearch.lexical.matchToken')(function* matchTok
     return { kind: 'direct', ...basis };
   }
   const { policy } = prepared.request;
-  // A prefix stays in the query token's kind: a word prefix reaches words, a code-like prefix (`kvx20`) codes.
+  // A word prefix (`kvx`) starts words and codes (`KVX2025`); a code-like prefix (`kvx20`) only codes.
   if (
     via.kind === 'original' &&
     policy.prefix &&
-    query.expandable === candidate.expandable &&
+    (query.expandable || !candidate.expandable) &&
     candidate.normalized.startsWith(query.normalized)
   ) {
     return { kind: 'prefix', ...basis };
