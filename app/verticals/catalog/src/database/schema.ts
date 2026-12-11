@@ -106,6 +106,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'products',
   'search_source_epochs',
   'search_source_impacts',
+  'sellable_staff_entry_revisions',
   'set_composition_components',
   'set_composition_revisions',
   'set_compositions',
@@ -4389,6 +4390,34 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
   ],
 );
 
+/**
+ * The revision of the OntOS Search staff entry of one Variant or Package Definition: raised by one under its row lock
+ * with every write of the entry, so the entry version grows with every change of a fact the entry is built from (its
+ * names, content, lifecycle or the codes that name it). A record without a row has revision 1. Kept apart from the
+ * record so a staff write changes no fact the discovery fence watches.
+ */
+export const sellableStaffEntryRevisions = catalogSchema.table.withRLS(
+  'sellable_staff_entry_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    resourceKind: text('resource_kind').notNull(),
+    resourceId: uuid('resource_id').notNull(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.resourceKind, table.resourceId],
+      name: 'catalog_sellable_staff_entry_revisions_pk',
+    }),
+    check(
+      'catalog_sellable_staff_entry_revisions_kind_ck',
+      sql`${table.resourceKind} in ('VARIANT', 'PACKAGE_DEFINITION')`,
+    ),
+    check('catalog_sellable_staff_entry_revisions_revision_ck', sql`${table.revision} > 1`),
+    ...tenantRlsPolicies('catalog_sellable_staff_entry_revisions_tenant', table.tenantId),
+  ],
+);
+
 const catalogDatabaseSchema = {
   productInventoryEpochs,
   catalogSourceCorrelations,
@@ -4481,6 +4510,7 @@ const catalogDatabaseSchema = {
   discoveryUnitBindings,
   searchSourceEpochs,
   searchSourceImpacts,
+  sellableStaffEntryRevisions,
 } as const;
 
 export const CATALOG_TABLES = [
@@ -4575,6 +4605,7 @@ export const CATALOG_TABLES = [
   discoveryUnitBindings,
   searchSourceEpochs,
   searchSourceImpacts,
+  sellableStaffEntryRevisions,
 ] as const;
 
 export const catalogRelations = defineRelations(catalogDatabaseSchema);

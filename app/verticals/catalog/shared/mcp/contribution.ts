@@ -684,6 +684,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     'mark-gtin-unresolved-recovery': 'hidden',
     'move-product-category-recovery': 'hidden',
+    'package-definition-detail': {
+      title: {
+        cs: 'Detail definice balení',
+        en: 'Package definition details',
+      },
+    },
     'package-definition-history': {
       title: {
         cs: 'Historie definice balení',
@@ -843,6 +849,12 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'update-product-recovery': 'hidden',
+    'variant-detail': {
+      title: {
+        cs: 'Detail varianty',
+        en: 'Variant details',
+      },
+    },
     'variant-history': {
       title: {
         cs: 'Historie varianty',

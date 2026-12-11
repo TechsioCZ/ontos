@@ -1,4 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { withSellableStaffStatements } from '../support/sellable-staff-statements.ts';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -84,7 +86,7 @@ const fixture = (writes: object[], options: FixtureOptions = {}) => {
     }
     return rows;
   };
-  return {
+  return withSellableStaffStatements({
     insert: (table: Table) => ({
       values: (value: GtinWrite) => {
         writes.push([table, value]);
@@ -97,7 +99,7 @@ const fixture = (writes: object[], options: FixtureOptions = {}) => {
       }),
     }),
     update: (table: Table) => ({ set: (value: GtinWrite) => ({ where: () => returning(writes, table, value) }) }),
-  };
+  });
 };
 const outcomeKind = (outcome: GtinPersistenceOutcome): string =>
   Match.value(outcome).pipe(
@@ -130,7 +132,7 @@ describe('GTIN exact-target persistence', () => {
           expect.objectContaining({ attributionEvidenceRef: input.attributionEvidenceRef, revision: 1 }),
         ],
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('identifies a package level without requiring a Package Option role', () =>
@@ -146,7 +148,7 @@ describe('GTIN exact-target persistence', () => {
       expect(outcomeKind(outcome)).toBe('confirmed');
       expect('revision' in outcome && outcome.revision).toBe(1);
       expect(writes[0]).toEqual([commercialGtinAssignments, expect.objectContaining({ packageDefinitionId })]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects invalid digits, cross-tenant, stale and retired targets without writing', () =>
@@ -160,7 +162,7 @@ describe('GTIN exact-target persistence', () => {
       ).toBe('invalid');
       expect(outcomeKind(yield* service.confirm(input))).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('replays the same invocation without another revision and rejects changed evidence', () =>
@@ -185,7 +187,7 @@ describe('GTIN exact-target persistence', () => {
       expect(outcomeKind(yield* service.confirm({ ...input, reason: 'Different evidence' }))).toBe('invalid');
       expect(outcomeKind(yield* service.confirm({ ...input, expectedRevision: 1 }))).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('preserves a retained GTIN when the requested target differs', () =>
@@ -202,7 +204,7 @@ describe('GTIN exact-target persistence', () => {
       const service = gtinPersistenceForScope(fixture(writes, { existing }), scope);
       expect(outcomeKind(yield* service.confirm({ ...input, expectedRevision: 1 }))).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('keeps confirmation a first assignment, even when the retained target is identical', () =>
@@ -213,7 +215,7 @@ describe('GTIN exact-target persistence', () => {
       const service = gtinPersistenceForScope(fixture(writes, { existing }), scope);
       expect(outcomeKind(yield* service.confirm({ ...input, expectedRevision: 1 }))).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('corrects a documented attribution while retaining the previous revision', () =>
@@ -247,7 +249,7 @@ describe('GTIN exact-target persistence', () => {
           }),
         ],
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects correction without matching prior evidence or exact previous target', () =>
@@ -279,7 +281,7 @@ describe('GTIN exact-target persistence', () => {
         ),
       ).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('rejects a correction replay with a changed expected revision', () =>
@@ -316,7 +318,7 @@ describe('GTIN exact-target persistence', () => {
       const service = gtinPersistenceForScope(fixture(writes, { prior, revisionRows: [[prior], [before]] }), scope);
       expect(outcomeKind(yield* service.correct({ ...correction, expectedRevision: 2 }))).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('marks a disputed GTIN unresolved and then retires without changing its target', () =>
@@ -348,7 +350,7 @@ describe('GTIN exact-target persistence', () => {
         [commercialGtinAssignments, expect.objectContaining({ packageDefinitionId: null, state: 'RETIRED' })],
         [commercialGtinAssignmentRevisions, expect.objectContaining({ revision: 2, state: 'RETIRED' })],
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('never corrects a retired GTIN into a new attribution', () =>
@@ -367,7 +369,7 @@ describe('GTIN exact-target persistence', () => {
       });
       expect(outcomeKind(result)).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('does not change lifecycle without matching exact target and superseded evidence', () =>
@@ -399,6 +401,6 @@ describe('GTIN exact-target persistence', () => {
         ),
       ).toBe('invalid');
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 });

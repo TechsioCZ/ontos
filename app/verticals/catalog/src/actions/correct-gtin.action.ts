@@ -2,6 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug correct-gtin
 import type { ActionHandlerContext, ActionRegistration } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Schema } from 'effect';
 import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { CorrectGtinPayloadSchema, CorrectGtinResultSchema } from '../../shared/actions/correct-gtin.ts';
@@ -46,7 +47,8 @@ export const correctGtinAction: ActionRegistration<
   typeof GtinActionErrorSchema,
   Readonly<Record<string, never>>,
   'commerce.catalog',
-  CorrectGtinServices
+  CorrectGtinServices,
+  CoreSearchStaffWriters
 > = defineAction(
   {
     accessDeclaration: {

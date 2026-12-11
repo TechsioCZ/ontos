@@ -2,6 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug mark-gtin-unresolved
 import type { ActionHandlerContext, ActionRegistration } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import {
@@ -52,7 +53,8 @@ export const markGtinUnresolvedAction: ActionRegistration<
   typeof GtinActionErrorSchema,
   Readonly<Record<string, never>>,
   'commerce.catalog',
-  MarkGtinUnresolvedServices
+  MarkGtinUnresolvedServices,
+  CoreSearchStaffWriters
 > = defineAction(
   {
     accessDeclaration: {
