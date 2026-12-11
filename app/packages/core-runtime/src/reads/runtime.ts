@@ -51,6 +51,7 @@ import {
   Clock,
   Context,
   DateTime,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -1109,35 +1110,69 @@ const STOREFRONT_CLIENT_WORKLOAD = 'commerce.storefront-client';
 /** How many reused admissions one process keeps before it drops the expired ones. */
 const STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE = 1024;
 
+/** What the admission of a read ends in; only a `{ run }` read's carries what it admitted. */
+interface AdmissionOutcome {
+  readonly _tag: string;
+  readonly admitted?: AdmittedRunForm;
+}
+
 /**
  * The admissions of storefront search read assertions in this process: one per assertion and read, used until the
  * assertion expires. The assertion names its Tenant, company and Storefront Client, so an admission never serves
- * another of them. A refused or failed admission is never kept.
+ * another of them. One assertion is admitted once at a time: the reads that arrive with it while it is being
+ * admitted wait for that admission and reuse it (and are admitted themselves only when it was not kept). A refused,
+ * undecided or failed admission is never kept.
  */
 const makeStorefrontSearchReadAdmissions = () => {
   const held = new Map<string, { readonly admitted: AdmittedRunForm; readonly expiresAtMillis: number }>();
-  return {
-    get: (key: string, nowMillis: number): AdmittedRunForm | undefined => {
-      const entry = held.get(key);
-      if (entry === undefined || entry.expiresAtMillis <= nowMillis) {
-        return undefined;
-      }
-      return entry.admitted;
-    },
-    key: (read: VerifiedStorefrontSearchRead, readKey: string) => `${read.jti}\u0000${readKey}`,
-    set: (key: string, read: VerifiedStorefrontSearchRead, admitted: AdmittedRunForm, nowMillis: number) => {
-      if (held.size >= STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE) {
-        for (const [candidate, entry] of held) {
-          if (entry.expiresAtMillis <= nowMillis) {
-            held.delete(candidate);
-          }
+  const admitting = new Map<string, Deferred.Deferred<Option.Option<AdmittedRunForm>>>();
+  const keep = (key: string, read: VerifiedStorefrontSearchRead, admitted: AdmittedRunForm, nowMillis: number) => {
+    if (held.size >= STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE) {
+      for (const [candidate, entry] of held) {
+        if (entry.expiresAtMillis <= nowMillis) {
+          held.delete(candidate);
         }
       }
-      held.set(key, {
-        admitted,
-        expiresAtMillis: Duration.toMillis(Duration.seconds(read.expiresAtEpochSeconds)),
-      });
-    },
+    }
+    held.set(key, { admitted, expiresAtMillis: Duration.toMillis(Duration.seconds(read.expiresAtEpochSeconds)) });
+  };
+  const keptAt = (key: string, nowMillis: number): Option.Option<AdmittedRunForm> => {
+    const entry = held.get(key);
+    return entry === undefined || entry.expiresAtMillis <= nowMillis ? Option.none() : Option.some(entry.admitted);
+  };
+  /** The allowed admission an outcome carries, the only kind kept. */
+  const allowedOf = <Outcome extends AdmissionOutcome>(exit: Exit.Exit<Outcome, unknown>) =>
+    Exit.isSuccess(exit) && exit.value.admitted?.ownerDecidedAtAdmission === 'allowed'
+      ? Option.some(exit.value.admitted)
+      : Option.none<AdmittedRunForm>();
+  return {
+    key: (read: VerifiedStorefrontSearchRead, readKey: string) => `${read.jti}\u0000${readKey}`,
+    /** Admits `key` through `admit`, unless an admission of it is kept or under way in this process. */
+    admit: Effect.fnUntraced(function* admitOnce<Outcome extends AdmissionOutcome, Failure, Requirements>(
+      key: string,
+      read: VerifiedStorefrontSearchRead,
+      nowMillis: number,
+      admit: Effect.Effect<Outcome, Failure, Requirements>,
+    ) {
+      const kept = keptAt(key, nowMillis);
+      const pending = admitting.get(key);
+      const reused = Option.isSome(kept) || pending === undefined ? kept : yield* Deferred.await(pending);
+      if (Option.isSome(reused)) {
+        return { _tag: 'Held' as const, admitted: reused.value };
+      }
+      const answered = Deferred.makeUnsafe<Option.Option<AdmittedRunForm>>();
+      admitting.set(key, answered);
+      return yield* admit.pipe(
+        Effect.onExit((exit) => {
+          const allowed = allowedOf(exit);
+          admitting.delete(key);
+          if (Option.isSome(allowed)) {
+            keep(key, read, allowed.value, nowMillis);
+          }
+          return Deferred.succeed(answered, allowed);
+        }),
+      );
+    }),
   };
 };
 
@@ -2480,29 +2515,21 @@ const readRuntimeFromDependencies = <
       getReadAccessQuestions(input.registration).length > 0
         ? undefined
         : storefrontSearchReadAdmissions.key(storefrontSearchRead, descriptor.readKey);
-    /** Keeps an allowed admission for the assertion's life; a refused or undecided one is asked again next time. */
-    const keepAdmission = (key: string | undefined, admitted: AdmittedRunForm) =>
-      key === undefined || storefrontSearchRead === undefined || admitted.ownerDecidedAtAdmission !== 'allowed'
-        ? Effect.void
-        : Clock.currentTimeMillis.pipe(
-            Effect.map((nowMillis) =>
-              storefrontSearchReadAdmissions.set(key, storefrontSearchRead, admitted, nowMillis),
-            ),
-          );
     const admissionKey = reusableAdmission();
-    const held =
-      admissionKey === undefined
-        ? undefined
-        : storefrontSearchReadAdmissions.get(admissionKey, yield* Clock.currentTimeMillis);
-    if (held !== undefined) {
-      return yield* executeRunForm(held);
-    }
-    const outcome = yield* withAdmissionReads(
+    const admission = withAdmissionReads(
       compositionRevision === undefined ? executeTrustedRead(database.executor) : governedRead(compositionRevision),
     );
+    const outcome = yield* admissionKey === undefined || storefrontSearchRead === undefined
+      ? admission
+      : storefrontSearchReadAdmissions.admit(
+          admissionKey,
+          storefrontSearchRead,
+          yield* Clock.currentTimeMillis,
+          admission,
+        );
     return yield* Match.valueTags(outcome, {
-      AdmittedRun: ({ admitted }) =>
-        keepAdmission(admissionKey, admitted).pipe(Effect.andThen(executeRunForm(admitted))),
+      AdmittedRun: ({ admitted }) => executeRunForm(admitted),
+      Held: ({ admitted }) => executeRunForm(admitted),
       Released: ({ released }) => Effect.succeed(released),
     });
   }, withoutModuleOperationExecution);

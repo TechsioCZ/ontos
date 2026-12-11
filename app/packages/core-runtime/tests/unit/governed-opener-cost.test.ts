@@ -1094,6 +1094,56 @@ it.effect('a storefront search read is admitted once per process and reused unti
   ),
 );
 
+it.effect('reads arriving with one storefront search read while it is admitted wait for that admission', () =>
+  Effect.scoped(
+    Effect.gen(function* admitStorefrontSearchReadOnce() {
+      const model = yield* makeModel({ role: sessionRole });
+      const resolved = { count: 0 };
+      const ran = { count: 0 };
+      const opened = yield* Deferred.make<null>();
+      const runtime = makeReadRuntime(
+        { executor: model.executor },
+        openModuleEntrypointGateway,
+        {
+          resolve: () =>
+            Deferred.await(opened).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  resolved.count += 1;
+                  return sessionScope;
+                }),
+              ),
+            ),
+        },
+        allowAllContextAccess,
+        {
+          accessDecision: makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } }).bound,
+          ownerAuthorizationOverlay: { authorize: () => Effect.succeed('allowed') },
+          ownerRegistration: readOwner,
+        },
+      );
+      const read = runtime.runRead({
+        input: {},
+        principal: storefrontSearchRead,
+        registration: storefrontRead(ran),
+        transport: { correlationId: sessionScope.correlationId },
+      });
+      const burst = yield* Effect.forkChild(
+        Effect.all(
+          Array.from({ length: 10 }, () => read),
+          { concurrency: 10 },
+        ),
+      );
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(opened, null);
+      expect(yield* Fiber.join(burst)).toEqual(Array.from({ length: 10 }, () => ['owner-row']));
+      // One admission for the whole burst: every read ran its module code on it.
+      expect(resolved.count).toBe(1);
+      expect(ran.count).toBe(10);
+    }),
+  ),
+);
+
 it.effect('a storefront search read admits no other read and no Action', () =>
   Effect.scoped(
     Effect.gen(function* refuseStorefrontSearchReadElsewhere() {
