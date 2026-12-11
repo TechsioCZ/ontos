@@ -1,5 +1,6 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
@@ -244,7 +245,7 @@ const actionTransport = () => ({ correlationId: 'payment-acceptance-module-state
 const readTransport = { correlationId: 'payment-acceptance-module-state' } as const;
 /** The production fail-closed owner ports, as `api/index.ts` merges them into both runtimes. */
 const withProductionPorts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(Effect.provide(paymentUnavailableOwnerPortsLive));
+  effect.pipe(Effect.provide(paymentUnavailableOwnerPortsLive), Effect.provide(UnrecordedStaffWritersLive));
 const writeInvocation = (entrypointKey: string, run: Invocation['run']): Invocation => ({
   access: 'write',
   entrypointKey,

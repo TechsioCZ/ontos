@@ -1,5 +1,7 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
@@ -47,8 +49,9 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
 
 /** Recovery overdue: create/collect/recovery lifecycle through the registered Actions on PostgreSQL. */
 
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
+const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope | CoreSearchStaffWriters>) =>
+  // A new Payment writes its staff search entry; these cases prove the Payment, not the corpus.
+  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* recoveryOverdueNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
