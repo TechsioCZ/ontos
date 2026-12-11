@@ -1271,7 +1271,7 @@ const actorIdentityOf = (actor: ActorContext): string =>
   );
 
 /** Total identity of one actor in one scope at one decision time; a different one is another read. */
-const actorResolutionKey = (input: DecisionInput): string =>
+const actorResolutionKey = (input: Pick<DecisionInput, 'actor' | 'now'>): string =>
   [
     actorIdentityOf(input.actor.actor),
     input.actor.tenantId,
@@ -1350,32 +1350,67 @@ const requiredCellQueries = (params: {
 /** A read cell set, or an intent read that failed: the latter is UNAVAILABLE, never empty intent. */
 type CellRead = { readonly cells: readonly AuthorityCell[] } | { readonly unreadable: true };
 
-const readCellSets = Effect.fn('AccessDecision.readCellSets')(function* readCellSetsProgram(
-  authority: DecisionAuthorityPort,
+/** Each distinct query of a batch once, keyed by the cell set it reads. */
+const distinctCellQueries = (
   queries: readonly AuthorityCellQuery[],
-) {
+): readonly (readonly [string, AuthorityCellQuery])[] => {
   const distinct = new Map<string, AuthorityCellQuery>();
   for (const query of queries) {
     distinct.set(cellQueryKey(query), query);
   }
-  const entries = [...distinct.entries()];
-  const reads = yield* Effect.forEach(entries, ([, query]) => Effect.option(authority.readCells(query)), {
-    concurrency: 8,
-  });
-  const cells = new Map<string, CellRead>();
-  for (const [index, [key]] of entries.entries()) {
-    const read = reads[index];
-    cells.set(key, read === undefined || Option.isNone(read) ? { unreadable: true } : { cells: read.value });
-  }
-  return cells;
+  return [...distinct.entries()];
+};
+
+const cellReadsOf = (
+  entries: readonly (readonly [string, AuthorityCellQuery])[],
+  reads: readonly (readonly AuthorityCell[] | undefined)[],
+): ReadonlyMap<string, CellRead> =>
+  new Map(
+    entries.map(([key], index) => {
+      const read = reads[index];
+      return [key, read === undefined ? { unreadable: true } : { cells: read }] as const;
+    }),
+  );
+
+/** Each distinct cell set read on its own, so one unreadable set leaves only the requests that need it UNAVAILABLE. */
+const readCellSets = Effect.fn('AccessDecision.readCellSets')(function* readCellSetsProgram(
+  authority: DecisionAuthorityPort,
+  queries: readonly AuthorityCellQuery[],
+) {
+  const entries = distinctCellQueries(queries);
+  const reads = yield* Effect.forEach(
+    entries,
+    ([, query]) => authority.readCells(query).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
+    { concurrency: 8 },
+  );
+  return cellReadsOf(entries, reads);
+});
+
+/**
+ * Every distinct cell set of a batch in ONE `readCellsMany`. A failed or short read leaves every set of it unreadable:
+ * UNAVAILABLE for each request that needs one, never an empty set.
+ */
+const readCellSetsTogether = Effect.fn('AccessDecision.readCellSetsTogether')(function* readCellSetsTogetherProgram(
+  authority: DecisionAuthorityPort,
+  queries: readonly AuthorityCellQuery[],
+) {
+  const entries = distinctCellQueries(queries);
+  const reads =
+    entries.length === 0
+      ? []
+      : yield* authority.readCellsMany(entries.map(([, query]) => query)).pipe(
+          Effect.map((answers) => (answers.length === entries.length ? answers : [])),
+          Effect.orElseSucceed((): readonly (readonly AuthorityCell[])[] => []),
+        );
+  return cellReadsOf(entries, reads);
 });
 
 /** The same port with every needed cell set already in hand: planning performs no read. */
 const preloadedAuthority = (
   authority: DecisionAuthorityPort,
   cells: ReadonlyMap<string, CellRead>,
-): DecisionAuthorityPort => ({
-  readCells: (query) => {
+): DecisionAuthorityPort => {
+  const readCells = (query: AuthorityCellQuery): Effect.Effect<readonly AuthorityCell[], AccessDecisionUnavailable> => {
     const read = cells.get(cellQueryKey(query));
     if (read === undefined) {
       return Effect.fail(accessDecisionUnavailable('The access intent of this request was not read'));
@@ -1383,12 +1418,16 @@ const preloadedAuthority = (
     return 'cells' in read
       ? Effect.succeed(read.cells)
       : Effect.fail(accessDecisionUnavailable('The access intent of this request could not be read'));
-  },
-  readConnection: authority.readConnection,
-  readScope: authority.readScope,
-  readTeamIds: authority.readTeamIds,
-  ...withOptional({}, 'readConfigureBases', authority.readConfigureBases),
-});
+  };
+  return {
+    readCells,
+    readCellsMany: (queries) => Effect.forEach(queries, readCells, { concurrency: 1 }),
+    readConnection: authority.readConnection,
+    readScope: authority.readScope,
+    readTeamIds: authority.readTeamIds,
+    ...withOptional({}, 'readConfigureBases', authority.readConfigureBases),
+  };
+};
 
 interface GuardedRequest {
   readonly index: number;
@@ -1842,35 +1881,49 @@ interface ListSnapshot {
   readonly resolvedCells: ReadonlyMap<HolderSide, ListAuthorityCell[]>;
 }
 
-const listSnapshot: (
-  check: DecisionCheckPort,
-  plannedSides: readonly ListSidePlan[],
-  scope: ProjectionScope,
-) => Effect.Effect<ListSnapshot> = Effect.fn('AccessDecision.listSnapshot')(function* listSnapshotProgram(
-  check: DecisionCheckPort,
-  plannedSides: readonly ListSidePlan[],
-  scope: ProjectionScope,
-) {
+interface ListSnapshotPlan {
+  readonly listItems: readonly AccessCheckItem[];
+  readonly plannedCells: readonly {
+    readonly listCell: ListAuthorityCell;
+    readonly side: HolderSide;
+    readonly variants: readonly ListCellVariant[];
+  }[];
+}
+
+/** Every check one LIST's planned sides need, in the order its evaluation reads the answers. */
+const listSnapshotPlanOf = (plannedSides: readonly ListSidePlan[], scope: ProjectionScope): ListSnapshotPlan => {
   const plannedCells = plannedSides.flatMap(({ cells, side }) =>
     cells.map((listCell) => ({ listCell, side, variants: listCellVariants(listCell, side, scope) })),
   );
-  const listItems = plannedCells.flatMap(({ variants }) => variants.flatMap(({ planned }) => planned.items));
-  const resultsOption =
-    listItems.length === 0
-      ? Option.some<readonly AccessCheckResult[]>([])
-      : yield* Effect.option(check.checkBulk(listItems));
+  return {
+    listItems: plannedCells.flatMap(({ variants }) => variants.flatMap(({ planned }) => planned.items)),
+    plannedCells,
+  };
+};
+
+const ENGINE_FAILED_LIST: ListSnapshot = {
+  engineFailed: true,
+  indeterminateSides: new Set(),
+  resolvedCells: new Map(),
+};
+
+/** One LIST's snapshot from the engine's answers to exactly its own checks (none: the engine was unavailable). */
+const listSnapshotFrom = (
+  plan: ListSnapshotPlan,
+  resultsOption: Option.Option<readonly AccessCheckResult[]>,
+): ListSnapshot => {
   if (Option.isNone(resultsOption)) {
-    return { engineFailed: true, indeterminateSides: new Set(), resolvedCells: new Map() };
+    return ENGINE_FAILED_LIST;
   }
   const results = resultsOption.value;
-  if (results.length !== listItems.length) {
+  if (results.length !== plan.listItems.length) {
     // Same rule as the single decision: a missing answer is an unavailable engine, never a denial.
-    return { engineFailed: true, indeterminateSides: new Set(), resolvedCells: new Map() };
+    return ENGINE_FAILED_LIST;
   }
   const resolvedCells = new Map<HolderSide, ListAuthorityCell[]>();
   const indeterminateSides = new Set<HolderSide>();
   let cursor = 0;
-  for (const { listCell, side, variants } of plannedCells) {
+  for (const { listCell, side, variants } of plan.plannedCells) {
     const resolvedKeys: RecordKey[] = [];
     let hasAny = false;
     let indeterminate = false;
@@ -1878,7 +1931,7 @@ const listSnapshot: (
       const verdict = cellVerdict(results, cursor, variant.planned.items.length);
       cursor += variant.planned.items.length;
       if (verdict === 'error') {
-        return { engineFailed: true, indeterminateSides: new Set(), resolvedCells: new Map() };
+        return ENGINE_FAILED_LIST;
       }
       if (verdict === 'has') {
         hasAny = true;
@@ -1912,6 +1965,23 @@ const listSnapshot: (
     resolvedCells.set(side, current);
   }
   return { engineFailed: false, indeterminateSides, resolvedCells };
+};
+
+const listSnapshot: (
+  check: DecisionCheckPort,
+  plannedSides: readonly ListSidePlan[],
+  scope: ProjectionScope,
+) => Effect.Effect<ListSnapshot> = Effect.fn('AccessDecision.listSnapshot')(function* listSnapshotProgram(
+  check: DecisionCheckPort,
+  plannedSides: readonly ListSidePlan[],
+  scope: ProjectionScope,
+) {
+  const plan = listSnapshotPlanOf(plannedSides, scope);
+  const resultsOption =
+    plan.listItems.length === 0
+      ? Option.some<readonly AccessCheckResult[]>([])
+      : yield* Effect.option(check.checkBulk(plan.listItems));
+  return listSnapshotFrom(plan, resultsOption);
 });
 
 const listResolutionFrom = (params: {
@@ -1963,38 +2033,43 @@ const listResolutionFrom = (params: {
   };
 };
 
-const resolveListAccessEffect: (
-  authority: DecisionAuthorityPort,
-  check: DecisionCheckPort,
-  input: ListDecisionInput,
-) => Effect.Effect<ListAccessResolution> = Effect.fn('AccessDecision.list')(function* resolveListAccessProgram(
-  authority: DecisionAuthorityPort,
-  check: DecisionCheckPort,
-  input: ListDecisionInput,
-) {
-  const { actor, capability, mode, now } = input;
-  const resolution = yield* resolveActorContext(authority, actor, now);
-  if (resolution.unavailable !== undefined || resolution.resolved === undefined) {
-    if (resolution.refusal !== undefined) {
-      return { decision: deniedDecision(resolution.refusal) };
-    }
-    return { decision: unavailableIntentDecision() };
+/** A LIST ready to read its cells: the actor it resolved and the modes it is asked in. */
+interface ReadyList {
+  readonly input: ListDecisionInput;
+  readonly modes: EvaluationModes;
+  readonly resolved: ResolvedActor;
+}
+
+/** A LIST answered before its cells are read (refused or unavailable), or ready to read them. */
+type PreparedList = { readonly decision: AccessDecision } | ReadyList;
+
+/** The guards of one LIST over its actor resolution, exactly as a single LIST applies them. */
+const guardList = (resolution: ActorResolution | undefined, input: ListDecisionInput): PreparedList => {
+  if (resolution === undefined || resolution.unavailable !== undefined || resolution.resolved === undefined) {
+    return {
+      decision: resolution?.refusal === undefined ? unavailableIntentDecision() : deniedDecision(resolution.refusal),
+    };
   }
   const { resolved } = resolution;
-  const modes = evaluationModes(resolved, capability, mode);
-  if ('reason' in modes) {
-    return { decision: deniedDecision([modes.reason]) };
-  }
-  const readSides = Option.getOrUndefined(yield* readListSides(authority, resolved, capability, modes));
-  if (readSides === undefined) {
-    return { decision: unavailableIntentDecision() };
-  }
-  const plannedSides = planListSides(readSides, resolved, input);
-  const { engineFailed, indeterminateSides, resolvedCells } = yield* listSnapshot(
-    check,
-    plannedSides,
-    projectionScopeOf(resolved.scope),
+  const modes = evaluationModes(resolved, input.capability, input.mode);
+  return 'reason' in modes ? { decision: deniedDecision([modes.reason]) } : { input, modes, resolved };
+};
+
+/** One LIST's planned sides, read through `authority`; none when an intent read failed (UNAVAILABLE). */
+const plannedListSides = (
+  authority: DecisionAuthorityPort,
+  ready: ReadyList,
+): Effect.Effect<Option.Option<readonly ListSidePlan[]>> =>
+  readListSides(authority, ready.resolved, ready.input.capability, ready.modes).pipe(
+    Effect.map(Option.map((sides) => planListSides(sides, ready.resolved, ready.input))),
   );
+
+const finishList = (
+  ready: ReadyList,
+  plannedSides: readonly ListSidePlan[],
+  snapshot: ListSnapshot,
+): ListAccessResolution => {
+  const { engineFailed, indeterminateSides, resolvedCells } = snapshot;
   if (engineFailed) {
     return { decision: unavailableDecision() };
   }
@@ -2006,7 +2081,28 @@ const resolveListAccessEffect: (
   if (indeterminate) {
     return { decision: deniedDecision([CAVEAT_INDETERMINATE]) };
   }
-  return listResolutionFrom({ modes, plannedSides, resolved, resolvedCells });
+  return listResolutionFrom({ modes: ready.modes, plannedSides, resolved: ready.resolved, resolvedCells });
+};
+
+const resolveListAccessEffect: (
+  authority: DecisionAuthorityPort,
+  check: DecisionCheckPort,
+  input: ListDecisionInput,
+) => Effect.Effect<ListAccessResolution> = Effect.fn('AccessDecision.list')(function* resolveListAccessProgram(
+  authority: DecisionAuthorityPort,
+  check: DecisionCheckPort,
+  input: ListDecisionInput,
+) {
+  const prepared = guardList(yield* resolveActorContext(authority, input.actor, input.now), input);
+  if ('decision' in prepared) {
+    return { decision: prepared.decision };
+  }
+  const plannedSides = Option.getOrUndefined(yield* plannedListSides(authority, prepared));
+  if (plannedSides === undefined) {
+    return { decision: unavailableIntentDecision() };
+  }
+  const snapshot = yield* listSnapshot(check, plannedSides, projectionScopeOf(prepared.resolved.scope));
+  return finishList(prepared, plannedSides, snapshot);
 });
 
 /**
@@ -2015,3 +2111,119 @@ const resolveListAccessEffect: (
  * candidate cells, and a record is visible exactly when `decideAccess` would allow it.
  */
 export const resolveListAccess = resolveListAccessEffect;
+
+/** One LIST of a batch: answered early, or planned with its sides and its checks. */
+type PlannedList =
+  | { readonly decision: AccessDecision; readonly kind: 'answered' }
+  | {
+      readonly kind: 'planned';
+      readonly plan: ListSnapshotPlan;
+      readonly plannedSides: readonly ListSidePlan[];
+      readonly ready: ReadyList;
+    };
+
+const planListOf = (preloaded: DecisionAuthorityPort, list: PreparedList): Effect.Effect<PlannedList> =>
+  'decision' in list
+    ? Effect.succeed({ decision: list.decision, kind: 'answered' })
+    : plannedListSides(preloaded, list).pipe(
+        Effect.map(
+          Option.match({
+            onNone: (): PlannedList => ({ decision: unavailableIntentDecision(), kind: 'answered' }),
+            onSome: (plannedSides): PlannedList => ({
+              kind: 'planned',
+              plan: listSnapshotPlanOf(plannedSides, projectionScopeOf(list.resolved.scope)),
+              plannedSides,
+              ready: list,
+            }),
+          }),
+        ),
+      );
+
+/** The cell set queries a ready LIST reads, one per holder side. */
+const listCellQueries = (list: PreparedList): readonly AuthorityCellQuery[] =>
+  'decision' in list
+    ? []
+    : sidesOf(list.resolved).flatMap((side) => {
+        const query = cellQueryOf({
+          capabilityKey: list.input.capability.capabilityKey,
+          mode: list.modes.effectiveMode,
+          resolved: list.resolved,
+          side,
+        });
+        return query === undefined ? [] : [query];
+      });
+
+type TeamRead = { readonly failure: AccessDecisionUnavailable } | { readonly teamIds: readonly AccessTeamId[] };
+
+/** The port with each holder's teams in one scope read once for a whole batch, whichever LIST asks first. */
+const teamsReadOnce = (authority: DecisionAuthorityPort): DecisionAuthorityPort => {
+  const reads = new Map<string, TeamRead>();
+  return {
+    ...authority,
+    readTeamIds: (query) => {
+      const key = [query.tenantId, query.scopeId, holderIdOf(query.holder)].join('\u0000');
+      const known = reads.get(key);
+      if (known !== undefined) {
+        return 'teamIds' in known ? Effect.succeed(known.teamIds) : Effect.fail(known.failure);
+      }
+      return authority.readTeamIds(query).pipe(
+        Effect.tap((teamIds) => Effect.sync(() => reads.set(key, { teamIds }))),
+        Effect.tapError((failure) => Effect.sync(() => reads.set(key, { failure }))),
+      );
+    },
+  };
+};
+
+/**
+ * Many LISTs of ONE request scope, each answered exactly as `resolveListAccess` answers it alone (same guards, sides,
+ * snapshot evaluation and decision): each distinct actor is resolved once, every LIST's cell sets are read in one
+ * `readCellsMany`, each holder's teams once, and every check goes to the engine in one call. An unreadable cell read
+ * leaves the LISTs that needed it UNAVAILABLE; an unavailable engine leaves every LIST that asked it something
+ * UNAVAILABLE, as each would be alone.
+ */
+export const resolveListAccessMany: (
+  authority: DecisionAuthorityPort,
+  check: DecisionCheckPort,
+  inputs: readonly ListDecisionInput[],
+) => Effect.Effect<readonly ListAccessResolution[]> = Effect.fn('AccessDecision.listMany')(
+  function* resolveListAccessManyProgram(
+    authority: DecisionAuthorityPort,
+    check: DecisionCheckPort,
+    inputs: readonly ListDecisionInput[],
+  ) {
+    const actors = new Map<string, ListDecisionInput>();
+    for (const input of inputs) {
+      actors.set(actorResolutionKey(input), input);
+    }
+    const actorEntries = [...actors.entries()];
+    const resolutions = yield* Effect.forEach(
+      actorEntries,
+      ([, { actor, now }]) => resolveActorContext(authority, actor, now),
+      { concurrency: 1 },
+    );
+    const resolutionByKey = new Map(actorEntries.map(([key], index) => [key, resolutions[index]] as const));
+    const prepared = inputs.map((input) => guardList(resolutionByKey.get(actorResolutionKey(input)), input));
+    const preloaded = teamsReadOnce(
+      preloadedAuthority(authority, yield* readCellSetsTogether(authority, prepared.flatMap(listCellQueries))),
+    );
+    const planned = yield* Effect.forEach(prepared, (list) => planListOf(preloaded, list), { concurrency: 1 });
+    const items = planned.flatMap((list) => (list.kind === 'planned' ? list.plan.listItems : []));
+    const answers =
+      items.length === 0 ? Option.some<readonly AccessCheckResult[]>([]) : yield* Effect.option(check.checkBulk(items));
+    const complete = answers.pipe(Option.filter((results) => results.length === items.length));
+    let offset = 0;
+    return planned.map((list): ListAccessResolution => {
+      if (list.kind === 'answered') {
+        return { decision: list.decision };
+      }
+      const from = offset;
+      offset += list.plan.listItems.length;
+      // A LIST that asked the engine nothing never depends on whether the engine answered.
+      const own =
+        list.plan.listItems.length === 0
+          ? Option.some<readonly AccessCheckResult[]>([])
+          : complete.pipe(Option.map((results) => results.slice(from, offset)));
+      return finishList(list.ready, list.plannedSides, listSnapshotFrom(list.plan, own));
+    });
+  },
+);

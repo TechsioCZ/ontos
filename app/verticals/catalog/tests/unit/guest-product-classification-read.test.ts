@@ -65,12 +65,13 @@ const decide = (appId: string | undefined, keys: readonly string[]) =>
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.succeed([]),
+      readCellsMany: (queries) => Effect.succeed(queries.map(() => [])),
       readConnection: () => Effect.succeedNone,
       readScope: () => Effect.succeedNone,
       readTeamIds: () => Effect.succeed([]),
     }),
     check: { checkBulk: () => Effect.die('Storefront client subjects must not request human grants') },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some('service' as const)) },
     workloadBindings: {

@@ -314,7 +314,7 @@ const scopeOnlyIntent = Layer.succeed(AccessIntent, {
 /** Core's real access decision over the PostgreSQL principal kinds and workload bindings; the grant engine says "has". */
 const accessPorts = Layer.mergeAll(
   scopeOnlyIntent,
-  Layer.succeed(AccessDecisionLog, { record: () => Effect.void }),
+  Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
   Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed([]) }),
   Layer.succeed(DecisionCheck, {
     checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))),

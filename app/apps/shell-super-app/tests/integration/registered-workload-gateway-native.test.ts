@@ -854,12 +854,13 @@ const nativeMachineGate = (database: Effect.Success<ReturnType<typeof makeCoreDa
   makeAccessDecisionService({
     authorityFor: () => ({
       readCells: unavailableHumanPort,
+      readCellsMany: unavailableHumanPort,
       readConnection: unavailableHumanPort,
       readScope: unavailableHumanPort,
       readTeamIds: unavailableHumanPort,
     }),
     check: { checkBulk: unavailableHumanPort },
-    decisionLog: { record: unavailableHumanPort },
+    decisionLog: { record: unavailableHumanPort, recordAll: unavailableHumanPort },
     legalEntities: { listCandidateIds: unavailableHumanPort },
     principalKinds: makeDrizzleAccessPrincipalKinds(database),
     workloadBindings: makeDrizzleAccessWorkloadBindings(database),

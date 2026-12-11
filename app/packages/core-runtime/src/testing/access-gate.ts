@@ -67,11 +67,12 @@ export const inertAccessEnforcementPorts = (): AccessEnforcementPorts =>
   Object.freeze({
     candidates: Object.freeze({ listCandidateIds: () => Effect.succeed([]) }),
     check: Object.freeze({ checkBulk: inertPortAnswer }),
-    decisionLog: Object.freeze({ record: () => Effect.void }),
+    decisionLog: Object.freeze({ record: () => Effect.void, recordAll: () => Effect.void }),
     intent: Object.freeze({
       authorityFor: () =>
         Object.freeze({
           readCells: inertPortAnswer,
+          readCellsMany: inertPortAnswer,
           readConnection: inertPortAnswer,
           readScope: inertPortAnswer,
           readTeamIds: inertPortAnswer,

@@ -27,6 +27,7 @@ import { makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-lo
 import { optionalProperty, runScoped, runScopedRead } from '../../src/access/intent/persistence.ts';
 import type { AccessIntentDatabase, AccessIntentStoreFailure } from '../../src/access/intent/persistence.ts';
 import { holderKey } from '../../src/access/model.ts';
+import type { Holder } from '../../src/access/model.ts';
 import type { TenantProjectionIntent } from '../../src/access/compiler/intent.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { AccessIntentError } from '../../src/access/intent/errors.ts';
@@ -286,6 +287,7 @@ const scopeOf = (tenantId: string, principalId: string, legalEntityId?: string):
  */
 const onLiveClock = (loader: TenantIntentLoaderService): TenantIntentLoaderService => ({
   loadAuthorityCells: (scope, query) => TestClock.withLive(loader.loadAuthorityCells(scope, query)),
+  loadAuthorityCellsMany: (scope, queries) => TestClock.withLive(loader.loadAuthorityCellsMany(scope, queries)),
   loadConfigureBases: (scope, query) => TestClock.withLive(loader.loadConfigureBases(scope, query)),
   loadConnection: (scope, query) => TestClock.withLive(loader.loadConnection(scope, query)),
   loadProjection: (scope) => TestClock.withLive(loader.loadProjection(scope)),
@@ -927,6 +929,27 @@ it.layer(nativeServices)('the tenant intent loader', (suite) => {
           tenantId: TenantIdSchema.make(tenantA),
         }),
       ).toEqual([]);
+      // One batched read answers every query exactly as it is answered alone, in the asked order, holders mixed.
+      const akrosQuery = (key: string, holder: Holder) => ({
+        capabilityKey: capability(key),
+        holder,
+        mode: 'run' as const,
+        scopeId: AccessScopeIdSchema.make(scopeAkros),
+        tenantId: TenantIdSchema.make(tenantA),
+      });
+      const batchedQueries = [
+        akrosQuery(payKey, person(jana)),
+        akrosQuery(voidKey, person(eva)),
+        akrosQuery(readKey, person(jana)),
+        akrosQuery(readKey, agentHolder(janaAgent)),
+        akrosQuery(payKey, person(jana)),
+      ];
+      expect(yield* loader.loadAuthorityCellsMany(schema.scopeAkros, batchedQueries)).toEqual(
+        yield* Effect.forEach(batchedQueries, (query) => loader.loadAuthorityCells(schema.scopeAkros, query), {
+          concurrency: 1,
+        }),
+      );
+      expect(yield* loader.loadAuthorityCellsMany(schema.scopeAkros, [])).toEqual([]);
 
       // ---- the connection read is fresh, consented and revision-exact (guarantee 6) -------------
       const connection = yield* loader.loadConnection(schema.scopeTenant, {

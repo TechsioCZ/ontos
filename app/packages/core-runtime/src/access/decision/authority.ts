@@ -145,6 +145,13 @@ export interface TeamMembershipQuery {
  */
 export interface DecisionAuthorityPort {
   readonly readCells: (query: AuthorityCellQuery) => Effect.Effect<readonly AuthorityCell[], AccessDecisionUnavailable>;
+  /**
+   * `readCells` for every query of one batch in ONE read, answered in the asked order: a batch decision reads all its
+   * cell sets here, so its intent reads do not grow with the decisions it answers.
+   */
+  readonly readCellsMany: (
+    queries: readonly AuthorityCellQuery[],
+  ) => Effect.Effect<readonly (readonly AuthorityCell[])[], AccessDecisionUnavailable>;
   /** Fresh Core configure authority for a structural admin decision (O81). An absent port is unavailable. */
   readonly readConfigureBases?: (query: {
     readonly actor: PrincipalId;

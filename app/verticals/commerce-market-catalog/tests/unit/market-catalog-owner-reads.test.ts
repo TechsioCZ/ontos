@@ -1,7 +1,7 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { ReadHandlerNotFound, ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
-import type { AccessPrincipalKind } from '@app/core-runtime/access/enforcement';
+import type { AccessIntentSource, AccessPrincipalKind } from '@app/core-runtime/access/enforcement';
 import {
   AccessScopeIdSchema,
   AssignmentIncarnationIdSchema,
@@ -243,28 +243,30 @@ const marketReadGate = (input: {
   readonly boundKeys?: readonly string[];
   readonly grants?: boolean;
   readonly kind: AccessPrincipalKind;
-}) =>
-  makeAccessDecisionService({
+}) => {
+  const readCells: ReturnType<AccessIntentSource['authorityFor']>['readCells'] = (query) =>
+    Effect.succeed(
+      input.grants === false
+        ? []
+        : [
+            {
+              assignedAt: operationTime,
+              assignedBy: PrincipalIdSchema.make(principalId),
+              assignmentIncarnationId: AssignmentIncarnationIdSchema.make('77777777-7777-4777-8777-777777777777'),
+              capabilityKey: query.capabilityKey,
+              grantIncarnationId: GrantIncarnationIdSchema.make('88888888-8888-4888-8888-888888888888'),
+              holder: query.holder,
+              mode: query.mode,
+              roleId: RoleIdSchema.make('99999999-9999-4999-8999-999999999999'),
+              roleRevisionId: RoleRevisionIdSchema.make('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+              selector: { _tag: 'all' },
+            },
+          ],
+    );
+  return makeAccessDecisionService({
     authorityFor: () => ({
-      readCells: (query) =>
-        Effect.succeed(
-          input.grants === false
-            ? []
-            : [
-                {
-                  assignedAt: operationTime,
-                  assignedBy: PrincipalIdSchema.make(principalId),
-                  assignmentIncarnationId: AssignmentIncarnationIdSchema.make('77777777-7777-4777-8777-777777777777'),
-                  capabilityKey: query.capabilityKey,
-                  grantIncarnationId: GrantIncarnationIdSchema.make('88888888-8888-4888-8888-888888888888'),
-                  holder: query.holder,
-                  mode: query.mode,
-                  roleId: RoleIdSchema.make('99999999-9999-4999-8999-999999999999'),
-                  roleRevisionId: RoleRevisionIdSchema.make('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
-                  selector: { _tag: 'all' },
-                },
-              ],
-        ),
+      readCells,
+      readCellsMany: (queries) => Effect.forEach(queries, readCells, { concurrency: 1 }),
       readConnection: () => Effect.succeed(Option.none()),
       readScope: (query) =>
         Effect.succeed(
@@ -282,7 +284,7 @@ const marketReadGate = (input: {
       readTeamIds: () => Effect.succeed([]),
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' }))) },
-    decisionLog: { record: () => Effect.void },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     legalEntities: { listCandidateIds: () => Effect.succeed([]) },
     principalKinds: { readKind: () => Effect.succeed(Option.some(input.kind)) },
     workloadBindings: {
@@ -296,6 +298,7 @@ const marketReadGate = (input: {
         ),
     },
   });
+};
 const decideMarketRead = (gate: ReturnType<typeof marketReadGate>, operationScope: OperationalScope) =>
   gate.decide({
     carrier: currentMarketCatalogRead.descriptor,
