@@ -321,6 +321,8 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   const releaseOutage = { current: false };
   /** What happens in Auth between the safe assessment and the release: nothing, or what a suite makes Auth itself do. */
   const beforeRelease = { current: Effect.void } satisfies { current: Effect.Effect<void> };
+  /** What happens right after Auth answered a release: the content is prepared and no provider was asked yet. */
+  const afterRelease = { current: Effect.void } satisfies { current: Effect.Effect<void> };
   /** How the PRODUCTION release adapter reaches Auth's published release Read: its REAL answer body over the wire form. */
   const portalAuthRelease: PortalAuthReleaseTransport = (question) => {
     releaseAsked.push(question);
@@ -333,6 +335,7 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
       ),
       Effect.flatMap(Schema.encodeEffect(PortalAuthProtectedReleaseResponseSchema)),
       Effect.flatMap(Schema.decodeUnknownEffect(PortalAuthProtectedReleaseResponseSchema)),
+      Effect.tap(() => afterRelease.current),
       Effect.mapError(() => ({ status: 503 })),
     );
   };
@@ -399,6 +402,7 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   };
 
   return {
+    afterRelease,
     attemptRows: owner.attemptRows,
     authAsked,
     beforeRelease,

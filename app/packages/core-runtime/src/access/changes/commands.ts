@@ -1,4 +1,7 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Context, DateTime, Effect, Layer, Option, Result } from 'effect';
+import { Hex } from 'effect/encoding';
 
 import type { OperationalScope } from '../../operations/context.ts';
 import { stableUuid } from '../catalog/stable-id.ts';
@@ -32,12 +35,15 @@ import type {
   Cell,
   Holder,
   RoleProvenance,
+  RoleRevision,
 } from '../model.ts';
 import { cellSlotKey } from '../model.ts';
 import type { AccessConfigureBasis } from './authority.ts';
 import { configureBasesOf } from './authority.ts';
+import { adoptedCellsOf } from './adopted-cells.ts';
 import type { AdoptionSelection } from './adoption.ts';
-import { planAdoption, planDecline } from './adoption.ts';
+import { adoptionEffectLabel, needsIndividualDecision, planAdoption, planDecline } from './adoption.ts';
+import { lineageParents } from './catalog-diff.ts';
 import type { AccessChangesCommandFailure } from './command-errors.ts';
 import { accessChangesCommandError } from './command-errors.ts';
 import { cellsWith, cellsWithout } from './cells.ts';
@@ -46,14 +52,15 @@ import type { AccessChangesError } from './errors.ts';
 import { accessChangesError } from './errors.ts';
 import type { AccessChangesStoreService, AccessChangesState } from './persistence/store.ts';
 import { AccessChangesStore } from './persistence/store.ts';
-import type { AdoptionPreview, AdoptionPreviewItem, AffectedHolder } from './preview.ts';
-import { isActiveAssignment, previewAdoption } from './preview.ts';
+import type { AccessPreviewFingerprint, AdoptionPreview, AdoptionPreviewItem, AffectedHolder } from './preview.ts';
+import { AccessPreviewFingerprintSchema, isActiveAssignment, previewAdoption } from './preview.ts';
 import type { RoleWithRevision } from './role-edits.ts';
 import { cellsOfCapability, findRole } from './role-edits.ts';
 import type { AdoptionTarget } from './targets.ts';
-import { capabilityEffectLabel, targetIssue, targetsCells } from './targets.ts';
+import { targetIssue, targetsCells } from './targets.ts';
 import type { UndoSelection, UndoSkip } from './undo.ts';
 import { laterRevocationsOf, planUndo } from './undo.ts';
+import { requireProjectable } from './prospective-projection.ts';
 
 /*
  * The one administration seam of the Novinky area: what an administrator is shown, and the three
@@ -122,6 +129,8 @@ export interface AccessChangesItemView {
   readonly capabilityKey: CapabilityKey;
   readonly catalogSnapshotId: string;
   readonly createdAt: Date;
+  /** What the item's release changed: the declaration before it and the one it published. */
+  readonly declaration: DeclarationChange;
   /** The published entry of this release; absent for a removed capability (O1). */
   readonly entry?: CatalogSnapshotEntry;
   /** Who the decision would reach, from today's live assignments (a preview, never a grant). */
@@ -129,7 +138,7 @@ export interface AccessChangesItemView {
   readonly id: string;
   readonly kind: AccessChangeItem['kind'];
   readonly lineageFrom: readonly CapabilityKey[];
-  /** The exact effect a sensitive or critical item asks a person to confirm (D7c). */
+  /** The exact effect an individually decided item asks a person to confirm (D7c). */
   readonly namedEffect?: string;
   /** The cells adopting this item would take away from the roles it suggests. */
   readonly removedCells: readonly CellChange[];
@@ -140,6 +149,12 @@ export interface AccessChangesItemView {
   readonly suggestedRoleIds: readonly RoleId[];
   /** At least one role would gain a cell and no role would lose one: this is not a replication. */
   readonly widens: boolean;
+}
+
+/** `before` is absent for a first appearance, `after` for a removed capability. */
+export interface DeclarationChange {
+  readonly after?: CatalogSnapshotEntry;
+  readonly before?: CatalogSnapshotEntry;
 }
 
 export interface AccessChangesReleaseView {
@@ -309,9 +324,22 @@ const orderedChanges = (changes: readonly CellChange[]): readonly CellChange[] =
       compareText(left.roleId, right.roleId) || compareText(cellSlotKey(left.cell), cellSlotKey(right.cell)),
   );
 
+/** The exact cells adopting one item writes into one suggested role, from the role's own history. */
+const exactCellsFor = (input: {
+  readonly entry: CatalogSnapshotEntry;
+  readonly history: readonly RoleRevision[];
+  readonly item: AccessChangeItem;
+  readonly role: RoleWithRevision;
+}): Result.Result<readonly Cell[], AccessChangesError> =>
+  adoptedCellsOf(input, () =>
+    Result.map(adoptionTargetsOf(input.entry, input.role.role.id), (targets) =>
+      targets.flatMap((target) => targetsCells(input.entry, target)),
+    ),
+  );
+
 /**
- * What adopting one item would change, read from the release and the roles' current cells — never
- * from the item's risk. A role that already holds a cell changes nothing for it (M1), a removed
+ * What adopting one item would change, read from the release and the roles' cells and history — never
+ * from the item's risk. A role that already holds the capability changes nothing for it (M1), a removed
  * capability takes away what the role still holds, and a target the module does not publish is not
  * adoptable at all, so it is never reported as a batchable no-op.
  */
@@ -319,84 +347,101 @@ export const adoptionDeltaOf = (
   item: AccessChangeItem,
   entries: ReadonlyMap<string, CatalogSnapshotEntry>,
   roles: readonly RoleWithRevision[],
+  history: readonly RoleRevision[] = [],
 ): Result.Result<{ readonly added: readonly CellChange[]; readonly removed: readonly CellChange[] }, string> => {
   const entry = entries.get(item.capabilityKey);
   const added: CellChange[] = [];
   const removed: CellChange[] = [];
-  const held: { readonly role: RoleWithRevision; readonly roleId: RoleId }[] = [];
-  for (const roleId of item.suggestedRoleIds) {
-    const role = findRole(roles, roleId);
-    if (role !== undefined) {
-      held.push({ role, roleId });
-    }
-  }
-  if (entry === undefined) {
-    for (const { role, roleId } of held) {
+  for (const role of item.suggestedRoleIds.flatMap((suggested) => findRole(roles, suggested) ?? [])) {
+    const roleId = role.role.id;
+    if (entry === undefined) {
       removed.push(...cellsOfCapability(role, item.capabilityKey).map((cell) => ({ cell, roleId })));
-    }
-    return Result.succeed({ added: orderedChanges(added), removed: orderedChanges(removed) });
-  }
-  for (const { role, roleId } of held) {
-    const targets = adoptionTargetsOf(entry, roleId);
-    if (Result.isFailure(targets)) {
-      return Result.fail(targets.failure.reason);
-    }
-    const present = new Set(role.revision.cells.map(cellSlotKey));
-    for (const target of targets.success) {
-      for (const cell of targetsCells(entry, target)) {
-        if (!present.has(cellSlotKey(cell))) {
-          added.push({ cell, roleId });
-        }
+    } else {
+      const cells = exactCellsFor({ entry, history, item, role });
+      if (Result.isFailure(cells)) {
+        return Result.fail(cells.failure.reason);
       }
+      added.push(...cells.success.map((cell) => ({ cell, roleId })));
     }
   }
   return Result.succeed({ added: orderedChanges(added), removed: orderedChanges(removed) });
+};
+
+/** What one item targets in each of its suggested roles; an empty cell list only acknowledges. */
+const targetsOfItem = (
+  item: AccessChangeItem,
+  entry: CatalogSnapshotEntry | undefined,
+  state: AccessChangesState,
+): Result.Result<readonly AdoptionTarget[], AccessChangesError> => {
+  const targets: AdoptionTarget[] = [];
+  for (const roleId of item.suggestedRoleIds) {
+    const role = findRole(state.roles, roleId);
+    // A removed capability grants no cell: the adoption strips it from the roles that still hold it,
+    // so its target set names exactly those roles. A role the tenant lost is refused by the plan.
+    const cells =
+      entry === undefined || role === undefined
+        ? Result.succeed<readonly Cell[]>([])
+        : exactCellsFor({ entry, history: state.revisions, item, role });
+    if (Result.isFailure(cells)) {
+      return Result.fail(cells.failure);
+    }
+    targets.push({ cells: cells.success, roleId });
+  }
+  return Result.succeed(targets);
 };
 
 /** The selection a batch of items means: each item adopted into its own suggested roles. */
 const selectionOf = (
   items: readonly AccessChangeItem[],
   entries: ReadonlyMap<string, CatalogSnapshotEntry>,
+  state: AccessChangesState,
 ): Result.Result<readonly AdoptionSelection[], AccessChangesError> => {
   const selection: AdoptionSelection[] = [];
   for (const item of items) {
-    const entry = entries.get(item.capabilityKey);
-    const targets: AdoptionTarget[] = [];
-    if (entry === undefined) {
-      // A removed capability grants no cell: the adoption strips it from the roles that still hold
-      // it, so its target set names exactly those roles and refuses when there are none.
-      for (const roleId of item.suggestedRoleIds) {
-        targets.push({ modes: ['run'], roleId, selector: 'all' });
-      }
-      if (targets.length === 0) {
-        return Result.fail(
-          accessChangesError(
-            'access_changes_target_invalid',
-            `no role holds capability ${item.capabilityKey}, so there is nothing to remove`,
-          ),
-        );
-      }
-    } else {
-      for (const roleId of item.suggestedRoleIds) {
-        const resolved = adoptionTargetsOf(entry, roleId);
-        if (Result.isFailure(resolved)) {
-          return Result.fail(resolved.failure);
-        }
-        targets.push(...resolved.success);
-      }
+    const targets = targetsOfItem(item, entries.get(item.capabilityKey), state);
+    if (Result.isFailure(targets)) {
+      return Result.fail(targets.failure);
     }
-    const [firstTarget, ...restTargets] = targets;
+    const [firstTarget, ...restTargets] = targets.success;
     if (firstTarget === undefined) {
       return Result.fail(
         accessChangesError(
           'access_changes_target_invalid',
-          `capability ${item.capabilityKey} suggests no role, so an administrator chooses one explicitly`,
+          `capability ${item.capabilityKey} suggests no role to adopt it into; decline the item, or grant it in the role editor`,
         ),
       );
     }
     selection.push({ itemId: item.id, targets: [firstTarget, ...restTargets] });
   }
   return Result.succeed(selection);
+};
+
+/**
+ * The token a decision echoes back. It covers the affected holders and the head revision of every role
+ * the decision reaches, so a role edited or revoked since the preview makes it stale (D7b).
+ */
+const decisionToken = (preview: AdoptionPreview, roles: readonly RoleWithRevision[]): AccessPreviewFingerprint => {
+  const lines: string[] = [preview.fingerprint];
+  const roleIds = new Set(preview.items.flatMap((item) => item.roleIds));
+  for (const roleId of [...roleIds].toSorted(compareText)) {
+    lines.push(`${roleId}:${findRole(roles, roleId)?.revision.id ?? ''}`);
+  }
+  return AccessPreviewFingerprintSchema.make(Hex.encode(sha256(utf8ToBytes(lines.join('\n')))));
+};
+
+/** The declaration one item's release replaced, and the one it published. */
+const declarationChangeOf = (item: AccessChangeItem, releases: readonly CatalogSnapshot[]): DeclarationChange => {
+  const index = releases.findIndex(({ id }) => id === item.catalogSnapshotId);
+  const after = releases[index]?.entries.find(({ key }) => key === item.capabilityKey);
+  const previous = releases[index - 1];
+  const predecessorKeys = [
+    item.capabilityKey,
+    ...(item.lineageFrom.length > 0 || after === undefined ? item.lineageFrom : lineageParents(after)),
+  ];
+  const before = predecessorKeys
+    .map((key) => previous?.entries.find((entry) => entry.key === key))
+    .find((entry) => entry !== undefined);
+  return withOptional(withOptional({}, before === undefined ? {} : { before }), after === undefined ? {} : { after });
 };
 
 /** The first plan that succeeds under any basis this person holds; the first refusal if none does. */
@@ -613,6 +658,8 @@ export interface ItemDecisionFactsRequest {
   readonly item: AccessChangeItem;
   /** The release being adopted: an item of an older release is never batched with this one. */
   readonly releaseId: string;
+  /** Every revision of the tenant's roles; without it only the current revisions are the history. */
+  readonly revisions?: readonly RoleRevision[];
   readonly roles: readonly RoleWithRevision[];
 }
 
@@ -624,7 +671,7 @@ export interface ItemDecisionFactsRequest {
 export const itemDecisionFactsOf = (input: ItemDecisionFactsRequest): ItemDecisionFacts => {
   const entry = input.entries.get(input.item.capabilityKey);
   const risk = entry === undefined ? input.item.risk : higherRisk(input.item.risk, entry.risk);
-  const delta = adoptionDeltaOf(input.item, input.entries, input.roles);
+  const delta = adoptionDeltaOf(input.item, input.entries, input.roles, input.revisions);
   const added = Result.isSuccess(delta) ? delta.success.added : [];
   const removed = Result.isSuccess(delta) ? delta.success.removed : [];
   const widens = Result.isFailure(delta) ? true : added.length > 0 && removed.length === 0;
@@ -632,7 +679,7 @@ export const itemDecisionFactsOf = (input: ItemDecisionFactsRequest): ItemDecisi
     addedCells: added,
     batchEligible:
       input.item.status === 'pending' &&
-      risk === 'routine' &&
+      !needsIndividualDecision(risk, input.item.kind) &&
       !widens &&
       input.item.catalogSnapshotId === input.releaseId,
     removedCells: removed,
@@ -646,14 +693,16 @@ interface ItemViewRequest {
   readonly entries: ReadonlyMap<string, CatalogSnapshotEntry>;
   readonly item: AccessChangeItem;
   readonly releaseId: string;
+  readonly releases: readonly CatalogSnapshot[];
+  readonly revisions: readonly RoleRevision[];
   readonly roles: readonly RoleWithRevision[];
 }
 
 const itemView = (input: ItemViewRequest): AccessChangesItemView => {
-  const { assignments, at, entries, item, releaseId, roles } = input;
+  const { assignments, at, entries, item, releaseId, releases, revisions, roles } = input;
   const entry = entries.get(item.capabilityKey);
   const risk = entry === undefined ? item.risk : higherRisk(item.risk, entry.risk);
-  const facts = itemDecisionFactsOf({ entries, item, releaseId, roles });
+  const facts = itemDecisionFactsOf({ entries, item, releaseId, revisions, roles });
   const added = facts.addedCells;
   const removed = facts.removedCells;
   const { batchEligible, widens } = facts;
@@ -665,12 +714,13 @@ const itemView = (input: ItemViewRequest): AccessChangesItemView => {
         capabilityKey: item.capabilityKey,
         catalogSnapshotId: item.catalogSnapshotId,
         createdAt: item.createdAt,
+        declaration: declarationChangeOf(item, releases),
         holders: Object.freeze(holdersOf(item, assignments, at)),
         id: item.id,
         kind: item.kind,
         lineageFrom: Object.freeze([...item.lineageFrom]),
         removedCells: Object.freeze(removed),
-        requiresIndividualDecision: risk !== 'routine',
+        requiresIndividualDecision: needsIndividualDecision(risk, item.kind),
         risk,
         status: item.status,
         suggestedRoleIds: Object.freeze([...item.suggestedRoleIds]),
@@ -678,7 +728,8 @@ const itemView = (input: ItemViewRequest): AccessChangesItemView => {
       },
       entry === undefined ? {} : { entry },
     ),
-    entry === undefined ? {} : { namedEffect: capabilityEffectLabel(entry) },
+    // A removal has no entry to name, so its effect is named from the item itself.
+    entry === undefined && item.kind !== 'removed' ? {} : { namedEffect: adoptionEffectLabel(item, entry) },
   );
   return Object.freeze(view);
 };
@@ -838,6 +889,11 @@ export const makeAccessChangesCommands = (
     memberships.loadTenantMemberships(scope).pipe(Effect.mapError(intentFailure));
   const loadChanges = (scope: OperationalScope) => store.loadTenantChanges(scope).pipe(Effect.mapError(storeFailure));
   const loadRelease = store.loadPublishedCatalog().pipe(Effect.mapError(storeFailure));
+  // The releases the items came from and their predecessors, which a diff of declarations reads.
+  const loadHistory = (state: AccessChangesState) =>
+    store
+      .loadReleaseHistory(state.items.map(({ catalogSnapshotId }) => catalogSnapshotId))
+      .pipe(Effect.mapError(storeFailure));
   // Idempotent, so a retry of a recorded batch repairs a projection the first attempt failed to write.
   const reconcile = (scope: OperationalScope) =>
     projection.reconcileTenant({ scope }).pipe(Effect.mapError(projectionFailure));
@@ -848,6 +904,7 @@ export const makeAccessChangesCommands = (
       [loadChanges(scope), loadRelease, loadProjection(scope)] as const,
       { concurrency: 1 },
     );
+    const releases = yield* loadHistory(state);
     const snapshot = Option.getOrUndefined(release);
     const entries = snapshot === undefined ? EMPTY_ENTRIES : entryMapOf(snapshot);
     const assignments = assignmentsOf(intent);
@@ -862,7 +919,16 @@ export const makeAccessChangesCommands = (
         decisions: Object.freeze([...state.decisions]),
         items: Object.freeze(
           state.items.map((item) =>
-            itemView({ assignments, at, entries, item, releaseId: snapshot?.id ?? '', roles: state.roles }),
+            itemView({
+              assignments,
+              at,
+              entries,
+              item,
+              releaseId: snapshot?.id ?? '',
+              releases,
+              revisions: state.revisions,
+              roles: state.roles,
+            }),
           ),
         ),
         preview: previewAdoption({ assignments, at, items: pending }),
@@ -967,11 +1033,21 @@ export const makeAccessChangesCommands = (
         removedCells: orderedChanges(removed),
         roleChanges: roleChangesOfEdits(planned.success.roleEdits, state.roles),
         skipped: planned.success.skipped,
-        token: undoPreview.fingerprint,
+        token: decisionToken(undoPreview, state.roles),
       };
     }
+    const releases = yield* loadHistory(state);
     const views = selected.map((item) =>
-      itemView({ assignments, at, entries, item, releaseId: snapshot.id, roles: state.roles }),
+      itemView({
+        assignments,
+        at,
+        entries,
+        item,
+        releaseId: snapshot.id,
+        releases,
+        revisions: state.revisions,
+        roles: state.roles,
+      }),
     );
     const added: CellChange[] = [];
     const removed: CellChange[] = [];
@@ -995,7 +1071,7 @@ export const makeAccessChangesCommands = (
       removedCells: orderedChanges(removed),
       roleChanges: roleChangesOf({ added, removed, roles: state.roles }),
       skipped: [],
-      token: adoptionPreview.fingerprint,
+      token: decisionToken(adoptionPreview, state.roles),
     };
   });
 
@@ -1034,6 +1110,7 @@ export const makeAccessChangesCommands = (
     const selection = selectionOf(
       initial.items.filter(({ id }) => requested.has(id)),
       entries,
+      initial,
     );
     if (Result.isFailure(selection)) {
       return yield* selection.failure;
@@ -1047,10 +1124,11 @@ export const makeAccessChangesCommands = (
         roleIds: targets.map(({ roleId }) => roleId),
       })),
     });
-    if (adoptionPreview.fingerprint !== input.previewToken) {
+    const adoptionToken = decisionToken(adoptionPreview, initial.roles);
+    if (adoptionToken !== input.previewToken) {
       return yield* accessChangesError(
         'access_changes_preview_stale',
-        `the affected holders changed since the preview was shown (${input.previewToken} -> ${adoptionPreview.fingerprint})`,
+        `the affected holders or roles changed since the preview was shown (${input.previewToken} -> ${adoptionToken})`,
       );
     }
     const bases = basesFor({ at, held, intent, scope });
@@ -1083,6 +1161,7 @@ export const makeAccessChangesCommands = (
     if (Result.isFailure(planned)) {
       return yield* planned.failure;
     }
+    yield* requireProjectable(snapshot, planned.success.roleEdits, intent);
     yield* store
       .recordAdoption({ catalogSnapshotId: snapshot.id, plan: planned.success, scope })
       .pipe(Effect.mapError(storeFailure));
@@ -1203,10 +1282,11 @@ export const makeAccessChangesCommands = (
       });
     }
     const undoPreview = previewAdoption({ assignments, at, items: previewItems });
-    if (undoPreview.fingerprint !== input.previewToken) {
+    const undoToken = decisionToken(undoPreview, state.roles);
+    if (undoToken !== input.previewToken) {
       return yield* accessChangesError(
         'access_changes_preview_stale',
-        `the affected holders changed since the preview was shown (${input.previewToken} -> ${undoPreview.fingerprint})`,
+        `the affected holders or roles changed since the preview was shown (${input.previewToken} -> ${undoToken})`,
       );
     }
     const bases = basesFor({ at, held, intent, scope });
@@ -1239,6 +1319,7 @@ export const makeAccessChangesCommands = (
     if (Result.isFailure(planned)) {
       return yield* planned.failure;
     }
+    yield* requireProjectable(snapshot, planned.success.roleEdits, intent);
     yield* store
       .recordUndo({ catalogSnapshotId: snapshot.id, plan: planned.success, scope })
       .pipe(Effect.mapError(storeFailure));

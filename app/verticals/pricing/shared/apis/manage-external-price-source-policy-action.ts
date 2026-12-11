@@ -3,6 +3,7 @@
 // @ontos-action-http-slug manage-external-price-source-policy
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
+import { ActionInvocationIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
@@ -102,6 +103,17 @@ export const ManageExternalPriceSourcePolicyActionInternalProblemSchema = makePr
   500,
 );
 
+const invocationId = Schema.toEncoded(ActionInvocationIdSchema);
+export const ResolveManageExternalPriceSourcePolicyCommitRequestSchema = Schema.Struct({ invocationId });
+export type ResolveManageExternalPriceSourcePolicyCommitRequest =
+  typeof ResolveManageExternalPriceSourcePolicyCommitRequestSchema.Type;
+
+/** Core released the invocation lock without a committed result. Retry only the original command and key. */
+export const ManageExternalPriceSourcePolicyCommitOpenSchema = Schema.TaggedStruct('ActionCommitOpen', {
+  invocationId,
+  retryCommand: Schema.Literal(true),
+});
+
 export type ManageExternalPriceSourcePolicyActionProblem =
   | typeof ManageExternalPriceSourcePolicyActionInvalidProblemSchema.Type
   | typeof ManageExternalPriceSourcePolicyActionAuthenticationProblemSchema.Type
@@ -159,6 +171,35 @@ export const manageExternalPriceSourcePolicyActionGroupDefinition = HttpApiGroup
   )
   .middleware(ManageExternalPriceSourcePolicyActionSchemaErrorMiddleware);
 
+export const manageExternalPriceSourcePolicyCommitGroupDefinition = HttpApiGroup.make(
+  'manageExternalPriceSourcePolicyCommit',
+)
+  .add(
+    HttpApiEndpoint.post('resolveCommit', '/pricing/actions/manage-external-price-source-policy/resolve-commit', {
+      error: [
+        ManageExternalPriceSourcePolicyActionInvalidProblemSchema,
+        ManageExternalPriceSourcePolicyActionAuthenticationProblemSchema,
+        ManageExternalPriceSourcePolicyActionForbiddenProblemSchema,
+        ManageExternalPriceSourcePolicyActionNotFoundProblemSchema,
+        ManageExternalPriceSourcePolicyActionConflictProblemSchema,
+        ManageExternalPriceSourcePolicyActionAlreadyCommittedProblemSchema,
+        ManageExternalPriceSourcePolicyActionCommitIndeterminateProblemSchema,
+        ManageExternalPriceSourcePolicyActionUnavailableProblemSchema,
+      ],
+      payload: ResolveManageExternalPriceSourcePolicyCommitRequestSchema,
+      success: ManageExternalPriceSourcePolicyCommitOpenSchema,
+    }),
+  )
+  .middleware(ManageExternalPriceSourcePolicyActionSchemaErrorMiddleware);
+
+export type ManageExternalPriceSourcePolicyCommitGroupContract = HttpApiGroup.HttpApiGroup<
+  'manageExternalPriceSourcePolicyCommit',
+  HttpApiGroup.Endpoints<typeof manageExternalPriceSourcePolicyCommitGroupDefinition>
+>;
+
+const ManageExternalPriceSourcePolicyCommitGroup: ManageExternalPriceSourcePolicyCommitGroupContract =
+  manageExternalPriceSourcePolicyCommitGroupDefinition;
+
 export type ManageExternalPriceSourcePolicyActionGroupContract = HttpApiGroup.HttpApiGroup<
   'manageExternalPriceSourcePolicyAction',
   HttpApiGroup.Endpoints<typeof manageExternalPriceSourcePolicyActionGroupDefinition>
@@ -169,4 +210,5 @@ const ManageExternalPriceSourcePolicyActionGroup: ManageExternalPriceSourcePolic
 
 export const ManageExternalPriceSourcePolicyActionApi = HttpApi.make('ManageExternalPriceSourcePolicyActionApi').add(
   ManageExternalPriceSourcePolicyActionGroup,
+  ManageExternalPriceSourcePolicyCommitGroup,
 );

@@ -774,7 +774,16 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       );
       return yield* operation.pipe(
         Effect.provideContext(
-          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })),
+          Context.make(
+            StorefrontChannelRequest,
+            StorefrontChannelRequest.of({
+              ...application,
+              ...customer,
+              ...('guestSessionRef' in admittedHeaders
+                ? { guestSessionRef: admittedHeaders.guestSessionRef }
+                : undefined),
+            }),
+          ),
         ),
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),

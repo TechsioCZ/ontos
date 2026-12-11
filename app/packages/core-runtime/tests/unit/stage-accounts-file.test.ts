@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 
 import { NodeFileSystem } from '@effect/platform-node';
 import { Effect, FileSystem, Redacted } from 'effect';
@@ -112,9 +113,12 @@ it.effect('rejects malformed files without echoing their values', () =>
       withAccount({ grants: { explicitActions: 'all', tenantRelations: ['party_identity_reader'] } }),
       withAccount({ grants: { owner: true, roles: ['role_editor_template'] } }),
     ]) {
-      const reason = yield* rejectionReason(file);
-      expect(reason).toMatch(/documented schema/u);
-      expect(reason).not.toMatch(/fixture-|example\.invalid|short|not-an-email/u);
+      const failure = yield* Effect.flip(parse(file));
+      expect(failure.reason).toMatch(/documented schema/u);
+      // The whole failure, cause included, is what an operator log prints.
+      expect(`${String(failure.cause)} ${inspect(failure, { depth: 10 })}`).not.toMatch(
+        /fixture-|example\.invalid|'short'|"short"|not-an-email/u,
+      );
     }
   }),
 );
@@ -208,6 +212,38 @@ it.effect('refuses the integrity key: only an enrollment makes the system princi
   }),
 );
 
+it.effect('refuses a workload that names a principal of another Tenant', () =>
+  Effect.gen(function* refusesForeignPrincipal() {
+    const [first, second] = validFile.tenants;
+    const principalId = second?.accounts[0]?.principalId;
+    const reason = yield* rejectionReason({
+      ...validFile,
+      tenants: [{ ...first, workloads: [{ principalId, workloadKey: 'core.identity-provider' }] }, second],
+    });
+    expect(reason).toMatch(/principal of its own tenant/u);
+  }),
+);
+
+it.effect('accepts every stage key as declared and refuses a core system key beside them as a whole file', () =>
+  Effect.gen(function* decidesEveryKey() {
+    const [first, second] = validFile.tenants;
+    const principalId = first?.accounts[1]?.principalId;
+    const withKeys = (keys: readonly string[]) => ({
+      ...validFile,
+      tenants: [{ ...first, workloads: keys.map((workloadKey) => ({ principalId, workloadKey })) }, second],
+    });
+    const accepted = [...STAGE_DECLARED_WORKLOAD_KEYS];
+    const parsed = yield* parse(withKeys(accepted));
+    // Exactly the named bindings come out: nothing is added, widened or renamed.
+    expect(parsed.tenants[0]?.workloads).toStrictEqual(accepted.map((workloadKey) => ({ principalId, workloadKey })));
+    for (const workloadKey of coreSystemWorkloadKeys) {
+      expect(yield* rejectionReason(withKeys([...accepted, workloadKey]))).toContain(
+        'core.identity.change-system-workload-enrollment',
+      );
+    }
+  }),
+);
+
 /** The repository's `app/` root, where every carrier package lives. */
 const APP_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 /** Where carriers declare `accessWorkload`: the Core runtime, the verticals and the Shell API. */
@@ -254,5 +290,25 @@ it.layer(NodeFileSystem.layer)('the carrier workload keys', (suite) => {
       }),
     // It reads every production source file of the carrier roots, which outlasts the default on CI.
     30_000,
+  );
+});
+
+const DEPLOYMENT_GUIDE = `${APP_ROOT}docs/architecture/DEPLOYMENT.md`;
+
+/** The keys of the fenced list that follows a marker comment of the guide. */
+const documentedKeys = (guide: string, marker: string): readonly string[] =>
+  new RegExp(`<!-- ${marker} -->\\n+\`\`\`text\\n(?<keys>[^\`]*)\`\`\``, 'u')
+    .exec(guide)
+    ?.groups?.['keys']?.split('\n')
+    .filter((line) => line.length > 0) ?? [];
+
+it.layer(NodeFileSystem.layer)('the deployment guide', (suite) => {
+  suite.effect('lists exactly the keys the parser accepts and the keys it sends to enrollment', () =>
+    Effect.gen(function* comparesTheGuide() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const guide = yield* fileSystem.readFileString(DEPLOYMENT_GUIDE);
+      expect(documentedKeys(guide, 'stage-declared-workload-keys')).toStrictEqual([...STAGE_DECLARED_WORKLOAD_KEYS]);
+      expect(documentedKeys(guide, 'core-system-workload-keys')).toStrictEqual([...coreSystemWorkloadKeys]);
+    }),
   );
 });

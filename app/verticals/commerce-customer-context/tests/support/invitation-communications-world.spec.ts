@@ -9,6 +9,7 @@ import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { OutboxPayloadSchema as DeliveryReferenceSchema } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
+import { CounterpartyAccessInvitationReadResponseSchema } from '../../shared/apis/counterparty-access-invitation-read.ts';
 import { AccessInstantSchema } from '../../shared/domain/access-contract.ts';
 import { invitationDeliveryRequestedPayload } from '../../src/actions/invitation-action-support.ts';
 import type { PortalAuthSubmission } from '../../src/portal-auth/communications/communication-request-submitter.ts';
@@ -74,6 +75,7 @@ export type InvitationDeliveryReference = typeof DeliveryReferenceSchema.Type;
 const decodeDeliveryReference = Schema.decodeUnknownEffect(DeliveryReferenceSchema);
 const decodeDeliveryReferences = Schema.decodeUnknownEffect(Schema.Array(DeliveryReferenceSchema));
 const decodeCreated = Schema.decodeUnknownEffect(CreatedInvitationBodySchema);
+const decodeRead = Schema.decodeUnknownEffect(CounterpartyAccessInvitationReadResponseSchema);
 const MutatedBodySchema = Schema.Struct({
   invitation: Schema.Struct({ revision: Schema.Finite }),
   outcome: Schema.String,
@@ -96,6 +98,7 @@ const connect = (url: string) =>
 
 export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld.owner')(function* makeOwnerWorld() {
   const owner = yield* deployedCounterpartyInvitationOwner();
+  yield* owner.grantInviter(['commerce.customer-context.counterparty-access-invitation.read']);
   const { fixture, realm } = owner;
   const connections = yield* loadDatabaseConnectionPair();
   const admin = yield* connect(connections.admin.connectionString);
@@ -265,11 +268,22 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
           from passed where proof.tenant_id = ${realm.tenantId}::uuid
             and proof.invitation_id = ${invitation.invitationId}::uuid`,
     );
-  const inviterPermission = (permission: 'counterparty.access.manage' | 'counterparty.access.read') =>
+  const inviterPermission = (permission: 'counterparty.access.manage' | 'counterparty.purchase.submit') =>
     asDatabaseOwner(
       sql`update commerce_customer_context.counterparty_commerce_access_grants set permission_code = ${permission}
-          where tenant_id = ${realm.tenantId}::uuid and principal_id = ${realm.inviterPrincipalId}::uuid`,
+          where tenant_id = ${realm.tenantId}::uuid and principal_id = ${realm.inviterPrincipalId}::uuid
+            and permission_code <> 'counterparty.access.read'`,
     );
+
+  // the owner answers the public invitation Read only to a holder of the Counterparty's access read grant
+  yield* asDatabaseOwner(
+    sql`insert into commerce_customer_context.counterparty_commerce_access_grants
+          (tenant_id, legal_entity_id, counterparty_purchasing_profile_id, lifecycle, permission_code, principal_id,
+           revision, action_invocation_id, actor_principal_id)
+        values (${realm.tenantId}::uuid, ${realm.legalEntityId}::uuid, ${realm.counterpartyPurchasingProfileId}::uuid,
+                'ACTIVE', 'counterparty.access.read', ${realm.inviterPrincipalId}::uuid, 1, ${randomUUID()}::uuid,
+                ${realm.inviterPrincipalId}::uuid)`,
+  );
 
   /** The invitee redeems the proof through the owner's own redemption, as enrollment does before the claim. */
   const claim = Effect.fn('InvitationCommunicationsWorld.claim')(function* redeem(invitation: CommittedInvitation) {
@@ -395,6 +409,21 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     );
   };
 
+  /** The public owner Read of one invitation: a new request of its administrator, answered from owner persistence. */
+  const read = Effect.fn('InvitationCommunicationsWorld.read')(function* readInvitation(
+    invitation: CommittedInvitation,
+  ) {
+    const response = yield* owner.runRead('counterparty-access-invitation-read', {
+      counterpartyRef: owner.counterpartyRef,
+      invitationRef: invitationRefOf(invitation),
+      scope: { kind: 'counterparty' },
+    });
+    if (response.status !== 200) {
+      return yield* Effect.die(`The public invitation Read answered ${response.status}`);
+    }
+    return yield* decodeRead(response.body).pipe(Effect.orDie);
+  });
+
   /** What the owner holds that a transport must never change: claims, grants and proofs of the Tenant. */
   const ownerCounts = fixture.admin
     .execute<{ readonly claims: number; readonly grants: number; readonly proofs: number }>(
@@ -423,12 +452,13 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     isProofDigestOf,
     isProofOf,
     legalEntityId: realm.legalEntityId,
-    loseInviterAuthority: inviterPermission('counterparty.access.read'),
+    loseInviterAuthority: inviterPermission('counterparty.purchase.submit'),
     messages,
     openCreation,
     ownerCounts,
     proofOf,
     publish,
+    read,
     reads,
     /** Fails the governed create at its delivery message, after the proof was sealed; the result removes the failure. */
     refuseDelivery: refuseDeliveryAfterStaging(owner),

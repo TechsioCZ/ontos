@@ -10,7 +10,7 @@ import { availabilityMcpContribution } from './shared/mcp/contribution.ts';
 
 /**
  * One decision relays the caller's own assertion to each published read it rests on: under its Selling Legal Entity
- * where Inventory takes one, and at Tenant scope for the two reads that forbid it.
+ * where the read takes one, and at Tenant scope for the reads that forbid it.
  */
 const requirement = (
   name: string,
@@ -45,6 +45,22 @@ const inventoryRequirements = (
   ] as const
 ).map(([name, api, legalEntityScope, access]) =>
   requirement(name, { api, moduleId: 'commerce.inventory' }, legalEntityScope, `commerce.inventory.${access}`),
+);
+
+/** Catalog states what exactly is selected before Inventory is read; its facts are Tenant-wide. */
+const selectionMeaningRequirement = requirement(
+  'selection-stock-meaning',
+  { api: 'selection-stock-meaning', moduleId: 'commerce.catalog' },
+  'tenant',
+  'commerce.catalog.selection-stock-meaning.read',
+);
+
+/** Assortment decides, under the same company, whether the exact Selection may be purchased at all. */
+const assortmentPurchaseRequirement = requirement(
+  'assortment-purchase',
+  { api: 'storefront-purchase-eligibility', moduleId: 'commerce.assortment' },
+  'subject',
+  'commerce.assortment.storefront-purchase-eligibility.read',
 );
 
 /** The reference a storefront or buyer was issued is resolved by Customer Context, under the same company. */
@@ -139,7 +155,12 @@ export const availabilityManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: [purchasingContextRequirement, ...inventoryRequirements],
+    operations: [
+      assortmentPurchaseRequirement,
+      purchasingContextRequirement,
+      selectionMeaningRequirement,
+      ...inventoryRequirements,
+    ],
     schemaVersion: '1',
   },
 });

@@ -59,6 +59,7 @@ const outputSchema = Schema.Union([
     status: Schema.Int,
     type: Schema.Literals([committedResponseLost, originalResponseRecovered]),
   }),
+  Schema.Struct({ path: Schema.String, type: Schema.Literal('owner-read') }),
   Schema.Struct({ marker: OntosDeploymentIdentitySchema, port: Schema.Int, type: Schema.Literal('ready') }),
 ]);
 const sendOutput = Effect.fn('SymmyC14ProductOwnerChild.output')(function* sendOutput(value: typeof outputSchema.Type) {
@@ -111,6 +112,7 @@ const serve = Effect.scoped(
         '/commerce-storefront-api-api',
         '/payment-term-catalog-api',
         '/content-api',
+        '/communications-api',
       ]),
       'ONTOS_C14_OWNER_PREFIX',
     );
@@ -222,6 +224,10 @@ const serve = Effect.scoped(
     const application = Effect.gen(function* actualOwnerRequest() {
       const request = yield* HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest);
       const path = new URL(request.url).pathname;
+      // Every read this owner is asked for, so a test can show that a step asked it for none.
+      if (path.includes('/reads/')) {
+        yield* sendOutput({ path, type: 'owner-read' });
+      }
       if (yield* blocksProvisioningReceipt(path)) {
         return HttpServerResponse.empty({ status: 503 });
       }

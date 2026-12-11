@@ -6,6 +6,7 @@ import { createInstance } from 'i18next';
 import type { ReactNode } from 'react';
 
 import {
+  AccessDeclarationFactsSchema,
   DecideAccessChangesResponseSchema,
   ListAccessChangesResponseSchema,
   PreviewAccessChangesResponseSchema,
@@ -18,7 +19,7 @@ import type { AuthenticatedHomePageModel } from '../../src/routes/[lang]/home-pa
 import { businessShellTheme } from '../../src/routes/tenant-theme.ts';
 import { ChangesClientFailure } from '../../src/routes/access-admin/changes/changes-client.ts';
 import type { ChangesClient } from '../../src/routes/access-admin/changes/changes-client.ts';
-import { ChangeRoleDiff } from '../../src/routes/access-admin/changes/changes-diff.tsx';
+import { ChangeDeclaration, ChangeRoleDiff } from '../../src/routes/access-admin/changes/changes-diff.tsx';
 import { ChangesFeature } from '../../src/routes/access-admin/changes/changes-feature.tsx';
 import {
   canConfirmPreview,
@@ -53,6 +54,7 @@ const routine: ChangeItemView = {
   batchEligible: true,
   capabilityKey: 'core.shell.test.read',
   catalogSnapshotId: 'catalog-1',
+  declaration: {},
   id: 'routine',
   kind: 'new',
   lineage: [],
@@ -179,6 +181,26 @@ it('declares a private, non-indexable tenant system page with its own protected 
   expect(routeMeta.accessDeclaration.key).toBe('shell-super-app.access-changes.page');
 });
 
+it('lists exactly the declaration facts a release changed, before and after', () => {
+  const before = Schema.decodeUnknownSync(AccessDeclarationFactsSchema)({
+    capabilityKey: 'core.shell.test.read',
+    kind: 'read',
+    modes: ['run', 'propose'],
+    risk: 'routine',
+    selectors: ['assigned'],
+  });
+  render(
+    <ShellCopy>
+      <ChangeDeclaration declaration={{ after: { ...before, modes: ['run'], selectors: ['all'] }, before }} />
+    </ShellCopy>,
+  );
+  expect(screen.getByRole('row', { name: /declaration\.modes/u }).textContent).toContain('mode.propose');
+  expect(screen.getByRole('row', { name: /declaration\.selectors/u }).textContent).toContain('role.scopeAll');
+  // Unchanged facts are not listed, so a change is never lost among them.
+  expect(screen.queryByRole('row', { name: /declaration\.risk/u })).toBeNull();
+  expect(screen.queryByRole('row', { name: /declaration\.permission/u })).toBeNull();
+});
+
 it('renders exact role revisions and before/after cells without claiming one revision per item', () => {
   render(
     <ChangeRoleDiff
@@ -240,6 +262,7 @@ it('uses authoritative widening and batch eligibility, not P1 risk-only classifi
         batchEligible: false,
         capabilityKey: 'core.shell.test.read',
         catalogSnapshotId: '10000000-0000-4000-8000-000000000001',
+        declaration: {},
         holders: [],
         id: '10000000-0000-4000-8000-000000000002',
         kind: 'new',

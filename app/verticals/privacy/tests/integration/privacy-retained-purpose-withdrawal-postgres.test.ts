@@ -141,6 +141,7 @@ const prepareOriginalConsent = Effect.fn('RetainedWithdrawal.prepareOriginalCons
     purposeVersionRef: version.versionId,
     scopeRef,
   };
+  const noticeId = yield* nextId;
   const notice = yield* owner.createNoticeVersion(
     { legalEntityId, tenantId: scope.tenantId },
     {
@@ -162,7 +163,7 @@ const prepareOriginalConsent = Effect.fn('RetainedWithdrawal.prepareOriginalCons
         language: 'en',
         wording: 'Original V1 choice information',
       },
-      noticeId: yield* nextId,
+      noticeId,
     },
   );
   const evidenceRef = `notice-proof:${yield* nextId}`;
@@ -224,8 +225,42 @@ const prepareOriginalConsent = Effect.fn('RetainedWithdrawal.prepareOriginalCons
     meaning: 'Changed V2 purpose must not inherit V1 Consent',
     requiredConsentDimensions: [],
   };
-  return { grant, purpose, versionInput };
+  return { grant, noticeId, noticeVersionRef: notice.versionId, purpose, versionInput };
 });
+
+// The next version of the same Notice, with no Provision of it recorded.
+const prepareNewerNotice = (original: Effect.Success<ReturnType<typeof prepareOriginalConsent>>, versionRef: string) =>
+  Effect.fn('RetainedWithdrawal.prepareNewerNotice')(function* publishNewerNotice(
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+  ) {
+    const owner = yield* privacyOperationRepositoryForScope(transaction, scope);
+    const { grant, noticeId, purpose } = original;
+    return yield* owner.createNoticeVersion(
+      { legalEntityId: Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId)), tenantId: scope.tenantId },
+      {
+        actionInvocationId: yield* nextId,
+        input: {
+          applicableScope: {
+            facts: [
+              { dimension: 'PRIVACY_SUBJECT', value: grant.scope.privacySubjectRef.resourceId },
+              { dimension: 'CONTROLLER_SCOPE', value: grant.scope.controllerRef },
+              { dimension: 'PROCESSING_PURPOSE', value: purpose.purposeRef.resourceId },
+              { dimension: 'PROCESSING_PURPOSE_VERSION', value: versionRef },
+            ],
+            operation: 'CONSENT_DECISION',
+            processingScopeRef: { scopeId: grant.scope.scopeRef, scopeType: 'privacy.processing-scope' },
+          },
+          contentIdentity: `notice:${grant.scope.scopeRef}:newer`,
+          effectiveFrom: atEnd,
+          evidenceArtifactRef: null,
+          language: 'en',
+          wording: 'Changed V2 choice information',
+        },
+        noticeId,
+      },
+    );
+  });
 
 it.live('rejects ended V1 withdrawal without a retained original grant in the native owner transaction', () =>
   Effect.gen(function* nativeRetainedBasisRed() {
@@ -917,6 +952,12 @@ it.live(
           transport: { correlationId: yield* nextId, idempotencyKey: yield* nextId, targetModuleKey: 'privacy.core' },
         }).pipe(Effect.provideContext(context));
         expect(appended.versions[0]?.effectiveTo).toBe(atEnd);
+        const newerVersionRef = Option.getOrThrow(Option.fromUndefinedOr(appended.versions[1]?.versionId));
+        const newerNotice = yield* fixture
+          .prepareOwner(prepareNewerNotice(original, newerVersionRef), 'required')
+          .pipe(Effect.provideContext(context));
+        expect(newerNotice.versionNumber).toBe(2);
+        expect(newerNotice.versionId).not.toBe(original.noticeVersionRef);
         const actualNow = DateTime.formatIso(yield* DateTime.now);
         const withdrawal = {
           ...original.grant,
@@ -933,6 +974,8 @@ it.live(
         }).pipe(Effect.provideContext(context));
         expect(recorded.decision).toBe('WITHDRAWN');
         expect(recorded.effectiveAt).toBe(actualNow);
+        // Withdrawal is not made harder than granting: the grant's own proof is still all it cites.
+        expect(recorded.noticeEvidenceRefs).toEqual(original.grant.noticeEvidenceRefs);
         expect(recorded.actorEvidence?.actor).toEqual({
           principalId: principal.principalId,
           tenantId: fixture.tenantId,

@@ -464,6 +464,22 @@ export const runExternalIssuerCutoverAcceptance = Effect.gen(function* runExtern
     effects: { listAppliedForPosition: () => Effect.succeed([]) },
     persistence,
     positions: { read: () => Effect.succeed(Option.some(position)) },
+    stockItems: {
+      read: () =>
+        Effect.succeed(
+          Option.some(
+            Schema.decodeUnknownSync(StockItemSchema)({
+              createdAt: firstInstant,
+              exactSelectionMeaning,
+              lifecycle: 'CURRENT',
+              retiredAt: null,
+              revision: 1,
+              stockItemRef: itemRef,
+              unitRef,
+            }),
+          ),
+        ),
+    },
   }).evaluate({ proposal, selectedConfiguration });
   const currentness = yield* evaluateStockSourceCurrentness({
     evaluatedAt: '2026-09-24T12:01:00.000Z',

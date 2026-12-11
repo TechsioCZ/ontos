@@ -47,6 +47,7 @@ export const changeItemView = (
   batchEligible: item.batchEligible,
   capabilityKey: item.capabilityKey,
   catalogSnapshotId: item.catalogSnapshotId,
+  declaration: item.declaration,
   id: item.id,
   kind: item.kind,
   lineage: item.lineageFrom,

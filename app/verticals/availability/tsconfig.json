@@ -24,6 +24,9 @@
   ],
   "references": [
     {
+      "path": "../../packages/assortment-storefront-contracts"
+    },
+    {
       "path": "../../packages/availability-contracts"
     },
     {
@@ -34,6 +37,9 @@
     },
     {
       "path": "../commerce-customer-context"
+    },
+    {
+      "path": "../../packages/catalog-customer-product-contracts"
     },
     {
       "path": "../inventory"

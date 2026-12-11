@@ -179,6 +179,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1225-whole-candidate'
         | 'stabilization-1225-cart-population'
         | 'stabilization-1280-person-owner'
+        | 'implementation-1810-worker-restart'
         | 'implementation-1633-owner-read-admission'
         | 'implementation-1752-privacy-admission'
         | 'implementation-1618-owner-admission';
@@ -200,6 +201,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1274-media-ordering'
         | 'stabilization-1270-set-effective-revision'
         | 'stabilization-1250-market-revision'
+        | 'stabilization-1807-payment-term-retirement'
         | 'stabilization-1248-price-group-effective-period'
         | 'stabilization-1281-party-legacy'
         | 'party-verification-removal'
@@ -287,6 +289,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1225-whole-candidate',
         'stabilization-1225-cart-population',
         'stabilization-1280-person-owner',
+        'implementation-1810-worker-restart',
         'implementation-1633-owner-read-admission',
         'implementation-1752-privacy-admission',
         'implementation-1618-owner-admission',
@@ -307,6 +310,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1274-media-ordering',
         'stabilization-1270-set-effective-revision',
         'stabilization-1250-market-revision',
+        'stabilization-1807-payment-term-retirement',
         'stabilization-1248-price-group-effective-period',
         'stabilization-1281-party-legacy',
         'party-verification-removal',

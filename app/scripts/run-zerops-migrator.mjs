@@ -309,6 +309,20 @@ const main = (requirementsPath, verifyOnly) =>
           requirementsPath === undefined ? [] : ['--requirements', requirementsPath],
         );
       }
+      // The access catalog release is deliberately not published here (#1553). The migrator runs before the
+      // application deploys, and an instance of the previous build cannot read the items a release records:
+      // publication is the last step of a promotion, run once every instance serves the new build
+      // (docs/architecture/DEPLOYMENT.md, Access catalog release). Read-only, this only says whether that
+      // step is still owed, so a forgotten one shows in the migrator's log.
+      yield* runAppScript('scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded']).pipe(
+        Effect.matchEffect({
+          onFailure: () =>
+            Effect.logWarning(
+              'Access catalog release publication is pending or could not be checked. After every instance serves this build, run on this service: cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live',
+            ),
+          onSuccess: () => Effect.logInfo('Access catalog release is current; no publication step is owed'),
+        }),
+      );
       yield* Effect.logInfo('Application migration verification complete', {
         nativeTargets: after.nativeTargets,
         owners: after.plan.owners.map((owner) => ({

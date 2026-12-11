@@ -28,6 +28,8 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
+import { asc, eq } from 'drizzle-orm';
+import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { resolveEffectBffModuleHandler } from '@modern-js/bff-effect/effect';
 import { HttpApi, dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 import {
@@ -61,6 +63,7 @@ import { marketRetirementReservationRecoveryReadApiLive } from '../../api/market
 import { reserveMarketRetirementActionApiLive } from '../../api/reserve-market-retirement-action-server.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { commerceCustomerContextApi, commerceCustomerContextApiContract } from '../../shared/api.ts';
+import { commerceCustomerContextRelations, marketRetirementReservations } from '../../src/database/schema.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 
@@ -76,6 +79,20 @@ export interface MarketRetirementNativeMigrationOptions {
   readonly adminConnectionString: Redacted.Redacted;
   readonly runtimeConnectionString: Redacted.Redacted;
 }
+
+/**
+ * A transport fault at the reservation Action. It starts at the first request of the named operation:
+ * `OUTAGE` never reaches the owner and keeps it unreachable, `LOST_ACK` applies the effect and drops
+ * that one reply, `LOST_ACK_THEN_OUTAGE` applies the effect, drops the reply and stays unreachable.
+ */
+export interface MarketRetirementNativeFault {
+  readonly mode: 'LOST_ACK' | 'LOST_ACK_THEN_OUTAGE' | 'OUTAGE';
+  readonly operation: 'COMMIT' | 'RELEASE' | 'RESERVE';
+}
+
+const reservationOperation = Schema.fromJsonString(
+  Schema.Struct({ operation: Schema.Literals(['COMMIT', 'RELEASE', 'RESERVE']) }),
+);
 
 export class MarketRetirementNativeReceiverError extends Schema.TaggedError<MarketRetirementNativeReceiverError>()(
   'MarketRetirementNativeReceiverError',
@@ -117,6 +134,24 @@ export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNat
     const activated = yield* Ref.make(false);
     const migrated = yield* Ref.make(Option.none<Effect.Success<ReturnType<typeof parseDatabaseConfig>>>());
     const installed = yield* Ref.make(Option.none<Awaited<ReturnType<typeof resolveEffectBffModuleHandler>>>());
+    const fault = yield* Ref.make(Option.none<MarketRetirementNativeFault>());
+    const unreachable = yield* Ref.make(false);
+    const injections = yield* Ref.make(0);
+    const adminConnection = yield* Ref.make(Option.none<Redacted.Redacted>());
+    const faultFor = Effect.fn('MarketRetirementNativeReceiver.faultFor')(function* faultFor(request: Request) {
+      const armed = yield* Ref.get(fault);
+      if (Option.isNone(armed) || !new URL(request.url).pathname.endsWith('/actions/reserve-market-retirement')) {
+        return Option.none<MarketRetirementNativeFault>();
+      }
+      const body = yield* Effect.tryPromise({
+        catch: (cause) => unavailable('request', cause),
+        try: async () => await request.clone().text(),
+      });
+      const decoded = yield* Schema.decodeEffect(reservationOperation)(body).pipe(
+        Effect.mapError((cause) => unavailable('request', cause)),
+      );
+      return armed.value.operation === decoded.operation ? armed : Option.none<MarketRetirementNativeFault>();
+    });
     const ensureOpen = Ref.get(closed).pipe(
       Effect.flatMap((value) => (value ? Effect.fail(unavailable('closed')) : Effect.void)),
     );
@@ -124,17 +159,28 @@ export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNat
       .serve(
         Effect.gen(function* receiveMarketRetirementRequest() {
           const handler = yield* Ref.get(installed);
-          if (Option.isNone(handler) || handler.value === null) {
+          if (Option.isNone(handler) || handler.value === null || (yield* Ref.get(unreachable))) {
             return HttpServerResponse.empty({ status: 503 });
           }
           const request = yield* HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest);
+          const injected = yield* faultFor(request);
+          if (Option.isSome(injected)) {
+            yield* Ref.set(fault, Option.none());
+            yield* Ref.update(injections, (count) => count + 1);
+            yield* Ref.set(unreachable, injected.value.mode !== 'LOST_ACK');
+            if (injected.value.mode === 'OUTAGE') {
+              return HttpServerResponse.empty({ status: 503 });
+            }
+          }
           const response = yield* Effect.tryPromise({
             catch: (cause) => unavailable('request', cause),
             try: dispatchEffectBffRequest.bind(undefined, handler.value.handler, request, {
               prefix: commerceCustomerContextApiContract.apiPrefix,
             }),
           });
-          return HttpServerResponse.fromWeb(response);
+          return Option.isSome(injected)
+            ? HttpServerResponse.empty({ status: 503 })
+            : HttpServerResponse.fromWeb(response);
         }),
       )
       .pipe(Scope.provide(ownedScope));
@@ -353,8 +399,44 @@ export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNat
         if (Number(status) !== 0) {
           return yield* unavailable('migration');
         }
+        yield* Ref.set(adminConnection, Option.some(Redacted.make(pair.admin.connectionString)));
         return yield* Ref.set(migrated, Option.some(pair.runtime));
       }),
+      /**
+       * Read-only owner observation of one disposable Tenant: its durable reservations, oldest first, and how
+       * many armed faults have fired (a lost acknowledgement is otherwise invisible to a successful caller).
+       */
+      observe: Effect.fn('MarketRetirementNativeReceiver.observe')(function* observe(tenantId: string) {
+        const connection = yield* Ref.get(adminConnection);
+        if (Option.isNone(connection)) {
+          return yield* unavailable('request');
+        }
+        const reservations = yield* Effect.scoped(
+          Effect.gen(function* readReservations() {
+            const client = yield* PgClient.make({ url: connection.value }).pipe(Effect.provide(Reactivity.layer));
+            const database = yield* makeWithDefaults({ relations: commerceCustomerContextRelations }).pipe(
+              Effect.provideService(PgClient.PgClient, client),
+            );
+            return yield* database
+              .select({
+                evaluatedAt: marketRetirementReservations.evaluatedAt,
+                lifecycle: marketRetirementReservations.lifecycle,
+                marketResourceId: marketRetirementReservations.marketResourceId,
+                marketRevision: marketRetirementReservations.marketRevision,
+                reservationToken: marketRetirementReservations.marketRetirementReservationId,
+                reservationVersion: marketRetirementReservations.reservationVersion,
+                sourceActionInvocationId: marketRetirementReservations.sourceActionInvocationId,
+              })
+              .from(marketRetirementReservations)
+              .where(eq(marketRetirementReservations.tenantId, tenantId))
+              .orderBy(asc(marketRetirementReservations.createdAt));
+          }),
+        ).pipe(Effect.mapError((cause) => unavailable('request', cause)));
+        return { injectedFaults: yield* Ref.get(injections), reservations };
+      }),
+      /** Arms one fault, or restores a reachable owner. */
+      setFault: (next: Option.Option<MarketRetirementNativeFault>) =>
+        Ref.set(fault, next).pipe(Effect.andThen(Ref.set(unreachable, false))),
     });
   },
 );

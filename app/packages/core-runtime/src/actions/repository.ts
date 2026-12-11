@@ -1,7 +1,7 @@
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { and, eq, gte, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { Cause, Context, DateTime, Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -220,7 +220,10 @@ export interface PrepareActionInvocationInput {
 }
 
 /** One invocation of the principal: by its identifier, or by the idempotency identity its Action recorded it under. */
-type ResolveActionInvocationInput = { readonly principal: TrustedPrincipalContext } & (
+type ResolveActionInvocationInput = {
+  readonly legalEntityScope?: 'required' | undefined;
+  readonly principal: TrustedPrincipalContext;
+} & (
   | { readonly expectedActionKey?: string | undefined; readonly invocationId: string }
   | { readonly expectedActionKey: string; readonly idempotencyKey: string }
 );
@@ -495,6 +498,10 @@ export const recoverSqlTransactionError = <A, E, R>(
     }),
   );
 
+/** Without a selected Legal Entity a pinned resolution matches nothing. */
+const selectedLegalEntityInvocation = ({ legalEntityId }: TrustedPrincipalContext) =>
+  legalEntityId === undefined ? sql`false` : eq(actionInvocations.legalEntityId, legalEntityId);
+
 const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executor, input) => {
   const failureReason = 'Unable to resolve the Action invocation commit state';
   const recovery = readVerifiedGatewayRecovery(input.principal);
@@ -524,6 +531,7 @@ const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executo
               ? undefined
               : eq(actionInvocations.actionKey, input.expectedActionKey),
             eq(actionInvocations.tenantId, input.principal.tenantId),
+            input.legalEntityScope === 'required' ? selectedLegalEntityInvocation(input.principal) : undefined,
             eq(actionInvocations.principalId, recovery?.originalPrincipalId ?? input.principal.principalId),
             ...(recovery === undefined
               ? []

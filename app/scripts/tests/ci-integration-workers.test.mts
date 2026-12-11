@@ -143,7 +143,7 @@ it('launches package and root suites with the assigned lane and propagates failu
       ],
       [
         './packages/core-runtime#2/4',
-        'exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/core-media-s3-storage.test.ts --exclude tests/integration/core-media-recovery-s3.test.ts --exclude tests/integration/core-media-upload-edge.test.ts',
+        'exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/core-media-s3-storage.test.ts --exclude tests/integration/core-media-recovery-s3.test.ts --exclude tests/integration/core-media-upload-edge.test.ts --exclude tests/integration/core-media-restore-verification-s3.test.ts',
       ],
     ] as const) {
       execFileSync('/bin/bash', [script, '--task', task], { env: launchEnvironment });

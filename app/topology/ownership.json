@@ -256,6 +256,24 @@
       }
     },
     {
+      "id": "promotion-contracts",
+      "package": "@app/promotion-contracts",
+      "path": "packages/promotion-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/promotion.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#promotion",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#promotion"
+          ]
+        }
+      }
+    },
+    {
       "id": "storefront-registry-contracts",
       "package": "@app/storefront-registry-contracts",
       "path": "packages/storefront-registry-contracts",

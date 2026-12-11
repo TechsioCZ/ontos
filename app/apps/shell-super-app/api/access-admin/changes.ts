@@ -260,6 +260,21 @@ const plainEntry = (entry: CatalogSnapshotEntry) =>
     entry.fieldClass === undefined ? {} : { fieldClass: entry.fieldClass },
   );
 
+/** One released declaration: the entry's own facts without where it is listed, plus what it rides on. */
+const plainDeclaration = (entry: CatalogSnapshotEntry) => {
+  const { moduleKey: _moduleKey, placement: _placement, ...facts } = plainEntry(entry);
+  return withOptional(
+    withOptional(facts, entry.parentKey === undefined ? {} : { parentKey: entry.parentKey }),
+    entry.ephemeral === undefined ? {} : { ephemeral: entry.ephemeral },
+  );
+};
+
+const plainDeclarationChange = ({ after, before }: AccessChangesItemView['declaration']) =>
+  withOptional(
+    withOptional({}, before === undefined ? {} : { before: plainDeclaration(before) }),
+    after === undefined ? {} : { after: plainDeclaration(after) },
+  );
+
 /** One cell a decision changes, with the role it changes: the before/after a person confirms. */
 const plainCellChange = ({ cell, roleId }: CellChange) => ({
   cell: withOptional(
@@ -307,6 +322,7 @@ const plainChangeFields = (item: AccessChangesItemView) => {
     batchEligible: item.batchEligible,
     capabilityKey: item.capabilityKey,
     catalogSnapshotId: item.catalogSnapshotId,
+    declaration: plainDeclarationChange(item.declaration),
     holders: item.holders.map(plainHolder),
     id: item.id,
     kind: item.kind,
@@ -656,13 +672,12 @@ export const AccessChangesBffLive: Layer.Layer<AccessChangesBff, never, AccessCh
 );
 
 /**
- * The ship gate travels with the surface, so a composition imports one module: provide
- * `AccessChangesWritesClosedLive` now, and `accessChangesWritesProvenLive` only once P14's real-gate
- * suite has proved adopt, decline and undo (see `./write-gate.ts`).
+ * The ship gate travels with the surface, so a composition imports one module and chooses whether the
+ * writes the real-gate suite proves are open (see `./write-gate.ts`).
  */
 export {
   AccessChangesWriteAvailability,
-  AccessChangesWritesClosedLive,
+  AccessChangesWritesProvenLive,
   WRITES_PENDING_REAL_GATE,
 } from './write-gate.ts';
 export type { AccessChangesWriteGate } from './write-gate.ts';

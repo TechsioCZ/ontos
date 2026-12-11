@@ -1,6 +1,7 @@
 import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
 import { SetVariantLocalizedFactsPayloadSchema } from '@app/catalog/api/set-variant-localized-facts-action';
-import { ProductDescriptionSchema, ProductNameSchema } from '@app/catalog/domain/product';
+import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
+import { ProductDescriptionSchema, ProductNameSchema, ProductUuidSchema } from '@app/catalog/domain/product';
 import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { Schema } from 'effect';
@@ -187,3 +188,23 @@ export const SymmyProductPriceGroupFactsSchema = Schema.Array(
   Schema.Struct({ code: identifierValue, priceGroupRef: SymmyPriceGroupRefSchema }),
 ).check(Schema.isMaxLength(SYMMY_PRODUCT_BATCH_MAX_ITEMS));
 export type SymmyProductPriceGroupFacts = typeof SymmyProductPriceGroupFactsSchema.Type;
+
+const sourceKey = CatalogSourceCorrelationSchema.fields;
+
+/**
+ * The Variant ids Catalog holds for the named products of one qualified source, read when the request arrives. They
+ * are facts of the owner, never caller intent: a source Variant record Catalog already holds keeps its id. A named
+ * product Catalog does not hold has no entry.
+ */
+export const SymmyProductCatalogFactsSchema = Schema.Struct({
+  issuerId: sourceKey.issuerId,
+  products: Schema.Array(
+    Schema.Struct({
+      recordId: sourceKey.recordId,
+      variants: Schema.Array(Schema.Struct({ recordId: sourceKey.recordId, variantId: ProductUuidSchema })),
+    }),
+  ).check(Schema.isMaxLength(SYMMY_PRODUCT_BATCH_MAX_ITEMS)),
+  recordNamespace: sourceKey.recordNamespace,
+  routeScope: sourceKey.routeScope,
+});
+export type SymmyProductCatalogFacts = typeof SymmyProductCatalogFactsSchema.Type;

@@ -111,6 +111,69 @@ describe('Content publication over the production HTTP assembly', () => {
   );
 
   it.live(
+    '1451-S02 keeps who saved, who published and who chose a revision as separate recorded facts',
+    () =>
+      Effect.gen(function* separateActors() {
+        const { fixture, post, read } = yield* mountContent(makeContentApiRuntime);
+        const { manager, reader, tenantId } = fixture;
+        const target = yield* environmentTestAccessTarget;
+        // The author also chooses what is shown and reads the records; the publisher holds publication alone.
+        yield* grantTestTenantRoleAccess({
+          ...target,
+          holders: [
+            {
+              capabilityKeys: [...EDIT_KEYS, PREVIEW_KEY, HISTORY_KEY, 'commerce.content.selection.change'],
+              principalId: manager.principalId,
+            },
+            { capabilityKeys: ['commerce.content.publication.publish'], principalId: reader.principalId },
+          ],
+          legalEntityIds: [fixture.legalEntityId],
+          tenantId,
+        });
+        const { contentId } = yield* acceptedBody(
+          CreateContentResultSchema,
+          yield* post(manager, 'create-content', { internalName: 'Terms', kind: 'PAGE' }),
+        );
+        const { variantId } = yield* acceptedBody(
+          CreateVariantResultSchema,
+          yield* post(manager, 'create-variant', { contentId, language: 'cs', scope: { kind: 'TENANT' } }),
+        );
+        const { revisionId } = yield* acceptedBody(
+          SaveRevisionResultSchema,
+          yield* post(manager, 'save-revision', { contentId, document: { blocks: [], title: 'Text' }, variantId }),
+        );
+        yield* acceptedBody(
+          PublishRevisionResultSchema,
+          yield* post(reader, 'publish-revision', { contentId, expectedPublicationVersion: 0, revisionId, variantId }),
+        );
+        const selected = yield* post(manager, 'change-selection', {
+          choice: 'VARIANT',
+          expectedVersion: 0,
+          language: 'cs',
+          target: { kind: 'TENANT' },
+          use: { useKey: 'terms' },
+          variantId,
+        });
+        expect(selected.status, selected.text).toBe(200);
+
+        const preview = yield* acceptedBody(
+          ContentRevisionPreviewResponseSchema,
+          yield* read(manager, 'content-revision-preview', { contentId, revisionId, variantId }),
+        );
+        expect(preview.revision.authorPrincipalId).toBe(manager.principalId);
+        const { events } = yield* acceptedBody(
+          ContentHistoryResponseSchema,
+          yield* read(manager, 'content-history', { contentId }),
+        );
+        expect(events.map(({ principalId, type }) => [type, principalId])).toEqual([
+          ['PUBLICATION', reader.principalId],
+          ['SELECTION', manager.principalId],
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1451-R8 shows a preview and the history only to a currently authorised reader, bound to the exact record',
     () =>
       Effect.gen(function* reads() {

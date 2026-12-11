@@ -129,7 +129,14 @@ export const PartySubjectEligibilityVersion = 'party-concrete-subject.v1' as con
 export const PartyTypeRuleVersion = 'party-subject-type.v1' as const;
 export const PartyDeclaredSubjectEligibilityVersion = 'party-concrete-subject.v2' as const;
 export const PartyDeclaredTypeRuleVersion = 'party-subject-type.v2' as const;
+/**
+ * Set on a source-correlated create that matched the existing Party while the supplied facts (names) differ from
+ * the Party's current facts. Create/ensure is not an update: the Party was left unchanged and the caller must not
+ * treat the effect as a success. Absent means the supplied facts agree or the outcome is not source-correlated.
+ */
+export const PartySuppliedFactsDifferSchema = Schema.optionalKey(Schema.Literal(true));
 export const PartyEvidenceEvaluationSchema = Schema.Struct({
+  suppliedFactsDiffer: PartySuppliedFactsDifferSchema,
   sourceInputFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))),
   evidence: PartySubjectEvidenceListSchema,
   reasonCode: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
@@ -186,6 +193,7 @@ export const PartyCreateOutcomeSchema = Schema.Union([
     decisionRef: PartyMatchDecisionRefSchema,
     outcome: Schema.Literal('MATCHED_EXISTING'),
     partyRef: PartyRefSchema,
+    suppliedFactsDiffer: PartySuppliedFactsDifferSchema,
   }),
   Schema.Struct({
     caseRef: DuplicateCandidateCaseRefSchema,

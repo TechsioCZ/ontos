@@ -20,6 +20,8 @@ import { defineCommercialFeeAction } from './src/actions/define-commercial-fee.a
 import { definePriceAction } from './src/actions/define-price.action.ts';
 import { DefinePriceActionApi } from './shared/apis/define-price-action.ts';
 import { ExactPriceResolutionApi } from './shared/apis/exact-price-resolution.ts';
+import { ExternalPriceSourcePolicyApi } from './shared/apis/external-price-source-policy.ts';
+import { externalPriceSourcePolicyRead } from './src/api/external-price-source-policy.read.ts';
 import { manageCommitmentConfirmationAction } from './src/actions/manage-commitment-confirmation.action.ts';
 import { manageContractualDiscountAction } from './src/actions/manage-contractual-discount.action.ts';
 import { manageExternalPriceSourcePolicyAction } from './src/actions/manage-external-price-source-policy.action.ts';
@@ -112,6 +114,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       'current-supported-currencies': CurrentSupportedCurrenciesApi,
       'define-price-action': DefinePriceActionApi,
       'exact-price-resolution': ExactPriceResolutionApi,
+      'external-price-source-policy': ExternalPriceSourcePolicyApi,
       'price-definition': PriceDefinitionApi,
       'price-group-source-prices': PriceGroupSourcePricesApi,
       'price-result-lookup': PriceResultLookupApi,
@@ -140,14 +143,18 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
     mcp: pricingMcpContribution,
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
-      { apiKey: 'price-definition', operationKey: 'priceDefinition.execute', registration: priceDefinitionRead },
-      { apiKey: 'define-price-action', operationKey: 'definePriceAction.execute', registration: definePriceAction },
-      { apiKey: 'revise-price-action', operationKey: 'revisePriceAction.execute', registration: revisePriceAction },
       {
         apiKey: 'current-supported-currencies',
         operationKey: 'currentSupportedCurrencies.execute',
         registration: currentSupportedCurrenciesRead,
       },
+      { apiKey: 'define-price-action', operationKey: 'definePriceAction.execute', registration: definePriceAction },
+      {
+        apiKey: 'external-price-source-policy',
+        operationKey: 'externalPriceSourcePolicy.execute',
+        registration: externalPriceSourcePolicyRead,
+      },
+      { apiKey: 'price-definition', operationKey: 'priceDefinition.execute', registration: priceDefinitionRead },
       {
         apiKey: 'price-group-source-prices',
         operationKey: 'priceGroupSourcePrices.execute',
@@ -159,6 +166,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         operationKey: 'priceSourceResultLookup.execute',
         registration: priceSourceResultLookupRead,
       },
+      { apiKey: 'revise-price-action', operationKey: 'revisePriceAction.execute', registration: revisePriceAction },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
@@ -380,6 +388,20 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         },
       },
       {
+        condition: 'commerce.pricing.condition.promotion-installed',
+        entrypointKey: currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.pricing.evidence.promotion.current-application-set',
+          'commerce.pricing.evidence.promotion.exact-owner-revision',
+        ],
+        key: 'commerce.pricing.requirement.current-pricing-decision-promotion-replay',
+        provider: {
+          entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
+          moduleId: 'commerce.promotion',
+          schemaVersion: '1',
+        },
+      },
+      {
         condition: 'commerce.pricing.condition.trusted-pricing-purchasing-context',
         entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
         evidence: [
@@ -460,6 +482,20 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         provider: {
           entrypointKey: 'commerce.market-catalog.api.pricing-current-market-evidence',
           moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: 'commerce.pricing.condition.promotion-installed',
+        entrypointKey: manageQuotationAction.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.pricing.evidence.promotion.current-application-set',
+          'commerce.pricing.evidence.promotion.exact-owner-revision',
+        ],
+        key: 'commerce.pricing.requirement.manage-quotation-promotion-replay',
+        provider: {
+          entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
+          moduleId: 'commerce.promotion',
           schemaVersion: '1',
         },
       },

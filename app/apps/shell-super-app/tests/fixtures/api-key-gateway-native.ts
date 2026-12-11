@@ -100,7 +100,7 @@ export interface ApiKeyGatewayNativeFixtureOptions {
 }
 export const ShellNativeRelaySourceSchema = Schema.Struct({
   compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
-  sourceAppId: Schema.Literals([customerContextAppId, marketAppId, 'symmy-integration']),
+  sourceAppId: Schema.Literals([customerContextAppId, marketAppId, 'communications', 'symmy-integration']),
   sourceBuildMarker: Schema.String.check(Schema.isMinLength(1)),
 });
 export const ShellNativeModuleAppIdSchema = Schema.Literals([
@@ -115,6 +115,7 @@ export const ShellNativeModuleAppIdSchema = Schema.Literals([
   'commerce-storefront-api',
   'content',
   marketAppId,
+  'communications',
 ]);
 export const ShellNativeAdditionalRelaySourceSchema = Schema.Struct({
   ...ShellNativeRelaySourceSchema.fields,

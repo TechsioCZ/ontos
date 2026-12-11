@@ -44,6 +44,9 @@
       "path": "../../packages/counterparty-invitation-contracts"
     },
     {
+      "path": "../../packages/catalog-customer-product-contracts"
+    },
+    {
       "path": "../../packages/portal-auth-contracts"
     },
     {

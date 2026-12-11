@@ -11,11 +11,16 @@ import {
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { readVerifiedGatewayCompositionRevision } from '../../../../packages/core-runtime/src/auth/system-principal-context-provenance.ts';
 import { CurrentMarketCatalogRequestSchema } from '../../shared/apis/current-market-catalog.ts';
+import { EligibleMarketTuplesRequestSchema } from '../../shared/apis/eligible-market-tuples.ts';
 import { marketCatalogReadPersistenceForScope } from '../../src/persistence/market-catalog-read-persistence.ts';
+import { marketResolutionPersistenceForScope } from '../../src/persistence/market-resolution-persistence.ts';
 
 const tenantId = 'e3470000-0000-4000-8000-000000000001';
 const sellerId = 'e3470000-0000-4000-8000-000000000003';
+const switchedSellerId = 'e3470000-0000-4000-8000-000000000006';
+const switchedMarketId = 'e3471000-0000-4000-8000-000000000002';
 const principalId = 'e3470000-0000-4000-8000-000000000004';
 const marketId = 'e3471000-0000-4000-8000-000000000001';
 const associationId = 'e3472000-0000-4000-8000-000000000001';
@@ -83,6 +88,53 @@ const currentAt = (database: MarketCatalogTestDatabase, at: string) =>
       const persistence = yield* marketCatalogReadPersistenceForScope(ownerTransaction, scope, compositionRevision);
       const input = Schema.decodeUnknownSync(CurrentMarketCatalogRequestSchema)({ at });
       return yield* persistence.current(input);
+    }),
+  );
+
+/** The same Principal after a Selling Legal Entity switch, or after recovering with a new session. */
+const sessionScope = (legalEntityId: string, session: string): OperationalScope => ({
+  ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    authBindingId: session,
+    authContextRef: `session:${session}`,
+    authMethod: 'session',
+    legalEntityId,
+    principalId,
+    tenantId,
+  }),
+  correlationId: 'market-catalog-owner-reads-postgres',
+});
+
+const readsIn = (database: MarketCatalogTestDatabase, session: OperationalScope) =>
+  database.transaction((transaction) =>
+    Effect.gen(function* readInSession() {
+      const ownerTransaction = yield* installOperationalScope(transaction, session);
+      const persistence = yield* marketCatalogReadPersistenceForScope(ownerTransaction, session, compositionRevision);
+      return {
+        current: yield* persistence.current(
+          Schema.decodeUnknownSync(CurrentMarketCatalogRequestSchema)({ at: '2035-06-01T00:00:00.000Z' }),
+        ),
+        history: yield* persistence.history(marketId),
+      };
+    }),
+  );
+
+const eligibilityAt = (database: MarketCatalogTestDatabase, effectiveAt: string) =>
+  database.transaction((transaction) =>
+    Effect.gen(function* readEligibility() {
+      const ownerTransaction = yield* installOperationalScope(transaction, scope);
+      const persistence = yield* marketResolutionPersistenceForScope(
+        ownerTransaction,
+        scope,
+        readVerifiedGatewayCompositionRevision(scope),
+      );
+      return yield* persistence.load(
+        Schema.decodeUnknownSync(EligibleMarketTuplesRequestSchema)({
+          channel: 'B2B',
+          effectiveAt,
+          sellingLegalEntityRestriction: sellerRef,
+          storefrontRef,
+        }),
+      );
     }),
   );
 
@@ -266,6 +318,9 @@ it.live('reads scheduled Current state and immutable retained history through ru
       expect(historyBeforeRetirement.value.definitions.map(({ revision }) => revision)).toEqual([1, 2]);
       expect(historyBeforeRetirement.value.associations.map(({ revision }) => revision)).toEqual([1, 2]);
 
+      const eligibleBeforeRetirement = yield* eligibilityAt(runtime, '2035-04-01T00:00:00.000Z');
+      expect(eligibleBeforeRetirement.facts).toHaveLength(1);
+
       const retired = oneOutcome(
         yield* scoped(runtime, (transaction) =>
           transaction.execute(
@@ -343,6 +398,51 @@ it.live('reads scheduled Current state and immutable retained history through ru
           previousDefinitionRevisionRef: { resourceId: definitionRevisionOneId },
         });
       }
+
+      // Revalidation after the change: the retired Market is no longer eligible and a proof taken before is stale.
+      const eligibleAfterRetirement = yield* eligibilityAt(runtime, '2035-06-01T00:00:00.000Z');
+      expect(eligibleAfterRetirement.facts.filter(({ lifecycle }) => lifecycle === 'ACTIVE')).toEqual([]);
+      expect(eligibleAfterRetirement.completenessEvidence.ownerRevision).not.toBe(
+        eligibleBeforeRetirement.completenessEvidence.ownerRevision,
+      );
+
+      // A switch to another Selling Legal Entity shows nothing of the retired Market, and that company's own
+      // Market work does not depend on it.
+      const switched = sessionScope(switchedSellerId, 'e3470000-0000-4000-8000-000000000007');
+      const afterSwitch = yield* readsIn(runtime, switched);
+      expect(Option.isNone(afterSwitch.history)).toBe(true);
+      expect(afterSwitch.current.markets).toEqual([]);
+      const switchedCreated = oneOutcome(
+        yield* runtime.transaction((transaction) =>
+          Effect.gen(function* createAfterSwitch() {
+            yield* installOperationalScope(transaction, switched);
+            return yield* transaction.execute(
+              sql`select * from commerce_market_catalog.create_market(
+                ${tenantId}::uuid, ${switchedSellerId}::uuid,
+                ${JSON.stringify({
+                  ...command('e3473000-0000-4000-8000-000000000006'),
+                  channels: ['B2C'],
+                  effectivePeriod: { startsAt: '2035-02-01T00:00:00.000Z' },
+                  jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+                  lifecycle: 'ACTIVE',
+                  marketCode: 'CZ_SWITCHED',
+                  marketId: switchedMarketId,
+                  purpose: 'Another company, same Tenant.',
+                  reason: 'Create a Market after the Selling Legal Entity switch.',
+                  sellingLegalEntityRef: { ...sellerRef, resourceId: switchedSellerId },
+                  supportedLocales: ['cs-CZ'],
+                })}::jsonb)`,
+              'objects',
+            );
+          }),
+        ),
+      );
+      expect(Predicate.isTagged(switchedCreated, 'created')).toBe(true);
+
+      // Switching back on a recovered session reads the same retained history, with nothing of the other company.
+      const recovered = yield* readsIn(runtime, sessionScope(sellerId, 'e3470000-0000-4000-8000-000000000008'));
+      expect(recovered.history).toEqual(retainedHistory);
+      expect(recovered.current.markets.map((market) => market.marketRef.resourceId)).toEqual([marketId]);
     }),
   ),
 );

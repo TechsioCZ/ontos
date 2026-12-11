@@ -92,6 +92,8 @@ const localStorefrontRouteLimits = () =>
 export const localStorefrontValues = (lines: readonly string[]) => {
   const existing = existingValues(lines);
   const defaults = {
+    // How long Customer Context keeps an issued Guest session Current. A local value, not a deployment's.
+    ONTOS_GUEST_SESSION_LIFETIME: '24 hours',
     // Customer Context authenticates its display purchasing context references with it (ADR-0036).
     ONTOS_PURCHASING_CONTEXT_KEY: randomBytes(32).toString('base64'),
     ONTOS_STOREFRONT_CURSOR_KEY: randomBytes(32).toString('base64'),

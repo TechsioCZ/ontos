@@ -52,15 +52,15 @@ const expectedColumns = EffectArray.sort(
 );
 
 const schemaInfrastructureIsValid = (infrastructure: InfrastructureRow): boolean =>
-  infrastructure.table_count === 9 &&
-  infrastructure.force_rls_count === 8 &&
+  infrastructure.table_count === 10 &&
+  infrastructure.force_rls_count === 9 &&
   infrastructure.wrong_owner_count === 0 &&
-  infrastructure.policy_count === 32 &&
-  infrastructure.foreign_key_count === 9 &&
+  infrastructure.policy_count === 36 &&
+  infrastructure.foreign_key_count === 10 &&
   infrastructure.append_only_trigger_count === 6 &&
   infrastructure.identity_trigger_count === 2 &&
   infrastructure.journal_count === 1 &&
-  infrastructure.governed_routine_count === 12 &&
+  infrastructure.governed_routine_count === 14 &&
   infrastructure.unexpected_runtime_routine_count === 0;
 
 const runtimePrivilegesAreValid = (infrastructure: InfrastructureRow): boolean =>
@@ -233,7 +233,9 @@ const verification = Effect.gen(function* verifyPaymentTermCatalogDatabase() {
                 ${'payment_term_catalog.list_current(uuid,uuid,integer,timestamp with time zone)'},
                 ${'payment_term_catalog.reconcile_term(uuid,uuid,jsonb)'},
                 ${'payment_term_catalog.resolve_reference(uuid,uuid,uuid,timestamp with time zone,text)'},
-                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'}
+                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'},
+                ${'payment_term_catalog.lock_term_for_retirement(uuid,uuid,uuid)'},
+                ${'payment_term_catalog.claim_terms_for_retirement(uuid,uuid,jsonb)'}
               )
               and routine.prosecdef
               and routine.proconfig @> array[${'search_path=pg_catalog, pg_temp'}]::text[]
@@ -254,7 +256,9 @@ const verification = Effect.gen(function* verifyPaymentTermCatalogDatabase() {
                 ${'payment_term_catalog.list_current(uuid,uuid,integer,timestamp with time zone)'},
                 ${'payment_term_catalog.reconcile_term(uuid,uuid,jsonb)'},
                 ${'payment_term_catalog.resolve_reference(uuid,uuid,uuid,timestamp with time zone,text)'},
-                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'}
+                ${'payment_term_catalog.retire_term(uuid,uuid,jsonb)'},
+                ${'payment_term_catalog.lock_term_for_retirement(uuid,uuid,uuid)'},
+                ${'payment_term_catalog.claim_terms_for_retirement(uuid,uuid,jsonb)'}
               )) as unexpected_runtime_routine_count,
           has_function_privilege(${'ontos_runtime'}, ${'payment_term_catalog.definition_json(uuid,uuid,uuid,integer)'}, ${'EXECUTE'})
             or has_function_privilege(${'ontos_runtime'}, ${'payment_term_catalog.assert_operation_scope(uuid,uuid)'}, ${'EXECUTE'})

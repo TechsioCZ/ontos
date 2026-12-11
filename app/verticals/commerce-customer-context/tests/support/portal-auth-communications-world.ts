@@ -144,6 +144,7 @@ export { PortalAuthProtectedReleaseResponseSchema } from '@app/portal-auth-contr
 export { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
 export {
   communicationRequestOutbox,
+  session,
   user,
   verification,
 } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
@@ -587,13 +588,15 @@ export const otpChallengeOf = (realm: PostgresRealm) => {
     const second = yield* signIn;
     return { headers: cookieOf(second.headers), subjectId: account?.id ?? '' };
   });
+  /** One more pending sign-in of the same account: its own second-step challenge, beside the earlier one. */
+  const anotherPendingSignIn = signIn.pipe(Effect.map(({ headers }) => cookieOf(headers)));
   const authenticatedSessionCount = realm.database.executor
     .select({ id: session.id })
     .from(session)
     .innerJoin(user, eq(session.userId, user.id))
     .where(and(eq(user.email, email), isNotNull(session.authenticatedAt)))
     .pipe(Effect.map((rows) => rows.length));
-  return { authenticatedSessionCount, pendingChallenge };
+  return { anotherPendingSignIn, authenticatedSessionCount, pendingChallenge };
 };
 
 /** The tables the routed realms of one Tenant left in the shared realm database, removed after the test. */

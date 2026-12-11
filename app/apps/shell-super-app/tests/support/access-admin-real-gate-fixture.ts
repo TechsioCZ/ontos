@@ -149,11 +149,13 @@ export interface AccessAdminCase {
   readonly admin: PgClient.PgClient;
   /**
    * Gives one persona a new role holding exactly these capabilities, in a company or, when none is named, in the tenant
-   * context, and reconciles it into the engine as the owner's command would.
+   * context, and reconciles it into the engine as the owner's command would. The cells are `run` ones unless
+   * other modes are named.
    */
   readonly assignRole: (input: {
     readonly capabilityKeys: readonly string[];
     readonly legalEntityId?: string;
+    readonly modes?: readonly ('approve' | 'propose' | 'run')[];
     readonly persona: Persona;
   }) => Effect.Effect<void>;
   /** The published catalog this case bootstrapped: exactly the declarations the gate can decide. */
@@ -574,7 +576,7 @@ const insertRole = (
     readonly capabilityKeys: readonly string[];
     readonly catalogSnapshotId: string;
     readonly createdBy: string;
-    readonly mode: 'propose' | 'run';
+    readonly modes: readonly ('approve' | 'propose' | 'run')[];
     readonly name: string;
     readonly roleId: string;
     readonly roleRevisionId: string;
@@ -583,11 +585,9 @@ const insertRole = (
   },
 ) =>
   Effect.gen(function* insertRoleRows() {
-    const cells = input.capabilityKeys.map((capabilityKey) => ({
-      capabilityKey,
-      mode: input.mode,
-      selector: { _tag: 'all' as const },
-    }));
+    const cells = input.capabilityKeys.flatMap((capabilityKey) =>
+      input.modes.map((mode) => ({ capabilityKey, mode, selector: { _tag: 'all' as const } })),
+    );
     yield* admin
       .unsafe(
         `insert into core.access_roles (role_id, tenant_id, created_by, name)
@@ -860,14 +860,22 @@ const seedsOf = Effect.gen(function* makePersonaSeeds() {
   return seeds;
 });
 
+interface AccessAdminCaseOptions {
+  /** The older build the tenants are bootstrapped from; the case's catalog stays the current one. */
+  readonly bootstrapCatalog?: (catalog: readonly AccessCatalogModule[]) => readonly AccessCatalogModule[];
+}
+
 /**
  * One case: its own cloned database, its own tenant, the real bootstrap, the seeded personas and the
  * real gate — asked here, and by nothing in this fixture, with a scripted answer.
  */
-export const acquireAccessAdminCase = Effect.gen(function* accessAdminCase() {
+export const acquireAccessAdminCase = Effect.fn('AccessAdminFixture.acquireCase')(function* accessAdminCase(
+  options: AccessAdminCaseOptions = {},
+) {
   const crypto = yield* SecureRandom.SecureRandom;
   const catalog = yield* loadCatalog;
   const declarations = yield* declarationsOf(catalog);
+  const bootstrapCatalog = options.bootstrapCatalog?.(catalog) ?? catalog;
   const seedSuffix = (yield* crypto.uuidV4()).replaceAll('-', '');
   const tenantId = yield* crypto.uuidV4();
   const foreignTenantId = yield* crypto.uuidV4();
@@ -925,7 +933,7 @@ export const acquireAccessAdminCase = Effect.gen(function* accessAdminCase() {
     'bootstrap-owner',
     graph.bootstrap.bootstrapTenantAccess({
       legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)),
-      modules: catalog,
+      modules: bootstrapCatalog,
       scope: yield* scopeFor('owner'),
     }),
   );
@@ -933,7 +941,7 @@ export const acquireAccessAdminCase = Effect.gen(function* accessAdminCase() {
     'bootstrap-foreign-owner',
     graph.bootstrap.bootstrapTenantAccess({
       legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
-      modules: catalog,
+      modules: bootstrapCatalog,
       scope: yield* scopeFor('foreignOwner'),
     }),
   );
@@ -953,7 +961,7 @@ export const acquireAccessAdminCase = Effect.gen(function* accessAdminCase() {
       capabilityKeys: adminKeys,
       catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
       createdBy: ownerPrincipal,
-      mode: 'run',
+      modes: ['run'],
       name: 'P14 company administrator',
       roleId: adminRoleId,
       roleRevisionId: adminRoleRevisionId,
@@ -970,7 +978,7 @@ export const acquireAccessAdminCase = Effect.gen(function* accessAdminCase() {
       capabilityKeys: adminKeys.filter((key) => declarations.get(key)?.modes.includes('propose') === true),
       catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
       createdBy: ownerPrincipal,
-      mode: 'propose',
+      modes: ['propose'],
       name: 'P14 agent proposer',
       roleId: agentRoleId,
       roleRevisionId: agentRoleRevisionId,
@@ -1071,7 +1079,7 @@ export const acquireAccessAdminCase = Effect.gen(function* accessAdminCase() {
         capabilityKeys: input.capabilityKeys,
         catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
         createdBy: ownerPrincipal,
-        mode: 'run',
+        modes: input.modes ?? ['run'],
         name: `P14 role ${role.roleId}`,
         scopeId,
         tenantId,
@@ -1123,12 +1131,13 @@ const casePlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 export const withAccessAdminCase = <Value, Failure>(
   run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>,
-) => acquireAccessAdminCase.pipe(Effect.flatMap(run), Effect.provide(casePlatform), Effect.scoped);
+  options: AccessAdminCaseOptions = {},
+) => acquireAccessAdminCase(options).pipe(Effect.flatMap(run), Effect.provide(casePlatform), Effect.scoped);
 
 export const SharedAccessAdminCase = Context.Service<AccessAdminCase>('AccessAdminFixture.SharedAccessAdminCase');
 
 /** Read-only scenarios can share one clone; suites that change intent use withAccessAdminCase. */
-export const sharedAccessAdminCaseLayer = Layer.effect(SharedAccessAdminCase, acquireAccessAdminCase).pipe(
+export const sharedAccessAdminCaseLayer = Layer.effect(SharedAccessAdminCase, acquireAccessAdminCase()).pipe(
   Layer.provideMerge(casePlatform),
   Layer.provide(templateDatabaseLayer),
 );

@@ -51,6 +51,11 @@ export { LegalEntityCandidatesLive } from '../access/enforcement/legal-entities.
 export { AccessWorkloadBindingSourceLive } from '../access/workloads/bindings.ts';
 export { AccessWorkloadBindingStoreLive } from '../access/workloads/binding-store.ts';
 export { AccessDecisionLive } from '../access/enforcement/service.ts';
+export { actionMandateDispatchLayer } from '../access/approvals/action-mandate-dispatch.ts';
+export { MandateDispatchPortsLive } from '../access/approvals/mandate-dispatch-live.ts';
+export { ApprovalStoreLive } from '../access/approvals/drizzle-store.ts';
+export { FrozenCommandsLive } from '../access/approvals/frozen-command-drizzle-store.ts';
+export { AccessChangesStoreLive } from '../access/changes/persistence/drizzle-store.ts';
 export { TenantIntentLoaderLive } from '../access/intent/tenant-intent-loader.ts';
 export { ModuleEntrypointGatewayLive } from '../modules/module-entrypoint-gateway.ts';
 export { ModuleStateGateLive } from '../modules/module-state-gate.ts';

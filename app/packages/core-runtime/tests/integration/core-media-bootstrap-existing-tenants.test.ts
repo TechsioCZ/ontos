@@ -1,8 +1,13 @@
 import { v1 } from '@authzed/authzed-node';
+import { fileURLToPath } from 'node:url';
+
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from 'effect';
+import type { Scope } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { ChildProcess, ChildProcessSpawner } from 'effect/process';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
@@ -12,11 +17,22 @@ import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
 } from '../../src/access/compiler/spice-db-compiler.ts';
+import { AccessChangesCommands, AccessChangesCommandsLive } from '../../src/access/changes/commands.ts';
+import type { AccessChangesItemView, AccessChangesView } from '../../src/access/changes/commands.ts';
 import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
+import { AccessReleasePublicationStoreLive } from '../../src/access/changes/persistence/publication-store.ts';
+import type { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
+import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
+import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
+import { planRoleCellEdit } from '../../src/access/changes/role-edits.ts';
+import { writeRoleCreation, writeRoleRevision } from '../../src/access/changes/role-revision.ts';
+import { AccessPeopleStore, AccessPeopleStoreLive } from '../../src/access/intent/people-store.ts';
+import type { Cell } from '../../src/access/model.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
+import type { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { TenantAccessBootstrapLive } from '../../src/access/bootstrap/bootstrap-tenant-access.ts';
 import {
@@ -28,9 +44,18 @@ import {
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { makeSpiceDbDecisionCheckPort } from '../../src/access/decision/spicedb-check-port.ts';
 import { spiceDbTransport } from '#spicedb-transport';
-import { ModuleKeySchema, RecordKeySchema } from '../../src/access/ids.ts';
+import {
+  CapabilityKeySchema,
+  CatalogSnapshotIdSchema,
+  CurrencyCodeSchema,
+  ModuleKeySchema,
+  RecordKeySchema,
+  RoleIdSchema,
+  RoleRevisionIdSchema,
+  TenantIdSchema,
+} from '../../src/access/ids.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
-import type { ModuleKey, RecordKey } from '../../src/access/ids.ts';
+import type { CatalogSnapshotId, ModuleKey, RecordKey } from '../../src/access/ids.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
@@ -50,7 +75,10 @@ import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import { reconcileStageContextBootstraps } from '../../src/install/stage-context-bootstrap.ts';
 import type { StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
 import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
-import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
+import { insertMembership, insertRoleWithCells, tenantScopeIdOf } from '../support/access-scenarios/scenario.ts';
+import { makeTestDatabaseFromClient, makeTestPgClient, makeTestPgSession } from '../support/database.ts';
+import { startPostgresFaultProxy } from '../support/postgres-fault-proxy.ts';
+import type { PostgresFaultProxy } from '../support/postgres-fault-proxy.ts';
 
 /*
  * A tenant that existed before Core Media, against the stage bootstrap path (lane d20-08, fnd-bootstrap-existing-tenants).
@@ -58,6 +86,10 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  * activated as a business module. This suite runs the real stage bootstrap twice over one real PostgreSQL and one
  * real SpiceDB, first with the catalog of the release before Core Media and then with the catalog that carries it, and
  * states exactly what the second run does and does not give a tenant that already holds a published release.
+ *
+ * The same installation then proves the way forward (#1553, #1777): a promotion publishes a later release,
+ * each tenant is offered its own changes in Novinky, and only a person's adoption grants anything, with the
+ * role edits and revocations people made in between left standing.
  */
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
@@ -130,35 +162,36 @@ const modules: readonly AccessCatalogModule[] = [
 const readCarrier = { accessDeclaration: decodeAccessDeclarationOrThrow(read, readEntrypoint) };
 
 const owner = uid(2);
-const colleague = uid(3);
 const unassigned = uid(4);
-const company = uid(5);
 
-/** One operator accounts file entry: an owner, a colleague who holds "Plný přístup", and a plain account. */
-const tenantBootstrap = (tenantId: string): StageTenantBootstrap => ({
+/**
+ * One operator accounts file entry: an owner, a colleague who holds "Plný přístup", and a plain account.
+ * A second tenant of one installation passes an offset, so its people and company are its own.
+ */
+const tenantBootstrap = (tenantId: string, moduleKey = MODULE, offset = 0): StageTenantBootstrap => ({
   accounts: [
     {
-      authBindingId: uid(11),
+      authBindingId: uid(offset + 11),
       displayName: 'Owner',
       owner: true,
-      principalId: owner,
+      principalId: uid(offset + 2),
       providerUserId: `auth-owner-${tenantId}`,
       roles: [],
     },
     {
-      authBindingId: uid(12),
+      authBindingId: uid(offset + 12),
       displayName: 'Colleague',
       owner: false,
-      principalId: colleague,
+      principalId: uid(offset + 3),
       providerUserId: `auth-colleague-${tenantId}`,
       roles: ['full_access'],
     },
     // A named account the operator gave no role: it is a person of the tenant file and holds nothing.
     {
-      authBindingId: uid(13),
+      authBindingId: uid(offset + 13),
       displayName: 'Unassigned',
       owner: false,
-      principalId: unassigned,
+      principalId: uid(offset + 4),
       providerUserId: `auth-unassigned-${tenantId}`,
       roles: [],
     },
@@ -167,13 +200,13 @@ const tenantBootstrap = (tenantId: string): StageTenantBootstrap => ({
     defaultLocale: 'cs',
     displayName: 'Stage tenant',
     legalEntity: {
-      legalEntityId: company,
+      legalEntityId: uid(offset + 5),
       legalName: 'Stage tenant s.r.o.',
       registrationCountry: 'CZ',
-      registrationNumber: 'STAGE-0001',
+      registrationNumber: `STAGE-${offset}`,
     },
-    moduleKey: MODULE,
-    moduleStateId: uid(21),
+    moduleKey,
+    moduleStateId: uid(offset + 21),
     slug: `stage-tenant-${tenantId.slice(-4)}`,
     tenantId,
   },
@@ -206,8 +239,19 @@ const failClosed = <A>(effect: Effect.Effect<A, StageFailure>): Effect.Effect<A>
     Effect.catchTag('StageFailure', (refused) => Effect.die(new Error(`stage bootstrap refused: ${refused.reason}`))),
   );
 
+/** The services a suite may ask of an installation. */
+type StageServices =
+  | AccessChangesCommands
+  | AccessChangesStore
+  | AccessPeopleStore
+  | AccessProjectionWriter
+  | AccessReleasePublicationStore
+  | TenantIntentLoader;
+
 interface Stage {
   readonly admin: PgClient.PgClient;
+  /** The administrative connection of this case's own database, which the publish command reads. */
+  readonly adminUrl: string;
   /** One protected capability of the release, asked the way an entrypoint asks it. */
   readonly decide: (input: {
     readonly carrier: { readonly accessDeclaration: ReturnType<typeof decodeAccessDeclarationOrThrow> };
@@ -227,11 +271,22 @@ interface Stage {
     input: Parameters<typeof reconcileStageContextBootstraps>[0],
     release: readonly AccessCatalogModule[],
   ) => Effect.Effect<readonly { readonly owner: boolean; readonly principalId: string }[], StageFailure>;
+  /** Runs an effect over this installation's services: commands, stores and publication. */
+  readonly run: <Value, Failure>(effect: Effect.Effect<Value, Failure, StageServices>) => Effect.Effect<Value, Failure>;
   /** The case's own tenant: random, so no case reads another case's tuples in the shared engine. */
   readonly tenantId: string;
+  /** A fresh identifier for whatever else a case creates. */
+  readonly uuid: Effect.Effect<string>;
 }
 
-const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, Failure>) =>
+/** What a case may ask of the platform beside the installation: files and processes of its own. */
+type PlatformServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner;
+
+const withStage = <Value, Failure>(
+  run: (stage: Stage) => Effect.Effect<Value, Failure, PlatformServices>,
+  /** Puts something between the installation's runtime role and PostgreSQL, as a fault case does. */
+  route: (runtimeUrl: string) => Effect.Effect<string, never, Scope.Scope> = Effect.succeed,
+) =>
   Effect.gen(function* stageScenario() {
     const crypto = yield* SecureRandom.SecureRandom;
     const [connections, spiceDb] = yield* Effect.all([loadDatabaseConnectionPair(), loadSpiceDbConfig()], {
@@ -249,9 +304,10 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
     // The whole committed schema; the stage bootstrap creates the tenant's identity rows itself, so the suite
     // seeds nothing.
     yield* createTemplateDatabase(admin);
-    const runtime = yield* makeTestPgClient(replacedDatabase(connections.runtime.connectionString, database), {
-      maxConnections: 2,
-    });
+    const runtime = yield* makeTestPgClient(
+      yield* route(replacedDatabase(connections.runtime.connectionString, database)),
+      { maxConnections: 2 },
+    );
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
     // The suite owns the engine's schema, so it starts from exactly the v2 definitions Core serves.
     yield* Effect.acquireUseRelease(
@@ -277,11 +333,14 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
     const journal = AccessWriteJournalStoreLive.pipe(Layer.provide(platforms));
     const changes = AccessChangesStoreLive.pipe(Layer.provide(platforms));
     const memberships = AccessMembershipStoreLive.pipe(Layer.provide(platforms));
-    const stores = Layer.mergeAll(platforms, intent, journal, changes, memberships);
+    const publication = AccessReleasePublicationStoreLive.pipe(Layer.provide(platforms));
+    const people = AccessPeopleStoreLive.pipe(Layer.provide(platforms));
+    const stores = Layer.mergeAll(platforms, intent, journal, changes, memberships, publication, people);
     const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(stores));
     const writer = AccessProjectionWriterLive.pipe(Layer.provide(stores));
     const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, catalog, writer)));
-    const base = Layer.mergeAll(stores, catalog, writer, bootstrap);
+    const commands = AccessChangesCommandsLive.pipe(Layer.provide(Layer.mergeAll(stores, writer)));
+    const base = Layer.mergeAll(stores, catalog, writer, bootstrap, commands);
     const ports = Layer.mergeAll(
       AccessIntentLive,
       AccessDecisionLogLive,
@@ -296,6 +355,7 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
     const projectionWriter = Context.get(context, AccessProjectionWriter);
     return yield* run({
       admin,
+      adminUrl: replacedDatabase(connections.admin.connectionString, database),
       decide: ({ carrier, principalId, target, tenantId }) =>
         Effect.flatMap(scopeFor(tenantId, principalId), (scope) =>
           gate.decide(
@@ -309,9 +369,29 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
           Effect.mapError(asStageFailure),
           Effect.provide(context),
         ),
+      run: (effect) => Effect.provide(effect, context),
       tenantId: yield* crypto.uuidV4(),
+      uuid: crypto.uuidV4().pipe(Effect.orDie),
     });
   }).pipe(Effect.scoped);
+
+/** A case whose installation reaches PostgreSQL through the fault proxy. */
+const withFaultyStage = <Value, Failure>(
+  run: (stage: Stage, proxy: PostgresFaultProxy) => Effect.Effect<Value, Failure, PlatformServices>,
+) =>
+  Effect.gen(function* faultyStage() {
+    let proxy: PostgresFaultProxy | undefined;
+    return yield* withStage(
+      (stage) => (proxy === undefined ? Effect.die(new Error('No proxy was started')) : run(stage, proxy)),
+      (url) =>
+        startPostgresFaultProxy(url).pipe(
+          Effect.map((started) => {
+            proxy = started;
+            return started.url;
+          }),
+        ),
+    );
+  });
 
 /** A release's Core Media module: the real upload, confirm, rename and metadata read declarations. */
 const mediaModule: AccessCatalogModule = {
@@ -421,5 +501,1182 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           }),
         ),
     );
+    suite.effect(
+      'a later release offers that tenant the Core Media capabilities in Novinky, and only adopting them grants them (#1553)',
+      () =>
+        withStage((stage) =>
+          Effect.gen(function* existingTenantAdopts() {
+            const { tenantId } = stage;
+            yield* stage
+              .reconcile({ retiredTenants: [], tenants: [tenantBootstrap(tenantId)] }, modules)
+              .pipe(failClosed);
+            // The deployed build now declares Core Media and derives its installation row.
+            yield* stage
+              .reconcile({ retiredTenants: [], tenants: [tenantBootstrap(tenantId)] }, releaseWithMedia)
+              .pipe(failClosed);
+
+            // The promotion step publishes the successor release and records the tenant's pending items.
+            const published = yield* stage.run(publishAccessCatalogRelease({ modules: releaseWithMedia }));
+            expect(published.outcome).toBe('published');
+            expect(published.recordedItems).toBe(decisionInputs.length + 2);
+            for (const input of decisionInputs) {
+              // Publication grants nothing.
+              expect((yield* stage.decide({ ...input, principalId: owner, tenantId })).outcome).toBe('DENIED');
+            }
+            const again = yield* stage.run(publishAccessCatalogRelease({ modules: releaseWithMedia }));
+            expect([again.outcome, again.recordedItems]).toEqual(['unchanged', 0]);
+
+            const scope = yield* scopeFor(tenantId, owner);
+            const commands = yield* stage.run(AccessChangesCommands);
+            const view = yield* commands.read(scope);
+            expect(view.items.map(({ kind, status }) => `${kind} ${status}`)).toEqual(
+              view.items.map(() => 'new pending'),
+            );
+            const itemIds = view.items.map(({ id }) => id);
+            const preview = yield* commands.preview(scope, { itemIds, mode: 'adopt' });
+            yield* commands.adopt(scope, {
+              catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+              idempotencyKey: 'core-media-batch',
+              itemIds,
+              previewToken: preview.token,
+            });
+
+            for (const input of decisionInputs) {
+              expect((yield* stage.decide({ ...input, principalId: owner, tenantId })).outcome).toBe('ALLOWED');
+            }
+            // A person without a role still holds nothing.
+            const denied = yield* stage.decide({ carrier: uploadCarrier, principalId: unassigned, tenantId });
+            expect(denied.outcome).toBe('DENIED');
+          }),
+        ),
+    );
   },
 );
+
+// ---------------------------------------------------------------------------------------------
+// Later releases on existing tenants
+// ---------------------------------------------------------------------------------------------
+
+const ASSORTMENT = 'commerce.assortment';
+const PARTY_READ = 'party.registry.party.read';
+const PARTY_CHANGE = 'party.registry.party.change';
+const TAG_CHANGE = 'party.registry.tag.change';
+const NOTE_ADD = 'party.registry.note.add';
+const PARTY_EXPORT = 'party.registry.party.export';
+const RULE_READ = 'commerce.assortment.rule.read';
+const RULE_NOTE = 'commerce.assortment.rule.note';
+const SHELL_READ = 'core.shell.composition.read';
+
+const entrypointOf = (moduleKey: string, entrypointKey: string, access: 'read' | 'write') =>
+  defineTenantModuleEntrypoint({
+    access,
+    authorization: { kind: 'protected' },
+    entrypointKey,
+    moduleKey,
+    role: access === 'read' ? 'api' : 'action',
+  });
+
+interface Declared {
+  readonly access: 'read' | 'write';
+  readonly declaration: AccessDeclarationInput;
+  readonly entrypointKey: string;
+  readonly moduleKey: string;
+}
+
+const declared = (
+  key: string,
+  input: Partial<AccessDeclarationInput> & { readonly moduleKey?: string } = {},
+): Declared => {
+  const { moduleKey = MODULE, ...declaration } = input;
+  const kind = declaration.kind ?? 'action';
+  return {
+    access: kind === 'read' || kind === 'export' ? 'read' : 'write',
+    declaration: {
+      key,
+      kind,
+      modes: ['run'],
+      placement: { group: 'parties', level: 'basic' },
+      risk: 'routine',
+      selectors: [],
+      ...declaration,
+    },
+    entrypointKey: `${moduleKey}.${kind === 'read' || kind === 'export' ? 'api' : 'action'}.${key.split('.').slice(-2).join('-')}`,
+    moduleKey,
+  };
+};
+
+const composition = (values: readonly Declared[]): readonly AccessCatalogModule[] =>
+  [...new Set(values.map(({ moduleKey }) => moduleKey))].map((moduleId) => ({
+    descriptors: values
+      .filter(({ moduleKey }) => moduleKey === moduleId)
+      .map((value) => ({
+        accessDeclaration: value.declaration,
+        entrypoint: entrypointOf(value.moduleKey, value.entrypointKey, value.access),
+      })),
+    moduleId,
+  }));
+
+const releaseCarrierOf = (value: Declared) => ({
+  accessDeclaration: decodeAccessDeclarationOrThrow(
+    value.declaration,
+    entrypointOf(value.moduleKey, value.entrypointKey, value.access),
+  ),
+});
+
+const shellRead = declared(SHELL_READ, { kind: 'read', moduleKey: 'core.shell' });
+const partyRead = declared(PARTY_READ, { kind: 'read' });
+const partyChange = declared(PARTY_CHANGE, { modes: ['run', 'propose'], risk: 'sensitive' });
+const tagChange = declared(TAG_CHANGE, { modes: ['run', 'propose'] });
+const ruleRead = declared(RULE_READ, { kind: 'read', moduleKey: ASSORTMENT });
+const noteAdd = declared(NOTE_ADD);
+const partyExport = declared(PARTY_EXPORT, { kind: 'export', risk: 'sensitive' });
+const ruleNote = declared(RULE_NOTE, { moduleKey: ASSORTMENT });
+
+/** The build every tenant of these cases started on. */
+const FIRST_BUILD = composition([shellRead, partyRead, partyChange, tagChange]);
+
+const releaseCarriers = {
+  [NOTE_ADD]: releaseCarrierOf(noteAdd),
+  [PARTY_CHANGE]: releaseCarrierOf(partyChange),
+  [PARTY_EXPORT]: releaseCarrierOf(partyExport),
+  [PARTY_READ]: releaseCarrierOf(partyRead),
+  [TAG_CHANGE]: releaseCarrierOf(tagChange),
+};
+
+interface Tenant {
+  readonly owner: string;
+  readonly scope: OperationalScope;
+  readonly tenantId: string;
+}
+
+const bootstrapTenant = Effect.fnUntraced(function* bootstrapTenantEffect(
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  input: { readonly moduleKey?: string; readonly offset: number; readonly tenantId?: string },
+) {
+  const tenantId = input.tenantId ?? (yield* stage.uuid);
+  yield* stage
+    .reconcile(
+      { retiredTenants: [], tenants: [tenantBootstrap(tenantId, input.moduleKey ?? MODULE, input.offset)] },
+      build,
+    )
+    .pipe(failClosed);
+  const tenantOwner = uid(input.offset + 2);
+  const tenant: Tenant = { owner: tenantOwner, scope: yield* scopeFor(tenantId, tenantOwner), tenantId };
+  return tenant;
+});
+
+const gateOutcome = (stage: Stage, tenant: Tenant, key: keyof typeof releaseCarriers) =>
+  stage
+    .decide({ carrier: releaseCarriers[key], principalId: tenant.owner, tenantId: tenant.tenantId })
+    .pipe(Effect.map((decision) => decision.outcome));
+
+const PUBLISH_COMMAND = fileURLToPath(
+  new URL('../../../../scripts/authorization-catalog-publish.mts', import.meta.url),
+);
+const jsonOf = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** Everything a run printed, in one text. */
+const printedBy = (result: PublishRun) => `${result.stdout}${result.stderr}`;
+
+interface PublishRun {
+  readonly status: number;
+  readonly stderr: string;
+  readonly stdout: string;
+}
+
+/** Starts the publish command in its own process, over this case's database and a build's artifact. */
+const spawnPublishCommand = Effect.fnUntraced(function* spawnPublishCommandEffect(
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  args: readonly string[],
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const root = yield* fileSystem.makeTempDirectoryScoped();
+  yield* fileSystem.makeDirectory(path.join(root, 'topology'));
+  yield* fileSystem.writeFileString(
+    path.join(root, 'topology', 'authorization-catalog.json'),
+    jsonOf({ modules: build, schemaVersion: 1 }),
+  );
+  return yield* spawner.spawn(
+    ChildProcess.make(process.execPath, [PUBLISH_COMMAND, ...args, '--root', root], {
+      env: { DATABASE_ADMIN_URL: stage.adminUrl },
+      stdin: 'ignore',
+    }),
+  );
+});
+
+/** The publish command as the promotion runs it, to its end. */
+const runPublishCommand = Effect.fnUntraced(function* runPublishCommandEffect(
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  args: readonly string[],
+) {
+  const handle = yield* spawnPublishCommand(stage, build, args);
+  const [stdout, stderr, status] = yield* Effect.all(
+    [
+      Stream.mkString(handle.stdout.pipe(Stream.decodeText())),
+      Stream.mkString(handle.stderr.pipe(Stream.decodeText())),
+      handle.exitCode,
+    ],
+    { concurrency: 3 },
+  );
+  const result: PublishRun = { status: Number(status), stderr, stdout };
+  return result;
+}, Effect.scoped);
+
+const publish = (
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  superseded: 'keep' | 'publish' | 'refuse' = 'refuse',
+  more: { readonly acceptFrozen?: readonly string[]; readonly check?: boolean } = {},
+) => stage.run(publishAccessCatalogRelease({ modules: build, superseded, ...more }));
+
+const commandsOf = (stage: Stage) => stage.run(AccessChangesCommands);
+const storeOf = (stage: Stage) => stage.run(AccessChangesStore);
+
+const viewOf = (stage: Stage, tenant: Tenant) =>
+  commandsOf(stage).pipe(Effect.flatMap((commands) => commands.read(tenant.scope)));
+
+const itemOf = (view: AccessChangesView, capabilityKey: string, kind: string): AccessChangesItemView => {
+  const item = view.items.find((one) => one.capabilityKey === capabilityKey && one.kind === kind);
+  if (item === undefined) {
+    throw new Error(
+      `No ${kind} item for ${capabilityKey} among ${view.items.map((one) => one.capabilityKey).join(', ')}`,
+    );
+  }
+  return item;
+};
+
+/** The tenant's one bootstrapped role with the cells it holds now. */
+const fullAccessRole = Effect.fnUntraced(function* fullAccessRoleEffect(stage: Stage, tenant: Tenant) {
+  const state = yield* (yield* storeOf(stage)).loadTenantChanges(tenant.scope);
+  const [role] = state.roles;
+  if (role === undefined) {
+    return yield* Effect.die(new Error('The tenant has no role'));
+  }
+  return { ...role, revisions: state.revisions.length };
+});
+
+/** Every role of the tenant with the revision it holds now. */
+const rolesOf = (stage: Stage, tenant: Tenant) =>
+  storeOf(stage).pipe(
+    Effect.flatMap((store) => store.loadTenantChanges(tenant.scope)),
+    Effect.map(({ roles }) => roles),
+  );
+
+/** One save in the role editor: the production write, with the compile check it runs first. */
+const saveInEditor = Effect.fnUntraced(function* saveInEditorEffect(
+  stage: Stage,
+  tenant: Tenant,
+  save: {
+    readonly additions: (cells: readonly Cell[]) => readonly Cell[];
+    readonly releaseId: CatalogSnapshotId;
+    readonly removals: (cells: readonly Cell[]) => readonly Cell[];
+    readonly roleId: string;
+  },
+) {
+  const role = (yield* rolesOf(stage, tenant)).find(({ role: held }) => held.id === save.roleId);
+  const edit =
+    role === undefined
+      ? undefined
+      : planRoleCellEdit(
+          role,
+          save.additions(role.revision.cells),
+          save.removals(role.revision.cells),
+          yield* stage.uuid,
+        );
+  if (edit === undefined) {
+    return yield* Effect.die(new Error('The save changes nothing'));
+  }
+  return yield* stage.run(
+    writeRoleRevision({
+      catalogSnapshotId: save.releaseId,
+      decidedAt: yield* DateTime.nowAsDate,
+      edit: { ...edit, targetRevisionId: RoleRevisionIdSchema.make(edit.targetRevisionId) },
+      scope: tenant.scope,
+    }),
+  );
+});
+
+/** The cells of the party read capability, which the freeze case revokes. */
+const partyReadCells = (cells: readonly Cell[]) => cells.filter(({ capabilityKey }) => capabilityKey === PARTY_READ);
+
+/** A cell with the ceiling a delegated role needs once its capability handles money. */
+const withCeiling = (cell: Cell): Cell => ({
+  ...cell,
+  amountCeiling: { currency: CurrencyCodeSchema.make('CZK'), limitMinor: 50_000 },
+});
+
+/** What the gate answers one person for one capability, with the reasons it gives. */
+const answerFor = (stage: Stage, tenant: Tenant, principalId: string, key: keyof typeof releaseCarriers) =>
+  stage
+    .decide({ carrier: releaseCarriers[key], principalId, tenantId: tenant.tenantId })
+    .pipe(Effect.map(({ outcome, reasons }) => `${outcome} ${reasons.map(({ code }) => code).join(',')}`));
+
+const held = (cells: readonly Cell[]) => cells.map((cell) => `${cell.capabilityKey} ${cell.mode}`).toSorted();
+
+/** A person's own edit of the role, through the role editor's write path. */
+const editRole = Effect.fnUntraced(function* editRoleEffect(
+  stage: Stage,
+  tenant: Tenant,
+  removed: (cell: Cell) => boolean,
+) {
+  const store = yield* storeOf(stage);
+  const role = yield* fullAccessRole(stage, tenant);
+  const release = yield* store.loadPublishedCatalog();
+  const edit = planRoleCellEdit(
+    role,
+    [],
+    role.revision.cells.filter(removed),
+    RoleRevisionIdSchema.make(yield* stage.uuid),
+  );
+  if (edit === undefined) {
+    return yield* Effect.die(new Error('The edit changes nothing'));
+  }
+  yield* store.recordRoleRevision({
+    catalogSnapshotId: Option.getOrThrow(release).id,
+    decidedAt: yield* DateTime.nowAsDate,
+    edit: { ...edit, targetRevisionId: RoleRevisionIdSchema.make(edit.targetRevisionId) },
+    scope: tenant.scope,
+  });
+  return yield* stage.project(tenant.scope);
+});
+
+/** The keys the people store declares for one release, with what a named role carried over. */
+const releaseKeys = (stage: Stage, tenant: Tenant, role: { readonly catalogSnapshotId: string }, roleId?: string) =>
+  stage.run(AccessPeopleStore).pipe(
+    Effect.flatMap((people) =>
+      people.loadCatalogSnapshot(tenant.scope, CatalogSnapshotIdSchema.make(role.catalogSnapshotId), roleId),
+    ),
+    Effect.map(Option.match({ onNone: () => [], onSome: (found) => found.entries.map(({ key }) => key) })),
+    Effect.orDie,
+  );
+
+/** Preview, then decide with the token and the effect the person was shown. */
+const adopt = Effect.fnUntraced(function* adoptEffect(
+  stage: Stage,
+  tenant: Tenant,
+  item: AccessChangesItemView,
+  idempotencyKey: string,
+) {
+  const commands = yield* commandsOf(stage);
+  const preview = yield* commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' });
+  const input = {
+    catalogSnapshotId: (yield* viewOf(stage, tenant)).release?.catalogSnapshotId ?? '',
+    idempotencyKey,
+    itemIds: [item.id],
+    previewToken: preview.token,
+  };
+  return yield* commands.adopt(
+    tenant.scope,
+    item.namedEffect === undefined ? input : { ...input, namedEffect: item.namedEffect },
+  );
+});
+
+const undo = Effect.fnUntraced(function* undoEffect(
+  stage: Stage,
+  tenant: Tenant,
+  item: AccessChangesItemView,
+  idempotencyKey: string,
+) {
+  const commands = yield* commandsOf(stage);
+  const preview = yield* commands.preview(tenant.scope, { itemIds: [item.id], mode: 'undo' });
+  return yield* commands.undo(tenant.scope, {
+    catalogSnapshotId: (yield* viewOf(stage, tenant)).release?.catalogSnapshotId ?? '',
+    idempotencyKey,
+    itemIds: [item.id],
+    previewToken: preview.token,
+  });
+});
+
+/** The publisher's backend waiting for the lock a test holds, once the run has reached that insert. */
+const heldPublisher = `select pid from pg_stat_activity where datname = current_database() and wait_event = 'advisory'`;
+
+/** Runs the publish command and kills its process while it records the items of `tenantId`. */
+const killPublisherAtTenant = Effect.fnUntraced(function* killPublisherAtTenantEffect(
+  stage: Stage,
+  build: readonly AccessCatalogModule[],
+  tenantId: string,
+) {
+  yield* stage.admin.unsafe(
+    `create function public.hold_item() returns trigger language plpgsql as
+       $$ begin if new.tenant_id = '${tenantId}' then perform pg_advisory_xact_lock(4217); end if; return new; end $$`,
+  );
+  yield* stage.admin.unsafe(
+    'create trigger hold_item before insert on core.access_change_items for each row execute function public.hold_item()',
+  );
+  const holder = yield* makeTestPgSession(stage.adminUrl);
+  yield* holder.unsafe('select pg_advisory_lock(4217)');
+  const handle = yield* spawnPublishCommand(stage, build, ['--application-live']);
+  yield* Effect.sleep('100 millis').pipe(
+    Effect.andThen(() => stage.admin.unsafe(heldPublisher)),
+    Effect.repeat({ until: (rows) => rows.length > 0 }),
+    TestClock.withLive,
+  );
+  yield* handle.kill({ killSignal: 'SIGKILL' });
+  // The orphaned backend is ended before the lock is released, as a lost client's would be.
+  yield* stage.admin.unsafe(`select pg_terminate_backend(held.pid) from (${heldPublisher}) held`);
+}, Effect.scoped);
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release on existing tenants', (suite) => {
+  suite.effect(
+    'informs each tenant of its own changes and never gives back what people changed or revoked',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* customizedTenant() {
+          const customized = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const other = yield* bootstrapTenant(stage, composition([shellRead, ruleRead]), {
+            moduleKey: ASSORTMENT,
+            offset: 100,
+          });
+          // A person narrows the role before the release: proposing the sensitive action is taken out.
+          yield* editRole(stage, customized, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
+          const beforeRelease = held((yield* fullAccessRole(stage, customized)).revision.cells);
+
+          // The next build: the action gains a mode at the same risk, the read becomes sensitive.
+          const nextBuild = composition([
+            shellRead,
+            declared(PARTY_READ, { kind: 'read', risk: 'sensitive' }),
+            declared(PARTY_CHANGE, { modes: ['run', 'propose', 'approve'], risk: 'sensitive' }),
+            tagChange,
+            noteAdd,
+            partyExport,
+            ruleRead,
+            ruleNote,
+          ]);
+          const published = yield* publish(stage, nextBuild);
+          expect(published.outcome).toBe('published');
+
+          const view = yield* viewOf(stage, customized);
+          expect(
+            view.items.map(({ capabilityKey, kind, status }) => `${capabilityKey} ${kind} ${status}`).toSorted(),
+          ).toEqual(
+            [
+              `${PARTY_CHANGE} declaration_changed pending`,
+              `${NOTE_ADD} new pending`,
+              `${PARTY_EXPORT} new pending`,
+              `${PARTY_READ} risk_changed pending`,
+            ].toSorted(),
+          );
+          // The same-key change is shown with both declarations, at an unchanged risk.
+          const changed = itemOf(view, PARTY_CHANGE, 'declaration_changed');
+          expect(changed.declaration.before?.modes).toEqual(['run', 'propose']);
+          expect(changed.declaration.after?.modes).toEqual(['run', 'propose', 'approve']);
+          expect([changed.batchEligible, changed.requiresIndividualDecision, changed.addedCells]).toEqual([
+            false,
+            true,
+            [],
+          ]);
+          // A tenant gets only the modules it installed: the first release never carried the other module.
+          expect((yield* viewOf(stage, other)).items.map(({ capabilityKey }) => capabilityKey).toSorted()).toEqual([
+            RULE_NOTE,
+            RULE_READ,
+          ]);
+
+          // Publication grants nothing, and running the promotion step again records nothing.
+          expect(held((yield* fullAccessRole(stage, customized)).revision.cells)).toEqual(beforeRelease);
+          expect(yield* gateOutcome(stage, customized, NOTE_ADD)).toBe('DENIED');
+          const rerun = yield* publish(stage, nextBuild);
+          expect([rerun.outcome, rerun.recordedItems]).toEqual(['unchanged', 0]);
+          expect(rerun.catalogSnapshotId).toBe(published.catalogSnapshotId);
+
+          // A tenant created after the release starts on it and is told nothing.
+          const fresh = yield* bootstrapTenant(stage, nextBuild, { offset: 200 });
+          expect((yield* publish(stage, nextBuild)).recordedItems).toBe(0);
+          expect((yield* viewOf(stage, fresh)).items).toEqual([]);
+          expect(yield* gateOutcome(stage, fresh, NOTE_ADD)).toBe('ALLOWED');
+
+          // Another tenant cannot decide this tenant's item.
+          const noteItem = itemOf(view, NOTE_ADD, 'new');
+          const commands = yield* commandsOf(stage);
+          const foreign = yield* Effect.flip(commands.preview(other.scope, { itemIds: [noteItem.id], mode: 'adopt' }));
+          expect(foreign.code).toBe('access_changes_item_unavailable');
+
+          // A revocation after the preview makes it stale.
+          const stale = yield* commands.preview(customized.scope, { itemIds: [noteItem.id], mode: 'adopt' });
+          yield* editRole(stage, customized, (cell) => cell.capabilityKey === PARTY_READ);
+          const refused = yield* Effect.flip(
+            commands.adopt(customized.scope, {
+              catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+              idempotencyKey: 'stale',
+              itemIds: [noteItem.id],
+              previewToken: stale.token,
+            }),
+          );
+          expect(refused.code).toBe('access_changes_preview_stale');
+          expect(yield* gateOutcome(stage, customized, NOTE_ADD)).toBe('DENIED');
+
+          // Adopting the new capability grants exactly it; the custom edit and the revocation stand.
+          const adopted = yield* adopt(stage, customized, noteItem, 'adopt-note');
+          expect(yield* gateOutcome(stage, customized, NOTE_ADD)).toBe('ALLOWED');
+          expect(yield* gateOutcome(stage, customized, PARTY_READ)).toBe('DENIED');
+          const afterAdoption = yield* fullAccessRole(stage, customized);
+          expect(held(afterAdoption.revision.cells)).toEqual(
+            [...beforeRelease.filter((cell) => !cell.startsWith(PARTY_READ)), `${NOTE_ADD} run`].toSorted(),
+          );
+          // The same request again resumes the recorded decision instead of taking a second one.
+          const retried = yield* commands.adopt(customized.scope, {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'adopt-note',
+            itemIds: [noteItem.id],
+            previewToken: stale.token,
+          });
+          expect(retried.decisionIds).toEqual(adopted.decisionIds);
+          expect((yield* fullAccessRole(stage, customized)).revisions).toBe(afterAdoption.revisions);
+
+          // Acknowledging the changed declaration and the raised risk adds nothing back.
+          yield* adopt(stage, customized, itemOf(view, PARTY_CHANGE, 'declaration_changed'), 'adopt-declaration');
+          yield* adopt(stage, customized, itemOf(view, PARTY_READ, 'risk_changed'), 'adopt-risk');
+          const acknowledged = yield* fullAccessRole(stage, customized);
+          expect(held(acknowledged.revision.cells)).toEqual(held(afterAdoption.revision.cells));
+          expect(acknowledged.revisions).toBe(afterAdoption.revisions);
+          expect(yield* gateOutcome(stage, customized, PARTY_READ)).toBe('DENIED');
+
+          // Declining changes no role.
+          const exportItem = itemOf(view, PARTY_EXPORT, 'new');
+          yield* commands.decline(customized.scope, { idempotencyKey: 'decline-export', itemIds: [exportItem.id] });
+          expect(yield* gateOutcome(stage, customized, PARTY_EXPORT)).toBe('DENIED');
+
+          // A later revocation of something else, then the undo: only the adopted cells leave.
+          yield* editRole(stage, customized, (cell) => cell.capabilityKey === TAG_CHANGE && cell.mode === 'run');
+          const beforeUndo = held((yield* fullAccessRole(stage, customized)).revision.cells);
+          yield* undo(stage, customized, noteItem, 'undo-note');
+          expect(yield* gateOutcome(stage, customized, NOTE_ADD)).toBe('DENIED');
+          expect(yield* gateOutcome(stage, customized, PARTY_READ)).toBe('DENIED');
+          expect(held((yield* fullAccessRole(stage, customized)).revision.cells)).toEqual(
+            beforeUndo.filter((cell) => !cell.startsWith(NOTE_ADD)),
+          );
+          yield* undo(stage, customized, itemOf(view, PARTY_CHANGE, 'declaration_changed'), 'undo-declaration');
+          expect(yield* gateOutcome(stage, customized, PARTY_CHANGE)).toBe('ALLOWED');
+          expect((yield* viewOf(stage, customized)).items.map(({ status }) => status).toSorted()).toEqual([
+            'adopted',
+            'declined',
+            'undone',
+            'undone',
+          ]);
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'keeps a role usable when it carries cells a later release retired or narrowed',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* retiredAndNarrowed() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // The next build retires the read, drops a mode of one action and adds another.
+          const nextBuild = composition([shellRead, partyChange, declared(TAG_CHANGE), noteAdd]);
+          expect((yield* publish(stage, nextBuild)).outcome).toBe('published');
+          const view = yield* viewOf(stage, tenant);
+
+          // Adopting only the new capability pins the role to the new release while it still holds both.
+          yield* adopt(stage, tenant, itemOf(view, NOTE_ADD, 'new'), 'adopt-note');
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('ALLOWED');
+          expect(yield* gateOutcome(stage, tenant, TAG_CHANGE)).toBe('ALLOWED');
+          const role = yield* fullAccessRole(stage, tenant);
+          expect(held(role.revision.cells)).toEqual(
+            expect.arrayContaining([`${PARTY_READ} run`, `${TAG_CHANGE} propose`]),
+          );
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // The role stays assignable: its carried keys remain declared for it, and for it only.
+          expect(yield* releaseKeys(stage, tenant, role.revision, role.role.id)).toContain(PARTY_READ);
+          expect(yield* releaseKeys(stage, tenant, role.revision)).not.toContain(PARTY_READ);
+
+          // The retirement is its own decision, and undoing it restores nothing the release dropped.
+          const removal = itemOf(view, PARTY_READ, 'removed');
+          yield* adopt(stage, tenant, removal, 'adopt-removal');
+          expect(held((yield* fullAccessRole(stage, tenant)).revision.cells)).not.toContain(`${PARTY_READ} run`);
+          const commands = yield* commandsOf(stage);
+          const preview = yield* commands.preview(tenant.scope, { itemIds: [removal.id], mode: 'undo' });
+          expect(preview.addedCells).toEqual([]);
+          expect(preview.skipped.map(({ reason }) => reason)).toEqual(['capability_not_published']);
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'never publishes before a tenant exists, reverts silently or forks the release history',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* publicationGuards() {
+          const nextBuild = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          expect((yield* publish(stage, nextBuild)).outcome).toBe('no_release_yet');
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const store = yield* storeOf(stage);
+          const [first] = yield* store.loadReleaseHistory();
+          const published = yield* publish(stage, nextBuild);
+
+          // A run from the older build would take the new capability away, so it is refused.
+          const refused = yield* Effect.flip(publish(stage, FIRST_BUILD));
+          expect(refused).toMatchObject({ code: 'access_catalog_release_superseded' });
+          // The migrator keeps the current release instead of failing a rollback.
+          const kept = yield* publish(stage, FIRST_BUILD, 'keep');
+          expect([kept.outcome, kept.catalogSnapshotId]).toEqual(['kept_current', published.catalogSnapshotId]);
+          // Asked for explicitly it is a new release, never the old one made current again.
+          const forward = yield* publish(stage, FIRST_BUILD, 'publish');
+          expect(forward.outcome).toBe('published');
+          expect([first?.id, published.catalogSnapshotId]).not.toContain(forward.catalogSnapshotId);
+          expect((yield* publish(stage, FIRST_BUILD)).outcome).toBe('unchanged');
+          expect(
+            (yield* viewOf(stage, tenant)).items
+              .map(({ capabilityKey, kind }) => `${capabilityKey} ${kind}`)
+              .toSorted(),
+          ).toEqual([`${NOTE_ADD} new`, `${NOTE_ADD} removed`]);
+
+          // A successor planned against a release that is no longer current is refused.
+          if (first === undefined) {
+            return yield* Effect.die(new Error('The bootstrap published no release'));
+          }
+          const forked = yield* Effect.flip(store.publishCatalog({ expectedCurrentId: first.id, snapshot: first }));
+          expect(forked.code).toBe('access_changes_catalog_conflict');
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'keeps every role savable and the tenant reconcilable when a release changes what an agent role holds',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* agentRoleAfterRelease() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const tenantId = TenantIdSchema.make(tenant.tenantId);
+          const scopeId = yield* tenantScopeIdOf(stage.admin, tenantId);
+          const store = yield* storeOf(stage);
+          const first = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          const agent = yield* stage.uuid;
+          const agentRoleId = yield* stage.uuid;
+          // An agent holds the routine action `run`, in a role of its own pinned to the first release.
+          yield* stage.admin
+            .unsafe(
+              `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+                 values ('${agent}', '${tenantId}', 'agent', 'Agent', 'active')`,
+            )
+            .pipe(Effect.orDie);
+          yield* insertRoleWithCells(stage.admin, tenantId, {
+            capabilityKeys: [TAG_CHANGE],
+            catalogSnapshotId: first.id,
+            createdBy: tenant.owner,
+            roleId: agentRoleId,
+            roleRevisionId: yield* stage.uuid,
+            scopeId,
+          });
+          yield* insertMembership(stage.admin, tenantId, {
+            agentId: agent,
+            kind: 'member',
+            recordedBy: tenant.owner,
+            scopeId,
+            validFrom: "'epoch'::timestamptz",
+          });
+          // The suite's clock starts at the epoch, so the assignment is valid from there, as the bootstrap's own are.
+          const agentRevision = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
+            ({ role }) => role.id === agentRoleId,
+          )?.revision.id;
+          yield* stage.admin
+            .unsafe(
+              `insert into core.access_assignments
+                 (incarnation_id, tenant_id, scope_id, agent_id, role_id, role_revision_id, status, assigned_by,
+                  valid_from)
+               values ('${yield* stage.uuid}', '${tenantId}', '${scopeId}', '${agent}', '${agentRoleId}',
+                       '${agentRevision}', 'active', '${tenant.owner}', 'epoch'::timestamptz)`,
+            )
+            .pipe(Effect.orDie);
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // The next release raises that action to sensitive. The agent's role was saved against the first
+          // release, so the tenant still reconciles.
+          const raised = composition([
+            shellRead,
+            partyRead,
+            partyChange,
+            declared(TAG_CHANGE, { modes: ['run', 'propose'], risk: 'sensitive' }),
+          ]);
+          expect((yield* publish(stage, raised)).outcome).toBe('published');
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          const release = Option.getOrThrow(yield* store.loadPublishedCatalog());
+
+          // Saving another role pins the newest release and must neither fail nor strand the tenant.
+          const loaded = yield* store.loadTenantChanges(tenant.scope);
+          const fullAccess = loaded.roles.find(({ role }) => role.id !== agentRoleId);
+          if (fullAccess === undefined) {
+            return yield* Effect.die(new Error('The tenant has no full access role'));
+          }
+          const edit = planRoleCellEdit(
+            fullAccess,
+            [],
+            fullAccess.revision.cells.filter(({ capabilityKey }) => capabilityKey === PARTY_READ),
+            yield* stage.uuid,
+          );
+          if (edit === undefined) {
+            return yield* Effect.die(new Error('The edit changes nothing'));
+          }
+          yield* stage.run(
+            writeRoleRevision({
+              catalogSnapshotId: release.id,
+              decidedAt: yield* DateTime.nowAsDate,
+              edit: { ...edit, targetRevisionId: RoleRevisionIdSchema.make(edit.targetRevisionId) },
+              scope: tenant.scope,
+            }),
+          );
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // A new role from the newest release leaves it reconcilable too.
+          yield* stage.run(
+            writeRoleCreation({
+              catalogSnapshotId: release.id,
+              cells: [{ capabilityKey: CapabilityKeySchema.make(PARTY_READ), mode: 'run', selector: { _tag: 'all' } }],
+              decidedAt: yield* DateTime.nowAsDate,
+              name: 'Reader',
+              scope: tenant.scope,
+              targetRevisionId: RoleRevisionIdSchema.make(yield* stage.uuid),
+              targetRoleId: RoleIdSchema.make(yield* stage.uuid),
+            }),
+          );
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // An edit that would leave the tenant unable to reconcile is refused before anything is written.
+          const agentRole = (yield* store.loadTenantChanges(tenant.scope)).roles.find(
+            ({ role }) => role.id === agentRoleId,
+          );
+          if (agentRole === undefined) {
+            return yield* Effect.die(new Error('The agent role is gone'));
+          }
+          const widening = planRoleCellEdit(
+            agentRole,
+            [{ capabilityKey: CapabilityKeySchema.make(PARTY_CHANGE), mode: 'run', selector: { _tag: 'all' } }],
+            [],
+            yield* stage.uuid,
+          );
+          if (widening === undefined) {
+            return yield* Effect.die(new Error('The edit changes nothing'));
+          }
+          const refused = yield* Effect.flip(
+            stage.run(
+              writeRoleRevision({
+                catalogSnapshotId: release.id,
+                decidedAt: yield* DateTime.nowAsDate,
+                edit: { ...widening, targetRevisionId: RoleRevisionIdSchema.make(widening.targetRevisionId) },
+                scope: tenant.scope,
+              }),
+            ),
+          );
+          expect(refused.code).toBe('access_changes_projection_refused');
+          expect(
+            (yield* store.loadTenantChanges(tenant.scope)).roles.find(({ role }) => role.id === agentRoleId)?.revision
+              .id,
+          ).toBe(agentRole.revision.id);
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'refuses a release that would leave a tenant unable to reconcile; once accepted, the role editor refuses every save until the repair',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* releaseThatFreezes() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const tenantId = TenantIdSchema.make(tenant.tenantId);
+          const scopeId = yield* tenantScopeIdOf(stage.admin, tenantId);
+          const store = yield* storeOf(stage);
+          const first = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          const delegatedRoleId = yield* stage.uuid;
+          const delegatedRevisionId = yield* stage.uuid;
+          const delegationId = yield* stage.uuid;
+          const until = '2035-01-01T00:00:00.000Z';
+          // A capped delegation hands a person a role whose cell has no ceiling, because the capability
+          // handled no money when the role was saved. The suite's clock starts at the epoch.
+          yield* insertRoleWithCells(stage.admin, tenantId, {
+            capabilityKeys: [TAG_CHANGE],
+            catalogSnapshotId: first.id,
+            createdBy: tenant.owner,
+            roleId: delegatedRoleId,
+            roleRevisionId: delegatedRevisionId,
+            scopeId,
+          });
+          yield* stage.admin
+            .unsafe(
+              `insert into core.access_delegations
+                 (delegation_id, tenant_id, scope_id, manager_id, granted_by, people, capability_keys, role_ids,
+                  amount_ceiling_json, status, valid_from, until, can_redelegate)
+               values ('${delegationId}', '${tenantId}', '${scopeId}', '${uid(3)}', '${tenant.owner}',
+                       array['${unassigned}']::uuid[], array['${TAG_CHANGE}']::text[], array['${delegatedRoleId}']::uuid[],
+                       '{"currency":"CZK","limitMinor":100000}'::jsonb, 'active', 'epoch'::timestamptz,
+                       '${until}', false)`,
+            )
+            .pipe(Effect.orDie);
+          yield* stage.admin
+            .unsafe(
+              `insert into core.access_assignments
+                 (incarnation_id, tenant_id, scope_id, principal_id, role_id, role_revision_id, status, assigned_by,
+                  valid_from, valid_until, delegated_by, delegation_envelope_json)
+               values ('${yield* stage.uuid}', '${tenantId}', '${scopeId}', '${unassigned}', '${delegatedRoleId}',
+                       '${delegatedRevisionId}', 'active', '${tenant.owner}', 'epoch'::timestamptz, '${until}',
+                       '${delegationId}',
+                       '{"amountCeiling":{"currency":"CZK","limitMinor":100000},"capabilityKeys":["${TAG_CHANGE}"],"delegationId":"${delegationId}","until":"${until}"}'::jsonb)`,
+            )
+            .pipe(Effect.orDie);
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // The next release gives that capability an amount input.
+          const withAmount = composition([
+            shellRead,
+            partyRead,
+            partyChange,
+            declared(TAG_CHANGE, { amountInput: 'payload.amountMinor', modes: ['run', 'propose'] }),
+          ]);
+          const checked = yield* publish(stage, withAmount, 'refuse', { check: true });
+          expect([checked.outcome, checked.frozen.map(({ tenantId: frozenId }) => frozenId)]).toEqual([
+            'publication_required',
+            [tenant.tenantId],
+          ]);
+          expect(checked.frozen[0]?.issue).toContain('access_projection_delegation_containment');
+          // A check publishes nothing, and so does the refusal that follows without a name.
+          expect(Option.getOrThrow(yield* store.loadPublishedCatalog()).id).toBe(first.id);
+          const refused = yield* Effect.flip(publish(stage, withAmount));
+          expect(refused).toMatchObject({ code: 'access_catalog_release_tenants_would_freeze' });
+          expect(Option.getOrThrow(yield* store.loadPublishedCatalog()).id).toBe(first.id);
+
+          // Naming the tenant accepts it, and nothing is lost by publishing: no role pins the release yet.
+          const accepted = yield* publish(stage, withAmount, 'refuse', { acceptFrozen: [tenant.tenantId] });
+          expect(accepted.outcome).toBe('published');
+          const release = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+
+          // The role editor saves against the newest release, so every save in the tenant, a revocation of
+          // another role's cell included, would introduce the delegated role's violation and is refused until
+          // that role is repaired. Fail closed: nothing is written, the revoked access stays as it was.
+          const owned = (yield* rolesOf(stage, tenant)).find(({ role }) => role.id !== delegatedRoleId);
+          if (owned === undefined) {
+            return yield* Effect.die(new Error('The tenant has no full access role'));
+          }
+          const revocation = {
+            additions: () => [],
+            releaseId: release.id,
+            removals: partyReadCells,
+            roleId: owned.role.id,
+          };
+          const refusedRevocation = yield* Effect.flip(saveInEditor(stage, tenant, revocation));
+          expect(refusedRevocation.code).toBe('access_changes_projection_refused');
+          expect(refusedRevocation.reason).toContain('access_projection_delegation_containment');
+          expect((yield* rolesOf(stage, tenant)).find(({ role }) => role.id === owned.role.id)?.revision.id).toBe(
+            owned.revision.id,
+          );
+          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('ALLOWED');
+
+          // Giving the delegated role a ceiling in the role editor repairs it, and the revocation then succeeds.
+          yield* saveInEditor(stage, tenant, {
+            additions: (cells) => cells.map(withCeiling),
+            releaseId: release.id,
+            removals: (cells) => cells,
+            roleId: delegatedRoleId,
+          });
+          yield* saveInEditor(stage, tenant, revocation);
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('DENIED');
+          expect(yield* gateOutcome(stage, tenant, PARTY_CHANGE)).toBe('ALLOWED');
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'enforces a membership suspension at the gate before any reconcile projects it',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* suspensionAtTheGate() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const colleague = uid(3);
+          expect(yield* answerFor(stage, tenant, colleague, PARTY_READ)).toMatch(/^ALLOWED/u);
+          // Intent changes and nothing reconciles, as in a tenant that cannot: the graph still has the member.
+          yield* stage.admin
+            .unsafe(
+              `update core.access_memberships set status = 'suspended'
+                 where tenant_id = '${tenant.tenantId}' and principal_id = '${colleague}'`,
+            )
+            .pipe(Effect.orDie);
+          expect(yield* answerFor(stage, tenant, colleague, PARTY_READ)).toMatch(/^DENIED/u);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'the publish command checks, publishes and refuses with its own exit status and no stack trace',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* publishCommand() {
+          yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const withNote = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          expect((yield* publish(stage, withNote)).outcome).toBe('published');
+          const publishedWithExport = composition([shellRead, partyRead, partyChange, tagChange, noteAdd, partyExport]);
+          const mixed = composition([shellRead, partyRead, partyChange, noteAdd, partyExport]);
+
+          const run = (build: readonly AccessCatalogModule[], args: readonly string[]) =>
+            runPublishCommand(stage, build, args);
+
+          // A check publishes nothing: the current build is current, another is owed, and only the second fails.
+          const current = yield* run(withNote, ['--check']);
+          expect([current.status, printedBy(current)]).toEqual([0, expect.stringContaining('(check): unchanged')]);
+          // An older build under the migrator's flags keeps the current release and owes nothing.
+          const older = yield* run(FIRST_BUILD, ['--check', '--keep-superseded']);
+          expect([older.status, printedBy(older)]).toEqual([0, expect.stringContaining('(check): kept_current')]);
+          const owed = yield* run(publishedWithExport, ['--check']);
+          expect(owed.status).toBe(1);
+          expect(printedBy(owed)).toContain('publication_required');
+          expect(owed.stderr).not.toContain('\n    at ');
+          // Publishing needs the statement that the application is live, and says so without a stack trace.
+          const unstated = yield* run(publishedWithExport, ['--keep-superseded']);
+          expect(unstated.status).toBe(1);
+          expect(unstated.stderr).toContain('--application-live');
+          expect(unstated.stderr).not.toContain('\n    at ');
+          // A build that adds a capability and drops one is kept, and the addition fails the step.
+          const kept = yield* run(mixed, ['--keep-superseded', '--application-live']);
+          expect(kept.status).toBe(1);
+          expect(kept.stderr).toContain(PARTY_EXPORT);
+          expect(kept.stderr).not.toContain('\n    at ');
+          // A build that only adds is published.
+          const rolledForward = yield* run(publishedWithExport, ['--keep-superseded', '--application-live']);
+          expect([rolledForward.status, printedBy(rolledForward)]).toEqual([
+            0,
+            expect.stringContaining(': published '),
+          ]);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 180_000 },
+  );
+
+  suite.effect(
+    'keeps the current release for any build that does not declare all of it',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* keepCurrentRelease() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // A second tenant installs the second module, so a release names it.
+          yield* bootstrapTenant(stage, composition([shellRead, ruleRead]), { moduleKey: ASSORTMENT, offset: 100 });
+          const current = composition([shellRead, partyRead, partyChange, tagChange, noteAdd, ruleRead]);
+          const published = yield* publish(stage, current);
+          expect(published.outcome).toBe('published');
+
+          // An older build that lacks a module, and one that lacks released capabilities, equal no earlier release.
+          for (const older of [
+            composition([shellRead, partyRead, partyChange, tagChange, noteAdd]),
+            composition([shellRead, partyRead, partyChange]),
+          ]) {
+            const kept = yield* publish(stage, older, 'keep');
+            expect([kept.outcome, kept.catalogSnapshotId, kept.recordedItems]).toEqual([
+              'kept_current',
+              published.catalogSnapshotId,
+              0,
+            ]);
+          }
+          expect(
+            (yield* viewOf(stage, tenant)).items.map(({ capabilityKey, kind }) => `${capabilityKey} ${kind}`),
+          ).toEqual([`${NOTE_ADD} new`]);
+
+          // A build that adds a capability and drops another is kept too, and the addition is reported, not lost.
+          const mixed = yield* publish(
+            stage,
+            composition([shellRead, partyRead, partyChange, noteAdd, ruleRead, partyExport]),
+            'keep',
+          );
+          expect([mixed.outcome, mixed.unpublished]).toEqual(['kept_current', [PARTY_EXPORT]]);
+
+          // A build that declares all of it and more is a roll forward, with or without the flag.
+          const forward = yield* publish(
+            stage,
+            composition([shellRead, partyRead, partyChange, tagChange, noteAdd, ruleRead, partyExport]),
+            'keep',
+          );
+          expect(forward.outcome).toBe('published');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'still reads a tenant whose Novinky holds an item of a kind this build does not know',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* futureKind() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          expect(
+            (yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd, partyExport])))
+              .outcome,
+          ).toBe('published');
+          const view = yield* viewOf(stage, tenant);
+          const [hidden, shown] = [itemOf(view, NOTE_ADD, 'new'), itemOf(view, PARTY_EXPORT, 'new')];
+          // A build that came later recorded a kind this one never heard of; the database constraint is the
+          // one a later migration widens, so the case widens it the same way.
+          yield* stage.admin
+            .unsafe('alter table core.access_change_items drop constraint access_change_items_kind_ck')
+            .pipe(Effect.orDie);
+          // The case's own database holds the row as the later build wrote it, past the immutability trigger.
+          yield* stage.admin.unsafe('alter table core.access_change_items disable trigger user').pipe(Effect.orDie);
+          yield* stage.admin
+            .unsafe(`update core.access_change_items set kind = 'a_later_kind' where item_id = '${hidden.id}'`)
+            .pipe(Effect.orDie);
+          const after = yield* viewOf(stage, tenant);
+          expect(after.items.map(({ id }) => id)).toEqual([shown.id]);
+          // Everything else of the tenant still reads and reconciles.
+          expect((yield* stage.project(tenant.scope)).verified).toBe(true);
+          return yield* Effect.void;
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'suggests a new capability only to roles that still hold the whole catalog or follow its editor row',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* suggestedRoles() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // The one role carries the "Plný přístup" template key, then a person narrows it to Core's own read.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey.startsWith('party.registry.'));
+          const narrowed = yield* fullAccessRole(stage, tenant);
+          expect(held(narrowed.revision.cells)).toEqual([`${SHELL_READ} run`]);
+          expect(
+            (yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]))).outcome,
+          ).toBe('published');
+          // Not by its template key: the role holds nothing of the module's editor row any more.
+          expect(itemOf(yield* viewOf(stage, tenant), NOTE_ADD, 'new').suggestedRoleIds).toEqual([]);
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'answers unavailable while the store is down and finishes the same requests once it is back',
+    () =>
+      withFaultyStage((stage, proxy) =>
+        Effect.gen(function* storeOutage() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          const nextBuild = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          const store = yield* storeOf(stage);
+
+          proxy.setOutage(true);
+          const unpublished = yield* Effect.flip(publish(stage, nextBuild));
+          expect(unpublished.code).toBe('access_catalog_release_store_refused');
+          proxy.setOutage(false);
+          expect(yield* store.loadReleaseHistory()).toHaveLength(1);
+
+          yield* publish(stage, nextBuild);
+          const view = yield* viewOf(stage, tenant);
+          const item = itemOf(view, NOTE_ADD, 'new');
+          const commands = yield* commandsOf(stage);
+          const preview = yield* commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' });
+          const request = {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'adopt-through-outage',
+            itemIds: [item.id],
+            namedEffect: item.namedEffect ?? '',
+            previewToken: preview.token,
+          };
+
+          proxy.setOutage(true);
+          for (const refused of [
+            yield* Effect.flip(commands.read(tenant.scope)),
+            yield* Effect.flip(commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' })),
+            yield* Effect.flip(commands.adopt(tenant.scope, request)),
+            yield* Effect.flip(commands.decline(tenant.scope, { idempotencyKey: 'no', itemIds: [item.id] })),
+          ]) {
+            expect(refused.code).toBe('access_changes_command_unavailable');
+          }
+          proxy.setOutage(false);
+
+          // The outage wrote nothing: the item is still pending and the person's request still stands.
+          expect(itemOf(yield* viewOf(stage, tenant), NOTE_ADD, 'new').status).toBe('pending');
+          yield* commands.adopt(tenant.scope, request);
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('ALLOWED');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'resumes an adoption whose commit reply was lost with the connection, without a second decision',
+    () =>
+      withFaultyStage((stage, proxy) =>
+        Effect.gen(function* lostReply() {
+          const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]));
+          const view = yield* viewOf(stage, tenant);
+          const item = itemOf(view, NOTE_ADD, 'new');
+          const commands = yield* commandsOf(stage);
+          const preview = yield* commands.preview(tenant.scope, { itemIds: [item.id], mode: 'adopt' });
+          const request = {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'adopt-lost-reply',
+            itemIds: [item.id],
+            namedEffect: item.namedEffect ?? '',
+            previewToken: preview.token,
+          };
+          const before = (yield* fullAccessRole(stage, tenant)).revisions;
+
+          proxy.dropReplyToCommitAfter('insert into "core"."access_change_decisions"');
+          const lost = yield* Effect.flip(commands.adopt(tenant.scope, request));
+          expect(proxy.dropped()).toBe(1);
+          expect(lost.code).toBe('access_changes_command_unavailable');
+          // PostgreSQL committed the decision the caller never heard about.
+          const committed = yield* viewOf(stage, tenant);
+          expect(itemOf(committed, NOTE_ADD, 'new').status).toBe('adopted');
+          expect(committed.decisions).toHaveLength(1);
+
+          const retried = yield* commands.adopt(tenant.scope, request);
+          expect(retried.decisionIds).toEqual(committed.decisions.map(({ id }) => id));
+          expect((yield* viewOf(stage, tenant)).decisions).toHaveLength(1);
+          expect((yield* fullAccessRole(stage, tenant)).revisions).toBe(before + 1);
+          expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).toBe('ALLOWED');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
+    'finishes a publication whose process was killed between two tenants, recording each item once',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* killedPublisher() {
+          // Tenants are planned in id order, so the second one is the one the run is stopped at.
+          const [firstId = '', secondId = ''] = [yield* stage.uuid, yield* stage.uuid].toSorted();
+          const first = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: firstId });
+          const second = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 100, tenantId: secondId });
+          const nextBuild = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
+          const store = yield* storeOf(stage);
+          const items = (tenantId: string) =>
+            stage.admin.unsafe<{ readonly capability_key: string }>(
+              `select capability_key from core.access_change_items where tenant_id = '${tenantId}' order by 1`,
+            );
+          yield* killPublisherAtTenant(stage, nextBuild, secondId);
+
+          // The release and the first tenant's items stand; the second tenant has nothing and nothing was granted.
+          expect(yield* store.loadReleaseHistory()).toHaveLength(2);
+          expect(yield* items(first.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
+          expect(yield* items(second.tenantId)).toEqual([]);
+          expect(yield* gateOutcome(stage, first, NOTE_ADD)).toBe('DENIED');
+
+          const rerun = yield* runPublishCommand(stage, nextBuild, ['--application-live']);
+          expect([rerun.status, printedBy(rerun)]).toEqual([0, expect.stringContaining('unchanged')]);
+          expect(printedBy(rerun)).toContain('newItems=1');
+          expect(yield* store.loadReleaseHistory()).toHaveLength(2);
+          expect(yield* items(first.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
+          expect(yield* items(second.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
+          expect(yield* gateOutcome(stage, second, NOTE_ADD)).toBe('DENIED');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+});

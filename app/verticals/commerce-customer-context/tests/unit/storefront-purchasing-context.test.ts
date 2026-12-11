@@ -1,6 +1,6 @@
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
+import { ReadHandlerUnavailable, ScopedRoutineInvocationError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { ConfigProvider, DateTime, Duration, Effect, Layer, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -11,6 +11,7 @@ import { CustomerPriceGroupResolutionRequestSchema } from '../../shared/apis/cus
 import { CommerceCustomerProfileTargetSchema } from '../../shared/domain/price-group-contracts.ts';
 import { restrictionsAdmitMarket } from '../../src/api/customer-purchasing-context.read.ts';
 import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-resolution.read.ts';
+import { DurableCustomerProfileReadSchema } from '../../shared/apis/customer-profile-read.ts';
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { PortalCounterpartySubjectsResponseSchema } from '../../shared/apis/portal-counterparty-subjects.ts';
 import { PricingPurchaseContextVerificationRequestSchema } from '../../shared/apis/pricing-purchase-context-verification.ts';
@@ -114,8 +115,79 @@ const noCounterparties = Schema.decodeUnknownEffect(PortalCounterpartySubjectsRe
   counterparties: [],
 }).pipe(Effect.orDie);
 
+const partyId = '77777777-7777-4777-8777-777777777777';
+const retailProfileRead = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE', revision = 4) =>
+  Schema.decodeUnknownEffect(DurableCustomerProfileReadSchema)({
+    _tag: 'PROFILE_AVAILABLE',
+    completeness: 'FULL',
+    profile: {
+      createdAt: '2026-01-01T00:00:00.000Z',
+      kind: 'RETAIL',
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId,
+      },
+      revision,
+      state,
+      stateChangedAt: '2026-01-01T00:00:00.000Z',
+      subject: {
+        kind: 'RETAIL',
+        partyRef: {
+          moduleId: 'party.registry',
+          resourceId: partyId,
+          resourceType: 'party.registry.party',
+          tenantId,
+        },
+        sellingLegalEntityRef: {
+          moduleId: 'core.identity',
+          resourceId: legalEntityId,
+          resourceType: 'core.identity.legal-entity',
+          tenantId,
+        },
+      },
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    provenance: [],
+    unavailableSections: [],
+  }).pipe(Effect.orDie);
+
+const counterpartyProfileRead = (counterpartyId: string) =>
+  Schema.decodeUnknownEffect(DurableCustomerProfileReadSchema)({
+    _tag: 'PROFILE_AVAILABLE',
+    completeness: 'FULL',
+    profile: {
+      createdAt: '2026-01-01T00:00:00.000Z',
+      kind: 'COUNTERPARTY',
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+        tenantId,
+      },
+      revision: 2,
+      state: 'ACTIVE',
+      stateChangedAt: '2026-01-01T00:00:00.000Z',
+      subject: {
+        counterpartyRef: {
+          moduleId: 'party.registry',
+          resourceId: counterpartyId,
+          resourceType: 'party.registry.counterparty',
+          tenantId,
+        },
+        kind: 'COUNTERPARTY',
+      },
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    provenance: [],
+    unavailableSections: [],
+  }).pipe(Effect.orDie);
+
 const rights = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE'): PurchasingContextRightsServices => ({
   counterparty: { readSubjects: () => noCounterparties },
+  guestSessions: { read: () => Effect.succeedNone },
+  profiles: { readProfile: () => retailProfileRead() },
   retail: { readSubjects: () => retailSubjects(state) },
 });
 
@@ -132,7 +204,7 @@ const issue = Effect.fn(function* issueContext(
     actor: audience === 'GUEST' ? { kind: 'GUEST' } : { kind: 'AUTHENTICATED_CUSTOMER', principalId },
     operationTime: DateTime.formatIso(DateTime.makeUnsafe(now)),
     purchasingContext: {
-      channelId: 'B2C',
+      channelId: facts.channel,
       contextRef,
       contextRevision: issued.contextRevision,
       marketId,
@@ -241,6 +313,70 @@ describe('storefront purchasing context (ADR-0036)', () => {
     }).pipe(Effect.provide(configured)),
   );
 
+  it.effect('verifies a Guest session context from the owner record, and refuses one that is not Current', () =>
+    Effect.gen(function* verifiesGuestSession() {
+      const guestSessionId = '99999999-9999-4999-8999-999999999999';
+      const { contextRef, request } = yield* issue('GUEST', { guestSessionId });
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const current = { expiresAt: now + 3_600_000, issuedAt: now - 1000, revision: 1, revoked: false };
+      const recorded = (record: Option.Option<typeof current>): PurchasingContextRightsServices => ({
+        ...rights(),
+        guestSessions: {
+          read: (input) => {
+            expect(input).toEqual({ guestSessionId, storefrontAppId });
+            return Effect.succeed(record);
+          },
+        },
+      });
+      const verified = yield* verify(recorded(Option.some(current)), scope(), request);
+      expect(verified).toMatchObject({
+        evidence: {
+          subjectAuthority: {
+            guestEvidenceAuthorityRef: `ccc:guest-evidence:${guestSessionId}`,
+            guestSessionAuthorityRef: `ccc:guest-session:${guestSessionId}`,
+            kind: 'GUEST',
+            subjectAuthorityRevisionRef: '1',
+          },
+        },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+      expect(JSON.stringify(request.subject)).not.toContain('display-only');
+      for (const record of [
+        Option.none(),
+        Option.some({ ...current, revision: 2, revoked: true }),
+        Option.some({ ...current, expiresAt: now }),
+      ]) {
+        expect(yield* verify(recorded(record), scope(), request)).toMatchObject({
+          outcome: 'PURCHASE_CONTEXT_MISMATCH',
+          reason: 'GUEST_NOT_AUTHORIZED',
+        });
+        expect(yield* storefrontPurchasingContextAuthority(recorded(record), scope()).resolve({ contextRef })).toEqual(
+          Option.none(),
+        );
+      }
+      const unreadable: PurchasingContextRightsServices = {
+        ...rights(),
+        guestSessions: {
+          read: () =>
+            Effect.fail(
+              new ScopedRoutineInvocationError({
+                code: 'scoped_routine_invocation_failed',
+                constraint: Option.none(),
+                ownerModuleKey: 'commerce.customer-context',
+                postgresCode: Option.none(),
+                reason: 'The Guest session record cannot be read',
+                routineKey: 'guest-session.read',
+              }),
+            ),
+        },
+      };
+      expect(yield* verify(unreadable, scope(), request)).toMatchObject({
+        outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+        retryable: true,
+      });
+    }).pipe(Effect.provide(configured)),
+  );
+
   it.effect('refuses a tampered or expired context', () =>
     Effect.gen(function* refusesTamperedAndExpired() {
       const { contextRef, request } = yield* issue('GUEST');
@@ -299,6 +435,70 @@ describe('storefront purchasing context (ADR-0036)', () => {
       const { request } = yield* issue('RETAIL', { profileId });
       expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
       expect((yield* verify(rights('SUSPENDED'), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect("states a signed-in customer's Party and revisions from the Current profile record", () =>
+    Effect.gen(function* statesProfileRecord() {
+      const { request } = yield* issue('RETAIL', { profileId });
+      expect(yield* verify(rights(), scope(), request)).toMatchObject({
+        evidence: {
+          subjectAuthority: {
+            partyAuthorityRef: partyId,
+            partyAuthorityRevisionRef: '4',
+            subjectAuthorityRef: profileId,
+            subjectAuthorityRevisionRef: '4',
+          },
+        },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+      const recorded = (read: PurchasingContextRightsServices['profiles']['readProfile']) =>
+        verify({ ...rights(), profiles: { readProfile: read } }, scope(), request);
+      // A profile the record no longer shows as ACTIVE is refused; one that cannot be read is unavailable.
+      expect((yield* recorded(() => retailProfileRead('SUSPENDED'))).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      expect(
+        (yield* recorded(() =>
+          Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'down' })),
+        )).outcome,
+      ).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect("states a representative's subject from the profile of the named Counterparty alone", () =>
+    Effect.gen(function* statesCounterpartyRecord() {
+      const counterpartyId = '88888888-8888-4888-8888-888888888888';
+      const { request } = yield* issue('COUNTERPARTY', { channel: 'B2B', counterpartyId, profileId });
+      const subjects = yield* Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)({
+        _tag: 'COUNTERPARTY_SUBJECTS_AVAILABLE',
+        counterparties: [
+          {
+            counterpartyRef: {
+              moduleId: 'party.registry',
+              resourceId: counterpartyId,
+              resourceType: 'party.registry.counterparty',
+              tenantId,
+            },
+            permissions: ['counterparty.profile.read'],
+            profileRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: profileId,
+              resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+              tenantId,
+            },
+            state: 'ACTIVE',
+          },
+        ],
+      }).pipe(Effect.orDie);
+      const representative = (recordedCounterpartyId: string): PurchasingContextRightsServices => ({
+        ...rights(),
+        counterparty: { readSubjects: () => Effect.succeed(subjects) },
+        profiles: { readProfile: () => counterpartyProfileRead(recordedCounterpartyId) },
+      });
+      expect(yield* verify(representative(counterpartyId), scope(), request)).toMatchObject({
+        evidence: { subjectAuthority: { partyAuthorityRef: counterpartyId, subjectAuthorityRevisionRef: '2' } },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+      expect((yield* verify(representative(partyId), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
     }).pipe(Effect.provide(configured)),
   );
 

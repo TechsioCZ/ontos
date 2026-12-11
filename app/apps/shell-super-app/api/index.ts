@@ -1,3 +1,4 @@
+import type { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
@@ -6,7 +7,7 @@ import { GatewayDelegationVerificationLive } from './auth/gateway-delegation-ver
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import { admitIntegrationCredential } from './auth/gateway-delegation-policy.ts';
+import { admitIntegrationCredential, loadGatewayModuleCredentialBindings } from './auth/gateway-delegation-policy.ts';
 import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
 import {
   acquireSymmyRouteScopeProof,
@@ -67,6 +68,7 @@ import {
   tenantThemeRead,
   saveTenantThemeAction,
   attachTenantThemeAction,
+  changeDocumentLinkAction,
 } from '@app/core-runtime';
 import { TenantThemeKitLive } from '@app/core-runtime/themes/kit';
 import {
@@ -102,6 +104,7 @@ import {
   Tracer,
   Logger,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { flow } from 'effect/Function';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
@@ -121,6 +124,7 @@ import {
   makeS3ObjectStorage,
   mediaAssetNotFound,
   mediaDigestStepTimeoutLayer,
+  mediaRestoreHoldLayer,
   MediaByteSource,
   MediaDownloadSource,
   MediaIntegrityRecorder,
@@ -155,6 +159,12 @@ import { AccessPeopleDirectoryLive } from '@app/core-runtime/access/intent/peopl
 import { AccessPeopleStoreLive } from '@app/core-runtime/access/intent/people-store';
 import { AccessTeamStoreLive } from '@app/core-runtime/access/intent/teams';
 import { AccessPeopleCommandsLive } from '@app/core-runtime/access/lifecycle/people-service';
+import { ApprovalPortUnavailableSchema } from './access-admin/approvals-contract.ts';
+import {
+  ApprovalExecutionRelayLive,
+  forwardApprovalExecutionRelease,
+} from './access-admin/approvals-execution-relay.ts';
+import { ApprovedOwnerCalls } from './access-admin/approvals-owner-calls.ts';
 import { AccessApprovalsLive, accessApprovalActionsLayer } from './access-admin/approvals-live.ts';
 import {
   AccessApprovalsBffLive,
@@ -165,7 +175,7 @@ import { AccessAdminClock } from './access-admin/clock.ts';
 import {
   AccessChangesBff,
   AccessChangesBffLive,
-  AccessChangesWritesClosedLive,
+  AccessChangesWritesProvenLive,
   accessChangesDeclarations,
 } from './access-admin/changes.ts';
 import {
@@ -174,6 +184,7 @@ import {
   accessExplainDeclarations,
 } from './access-admin/explain.ts';
 import { AccessPeopleBffLive, accessAdminPeopleGroupLive, accessPeopleDeclarations } from './access-admin/people.ts';
+import { AccessPeopleWritesClosedLive } from './access-admin/people-write-gate.ts';
 import { AccessAdminRolesBffLive, accessAdminRolesGroupLive, accessRolesDeclarations } from './access-admin/roles.ts';
 import {
   AccessAdminSession,
@@ -194,7 +205,8 @@ import {
   SymmyIngressSchemaErrorLive,
   SymmyIngressTransportLive,
 } from './symmy/transport.ts';
-import { symmyUnavailableProblem } from './symmy/contract.ts';
+import type { symmyUnavailableProblem } from './symmy/contract.ts';
+import { failSymmyUnavailable } from './symmy/unavailable.ts';
 import { SymmyAdmittedCaller } from './symmy/admitted-caller.ts';
 import { SymmyAuthentication } from './symmy/authentication.ts';
 import { SymmyDefectBoundary, symmyInternalProblem, symmyRouteNotFoundProblem } from './symmy/defect-boundary.ts';
@@ -300,6 +312,9 @@ import { ApiKeyService, ApiKeyServiceLive } from './auth/api-key-service.ts';
 
 // @ontos-core-action attach-tenant-theme
 // attachTenantThemeAction is imported once by the host root
+
+// @ontos-core-action change-document-link
+// changeDocumentLinkAction is imported once by the host root
 // @ontos-codesmith-core-action-server-imports:end
 import type { ApiKeyProviderError } from './auth/api-key-service.ts';
 import { StaffAuthenticationNamespaceRegistryLive } from './auth/authentication-namespace-registry.ts';
@@ -1989,6 +2004,13 @@ const identityGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'identity
     );
 });
 
+/** Whether the active composition admits this running Shell release. */
+const admitsThisShell = (composition: {
+  readonly shell: { readonly deployment: { readonly appId: string; readonly buildMarker: string } };
+}): boolean =>
+  composition.shell.deployment.appId === ultramodernDeliveryUnit.appId &&
+  composition.shell.deployment.buildMarker === ultramodernDeliveryUnit.buildMarker;
+
 const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function* requireGatewayReleaseEffect(
   compositionRevision?: string,
 ) {
@@ -2004,8 +2026,7 @@ const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function*
   );
   if (
     (compositionRevision !== undefined && compositionRevision !== catalog.composition.revision) ||
-    catalog.composition.shell.deployment.appId !== ultramodernDeliveryUnit.appId ||
-    catalog.composition.shell.deployment.buildMarker !== ultramodernDeliveryUnit.buildMarker
+    !admitsThisShell(catalog.composition)
   ) {
     return yield* withShellGatewayReleaseDiagnostic(
       compositionRevision !== undefined && compositionRevision !== catalog.composition.revision
@@ -2143,6 +2164,14 @@ const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* sym
   return requestId === 'missing' || requestId === 'invalid' || containsKey(requestId) ? safeTraceId : requestId;
 });
 
+/** A refused delegation stays a refusal; a delegation that could not be asked is an unavailable dependency. */
+const failSymmyDelegation = ({
+  code,
+}: {
+  readonly code: string;
+}): Effect.Effect<never, ReturnType<typeof gatewayForbiddenProblem> | typeof symmyUnavailableProblem> =>
+  code === 'forbidden' ? Effect.fail(gatewayForbiddenProblem()) : failSymmyUnavailable('dependency_unavailable');
+
 const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAssertion')(function* acquireSymmyOwner(
   rawKey: string,
   request: HttpServerRequest.HttpServerRequest,
@@ -2162,15 +2191,13 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
   }
   if (input.route !== undefined) {
     yield* requireSymmyRouteWorkload(identity.principal, input.route).pipe(
-      Effect.catchTag('GatewayDelegationError', (error) =>
-        Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-      ),
+      Effect.catchTag('GatewayDelegationError', failSymmyDelegation),
     );
   }
   const revision = yield* requireGatewayRelease(compositionRevision).pipe(
     Effect.catchTags({
-      GatewayReloadRequiredProblem: () => Effect.fail(symmyUnavailableProblem),
-      GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
+      GatewayReloadRequiredProblem: () => failSymmyUnavailable('release_unavailable'),
+      GatewayUnavailableProblem: () => failSymmyUnavailable('release_unavailable'),
     }),
   );
   let assertion: Effect.Success<ReturnType<typeof issueGatewayContextAssertion>>;
@@ -2187,7 +2214,16 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
             compositionRevision: revision,
             principal: identity.principal,
           });
-    assertion = yield* issue.pipe(Effect.catchTag('GatewayIssuerError', () => Effect.fail(symmyUnavailableProblem)));
+    assertion = yield* issue.pipe(
+      Effect.catchTag('GatewayIssuerError', ({ code, stage }) =>
+        // The issuer's `audience` stage is its admission against the active release.
+        failSymmyUnavailable(
+          code === 'gateway_issuer_unavailable' && stage !== 'audience'
+            ? 'dependency_unavailable'
+            : 'release_unavailable',
+        ),
+      ),
+    );
   } else {
     assertion = yield* issueSymmyRouteScopeAssertion(
       routeProof,
@@ -2198,11 +2234,7 @@ const acquireSymmyOwnerAssertion = Effect.fn('ShellGateway.acquireSymmyOwnerAsse
         input.legalEntityId,
         {},
       ),
-    ).pipe(
-      Effect.catchTag('GatewayDelegationError', (error) =>
-        Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-      ),
-    );
+    ).pipe(Effect.catchTag('GatewayDelegationError', failSymmyDelegation));
   }
   return {
     apiBaseUrl: assertion.apiBaseUrl,
@@ -2223,8 +2255,8 @@ const acquireSymmyIngressRouteProof = Effect.fn('ShellGateway.acquireSymmyIngres
   }
   yield* requireGatewayRelease(compositionRevision).pipe(
     Effect.catchTags({
-      GatewayReloadRequiredProblem: () => Effect.fail(symmyUnavailableProblem),
-      GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
+      GatewayReloadRequiredProblem: () => failSymmyUnavailable('release_unavailable'),
+      GatewayUnavailableProblem: () => failSymmyUnavailable('release_unavailable'),
     }),
   );
   return yield* acquireSymmyRouteScopeProof({
@@ -2232,11 +2264,7 @@ const acquireSymmyIngressRouteProof = Effect.fn('ShellGateway.acquireSymmyIngres
     principal,
     requestCorrelation: (yield* symmyCorrelationId(request, 'owner')) ?? 'missing',
     routeRequest,
-  }).pipe(
-    Effect.catchTag('GatewayDelegationError', (error) =>
-      Effect.fail(error.code === 'forbidden' ? gatewayForbiddenProblem() : symmyUnavailableProblem),
-    ),
-  );
+  }).pipe(Effect.catchTag('GatewayDelegationError', failSymmyDelegation));
 });
 
 export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(function* admitSymmyIngressEffect(
@@ -2258,7 +2286,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
   ) {
     const proof = yield* acquireSymmyIngressRouteProof(rawKey, request, admission.compositionRevision, input);
     const route = yield* readSymmyRouteScope(proof).pipe(
-      Effect.catchTag('GatewayDelegationError', () => Effect.fail(symmyUnavailableProblem)),
+      Effect.catchTag('GatewayDelegationError', () => failSymmyUnavailable('dependency_unavailable')),
     );
     const target = withOptionalProperty(
       { audience: 'symmy-integration' },
@@ -2388,27 +2416,82 @@ export const PaymentGatewayDefectSeamLive = Layer.succeed(PaymentGatewayDefectSe
   recover: (message, fail) => recoverUnexpectedDefect({ headers: {} }, message, fail, describePaymentGatewayDefect),
 });
 
+/** The caller as a tenant-wide principal, for a company-free operation (a tenant's theme, a reserved upload's row). */
+const withoutSelectedLegalEntity = ({ legalEntityId: _selected, ...tenantWide }: TrustedPrincipalContext) => tenantWide;
+
+/** The session person as the assertion carries them by default: with the company they have selected. */
+const selectedCompanyPrincipal = Effect.fn('ShellGateway.selectedCompanyPrincipal')(function* selectedCompany(
+  authentication: AuthenticationService['Service'],
+  legalEntityId: string | undefined,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const session = yield* authentication
+    .resolveShellContext(requestHeaders(request.headers))
+    .pipe(Effect.catch((error) => pipe(error, gatewayAuthenticationProblem, failGatewayProblem)));
+  yield* forwardSetCookieHeaders(session.setCookieHeaders);
+  if (session.state !== 'authenticated') {
+    return yield* failGatewayProblem(gatewayAuthenticationRequiredProblem());
+  }
+  if (legalEntityId !== undefined && legalEntityId !== session.principal.legalEntityId) {
+    return yield* failGatewayProblem(gatewayForbiddenProblem());
+  }
+  return session.principal;
+});
+
+/**
+ * The session person in the Tenant context, for an Action the audience's own release declares company-free. The
+ * declared scope decides, never the caller: any other Action is refused here, and the receiving Core runs only
+ * company-free operations under the resulting assertion. Who may run the Action stays the owner's decision.
+ *
+ * Accepted: the assertion is not bound to the named Action. It runs any company-free operation of this audience, each
+ * still decided on its own Tenant-context permission. A support impersonation session may request it too and, as in its
+ * company assertions, it carries `support_impersonation` and the impersonator.
+ */
+const tenantActionPrincipal = Effect.fn('ShellGateway.tenantActionPrincipal')(function* tenantAction(
+  authentication: AuthenticationService['Service'],
+  payload: {
+    readonly audience: string;
+    readonly legalEntityId?: string | undefined;
+    readonly tenantActionKey?: string | undefined;
+  },
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const session = yield* authentication
+    .resolveTenantContext(requestHeaders(request.headers))
+    .pipe(Effect.catch((error) => pipe(error, gatewayAuthenticationProblem, failGatewayProblem)));
+  yield* forwardSetCookieHeaders(session.setCookieHeaders);
+  if (session.state !== 'authenticated') {
+    return yield* failGatewayProblem(gatewayAuthenticationRequiredProblem());
+  }
+  const catalog = yield* (yield* ShellInstalledModuleCatalog).load.pipe(
+    Effect.catchTag('InstalledModuleCatalogUnavailableError', () =>
+      failGatewayProblem(gatewayAuthenticationUnavailableProblem()),
+    ),
+  );
+  const declared = catalog.contracts
+    .find((contract) => contract.deployment.appId === payload.audience)
+    ?.manifest.publicSurface.actions.find((action) => action.actionKey === payload.tenantActionKey);
+  if (payload.legalEntityId !== undefined || declared?.legalEntityScope !== 'forbidden') {
+    return yield* failGatewayProblem(gatewayForbiddenProblem());
+  }
+  return { ...withoutSelectedLegalEntity(session.principal), tenantContextOnly: true as const };
+});
+
 const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'gatewayContext', (handlers) =>
   handlers
     .handle('issueGatewayContext', ({ payload, request }) =>
       Effect.gen(function* issueGatewayContextHandler() {
         yield* requireGatewayRelease(payload.compositionRevision);
         const authentication = yield* AuthenticationService;
-        const sessionResult = yield* authentication
-          .resolveShellContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, gatewayAuthenticationProblem, failGatewayProblem)));
-        yield* forwardSetCookieHeaders(sessionResult.setCookieHeaders);
-        if (sessionResult.state !== 'authenticated') {
-          return yield* failGatewayProblem(gatewayAuthenticationRequiredProblem());
-        }
-        if (payload.legalEntityId !== undefined && payload.legalEntityId !== sessionResult.principal.legalEntityId) {
-          return yield* failGatewayProblem(gatewayForbiddenProblem());
-        }
+        const principal =
+          payload.tenantActionKey === undefined
+            ? yield* selectedCompanyPrincipal(authentication, payload.legalEntityId, request)
+            : yield* tenantActionPrincipal(authentication, payload, request);
 
         return yield* issueGatewayContextAssertion({
           audience: payload.audience,
           compositionRevision: payload.compositionRevision,
-          principal: sessionResult.principal,
+          principal,
         }).pipe(
           Effect.tapError((error) => logGatewayIssuerFailure('session', request, error)),
           Effect.catch((error) => pipe(error, gatewayIssuerProblem, failGatewayProblem)),
@@ -2639,9 +2722,6 @@ const coreReadAssetMetadataGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
-
-/** The caller as a tenant-wide principal, for a company-free operation (a tenant's theme, a reserved upload's row). */
-const withoutSelectedLegalEntity = ({ legalEntityId: _selected, ...tenantWide }: TrustedPrincipalContext) => tenantWide;
 
 // @ontos-core-read tenant-theme
 const coreReadTenantThemeGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'coreReadTenantTheme', (handlers) =>
@@ -2999,7 +3079,121 @@ const coreActionAttachTenantThemeGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
+
+// @ontos-core-action change-document-link
+const coreActionChangeDocumentLinkProblem = (
+  error: ActionCoreError | typeof changeDocumentLinkAction.descriptor.domainErrorSchema.Type,
+): IdentityProblem =>
+  Schema.is(changeDocumentLinkAction.descriptor.domainErrorSchema)(error)
+    ? Match.value(error).pipe(
+        Match.tags({
+          MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaUnavailable: shellCapabilityUnavailableProblem,
+        }),
+        Match.exhaustive,
+      )
+    : identityProblem(error);
+
+const coreActionChangeDocumentLinkGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreActionChangeDocumentLink',
+  (handlers) =>
+    handlers.handle('executeChangeDocumentLink', ({ headers, payload, request }) =>
+      Effect.gen(function* executeChangeDocumentLinkCoreAction() {
+        const authentication = yield* AuthenticationService;
+        const resolved = yield* authentication
+          .resolveTenantContext(requestHeaders(request.headers))
+          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+        if (resolved.state !== 'authenticated') {
+          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+        }
+        const idempotencyKey = yield* requiredIdempotencyKey(headers);
+        const correlationId = correlationFromRequest(request);
+        const runtime = yield* ActionRuntime;
+        return yield* runtime
+          .runAction({
+            payload,
+            principal: resolved.principal,
+            registration: changeDocumentLinkAction,
+            savedReply: 'answer',
+            transport: { correlationId, idempotencyKey },
+          })
+          .pipe(Effect.catch((error) => pipe(error, coreActionChangeDocumentLinkProblem, failIdentityProblem)));
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell Core Action defect', () =>
+          failIdentityProblem(shellInternalProblem()),
+        ),
+      ),
+    ),
+);
 // @ontos-codesmith-core-action-server-groups:end
+
+/**
+ * The one delivery of exact bytes, for whoever asks: the governed `download` Core Read decides afresh as `principal`,
+ * and only an allowed decision opens the stored object, behind the verifier. `HEAD` stats it and reads no byte.
+ */
+const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function* deliverCoreMediaBytes(input: {
+  /** Named only by a document owner workload; the download Read matches it against the asset's links. */
+  readonly documentRef?: typeof LinkedDocumentRefSchema.Type | undefined;
+  readonly mediaAssetId: string;
+  readonly principal: TrustedPrincipalContext;
+  readonly request: HttpServerRequest.HttpServerRequest;
+  readonly statOnly?: boolean | undefined;
+}) {
+  const runtime = yield* ReadRuntime;
+  let offered = Option.none<MediaVerifiableAssetOffer>();
+  // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
+  const mediaAssetRef = {
+    moduleId: 'core.media',
+    resourceId: input.mediaAssetId,
+    resourceType: 'core.media.asset',
+    tenantId: input.principal.tenantId,
+  } as const;
+  const authorization = yield* runtime
+    .runRead({
+      input: input.documentRef === undefined ? { mediaAssetRef } : { documentRef: input.documentRef, mediaAssetRef },
+      principal: input.principal,
+      registration: assetDownloadRead,
+      transport: { correlationId: correlationFromRequest(input.request) },
+    })
+    .pipe(
+      Effect.provideService(MediaDownloadSource, {
+        offer: (asset) =>
+          Effect.sync(() => {
+            offered = Option.some(asset);
+          }),
+      }),
+      Effect.catch((error) =>
+        Predicate.isTagged(error, 'MediaNotReady')
+          ? failIdentityProblem(shellPolicyConflictProblem())
+          : pipe(error, identityProblem, failIdentityProblem),
+      ),
+    );
+  // The Read offered the stored object's facts after its decision; they are used only now that it completed.
+  if (Option.isNone(offered)) {
+    return yield* failIdentityProblem(shellCapabilityUnavailableProblem());
+  }
+  // HEAD falls back to this GET route: it is its own decision too. It stats the stored object and reads no byte,
+  // so it never answers success for an object GET would refuse before its first byte.
+  if (input.statOnly === true || input.request.method === 'HEAD') {
+    yield* checkConfirmedBytes(offered.value).pipe(
+      Effect.catchTags({
+        MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
+        MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
+      }),
+    );
+    return HttpServerResponse.empty({ headers: downloadResponseHeaders(authorization) });
+  }
+  const download = yield* streamConfirmedBytes(offered.value, authorization).pipe(
+    Effect.catchTags({
+      MediaIntegrityFailed: () => failIdentityProblem(shellPolicyUnprocessableProblem()),
+      MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
+      MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
+    }),
+  );
+  return HttpServerResponse.stream(download.body, { headers: downloadResponseHeaders(authorization) });
+});
 
 /**
  * Core Media byte delivery (#1443 download, #1436 transfer). Each request is its own decision: it authenticates,
@@ -3019,65 +3213,104 @@ const coreMediaDownloadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 
       if (resolved.state !== 'authenticated') {
         return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
       }
-      const runtime = yield* ReadRuntime;
-      let offered = Option.none<MediaVerifiableAssetOffer>();
-      const authorization = yield* runtime
-        .runRead({
-          input: {
-            // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
-            mediaAssetRef: {
-              moduleId: 'core.media',
-              resourceId: params.mediaAssetId,
-              resourceType: 'core.media.asset',
-              tenantId: resolved.principal.tenantId,
-            },
-          },
-          principal: resolved.principal,
-          registration: assetDownloadRead,
-          transport: { correlationId: correlationFromRequest(request) },
-        })
-        .pipe(
-          Effect.provideService(MediaDownloadSource, {
-            offer: (asset) =>
-              Effect.sync(() => {
-                offered = Option.some(asset);
-              }),
-          }),
-          Effect.catch((error) =>
-            Predicate.isTagged(error, 'MediaNotReady')
-              ? failIdentityProblem(shellPolicyConflictProblem())
-              : pipe(error, identityProblem, failIdentityProblem),
-          ),
-        );
-      // The Read offered the stored object's facts after its decision; they are used only now that it completed.
-      if (Option.isNone(offered)) {
-        return yield* failIdentityProblem(shellCapabilityUnavailableProblem());
-      }
-      // HEAD falls back to this GET route: it is its own decision too. It stats the stored object and reads no byte,
-      // so it never answers success for an object GET would refuse before its first byte.
-      if (request.method === 'HEAD') {
-        yield* checkConfirmedBytes(offered.value).pipe(
-          Effect.catchTags({
-            MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
-            MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
-          }),
-        );
-        return HttpServerResponse.empty({ headers: downloadResponseHeaders(authorization) });
-      }
-      const download = yield* streamConfirmedBytes(offered.value, authorization).pipe(
-        Effect.catchTags({
-          MediaIntegrityFailed: () => failIdentityProblem(shellPolicyUnprocessableProblem()),
-          MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
-          MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
-        }),
-      );
-      return HttpServerResponse.stream(download.body, { headers: downloadResponseHeaders(authorization) });
+      return yield* deliverCoreMediaBytes({
+        mediaAssetId: params.mediaAssetId,
+        principal: resolved.principal,
+        request,
+      });
     }).pipe(
       recoverUnexpectedDefect(request, 'Unexpected Core Media download defect', () =>
         failIdentityProblem(shellInternalProblem()),
       ),
     ),
   ),
+);
+
+/** The one Core Media workload of the first document owner (#1791): it carries no other capability. */
+const catalogDocumentDownloadWorkload = registerSystemWorkload({ jobKey: 'core.media.catalog-document-download' });
+const CATALOG_APP_ID = 'catalog';
+
+/**
+ * Authenticates the Catalog deployment by the module credential it already holds, and only while that credential
+ * attests exactly the installed app, build and composition. Any other key, a person's or another module's, is refused.
+ */
+const authenticateCatalogDocumentCaller = Effect.fn('ShellCoreMedia.authenticateCatalogDocumentCaller')(
+  function* authenticateCatalogDocumentCaller(rawKey: string | undefined) {
+    if (rawKey === undefined || rawKey.trim().length === 0) {
+      return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+    }
+    const keys = yield* ApiKeyService;
+    const verified = yield* keys
+      .verify(rawKey.trim())
+      .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+    const bindings = yield* loadGatewayModuleCredentialBindings.pipe(
+      Effect.catchTag('GatewayDelegationPolicyUnavailable', () =>
+        failIdentityProblem(shellCapabilityUnavailableProblem()),
+      ),
+    );
+    const catalog = yield* ShellInstalledModuleCatalog;
+    const installed = yield* catalog.load.pipe(
+      Effect.catchTag('InstalledModuleCatalogUnavailableError', () =>
+        failIdentityProblem(shellCapabilityUnavailableProblem()),
+      ),
+    );
+    const binding = bindings.find((candidate) => candidate.providerKeyId === verified.providerKeyId);
+    const contract = installed.contracts.find((candidate) => candidate.deployment.appId === CATALOG_APP_ID);
+    if (
+      binding?.sourceAppId !== CATALOG_APP_ID ||
+      binding.compositionRevision !== installed.composition.revision ||
+      binding.sourceBuildMarker !== contract?.deployment.buildMarker
+    ) {
+      return yield* failIdentityProblem(shellTargetForbiddenProblem());
+    }
+    return yield* Effect.void;
+  },
+);
+
+/**
+ * The byte transport of the document owner (#1791). Catalog authenticates as its deployment; the Shell, which alone holds
+ * the object store, then runs the download as the asset tenant's one enrolled workload of that owner. The `download` Read
+ * still requires an active link of the exact asset to the exact document the caller names, so neither the credential
+ * nor the enrolment alone opens anything. The workload selects no company: only a company-less asset is delivered this way.
+ */
+const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreMediaDocumentDownload',
+  (handlers) =>
+    handlers.handle('downloadDocumentAsset', ({ headers, payload, request }) =>
+      Effect.gen(function* downloadCatalogDocumentAsset() {
+        yield* authenticateCatalogDocumentCaller(headers['x-api-key']);
+        const crypto = yield* SecureRandom.SecureRandom;
+        const runReference = yield* crypto.uuidV4();
+        const resolver = yield* SystemPrincipalContextResolver;
+        const principal = yield* resolver
+          .resolveEnrolled({
+            registration: catalogDocumentDownloadWorkload,
+            runReference,
+            tenantId: payload.mediaAssetRef.tenantId,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              failIdentityProblem(
+                Predicate.isTagged(error, 'SystemPrincipalContextDeniedError')
+                  ? shellTargetForbiddenProblem()
+                  : shellCapabilityUnavailableProblem(),
+              ),
+            ),
+          );
+        return yield* deliverCoreMediaBytes({
+          documentRef: payload.documentRef,
+          mediaAssetId: payload.mediaAssetRef.resourceId,
+          principal,
+          request,
+          statOnly: payload.statOnly,
+        });
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Core Media document download defect', () =>
+          failIdentityProblem(shellInternalProblem()),
+        ),
+      ),
+    ),
 );
 
 /**
@@ -3234,6 +3467,21 @@ export const makeCoreMediaDigestStepTimeoutLive = (options: Parameters<typeof me
 const coreMediaDigestStepTimeoutLive = makeCoreMediaDigestStepTimeoutLive();
 
 /**
+ * The per-tenant restore hold (`CORE_MEDIA_RESTORE_HOLD`, #1792): a held tenant's bytes are withheld at the download,
+ * the byte hop and Current. It cannot fail to boot: a key that cannot be read exactly holds every tenant.
+ */
+const coreMediaRestoreHoldLive = mediaRestoreHoldLayer();
+
+/** The metadata Read and the rename Action are withheld for a held tenant like the byte routes (#1792). */
+const coreReadAssetMetadataHeldGroupLive = coreReadAssetMetadataGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive));
+const coreActionRenameDisplayFilenameHeldGroupLive = coreActionRenameDisplayFilenameGroupLive.pipe(
+  Layer.provide(coreMediaRestoreHoldLive),
+);
+const coreActionChangeDocumentLinkHeldGroupLive = coreActionChangeDocumentLinkGroupLive.pipe(
+  Layer.provide(coreMediaRestoreHoldLive),
+);
+
+/**
  * The object store of Core Media. A host without a valid S3 configuration still boots: a reservation is refused with
  * no row, and every download ends as a retryable 503, because the unconfigured port matches no asset and reaches no
  * provider.
@@ -3253,9 +3501,13 @@ const coreMediaObjectStoreLive = Layer.effect(
 
 /**
  * What every Core Media route needs from the host: the object store and, beside it, the digest step guard that the
- * routes digesting bytes (download, byte PUT, confirm) read.
+ * routes digesting bytes (download, byte PUT, confirm) read, and the restore hold.
  */
-const coreMediaObjectStorageLive = Layer.merge(coreMediaObjectStoreLive, coreMediaDigestStepTimeoutLive);
+const coreMediaObjectStorageLive = Layer.mergeAll(
+  coreMediaObjectStoreLive,
+  coreMediaDigestStepTimeoutLive,
+  coreMediaRestoreHoldLive,
+);
 
 /** The one workload that may record proven corruption: it carries no other capability (ADR-0030, `accessWorkload`). */
 const coreMediaIntegrityWorkload = registerSystemWorkload({ jobKey: 'core.media.integrity' });
@@ -3309,6 +3561,19 @@ const coreMediaIntegrityRecorderLive = Layer.effect(
 const coreMediaDownloadHandlersLive = coreMediaDownloadGroupLive.pipe(
   Layer.provide(Layer.mergeAll(coreMediaObjectStorageLive, coreMediaIntegrityRecorderLive)),
 );
+/** The document owner's byte route: the same object store and recorder, plus the workload resolver. */
+const coreMediaDocumentDownloadHandlersLive = coreMediaDocumentDownloadGroupLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      coreMediaObjectStorageLive,
+      coreMediaIntegrityRecorderLive,
+      SystemPrincipalContextResolverLive,
+      ShellCryptoLive,
+    ),
+  ),
+);
+/** Adds nothing: the byte route reads its caller from the process configuration. */
+const processConfigurationLive = Layer.effectDiscard(Effect.void);
 /** The upload route with its composed dependency: the object store. The confirm Action runs under the caller. */
 const coreMediaUploadHandlersLive = coreMediaUploadGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 
@@ -3365,6 +3630,64 @@ const storefrontRegistryReleaseFetchLive = Layer.effect(
 /** The scoped Fetch edge for the generated Payment route Read, capture and recovery clients. */
 const paymentOwnerReleaseFetchLive = Layer.effect(FetchHttpClient.Fetch, ownerReleaseFetch(forwardPaymentOwnerRelease));
 
+/** The scoped Fetch edge of the relay that runs an approved command at its owner. */
+const approvalExecutionReleaseFetchLive = Layer.effect(
+  FetchHttpClient.Fetch,
+  ownerReleaseFetch(forwardApprovalExecutionRelease),
+);
+const approverUnavailable = (reason: string) => ApprovalPortUnavailableSchema.make({ reason });
+
+/**
+ * The approving person's own session, turned into the assertion their approved command runs under, and the
+ * release transport that carries it. It is asserted in the tenant context: the one Action the relay runs
+ * refuses a selected company.
+ */
+const approvedOwnerCallsLive = Layer.effect(
+  ApprovedOwnerCalls,
+  Effect.gen(function* configureApprovedOwnerCalls() {
+    const context = yield* Effect.context<
+      AccessDecisionGate | AuthenticationService | GatewayIssuer | ShellInstalledModuleCatalog
+    >();
+    const relayFetch = yield* FetchHttpClient.Fetch;
+    const assertionFor = Effect.fn('ApprovedOwnerCalls.issue')(function* issueApproverAssertion(input: {
+      readonly audience: string;
+      readonly headers: Headers;
+    }) {
+      const authentication = yield* AuthenticationService;
+      const session = yield* authentication.resolveTenantContext(input.headers);
+      if (session.state !== 'authenticated') {
+        return yield* Effect.fail(approverUnavailable('the approving person has no authenticated session'));
+      }
+      const catalog = yield* (yield* ShellInstalledModuleCatalog).load;
+      if (!admitsThisShell(catalog.composition)) {
+        return yield* Effect.fail(approverUnavailable('this Shell release is no longer admitted'));
+      }
+      const { legalEntityId: _selectedCompany, ...principal } = session.principal;
+      const issued = yield* issueGatewayContextAssertion({
+        audience: input.audience,
+        compositionRevision: catalog.composition.revision,
+        principal,
+      });
+      return {
+        apiBaseUrl: issued.apiBaseUrl,
+        assertion: Redacted.make(issued.token),
+        compositionRevision: issued.compositionRevision,
+      };
+    });
+    return {
+      issue: (input) =>
+        assertionFor(input).pipe(
+          Effect.tapError((failure) => Effect.logWarning('No assertion for an approved execution', failure)),
+          Effect.mapError((failure) =>
+            approverUnavailable(`the approving person cannot be asserted to the owner: ${failure._tag}`),
+          ),
+          Effect.provide(context),
+        ),
+      send: (call) => call.pipe(Effect.provideService(FetchHttpClient.Fetch, relayFetch)),
+    };
+  }),
+);
+
 type ShellAuthenticationLayer = Layer.Layer<AuthenticationService, Layer.Error<typeof authenticationServiceLive>>;
 type ShellModuleStateLayer = Layer.Layer<TenantModuleStateService, Layer.Error<typeof tenantModuleStateServiceLive>>;
 
@@ -3404,6 +3727,8 @@ type ShellAuthenticationApiRuntimeArguments = readonly [
   accessDecisionLayer?: ShellAccessDecisionLayer,
   shellReadAuthority?: ActiveApplicationCompositionServiceContract,
   runtimeDatabase?: DatabaseConnectionPair,
+  /** What the byte route reads its callers' credential bindings from; a suite supplies its own configuration. */
+  moduleCredentialLayer?: Layer.Layer<never>,
 ];
 
 export const makeShellAuthenticationApiRuntime = (
@@ -3414,7 +3739,7 @@ export const makeShellAuthenticationApiRuntime = (
     issuerLayer,
     moduleStateLayer,
     loadInstalledModuleCatalog,
-    enableInstalledOutboxMatcher = false,
+    enableInstalledOutboxMatcher,
     contextAccessLayer = defaultContextAccessLive,
     resourceGateways = unavailableResourceGateways,
     scopedModuleStateFactory = defaultScopedModuleStateFactory,
@@ -3422,6 +3747,7 @@ export const makeShellAuthenticationApiRuntime = (
     accessDecisionLayer,
     shellReadAuthority,
     runtimeDatabase,
+    moduleCredentialLayer = processConfigurationLive,
   ] = args;
   const runtimeCorePersistenceLive =
     runtimeDatabase === undefined
@@ -3623,13 +3949,14 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   );
-  const outboxMatcherLayer = enableInstalledOutboxMatcher
-    ? InstalledOutboxMatcherLive.pipe(
-        Layer.provide(
-          OutboxRuntimeLive.pipe(Layer.provide(OutboxRepositoryLive), Layer.provide(runtimeCorePersistenceLive)),
-        ),
-      )
-    : Layer.empty;
+  const outboxMatcherLayer =
+    enableInstalledOutboxMatcher === true
+      ? InstalledOutboxMatcherLive.pipe(
+          Layer.provide(
+            OutboxRuntimeLive.pipe(Layer.provide(OutboxRepositoryLive), Layer.provide(runtimeCorePersistenceLive)),
+          ),
+        )
+      : Layer.empty;
   const accessAdminStoresLive = Layer.mergeAll(
     AccessChangesStoreLive,
     AccessMembershipStoreLive,
@@ -3659,9 +3986,10 @@ export const makeShellAuthenticationApiRuntime = (
   const accessAdminPeopleCommandsLive = AccessPeopleCommandsLive.pipe(
     Layer.provide(Layer.mergeAll(accessAdminStoresLive, accessAdminProjectionWriterLive)),
   );
-  // Approve, reject and withdraw run over Core's live inbox; execution stays closed, because the inbox
-  // binds no owner transaction and the BFF refuses it first. This process registers no owner Action
-  // that governs an amount, so a command whose published declaration names one answers "unavailable".
+  // Approve, reject and withdraw run over Core's live inbox. Execution never does: the closed relay asks
+  // the owner to run the command Core froze, under the approver's own assertion. This process registers no
+  // owner Action that governs an amount, so a command whose published declaration names one answers
+  // "unavailable".
   const accessAdminApprovalsLive = AccessApprovalsLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -3673,6 +4001,21 @@ export const makeShellAuthenticationApiRuntime = (
         ),
         accessAdminCommandsLive,
         accessAdminStoresLive,
+      ),
+    ),
+  );
+  const approvalExecutionLive = ApprovalExecutionRelayLive.pipe(
+    Layer.provide(
+      approvedOwnerCallsLive.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            accessEnforcementLive,
+            authenticationLayer,
+            issuerLayer,
+            moduleCatalogLayer,
+            approvalExecutionReleaseFetchLive.pipe(Layer.provide(shellReadAuthorityLayer)),
+          ),
+        ),
       ),
     ),
   );
@@ -3701,7 +4044,9 @@ export const makeShellAuthenticationApiRuntime = (
         accessAdminCommandsLive,
         accessAdminPeopleCommandsLive,
         accessAdminApprovalsLive,
-        AccessChangesWritesClosedLive,
+        approvalExecutionLive,
+        AccessChangesWritesProvenLive,
+        AccessPeopleWritesClosedLive,
         accessAdminRequestSessionLive,
         accessAdminClockLive,
         accessEnforcementLive,
@@ -3722,6 +4067,7 @@ export const makeShellAuthenticationApiRuntime = (
   const originatorEvidenceLayer = GatewayOriginatorEvidenceLive.pipe(
     Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, runtimeAuthPersistenceLive)),
   );
+  const documentDownloadHandlersLive = coreMediaDocumentDownloadHandlersLive.pipe(Layer.provide(moduleCredentialLayer));
   // The Core operations this host serves to modules: the object store, the verifier of the Shell-audience assertion,
   // its single-use redemption in the Shell's own private store, and the approved release it is checked against.
   const coreHostedOperationsHandlersLive = coreHostedOperationsGroupLive.pipe(
@@ -3846,7 +4192,7 @@ export const makeShellAuthenticationApiRuntime = (
     coreReadLegalEntityDetailGroupLive,
 
     // @ontos-core-read asset-metadata
-    coreReadAssetMetadataGroupLive,
+    coreReadAssetMetadataHeldGroupLive,
 
     // @ontos-core-read tenant-theme
     coreReadTenantThemeGroupLive,
@@ -3855,7 +4201,7 @@ export const makeShellAuthenticationApiRuntime = (
     // @ontos-codesmith-core-action-server-layers:start
 
     // @ontos-core-action rename-display-filename
-    coreActionRenameDisplayFilenameGroupLive,
+    coreActionRenameDisplayFilenameHeldGroupLive,
 
     // @ontos-core-action confirm-asset
     coreActionConfirmAssetHandlersLive,
@@ -3868,8 +4214,12 @@ export const makeShellAuthenticationApiRuntime = (
 
     // @ontos-core-action attach-tenant-theme
     coreActionAttachTenantThemeGroupLive,
+
+    // @ontos-core-action change-document-link
+    coreActionChangeDocumentLinkHeldGroupLive,
     // @ontos-codesmith-core-action-server-layers:end
     coreMediaDownloadHandlersLive,
+    documentDownloadHandlersLive,
     coreMediaUploadHandlersLive,
     coreHostedOperationsHandlersLive,
     externalIdentityGroupLive,

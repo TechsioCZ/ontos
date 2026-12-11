@@ -206,6 +206,7 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
     const crypto = yield* SecureRandom.SecureRandom;
     const transactionTime = options.transactionTime ?? completionTime;
     const invocations = new Map<string, ActionTestInvocation>();
+    const invocationLegalEntities = new Map<string, string | undefined>();
     const idempotency = new Map<string, string>();
     const committed: FlushActionSuccessInput[] = [];
     const committedReplies = new Map<string, FlushActionSuccessInput['committedReply']>();
@@ -250,6 +251,7 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         tenantId: input.principal.tenantId,
       };
       invocations.set(invocation.actionInvocationId, invocation);
+      invocationLegalEntities.set(invocation.actionInvocationId, input.principal.legalEntityId);
       if (key !== undefined) {
         idempotency.set(key, invocation.actionInvocationId);
       }
@@ -320,16 +322,25 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       rejectPermissionDenied: (_executor, input) => recordRejection(input, permissionDenials),
       resolveInvocation: (_executor, input) =>
         Effect.suspend(() => {
-          const invocation = Predicate.hasProperty(input, 'invocationId')
-            ? invocations.get(input.invocationId)
-            : [...invocations.values()].find(
-                (candidate) =>
+          const invocationId = Predicate.hasProperty(input, 'invocationId')
+            ? input.invocationId
+            : [...invocations].find(
+                ([, candidate]) =>
                   candidate.actionKey === input.expectedActionKey &&
                   candidate.idempotencyKey === input.idempotencyKey &&
                   candidate.principalId === input.principal.principalId &&
                   candidate.tenantId === input.principal.tenantId,
-              );
-          return invocation?.tenantId === input.principal.tenantId &&
+              )?.[0];
+          const invocation = invocationId === undefined ? undefined : invocations.get(invocationId);
+          const { legalEntityId } = input.principal;
+          // Like the repository: a pinned resolution matches only the selected Legal Entity's invocation.
+          const inLegalEntity =
+            input.legalEntityScope !== 'required' ||
+            (legalEntityId !== undefined &&
+              invocationId !== undefined &&
+              invocationLegalEntities.get(invocationId) === legalEntityId);
+          return inLegalEntity &&
+            invocation?.tenantId === input.principal.tenantId &&
             invocation.principalId === input.principal.principalId
             ? Effect.succeed(invocation)
             : Effect.fail(

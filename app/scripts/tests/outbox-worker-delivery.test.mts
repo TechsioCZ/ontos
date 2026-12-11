@@ -14,7 +14,11 @@ import { Cause, ConfigProvider, Deferred, Effect, Exit, Fiber, Layer, Option, Re
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 
-import { generateOutboxWorkerDeployment, readOutboxWorkerHostRelease } from '../generate-outbox-worker-deployment.mjs';
+import {
+  generateOutboxWorkerDeployment,
+  readOutboxWorkerHost,
+  readOutboxWorkerHostRelease,
+} from '../generate-outbox-worker-deployment.mjs';
 import { materializeOutboxWorker } from '../materialize-outbox-worker.mjs';
 import { OUTBOX_WORKER_HOST } from '../outbox-worker-delivery.mjs';
 import { DEVELOPMENT_OVERLAY_PATH } from '../topology-development-ports.mjs';
@@ -468,6 +472,40 @@ it.live('bundles only reviewed hosted owners and admits their compiled markers t
     expect(artifact.sourceInputs).toContain(OUTBOX_WORKER_HOST.entry);
     yield* proveCompiledHostReadiness(artifact.ownerBuildIdentities);
   }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provide(NodeServices.layer)),
+);
+
+// The host bundle holds only the reviewed release; a dedicated setup builds any generated owner on its own.
+it.live('bundles every dedicated Outbox Worker the topology generates', () =>
+  Effect.gen(function* bundlesDedicatedWorkers() {
+    const owners = (yield* readOutboxWorkerHost(process.cwd()))?.owners ?? [];
+    expect(owners.map(({ ownerId }) => ownerId)).toEqual(expect.arrayContaining(['communications', 'payment']));
+    const directory = yield* Effect.acquireRelease(
+      Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), 'ontos-outbox-worker-dedicated-bundles-'))),
+      (created) => Effect.promise(() => rm(created, { force: true, recursive: true })),
+    );
+    // The compiler prints each missing import; the assertion names every owner that cannot build.
+    const [, unbuildable] = yield* Effect.partition(
+      owners,
+      ({ ownerId, packageName, path: packageDir }) => {
+        const runtimeDir = path.join(directory, ownerId);
+        return Effect.tryPromise({
+          catch: () => ownerId,
+          try: async () => {
+            await mkdir(runtimeDir);
+            return await materializeOutboxWorker({
+              appId: ownerId,
+              packageDir,
+              packageName,
+              runtimeDir,
+              workspaceRoot: process.cwd(),
+            });
+          },
+        });
+      },
+      { concurrency: 4 },
+    );
+    expect(unbuildable).toEqual([]);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 const RELEASE_FIXTURE_OWNERS = [

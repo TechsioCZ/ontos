@@ -10,11 +10,8 @@ import type { DocumentClassificationKeySchema, DocumentForm } from './document-p
  * The Core Media V1 / document owner port (#1409, ACC-06, ACC-08, ACC-09, ADR-0031). Communications never stores, renders or
  * serves a document, has no Media or ACL of its own and never opens a link: the OWNER of a document resolves it to its exact
  * Media Asset and approves its disclosure, and the owner and Core Media authorize every OPEN of a delivered link afresh, outside
- * Communications (ACC-06). Core Media now publishes Current and download Reads (`asset-current`, `asset-download`), but they
- * answer only to the allow-listed caller `catalog`, for a person requester, about a Media Asset reference the caller already
- * holds; no owner publishes the resolution of a business document to an Asset or the approval of its disclosure. A production
- * adapter is therefore not buildable from Communications, so the production composition is the explicit unavailable form and
- * nothing here fakes a published document.
+ * Communications (ACC-06). Catalog publishes that decision for its own documents (#1791,
+ * `integrations/catalog-document-owner.ts`); no other module does.
  *
  * A pinned link is the exact Media Asset reference and its one Current revision, `revision = 1` (ADR-0031: one confirmed,
  * usable Media Asset has exactly one logical V1; new bytes are a NEW Asset and an explicit owner assignment). It is neither a
@@ -94,9 +91,8 @@ export class DocumentLinkOwner extends Context.Service<DocumentLinkOwner, Docume
 ) {}
 
 /**
- * The only production composition today: no document owner publishes a Read that resolves its document to a Media Asset and
- * approves its disclosure, and Core Media's Reads admit no Communications caller, so every question fails closed. It is explicit
- * so a document is never disclosed by default or by a missing adapter.
+ * The explicit unavailable owner: every question fails closed. The production composition wires the Catalog owner (#1791);
+ * a composition without one uses this, so a document is never disclosed by default or by a missing adapter.
  */
 export const unavailableDocumentLinkOwnerLayer = Layer.succeed(DocumentLinkOwner, {
   resolve: () => Effect.fail(new DocumentOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' })),

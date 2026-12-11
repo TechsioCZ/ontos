@@ -16,6 +16,12 @@ import {
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { CapabilitySlot } from '../access/compiler/object-id.ts';
 import type { MembershipKind, MembershipStatus } from '../access/intent/memberships.ts';
+import type {
+  AccessProvenanceChange,
+  AccessProvenanceExecutorKind,
+  AccessProvenanceRecordKind,
+  AccessWriteProvenance,
+} from '../access/intent/write-provenance.ts';
 import type { WorkloadBindingStatus } from '../access/workloads/store.ts';
 import type {
   AccessChangeDecisionKind,
@@ -386,7 +392,10 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     (t) => [
       uniqueIndex('access_change_items_tenant_id_uk').on(t.tenantId, t.itemId),
       uniqueIndex('access_change_items_catalog_key_uk').on(t.tenantId, t.catalogSnapshotId, t.capabilityKey, t.kind),
-      check('access_change_items_kind_ck', sql`${t.kind} in ('new', 'renamed', 'split', 'removed', 'risk_changed')`),
+      check(
+        'access_change_items_kind_ck',
+        sql`${t.kind} in ('new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed')`,
+      ),
       check('access_change_items_status_ck', sql`${t.status} in ('pending', 'adopted', 'declined', 'undone')`),
       check('access_change_items_risk_ck', sql`${t.risk} in ('routine', 'sensitive', 'critical')`),
       check(
@@ -964,6 +973,58 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     ],
   );
 
+  /**
+   * Who really made a change to an access row, kept beside it because the legacy human columns only say
+   * whom the row is attributed to. Append-only evidence: the migration forces row security and rejects
+   * update, delete and truncate. The executor carries no foreign key, so an unknown actor stays on record.
+   */
+  const accessWriteProvenance = core.table.withRLS(
+    'access_write_provenance',
+    {
+      change: text('change').$type<AccessProvenanceChange>().notNull(),
+      correlationId: text('correlation_id').notNull(),
+      executorAuthMethod: text('executor_auth_method').$type<AccessWriteProvenance['executorAuthMethod']>().notNull(),
+      executorKind: text('executor_kind').$type<AccessProvenanceExecutorKind>().notNull(),
+      executorPrincipalId: uuid('executor_principal_id').notNull(),
+      impersonatorPrincipalId: uuid('impersonator_principal_id'),
+      recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+      recordId: uuid('record_id').notNull(),
+      recordKind: text('record_kind').$type<AccessProvenanceRecordKind>().notNull(),
+      sourceModuleKey: text('source_module_key').notNull(),
+      sourceRef: text('source_ref').notNull(),
+      subjectPrincipalId: uuid('subject_principal_id').notNull(),
+      tenantId: tenantId(),
+    },
+    (t) => [
+      // A row is created once and ended once: a replay never gains a second executor.
+      primaryKey({
+        columns: [t.tenantId, t.recordId, t.recordKind, t.change],
+        name: 'access_write_provenance_pk',
+      }),
+      personFk('access_write_provenance_subject_fk', t.tenantId, t.subjectPrincipalId),
+      check(
+        'access_write_provenance_record_kind_ck',
+        sql`${t.recordKind} in ('assignment', 'membership', 'role', 'role_revision')`,
+      ),
+      check('access_write_provenance_change_ck', sql`${t.change} in ('created', 'ended')`),
+      check(
+        'access_write_provenance_executor_kind_ck',
+        sql`${t.executorKind} in ('human', 'service', 'integration', 'agent', 'system', 'unknown')`,
+      ),
+      check(
+        'access_write_provenance_auth_method_ck',
+        sql`${t.executorAuthMethod} in ('session', 'api_key', 'system', 'support_impersonation')`,
+      ),
+      check(
+        'access_write_provenance_impersonation_ck',
+        sql`(${t.executorAuthMethod} = 'support_impersonation') = (${t.impersonatorPrincipalId} is not null)`,
+      ),
+      ...tenantRlsPolicies('access_write_provenance', t.tenantId).filter(
+        (policy) => policy.for === 'select' || policy.for === 'insert',
+      ),
+    ],
+  );
+
   const accessDatabaseSchema = {
     accessAgentConnections,
     accessAssignments,
@@ -988,6 +1049,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     accessTeamMembers,
     accessTeams,
     accessWorkloadBindings,
+    accessWriteProvenance,
   } as const;
   const ACCESS_TABLES = Object.values(accessDatabaseSchema);
   const ACCESS_TABLE_INVENTORY = [
@@ -1014,6 +1076,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     'access_teams',
     'access_team_members',
     'access_workload_bindings',
+    'access_write_provenance',
   ] as const;
   return { all: ACCESS_TABLES, inventory: ACCESS_TABLE_INVENTORY, tables: accessDatabaseSchema };
 };

@@ -328,8 +328,26 @@ export const DelegationSchema = Schema.Struct({
 );
 export type Delegation = typeof DelegationSchema.Type;
 
-export const AccessChangeKindSchema = Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']);
+/**
+ * What one release did to a capability. `declaration_changed` is a same-key change of what the
+ * capability means (modes, record scopes, kind, field class, amount input, parent or proof lifetime):
+ * it informs and never adds a cell.
+ */
+export const AccessChangeKindSchema = Schema.Literals([
+  'new',
+  'renamed',
+  'split',
+  'removed',
+  'risk_changed',
+  'declaration_changed',
+]);
 export type AccessChangeKind = typeof AccessChangeKindSchema.Type;
+/**
+ * Whether this build knows a stored kind. A row of a kind a later build added is left out of what this
+ * build reads instead of failing the tenant's whole Novinky and role editor, so adding a kind never
+ * needs every reader updated at once.
+ */
+export const isAccessChangeKind = Schema.is(AccessChangeKindSchema);
 export const AccessChangeItemStatusSchema = Schema.Literals(['pending', 'adopted', 'declined', 'undone']);
 export type AccessChangeItemStatus = typeof AccessChangeItemStatusSchema.Type;
 /** A Novinky entry. Listing an item grants nothing; only an adoption decision changes roles. */

@@ -497,6 +497,7 @@ const makeMfaHttpFixture = (): MfaHttpFixture => {
         state.readHeaders.push(requestHeaders);
         return state.currentSession;
       }),
+    readEnrollment: () => Effect.succeed('enrolled-or-signed-out'),
   };
   const service: CommercePortalAuthMfaServiceApi = {
     confirmEnableTotp: (input) =>

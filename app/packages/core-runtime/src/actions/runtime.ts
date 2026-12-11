@@ -46,6 +46,7 @@ import { ConnectionError, UnknownError, isSqlError } from 'effect/sql/SqlError';
 
 import type { AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessAmount, AccessDecision, AccessRecordTarget } from '../access/decision/contract.ts';
+import { ActionMandateDispatchBinding } from '../access/approvals/action-mandate-dispatch-binding.ts';
 import { lockActionAccessFence } from '../access/approvals/action-mandate-dispatch.ts';
 import { resolveGovernedAmount } from '../access/approvals/governed-amount.ts';
 import type {
@@ -316,6 +317,8 @@ export interface ResolveActionCommitInput {
   /** Owner-specific resolution must pin its Action, not just a principal's invocation identifier. */
   readonly expectedActionKey?: unknown;
   readonly invocationId: unknown;
+  /** A legal-entity-scoped Action must also pin the invocation to the principal's selected Legal Entity. */
+  readonly legalEntityScope?: 'required';
   readonly principal: unknown;
 }
 
@@ -2110,6 +2113,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                     correlationId: transport.correlationId,
                     payload,
                     principal,
+                    proposeIntent,
                     scope,
                   })
                   .pipe(Effect.tapError((error) => Effect.logError(error.reason)));
@@ -3568,6 +3572,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         {
           expectedActionKey,
           invocationId,
+          legalEntityScope: input.legalEntityScope,
           principal,
         },
       )
@@ -3612,6 +3617,7 @@ export const makeActionRuntimeLive = (
       const applicationComposition = yield* ActiveApplicationCompositionService;
       const ownerAuthorizationOverlay = yield* Effect.serviceOption(OwnerAuthorizationOverlay);
       const authorizationPreflight = yield* Effect.serviceOption(ActionAuthorizationPreflight);
+      const mandateDispatch = yield* Effect.serviceOption(ActionMandateDispatchBinding);
       const [database, repository, permission, moduleEntrypointGateway, moduleStateGate, scopeResolver, contextAccess] =
         yield* Effect.all(
           [
@@ -3643,6 +3649,9 @@ export const makeActionRuntimeLive = (
       }
       if (Option.isSome(authorizationPreflight)) {
         runtimeOptions = { ...runtimeOptions, authorizationPreflight: authorizationPreflight.value };
+      }
+      if (Option.isSome(mandateDispatch)) {
+        runtimeOptions = { ...runtimeOptions, mandateDispatch: mandateDispatch.value };
       }
       return makeActionRuntime(database, repository, permission, scopeResolver, runtimeOptions);
     }),

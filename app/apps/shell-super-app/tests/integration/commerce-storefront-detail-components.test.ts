@@ -35,7 +35,6 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  * stated unverified by its own notice and never as a negative. Content is read on its own routes
  * (`commerce-storefront-content.test.ts`).
  */
-const controlledEntry = new URL('../support/availability-controlled-owners-entry.ts', import.meta.url).pathname;
 const composed = {
   makeAuthDatabase,
   makeAuthenticationServiceDouble,
@@ -73,7 +72,7 @@ const optionalComponents = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* detailComponents() {
       const world = yield* makeWorld(accessCase, composed, {
-        availability: { apiModule: controlledEntry, customerConfigurationId, purchasingContextKey },
+        availability: { customerConfigurationId, purchasingContextKey },
         pricing: { purchasingContextKey, relay: false },
         routeDeadlineMillis: 60_000,
       });
@@ -88,6 +87,7 @@ const optionalComponents = withAccessAdminCase((accessCase) =>
         tenantId: world.tenantA,
       });
       yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
+      yield* bind({ effect: 'ALLOW', purpose: 'PURCHASE' }).pipe(Effect.orDie);
       const [row] = yield* accessCase.admin
         .unsafe<{ readonly variant_id: string }>(
           `select variant_id from catalog.product_variants

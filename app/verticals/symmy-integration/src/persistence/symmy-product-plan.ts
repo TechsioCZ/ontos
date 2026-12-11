@@ -1,3 +1,4 @@
+import { symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -11,6 +12,7 @@ import {
   SymmyProductPlanLimitError,
 } from '../../shared/domain/symmy-product-batch.ts';
 import type {
+  SymmyProductCatalogFacts,
   SymmyProductHintKind,
   SymmyProductPriceGroupFacts,
   SymmyProductRow,
@@ -75,7 +77,6 @@ const productCreateKey = 'product-create';
 const productUpdateKey = 'product-update';
 const variantCreateKey = 'variant-create';
 const priceDefineKey = 'price-define';
-const MAX_RECORD_LENGTH = 300;
 
 type Source = Pick<SymmyFixtureExecutionPlan['items'][number]['source'], 'issuerId' | 'sourceNamespace'>;
 type Variant = SymmyProductRow['variants'][number];
@@ -87,8 +88,12 @@ const present = <Value>(key: string, value: Value | undefined): Readonly<Record<
 
 /** What the route enrolls for the products: where each kind of record lives, and the price grants when it has them. */
 interface Enrollment {
+  /** The Variant ids Catalog holds for the source product records, read when the request arrived. */
+  readonly catalogProducts: SymmyProductCatalogFacts['products'];
   readonly catalogReadiness: SymmyFixtureExecutionPlan['catalogReadiness'];
   readonly inventorySource: SymmyFixtureExecutionPlan['inventorySource'];
+  /** The company the route is enrolled for, when it is. */
+  readonly legalEntityId: string | undefined;
   readonly mappingRevision: string;
   readonly prices: Option.Option<PriceContext>;
   readonly routeScope: string;
@@ -129,12 +134,13 @@ const recordIdOf = Effect.fn('SymmyProductPlan.recordId')(function* recordIdOf<F
   digest: Digest<Failure>,
   derived: string,
 ) {
-  const named = identifier === undefined ? undefined : `${entity}:${identifier.type}:${identifier.value}`;
-  if (named !== undefined && named.length <= MAX_RECORD_LENGTH && named === named.trim()) {
-    return named;
-  }
-  return `symmy-${entity}:${yield* digest(named ?? derived)}`;
+  return identifier === undefined
+    ? `symmy-${entity}:${yield* digest(derived)}`
+    : yield* symmyNamedSourceRecordId(entity, identifier, digest);
 });
+
+/** Parts that cannot run into each other, whatever characters they hold. */
+const lengthPrefixed = (parts: readonly string[]) => parts.map((part) => `${part.length}:${part}`).join('');
 
 const trimTrailingZeros = (quantity: string) =>
   quantity.includes('.') ? quantity.replace(/(?<!0)0+$/u, '').replace(/\.$/u, '') : quantity;
@@ -184,7 +190,7 @@ const resolvePrice = (
 
 /** The stable identity of a price of a variant, so a replay of the same price keeps one source record. */
 const priceIdentity = (variantRecord: string, resolved: ResolvedPrice): string =>
-  [
+  lengthPrefixed([
     variantRecord,
     resolved.price.currencyCode,
     resolved.groupCode ?? '',
@@ -192,9 +198,7 @@ const priceIdentity = (variantRecord: string, resolved: ResolvedPrice): string =
     resolved.marketId,
     resolved.unitBasis.unitRef.resourceId,
     trimTrailingZeros(resolved.unitBasis.quantity),
-  ]
-    .map((part) => `${part.length}:${part}`)
-    .join('');
+  ]);
 
 interface ProductFacts<Failure> {
   readonly digest: Digest<Failure>;
@@ -207,9 +211,11 @@ interface ProductFacts<Failure> {
   readonly tenantId: string;
 }
 
-/** A variant with the identities the request gives it: all derived from the key and the positions. */
+/** A variant with its source record, its Variant id and the occurrence of this request. */
 interface PlannedVariant {
   readonly occurrenceId: string;
+  /** Where the body lists the variant. It orders the plan keys and never identifies an owner Variant. */
+  readonly position: number;
   readonly record: string;
   readonly ref: {
     readonly moduleId: string;
@@ -220,34 +226,73 @@ interface PlannedVariant {
   readonly row: Variant;
 }
 
+/**
+ * An id derived from the qualified source and a purpose: the same parts in another tenant, issuer, namespace or source
+ * route are another id, and the version is part of the digest. Plans admitted before it keep the ids they saved.
+ */
+const qualifiedDigest = <Failure>(
+  facts: Pick<ProductFacts<Failure>, 'digest' | 'enrollment' | 'tenantId'>,
+  purpose: string,
+  ...parts: readonly (number | string)[]
+) => {
+  const { enrollment, tenantId } = facts;
+  const { routeScope, source } = enrollment;
+  return facts.digest(
+    lengthPrefixed([
+      `${purpose}:v2`,
+      tenantId,
+      source.issuerId,
+      source.sourceNamespace,
+      routeScope,
+      ...parts.map(String),
+    ]),
+  );
+};
+
+/**
+ * An id of this request: qualified like a source id, and by the company too, since routes of two companies may share a
+ * source route, an issuer, a namespace and a key. A Variant is not one of them: Catalog's source has no company.
+ */
+const requestDigest = <Failure>(
+  facts: Pick<ProductFacts<Failure>, 'digest' | 'enrollment' | 'tenantId'>,
+  purpose: string,
+  ...parts: readonly (number | string)[]
+) => qualifiedDigest(facts, purpose, facts.enrollment.legalEntityId ?? '', ...parts);
+
+/**
+ * The id of a Variant Catalog does not hold yet: a fact of its qualified source record, not of the request, so the
+ * same texts of another issuer, namespace or source route are another Variant. Catalog answers the ids of the
+ * records it already holds.
+ */
+const newVariantId = <Failure>(facts: ProductFacts<Failure>, productRecord: string, record: string) =>
+  qualifiedDigest(facts, 'symmy-variant', productRecord, record).pipe(Effect.map(uuidFromDigest));
+
 const plannedVariant = Effect.fn('SymmyProductPlan.variant')(function* plannedVariant<Failure>(
   facts: ProductFacts<Failure>,
   position: number,
   row: Variant,
   productRecord: string,
 ) {
-  const { digest, idempotencyKey, index, tenantId } = facts;
+  const { digest, enrollment, idempotencyKey, index, tenantId } = facts;
   const record = yield* recordIdOf(
     'variant',
     row.identifier,
     digest,
     `variant-record\u0000${productRecord}\u0000${position}`,
   );
-  // A variant id is a fact of its source record, not of the request, so a re-sent product asks the owner for
-  // the same Variant and the create is a semantic replay instead of a conflict.
-  const [variantId, occurrence] = yield* Effect.all(
-    [
-      digest(`variant\u0000${tenantId}\u0000${productRecord}\u0000${record}`),
-      digest(`variant-occurrence\u0000${idempotencyKey}\u0000${index}\u0000${position}`),
-    ],
-    { concurrency: 2 },
-  );
+  // Catalog's create intent includes the Variant id, so a re-sent product asks for the id Catalog already holds.
+  const held = enrollment.catalogProducts
+    .find(({ recordId }) => recordId === productRecord)
+    ?.variants.find(({ recordId }) => recordId === record)?.variantId;
+  const variantId = held ?? (yield* newVariantId(facts, productRecord, record));
+  const occurrence = yield* requestDigest(facts, 'variant-occurrence', idempotencyKey, index, position);
   return {
     occurrenceId: uuidFromDigest(occurrence),
+    position,
     record,
     ref: {
       moduleId: catalogModule,
-      resourceId: uuidFromDigest(variantId),
+      resourceId: variantId,
       resourceType: 'commerce.catalog.variant',
       tenantId,
     },
@@ -282,11 +327,10 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
   } = facts;
   const { legalEntityId, priceSource, source, sourceSystem } = context;
   const { price } = resolved;
-  const parts = `${idempotencyKey}\u0000${index}\u0000${position[0]}\u0000${position[1]}`;
   const [priceId, occurrence, record] = yield* Effect.all(
     [
-      digest(`product-price\u0000${parts}`),
-      digest(`product-price-occurrence\u0000${parts}`),
+      requestDigest(facts, 'product-price', idempotencyKey, index, ...position),
+      requestDigest(facts, 'product-price-occurrence', idempotencyKey, index, ...position),
       digest(`product-price-record\u0000${priceIdentity(variant.record, resolved)}`),
     ],
     { concurrency: 3 },
@@ -373,12 +417,12 @@ const buildVariantItem = (
     readonly evidenceRefs: readonly [string, ...string[]];
     readonly lifecycleDependency: { readonly effectKey: string; readonly itemKey: string } | undefined;
     readonly parent: { readonly effectKey: string; readonly itemKey: string };
-    readonly position: number;
     readonly productRecord: string;
     readonly variant: PlannedVariant;
   },
 ) => {
-  const { enrollment, evidenceRefs, index, lifecycleDependency, parent, position, productRecord, variant } = facts;
+  const { enrollment, evidenceRefs, index, lifecycleDependency, parent, productRecord, variant } = facts;
+  const { position } = variant;
   const { mappingRevision, routeScope, source } = enrollment;
   const correlation = (recordId: string) => ({
     issuerId: source.issuerId,
@@ -528,6 +572,35 @@ const categoryAssignmentEffects = (
     operation: categoryAssignmentOperation,
   }));
 
+/**
+ * The variants of a product the plan may write, each with its place in the body, and the unsupported groups that
+ * leaves out. A variant the body does not identify has only that place to tell it apart, which a reorder changes. On a
+ * named product a further one is therefore left out. The first one is the Product's initial Variant whatever it names,
+ * but when it is not the only unidentified one, what the body says about it is left out too, and the groups of what it
+ * said are reported. A product the body does not name is new with every request, so all are kept.
+ */
+const writableVariants = ({ identifier, variants }: SymmyProductRow) => {
+  const several = variants.filter((variant) => variant.identifier === undefined).length > 1;
+  const [initial] = variants;
+  const writable = variants.flatMap(
+    (variant, position): readonly { readonly position: number; readonly variant: Variant }[] => {
+      if (identifier === undefined || variant.identifier !== undefined) {
+        return [{ position, variant }];
+      }
+      if (position > 0) {
+        return [];
+      }
+      return [{ position, variant: several ? { localized: [], prices: [] } : variant }];
+    },
+  );
+  const silenced = identifier !== undefined && several && initial.identifier === undefined;
+  const hints: SymmyProductHintKind[] = [
+    ...(writable.length < variants.length ? ['VariantUpdateHint' as const] : []),
+    ...(silenced && (initial.localized.length > 0 || initial.gtin !== undefined) ? ['DescriptiveHint' as const] : []),
+  ];
+  return { hints, writable };
+};
+
 /** One product: its item, the items of its variants and prices, and the unsupported groups it names. */
 const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduct<Failure>(
   facts: ProductFacts<Failure>,
@@ -539,7 +612,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const categoryEffects = categoryAssignmentEffects(row.categories, parent);
   const [productOccurrence, productRecord] = yield* Effect.all(
     [
-      digest(`product-occurrence\u0000${idempotencyKey}\u0000${index}`),
+      requestDigest(facts, 'product-occurrence', idempotencyKey, index),
       recordIdOf('product', row.identifier, digest, `product-record\u0000${idempotencyKey}\u0000${index}`),
     ],
     { concurrency: 2 },
@@ -548,9 +621,10 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   // business intent, which the owner answers as a semantic replay instead of a conflict.
   const evidence = yield* digest(`evidence\u0000${tenantId}\u0000${productRecord}`);
   const evidenceRefs = [`symmy-product:${evidence}`] as const;
+  const { hints: variantHints, writable } = writableVariants(row);
   const variants = yield* Effect.forEach(
-    row.variants,
-    (variant, position) => plannedVariant(facts, position, variant, productRecord),
+    writable,
+    ({ position, variant }) => plannedVariant(facts, position, variant, productRecord),
     { concurrency: 1 },
   );
   const [initial] = variants;
@@ -561,18 +635,10 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const updates = !readinessIneligible && (row.lifecycle === 'ACTIVE' || row.lifecycle === 'RETIRED');
   const ready = row.lifecycle === 'ACTIVE' && !readinessIneligible ? enrollment.catalogReadiness : undefined;
   const lifecycleDependency = Option.getOrUndefined(productLifecycleDependency(ready, updates, productItemKey));
-  const variantItems = variants.map((variant, position) =>
-    buildVariantItem({
-      ...facts,
-      enrollment,
-      evidenceRefs,
-      lifecycleDependency,
-      parent,
-      position,
-      productRecord,
-      variant,
-    }),
-  );
+  const variantPlans = variants.map((variant) => ({
+    ...buildVariantItem({ ...facts, enrollment, evidenceRefs, lifecycleDependency, parent, productRecord, variant }),
+    variant,
+  }));
   const readinessSteps = ['AXES', 'CONFIRM', 'NAME', 'ACTIVATE', 'UNIT', 'UNTYPED'] as const;
   const readinessEffects =
     ready === undefined
@@ -597,7 +663,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
     updates && ready === undefined
       ? [
           {
-            dependsOn: [productCreateKey, ...variantItems.flatMap(({ created }) => created)],
+            dependsOn: [productCreateKey, ...variantPlans.flatMap(({ created }) => created)],
             effectKey: productUpdateKey,
             intent: {
               _tag: 'CatalogProductDependentEffect',
@@ -611,10 +677,10 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
           },
         ]
       : [];
-  const priceDependencies = (variantPosition: number) => [
+  const priceDependencies = (created: (typeof variantPlans)[number]['created']) => [
     parent,
     ...categoryEffects.map(({ effectKey }) => ({ effectKey, itemKey: productItemKey })),
-    ...variantItems.flatMap(({ created }, position) => (position === variantPosition ? created : [])),
+    ...created,
     ...(ready === undefined && updates ? [{ effectKey: productUpdateKey, itemKey: productItemKey }] : []),
     ...(ready === undefined ? [] : [{ effectKey: 'readiness-untyped', itemKey: productItemKey }]),
   ];
@@ -623,10 +689,10 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
       onNone: () => Effect.succeed([]),
       onSome: (context) =>
         Effect.forEach(
-          variants.flatMap((variant, variantPosition) =>
-            variant.row.prices.map((price, pricePosition) => ({ price, pricePosition, variant, variantPosition })),
+          variantPlans.flatMap(({ created, variant }) =>
+            variant.row.prices.map((price, pricePosition) => ({ created, price, pricePosition, variant })),
           ),
-          ({ price, pricePosition, variant, variantPosition }) =>
+          ({ created, price, pricePosition, variant }) =>
             resolvePrice(price, context, groups).pipe(
               Option.match({
                 onNone: () => Effect.succeed(Option.none()),
@@ -634,12 +700,12 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
                   buildPriceItem({
                     ...facts,
                     context,
-                    dependsOn: priceDependencies(variantPosition),
+                    dependsOn: priceDependencies(created),
                     parent,
-                    position: [variantPosition, pricePosition],
+                    position: [variant.position, pricePosition],
                     resolved,
                     variant,
-                    variantParent: Option.fromNullishOr(variantItems[variantPosition]?.created[0]),
+                    variantParent: Option.fromNullishOr(created[0]),
                   }).pipe(Effect.map(Option.some)),
               }),
             ),
@@ -652,32 +718,31 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const unsupported = [
     ...new Set([
       ...row.unsupported,
-      ...(readinessIneligible && variants.length > 1 ? ['ClassificationHint' as const] : []),
+      ...(readinessIneligible && row.variants.length > 1 ? ['ClassificationHint' as const] : []),
+      ...variantHints,
     ]),
-    ...(written < variants.reduce((total, { row: variantRow }) => total + variantRow.prices.length, 0)
+    ...(written < row.variants.reduce((total, { prices: variantPrices }) => total + variantPrices.length, 0)
       ? ['PriceHint' as const]
       : []),
   ];
   const provisionEffects = [];
   let stockKeyMissing = false;
   if (enrollment.inventorySource !== undefined) {
-    for (const [position, variant] of variants.entries()) {
+    for (const { created, variant } of variantPlans) {
+      const { position } = variant;
       const itemKey = inventoryItemKey(row, variant, position === 0);
       if (Option.isNone(itemKey)) {
         stockKeyMissing = true;
         continue;
       }
       provisionEffects.push({
-        dependsOn: [
-          parent,
-          ...variantItems.flatMap(({ created }, variantPosition) => (variantPosition === position ? created : [])),
-        ],
+        dependsOn: [parent, ...created],
         effectKey: `inventory-provision-${position}`,
         intent: {
           _tag: 'CatalogProductDependentEffect',
           parent,
           request: { _tag: 'ProvisionSourceStockItem', itemKey: itemKey.value, source: enrollment.inventorySource },
-          ...present('variantParent', variantItems[position]?.created[0]),
+          ...present('variantParent', created[0]),
         },
         operation: provisionStockItemOperation,
       });
@@ -729,12 +794,17 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   };
   return Option.some([
     productItem,
-    ...variantItems.flatMap(({ item }) => (Option.isSome(item) ? [item.value] : [])),
+    ...variantPlans.flatMap(({ item }) => (Option.isSome(item) ? [item.value] : [])),
     ...planned.flatMap((item) => (Option.isSome(item) ? [item.value] : [])),
   ]);
 });
 
 export interface SymmyProductPlanInput<Failure> {
+  /**
+   * What Catalog holds for the named products, read from the route's own source when the request arrived. A request
+   * that names no product needs none.
+   */
+  readonly catalog: SymmyProductCatalogFacts | undefined;
   readonly digest: Digest<Failure>;
   readonly idempotencyKey: string;
   /** The selling legal entity of every price. It comes from the route scope, never from the body. */
@@ -754,16 +824,29 @@ export interface SymmyProductPlanInput<Failure> {
  * each variant that has effects of its own is an item (a source record belongs to one item) and so is each
  * price. Everything that needs the Product reference the same job creates waits for that create and takes the
  * reference from its receipt. Every field no intent can write is an unsupported branch of the product item. A
- * route that does not enroll an operation the rows need yields no plan at all.
+ * route that does not enroll an operation the rows need, or facts read from another source than it enrolls, yield
+ * no plan at all.
  */
 export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(function* buildSymmyProductPlan<Failure>(
   input: SymmyProductPlanInput<Failure>,
 ): Effect.fn.Return<Option.Option<SymmyFixtureExecutionPlan>, Failure | SymmyProductPlanLimitError> {
-  const { digest, idempotencyKey, legalEntityId, priceGroups, receivedAt, route, rows, template, tenantId } = input;
+  const { catalog, digest, idempotencyKey, legalEntityId, priceGroups, receivedAt, route, rows, template, tenantId } =
+    input;
   if (rows.some(({ categories }) => categories?.some((ref) => ref.tenantId !== tenantId) === true)) {
     return Option.none();
   }
-  const source = catalogSource(rows, template);
+  const routeScope = template.sourceRouteId ?? route.routeId;
+  // Facts read from another source than the route enrolls say nothing about these records, and a named product
+  // without facts has not been asked about.
+  const source = catalogSource(rows, template).pipe(
+    Option.filter(({ issuerId, sourceNamespace }) =>
+      catalog === undefined
+        ? rows.every((row) => row.identifier === undefined)
+        : issuerId === catalog.issuerId &&
+          sourceNamespace === catalog.recordNamespace &&
+          routeScope === catalog.routeScope,
+    ),
+  );
   const prices = priceContextOf(template, legalEntityId);
   const priced = rows.some(({ variants }) => variants.some((variant) => variant.prices.length > 0));
   if (Option.isNone(source) || (priced && Option.isNone(prices))) {
@@ -786,11 +869,13 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     return Option.none<SymmyFixtureExecutionPlan>();
   }
   const enrollment = {
+    catalogProducts: catalog?.products ?? [],
     catalogReadiness: template.catalogReadiness,
     inventorySource: template.inventorySource,
+    legalEntityId,
     mappingRevision: template.sourceMappingVersion ?? route.mappingVersion,
     prices,
-    routeScope: template.sourceRouteId ?? route.routeId,
+    routeScope,
     source: source.value,
   };
   const products = yield* Effect.forEach(

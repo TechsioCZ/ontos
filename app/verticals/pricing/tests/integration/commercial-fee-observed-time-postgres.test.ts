@@ -501,7 +501,6 @@ const verifyWholeFeePhase = Effect.fn('test.nativeFeeWholePhase')(function* veri
     externalOwnerEvidence: { loadFresh: unexpected },
     feeReader: reader,
     floorReader: { loadCurrent: unexpected },
-    promotionEvaluation: { evaluate: unexpected },
     tierReader: {
       loadCurrent: () =>
         Effect.succeed({

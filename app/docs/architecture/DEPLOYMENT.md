@@ -301,26 +301,27 @@ Every module deployment that calls another module presents its own module creden
 3. Run `core.identity.bind-managed-api-key` with that principal ID and provider key ID. It binds the key to the principal in the same tenant.
 4. Record the key as the module's `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>` secret, and add one binding for it to `ONTOS_GATEWAY_MODULE_BINDINGS`.
 
-Stage bootstrap does not issue these keys. `stage-accounts-file.ts` declares only the external workloads (`commerce.storefront-client`, `core.identity-provider`, `payment.source-ingress`, `payment.provider-notification-ingress`, `payment.provider-reconciliation`), and a test checks that list against the carriers' `accessWorkload` declarations.
+Stage bootstrap does not issue these keys. What it may bind is described under
+[Stage workload bindings and enrollment](#stage-workload-bindings-and-enrollment).
 
 Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensure`), so local module-to-module calls stay unprovisioned and fail closed.
 
-| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `assortment`                | `ONTOS_GATEWAY_MODULE_API_KEY_ASSORTMENT`                |                                                                                                                                                                                                                                                                                                                                                                      |
-| `availability`              | `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`              | `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` (JSON, one `{tenantId, customerConfigurationId}` per tenant; see the Storefront Client runbook)                                                                                                                                                                                                                         |
-| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                                                                                                                                                                                                                                      |
-| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                                                                                                                                                                                                                                      |
-| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets), `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (see below); `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` (JSON, see the Storefront Client runbook); `ONTOS_PURCHASING_CONTEXT_KEY` (secret, 32 random bytes in base64) |
-| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                                                                                                                                                                                                                      |
-| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                                                                                                                                                                                                                      |
-| `commerce-storefront-api`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API`   | `ONTOS_STOREFRONT_ROUTE_LIMITS` (JSON, every declared route) and `ONTOS_STOREFRONT_CURSOR_KEY` (secret, 32 random bytes in base64); see the Storefront Client runbook                                                                                                                                                                                                |
-| `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`, `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secrets, see below)                                                                                                                                                                        |
-| `content`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CONTENT`                   | Verify the Core Media integrity principal per Tenant ([Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)); Content does not create it                                                                                                                                                                                                                     |
-| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                                                                                                                                                                                                                                      |
-| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`                                                                                                                                                                                                                         |
-| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                                                                                                                                                                                                                                     |
-| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below)                                                                                                                                                                                                            |
+| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `assortment`                | `ONTOS_GATEWAY_MODULE_API_KEY_ASSORTMENT`                |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `availability`              | `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`              | `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` (JSON, one `{tenantId, customerConfigurationId}` per tenant; see the Storefront Client runbook)                                                                                                                                                                                                                                                                                                                                                                             |
+| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   | `ONTOS_DOCUMENT_LINK_BASE_URL` (public Shell API base; see [Core Media](CORE_MEDIA.md#the-link-a-recipient-opens))                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets), `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (see below); `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` (JSON, see the Storefront Client runbook); `ONTOS_PURCHASING_CONTEXT_KEY` (secret, 32 random bytes in base64); `ONTOS_GUEST_SESSION_LIFETIME` (how long a Guest session stays Current, for example `24 hours`; no default, without it no Guest session is issued) |
+| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `commerce-storefront-api`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API`   | `ONTOS_STOREFRONT_ROUTE_LIMITS` (JSON, every declared route) and `ONTOS_STOREFRONT_CURSOR_KEY` (secret, 32 random bytes in base64); see the Storefront Client runbook                                                                                                                                                                                                                                                                                                                                                    |
+| `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`, `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secrets, see below)                                                                                                                                                                                                                                                                                                                            |
+| `content`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CONTENT`                   | Verify the Core Media integrity principal per Tenant ([Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)); Content does not create it                                                                                                                                                                                                                                                                                                                                                                         |
+| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`                                                                                                                                                                                                                                                                                                                                                                             |
+| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below)                                                                                                                                                                                                                                                                                                                                                                |
 
 The Storefront API edge also reads two optional limits that `zerops.yaml` does not declare, so a
 deployment runs on their defaults until they are set on the edge service:
@@ -365,7 +366,7 @@ The driver calls the Shell at the origin of `ONTOS_SHELL_GATEWAY_BASE_URL` (on Z
 
 Before a tenant uses a payment gateway, a human operator, never an agent, provisions two integration principals in that tenant and records their keys:
 
-1. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment notification relay`. Bind its workloads `payment.provider-notification-ingress` and `payment.source-ingress` (on stage through the accounts file `workloads`).
+1. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment notification relay`. Bind its workloads `payment.provider-notification-ingress` and `payment.source-ingress`. The accounts file cannot do it: it binds only principals of its own accounts (see [Stage workload bindings and enrollment](#stage-workload-bindings-and-enrollment)).
 2. Run `core.identity.create-non-human-principal` with `kind: integration` and the display name `Payment reconciliation driver`. Bind its workloads `payment.provider-reconciliation` and `payment.source-ingress`.
 3. For each principal, issue a managed API key through Shell's API key service and run `core.identity.bind-managed-api-key` with the principal ID and provider key ID, as for module credentials above.
 4. Add the relay key to `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` and the driver key to `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS`, each under the tenant's ID.
@@ -417,11 +418,67 @@ The bindings pin the release. The Shell accepts a module's call only while `comp
 1. Store the module credentials and the other credentials as sensitive `migrator` service secrets, and the per-environment values and `ONTOS_GATEWAY_MODULE_BINDINGS` as `migrator` service variables, under those names.
 2. Add all of them to the cut-over settings file for the Cloudflare Workers (see [Stage cut-over](#stage-cut-over-and-zerops-service-retirement)).
 
-Each module's service references only its own module credential and values as `${migrator_<KEY>}`; the Shell alone references `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/tests/zerops-deployment-contract.test.mts` enforces these holders and derives the module callers from source. A module's Outbox Worker holds that module's credential too (`commerce-customer-context-worker`, `commerce-order-worker`, `party-registry-worker`).
+Each module's service references only its own module credential and values as `${migrator_<KEY>}`; the Shell alone references `ONTOS_GATEWAY_MODULE_BINDINGS`. `scripts/tests/zerops-deployment-contract.test.mts` enforces these holders and derives the module callers from source. A module's Outbox Worker holds that module's credential too: every dedicated worker setup except `inventory-worker`, whose owner has none ([inventory](#outbox-worker-inventory-and-failure-domains)).
 
-**Stage host:** `outbox-worker-host` runs the Order, Customer Context and Party Registry workers in one process. It receives each hosted owner's credential under its own per-unit name, `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`, `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` and `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`, and never a plain `ONTOS_GATEWAY_MODULE_API_KEY`. The host runtime gives each hosted owner's layer its own configuration overlay that reads the owner's per-unit variable as `ONTOS_GATEWAY_MODULE_API_KEY`; no other owner sees it. `scripts/generate-outbox-worker-deployment.mjs` writes those references and the host entry, and the deployment contract test checks them. Stage bootstrap does not issue these three keys: that stays a manual operator step, an accepted deviation, done with the procedure above and recorded as those three `migrator` secrets.
+**Combined host:** `outbox-worker-host` receives each hosted owner's credential under its own per-unit name, `ONTOS_GATEWAY_MODULE_API_KEY_<UNIT>`, for seven owners: `PARTY_REGISTRY`, `COMMERCE_CUSTOMER_CONTEXT`, `PRIVACY`, `COMMERCE_ORDER`, `PAYMENT`, `SYMMY_INTEGRATION` and `COMMUNICATIONS`. It never receives a plain `ONTOS_GATEWAY_MODULE_API_KEY`. The host runtime gives each hosted owner's loop its own configuration overlay that reads the owner's per-unit variable as `ONTOS_GATEWAY_MODULE_API_KEY`; no other owner sees it. `scripts/generate-outbox-worker-deployment.mjs` writes those references and the host entry, and the deployment contract test checks them. The references follow the source inventory, so `zerops.yaml` declares them also for owners that the reviewed release leaves out of the bundle. Stage bootstrap issues none of these keys: that stays a manual operator step, done with the procedure above (recorded as an accepted deviation for the Party Registry, Customer Context and Order keys only).
 
 Create the values before the deploy that first references them. Every module's base is the module's internal address `http://<hostname>:<port>/<unit>-api`, generated from topology. At runtime each module reads its values lazily, so an unusable one fails only the work that needs it. Production stays blocked until the same `migrator` values exist there.
+
+### Outbox Worker inventory and failure domains
+
+The source inventory has eight Outbox Worker owners. Each one has a dedicated `<owner>-worker` setup in
+`zerops.yaml` and an entry in `scripts/outbox-worker-host.generated.mts`. The combined
+`outbox-worker-host` bundle compiles only the owners in the reviewed release intent
+(`topology/application-release-intent.json` unless `COMPOSITION_INTENT_FILE` names another). Registrations
+are listed in each owner's `src/workers/index.ts`.
+
+| Owner                       | Dedicated setup (health port)             | Database URL                         | Module credential | In the default release intent |
+| --------------------------- | ----------------------------------------- | ------------------------------------ | ----------------- | ----------------------------- |
+| `party-registry`            | `party-registry-worker` (4102)            | `PARTY_REGISTRY_WORKER_DATABASE_URL` | yes               | yes                           |
+| `commerce-customer-context` | `commerce-customer-context-worker` (4101) | `DATABASE_URL`                       | yes               | yes                           |
+| `inventory`                 | `inventory-worker` (4110)                 | `DATABASE_URL`                       | none              | yes                           |
+| `privacy`                   | `privacy-worker` (4113)                   | `DATABASE_URL`                       | yes               | yes                           |
+| `commerce-order`            | `commerce-order-worker` (4116)            | `DATABASE_URL`                       | yes               | no                            |
+| `payment`                   | `payment-worker` (4117)                   | `DATABASE_URL`                       | yes               | no                            |
+| `symmy-integration`         | `symmy-integration-worker` (4119)         | `DATABASE_URL`                       | yes               | yes                           |
+| `communications`            | `communications-worker` (4120)            | `DATABASE_URL`                       | yes               | no                            |
+
+The combined host listens on 4100. `zerops.yaml` declares what can run, not what runs: which mode and
+which services an environment actually has is set by its `OUTBOX_WORKER_MODE` and its Zerops project.
+
+**Failure domain.** In both modes each owner has its own runtime, database pool, polling loop and claim
+owner. What differs is the process around them.
+
+| Event                                                                               | `host` mode                                                                       | `dedicated` mode                    |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------- |
+| Typed cycle failure (for example Composition unavailable or owner build unapproved) | That loop logs it and polls again; the others continue; host `/ready` answers 503 | It polls again; its `/ready` is 503 |
+| An owner's layer cannot be built, or a failure escapes a loop                       | The host interrupts every loop, releases every runtime and exits non-zero         | Only that owner's process exits     |
+| The process is killed or crashes                                                    | Every hosted owner stops                                                          | Only that owner stops               |
+
+So `host` mode is one cheap process in which one owner's fatal failure stops all hosted owners, and
+`dedicated` mode costs one service per owner and keeps them apart. A module credential is read per
+delegated call, not while a layer is built, so a missing one fails the work that needs it.
+
+Neither rule covers the two maintenance loops: Payment's reconciliation driver and Customer Context's Portal
+Auth relay and sweep ([Outbox Worker Architecture](./OUTBOX_WORKERS.md#process-and-dependency-ownership)). A
+relay that cannot start (incomplete relay configuration, unreadable realm configuration, unreachable Auth
+database) fails closed alone: it is logged once, nothing is relayed, and `/ready` can still answer 200.
+
+Accepted work stays in PostgreSQL while a process is down. A claim held by a stopped process stays until
+its lease expires; a later process of the same owner then reclaims it and, while attempts remain, runs the
+handler again, so handlers must be idempotent. A claim on its last allowed attempt becomes `dead` instead.
+
+**Health.** `/ready` answers 200 only while every loop in the process has had a recent successful cycle;
+`/live` answers 200 while the loops are not shut down. The readiness and health checks of every worker
+setup in `zerops.yaml`, dedicated and host, call `/live`, so the platform does not react to a stalled
+worker that `/ready` reports. Watch `/ready` and the `Outbox polling cycle failed` log line. This
+repository does not define or test a platform restart policy.
+
+**What is verified.** `scripts/integration/outbox-dedicated-worker-restart.test.mts` kills and restarts
+the dedicated Party Registry worker on a local PostgreSQL while the dedicated Privacy worker keeps
+working. The `host` mode fail-fast and typed-failure behaviour is covered by unit tests
+(`packages/core-runtime/tests/unit/outbox-host.test.ts` and `outbox-poller.test.ts`). Neither is evidence
+about a deployed environment.
 
 ### SpiceDB
 
@@ -443,6 +500,35 @@ Authorization v2 replaces the earlier model directly: no dual read or write, no 
 Authorization intent is data, not a provisioning command. The stage operator bootstrap (`stage:bootstrap-accounts`) creates each stage Tenant's scopes, owner membership, "Plný přístup" Role and assignments through `bootstrapTenantAccess`, then reconciles the SpiceDB projection through the single Core writer. Nothing else writes v2 relationships; there is no separate Action-provisioning command, no per-Action assertion set and no `authorization:provision-current-actions` step.
 
 Rollback restores the previous application artifact. A rollback must not resurrect authority that was revoked in the meantime: the v2 projection follows Core intent, and only a reviewed intent change restores a grant.
+
+### Access catalog release
+
+A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). `scripts/authorization-catalog-publish.mts` reads the committed `topology/authorization-catalog.json` and records a pending Novinky item per Tenant that a person adopts or declines. It grants nothing.
+
+**Publication is the last step of a promotion, and nothing runs it for you.** The migrator runs before the application deploys and never publishes. An instance of the previous build does not know the item kind `declaration_changed`, and reading a Tenant's changes then fails for the whole Tenant, which breaks Novinky and the role editor. So:
+
+1. Apply the additive Core migration (the migrator does it). The migrator also runs the command with `--check`, read-only, and logs whether a publication is owed (`Access catalog release publication is pending…`); a forgotten step shows there. It never publishes.
+2. Deploy the application and wait until every instance of every service serves the new build.
+3. Publish, on the `migrator` service, which the plan deploys first and which keeps running, so it carries the promoted build's `app/scripts` and `app/topology`:
+
+   ```sh
+   cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live
+   ```
+
+   The migrator artifact ships Node, `app/scripts`, `app/packages`, `app/topology`, `app/node_modules` and the verticals (`zerops.yaml`), but not the pnpm and mise toolchain, so `mise exec -- pnpm authorization:catalog:publish` does not exist there; that form is for a workstation. The administrative identity is `DATABASE_ADMIN_URL`, a variable of the `migrator` service itself (`zerops.yaml` builds it from the database superuser), so nothing is set by hand.
+
+4. Roll forward after publishing. A build from before this change cannot read the recorded items of that kind, so rolling the application back to one breaks the Tenants that hold such an item. A build that knows the kind can be rolled back freely, and from this build on an item of a kind it does not know is left out of what it reads instead of failing the Tenant.
+
+`--application-live` is an attestation, not a measurement: nothing in the repository can observe which build an instance serves, so the command trusts the operator that step 2 is done and refuses to run without the flag. The deployment plan (`pnpm deployment-impact:plan`) reports `catalogPublication: true` when the committed catalog changed or the whole plan deploys, and a changed catalog also deploys the migrator, so the publish step runs from the right artifact.
+
+- **`--check`** plans the same run without publishing or recording anything and exits non-zero when the build differs from the current release (`publication_required`, or a kept release). It needs no `--application-live`.
+- **Tenants it would freeze.** Before publishing, each Tenant is planned with the successor as its newest declaration. A Tenant the compiler would then refuse (for instance a capped delegation over a role whose cell carries no ceiling, for a capability that gains an amount input) stops the publication with its reason. `--check` lists such Tenants without failing on them. Repair their roles in the role editor first, or name them with `--accept-frozen-tenants <id,...>` to accept it. An accepted Tenant fails closed: publishing changes nothing by itself, but from then on every role-editor save in it, a revocation of another role's cell included, is refused until the delegated role is repaired in the editor (add a ceiling), so an administrator cannot revoke through the editor in the meantime. Whether an administrator may revoke during such a freeze is a product-owner decision; the behaviour is unchanged. A writer that skips the editor's compile check (role creation, a direct store write) would instead leave the Tenant unable to reconcile; a revoked cell, an ended assignment, a removed membership and a membership suspension are all still enforced at the gate from intent, which was exercised natively for cell revocation and suspension. The planning and the publication are two steps, not one transaction: a role saved between them is not covered, and that small window is accepted.
+- **Idempotent.** An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
+- **No release rollback.** `--keep-superseded` keeps the current release for a build that does not declare everything the current release declares (an older build, or one without a module or capability that was released), whatever it equals, and publishes a build that declares all of it and more as the next release. A run with the flag never publishes a removal.
+- **A kept run that also adds a capability fails**, naming the capabilities that reach no Tenant. Run again without `--keep-superseded` to publish the addition together with the removal; each Tenant then reviews the removal in Novinky.
+- Without a flag the command refuses content that equals an earlier release and publishes any other. `--republish-superseded` publishes the earlier content as a new release.
+- A refusal prints its reason once, without a stack trace, and ends with a non-zero status.
+- The shared runtime role holds `SELECT` only on the release tables (`core.access_catalog_snapshots`, `core.access_catalog_entries`). A release is global, so only this command, over the administrative identity, can publish one.
 
 ### Stage accounts bootstrap
 
@@ -494,13 +580,127 @@ The operator supplies every stage Tenant, account, and grant in a JSON file outs
 ```
 
 - Every Tenant, slug, legal entity, module state, Principal, binding, and email must be unique; unknown keys are rejected. Exactly one account per Tenant sets `grants.owner`.
+- A Tenant may also list `workloads`; see [Stage workload bindings and enrollment](#stage-workload-bindings-and-enrollment).
 - `grants.owner` names the account that owns the Tenant. `bootstrapTenantAccess` creates the Tenant's scopes, memberships, the "Plný přístup" Role compiled from the current catalog, and the owner's Assignment in every scope. `grants.roles` lists the further roles the account holds beside its membership; today the only value is `full_access`.
 - The bootstrap writes Core intent and reconciles the SpiceDB projection; nothing writes SpiceDB relationships directly. Rerunning with a changed account re-reconciles the same intent.
 - `retiredTenants` (may be empty) lists former stage Tenants. The bootstrap revokes their memberships and assignments in PostgreSQL, archives their identity rows, and reconciles, so the projected tuples go with the intent.
 - `retiredAccountEmails` (may be empty) lists former stage accounts. The bootstrap bans each one, ends its sessions and removes its password credential. Retired data must not overlap an active Tenant, Principal, or email.
 - Keep the file mode `600`. Rerunning with a changed password resets that account's password and ends its sessions. Adding a grant to the file does not revoke anything; only removing or changing the account's data does.
 
+#### Stage workload bindings and enrollment
+
+A workload key lets one principal run the carriers that declare it. A key in this document is a value the
+parser or an Action accepts; it says nothing about the bindings a deployment holds.
+
+The optional `workloads` list of a Tenant entry is `[{ "principalId": "<uuid>", "workloadKey": "<key>" }]`.
+`principalId` must be the principal of an account of the same entry, each pair may appear once, and the bootstrap
+writes the binding after the Tenant's identity rows and access. It creates no credential and no principal of
+another kind. A rerun keeps an existing binding; if a declared binding has been revoked, the run is refused and
+never revives it. The accepted keys are `STAGE_DECLARED_WORKLOAD_KEYS` in
+`packages/core-runtime/src/install/stage-accounts-file.ts`; any other key is refused:
+
+<!-- stage-declared-workload-keys -->
+
+```text
+commerce.storefront-client
+commerce.storefront-registry.storefront-client
+core.identity-provider
+core.media.ingest
+payment.source-ingress
+payment.provider-notification-ingress
+payment.provider-reconciliation
+integration.symmy-admit
+integration.symmy-poll
+commerce.catalog.symmy-product-import
+commerce.catalog.symmy-product-read
+commerce.catalog.symmy-variant-gtin
+commerce.catalog.symmy-variant-gtin-read
+commerce.catalog.symmy-variant-gtin-recovery
+commerce.catalog.symmy-variant-localized-facts
+commerce.catalog.symmy-variant-localized-facts-recovery
+commerce.assortment.symmy-fixture-currentness
+commerce.inventory.source-write
+commerce.inventory.source-read
+commerce.inventory.source-provision
+commerce.pricing.source-write
+commerce.pricing.source-read
+pricing.price-group-catalog.source-write
+pricing.price-group-catalog.source-read
+privacy.core.source-processing-check
+privacy.core.measure-execution-check
+privacy.core.organization-ico-check
+privacy.core.organization-profile-ico-check
+privacy.core.organization-business-check
+privacy.core.pre-verification-subject-source
+privacy.core.communications-pre-verification-check
+privacy.core.communications-source-processing-check
+commerce.market-catalog.source-read
+party.registry.invitation-original-address-read
+party.registry.source-write
+party.registry.source-read
+commerce.customer-context.source-write
+commerce.customer-context.source-profile-proof
+commerce.customer-context.source-read
+commerce.customer-context.organization-ico-facts.read
+integration.symmy.source-organization-facts.read
+communications.core.request-source
+communications.core.messaging-adapter
+commerce.customer-context.portal-auth-communication-relay
+commerce.customer-context.counterparty-invitation-communication-relay
+commerce.customer-context.communications-source-assessment
+commerce.customer-context.communications-protected-release
+commerce.customer-context.communications-invitation-assessment
+commerce.customer-context.communications-invitation-release
+communications.core.handoff-relay
+commerce.catalog.communications-document-disclosure
+```
+
+A Core system workload key is refused by name, and the whole file with it:
+
+<!-- core-system-workload-keys -->
+
+```text
+core.media.catalog-document-download
+core.media.integrity
+```
+
+Only `core.identity.change-system-workload-enrollment` binds it: a tenant administrator runs it with `ENROLL` for the
+module and the key (see [Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal) and
+[the document owner](CORE_MEDIA.md#the-document-owner-download)). The same
+Action enrolls the system workloads an installed module declares in its manifest.
+
+| Value                                                                        | Who provides it                                                                                                |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Tenant, legal entity, accounts and their ids, `workloads` entries            | The operator, in the accounts file                                                                             |
+| Identity rows, access intent, SpiceDB projection, the declared bindings      | Core, during the stage bootstrap                                                                               |
+| The `system` principal of an enrolled workload and its bindings              | Core, when the enrollment Action runs                                                                          |
+| Module and integration principals' managed API keys, secrets and environment | Provisioned outside the bootstrap by a human operator ([Module credentials](#module-credentials-and-bindings)) |
+
 Every later canonical state change uses a typed Action.
+
+#### Repairing a stopped stage run
+
+A stage run writes identity, then access intent and its projection, then the declared bindings. Nothing rolls a
+stopped run back, and there is no command that undoes one.
+
+| What stopped it                                                                               | What to do                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A refused projection (engine unreachable), or a run interrupted before it wrote to the engine | Rerun the same accounts file. It resumes the same Tenant; an exact repeat of a finished run adds nothing.                                                                        |
+| A revoked declared binding, or a principal of another Tenant                                  | Correct the accounts file. The run never revives a revoked binding or adopts another Tenant's principal.                                                                         |
+| A run killed, or interrupted once it had started writing to the engine                        | The Tenant's scope fence stays `Changing`, and every later access write of that Tenant is refused naming the operation that holds it. Recover that operation as described below. |
+
+Stop the process that ran the operation first; the store cannot tell whether it still runs. Then, with the
+administrative `DATABASE_ADMIN_URL` and the SpiceDB settings of that environment:
+
+```sh
+pnpm access:write:recover --tenant-id <tenant> --operation-id <operation> --confirm-writer-stopped
+```
+
+The command acts only for the operation that holds the Tenant's fence. If that operation had committed, it only
+releases the fence. Otherwise it takes the fence over under a new operation, ends the old journal as superseded and
+projects the Tenant's current complete access intent, which also repairs a half-written graph. The fence stays
+`Changing` until that projection commits. If it fails, run the command again naming the new operation, which the
+failure reports.
 
 ## Compatibility rules
 
@@ -538,10 +738,10 @@ Use this sequence for a new or changed MicroVertical:
 1. **Plan:** generate the impacted delivery-unit graph from topology and capture compatibility, migration, flag, smoke, and rollback declarations.
 2. **Preflight:** validate configuration and record last-known-good artifacts.
 3. **Build:** produce and verify immutable target-shaped artifacts.
-4. **Migrate:** expand PostgreSQL, verify schemas, publish the SpiceDB schema, and reconcile the v2 projection before deploying a consumer.
+4. **Migrate:** expand PostgreSQL, verify schemas, publish the SpiceDB schema, and reconcile the v2 projection before deploying a consumer. The migrator never publishes the [access catalog release](#access-catalog-release); that is a separate step after step 7.
 5. **Deploy providers:** deploy affected MicroVerticals in dependency order, initially dark.
 6. **Expose providers:** verify readiness, module manifest, BFF, remote assets, and public endpoint. Stage public subdomains are declared at service creation in `zerops-import.yaml`, never re-enabled per deploy.
-7. **Promote composition:** validate and explicitly promote one immutable candidate revision. A compatible MicroVertical update or installation does not redeploy Shell.
+7. **Promote composition:** validate and explicitly promote one immutable candidate revision. A compatible MicroVertical update or installation does not redeploy Shell. Once every instance of every service serves the new build, publish the access catalog release (last step of a promotion; see [Access catalog release](#access-catalog-release)).
 8. **Smoke:** open a new browser document pinned to that revision and execute the authenticated distributed smoke suite.
 9. **Canary:** activate the selected module—and its explicit implementation once supported—plus affected Storefront Clients for one approved tenant/cohort.
 10. **Observe:** hold expansion until the canary window and required signals are healthy.
@@ -946,6 +1146,8 @@ Rollback must be executable and tested before rollout:
 5. restore affected delivery units using the deployment automation's immutable release records. Composition pins public contract and MF-manifest digests; its `buildMarker` alone is not an executable artifact identity. The publisher in #374 must bind the composition revision to those release records before supporting rollback;
 6. leave additive PostgreSQL and compatible SpiceDB changes in place;
    Exception: the dedicated database identities cannot be rolled back by redeploying the previous release, because its verifiers reject the `trust` schema. Ship the forward rollback release described in [Database trust boundaries](./DATABASE_TRUST_BOUNDARIES.md#rollback) instead.
+   Exception: an earlier Communications build is not a rollback target while message intents are pending; see
+   [Messaging adapter](./MESSAGING_ADAPTER.md).
 7. rerun the complete authenticated smoke suite;
 8. record the rollback artifacts and outcome.
 
@@ -1042,6 +1244,8 @@ Before first authority publication, the first active-to-draining fence, a recove
 The operator sets `ONTOS_LEGACY_COMPLETION_EVIDENCE_DIRECTORY` to an absolute private directory. Whoever runs the publisher (an operator or separately provisioned automation; no workflow on `main` does since #1496) creates that mode-0700 directory and keeps its sanitized evidence, including failed attempts, outside the logs. The publisher retains each sanitized native identity/result observation as an exclusive mode-0600 JSON artifact there. A retained observation cannot authorize a later attempt: its live callback, exact database/system/runtime identity, native transaction and revision must match the current transition. Provider credentials and database URLs remain the existing distinct operator/runtime configuration; evidence contains no handoff payload or credentials.
 
 Privacy observes all tenants through its deployment-only administrative verifier, with native full-visibility and READ COMMITTED checks. It holds its own dispatch/outcome table locks while Core verifies its immutable message evidence and commits the fence in a separate transaction. No raw executor crosses the published interface. Unmarked legacy obligations remain unresolved; the gateway never invents an original release, adopts work, marks delivery done, or treats a fresh environment as evidence about another environment. Current marked completion requires the exact owner handoff and immutable successful outcome.
+
+Stated limit: any dispatched measure whose status is not `SUCCEEDED`, such as `BUSINESS_REJECTED`, refuses every transition that runs this gate, even after its delivery is acknowledged. Only a later `SUCCEEDED` owner outcome clears it. A Party Registry rejection is a durable receipt replayed for the same handoff, so that block is permanent. So is the block for any `party.registry` or `commerce.customer-context` measure: dispatch accepts them, but production Privacy configures an owner outcome authority only for `integration.symmy` and `communications.core`, so their result can never be recorded as `SUCCEEDED`. No supported command overrides it (`outbox:dead-delivery release` does not change the measure), and dispatch or outcome rows must not be edited. A drain refused this way leaves the old release active with durable admission closed; reopen it with `mise exec -- pnpm active-composition:publish resume-durable-work --expected-revision <old revision>`.
 
 An existing base-schema authority first receives the additive opt-in Core completion and dead-delivery resolution migrations through the normal Drizzle journal. Only that compatible expansion runs before drain verification; the full owner migrator remains deferred until the old authority is verified and sealed. Repeated migration skips the already journaled expansion.
 

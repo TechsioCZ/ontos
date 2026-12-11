@@ -30,6 +30,7 @@ export {
   SymmyProductRowsSchema,
 } from './domain/symmy-product-batch.ts';
 export type {
+  SymmyProductCatalogFacts,
   SymmyProductHintKind,
   SymmyProductPriceGroupFacts,
   SymmyProductRow,

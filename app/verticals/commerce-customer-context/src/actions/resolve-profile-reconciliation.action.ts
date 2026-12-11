@@ -25,7 +25,6 @@ import type {
 } from '../../shared/actions/resolve-profile-reconciliation.ts';
 import type { ReconciliationOwner, ReconciliationOwnerOutcome } from '../../shared/domain/profile-contracts.ts';
 import { profileServicesForVerifiedScope } from '../profile-service-factory.ts';
-import { ProfileReconciliationOwnerVerifier } from '../profile-reconciliation-owner-verifier.ts';
 import type { ProfileReconciliationOwnerVerifierService } from '../profile-reconciliation-owner-verifier.ts';
 import { createResolveProfileReconciliationCommerceCustomerContextProfileReconciliationCompletedV1OutboxMessage as createReconciliationCompletedOutboxMessage } from './resolve-profile-reconciliation.commerce-customer-context-profile-reconciliation-completed-v1.outbox-message.ts';
 import { recordProfileResourceLookup } from './profile-action-data-access.ts';
@@ -539,39 +538,10 @@ export const resolveProfileReconciliationAction = defineAction(
   },
   handleResolveProfileReconciliation,
   (transaction, scope) =>
-    Effect.all(
-      {
-        externalOwnerVerifier: ProfileReconciliationOwnerVerifier,
-        persistence: profileServicesForVerifiedScope(transaction, scope),
-      },
-      { concurrency: 2 },
-    ).pipe(
-      Effect.map(({ externalOwnerVerifier, persistence }): ResolveProfileReconciliationServices => ({
-        ownerReconciler: persistence.resolveProfileReconciliation.ownerReconciler,
-        // The CCC composite is transaction-bound and owns every local capability. Purchasing
-        // Approval and Connector Correlation remain external owners, so route only those
-        // owners through the public Context.Service seam. Until their registries publish a
-        // verifier they must stay typed-unavailable rather than becoming local success.
-        ownerVerifier: {
-          verify: (request, context) => {
-            if (
-              request.desiredOutcome.owner === 'APPROVAL' ||
-              request.desiredOutcome.owner === 'CONNECTOR_CORRELATION'
-            ) {
-              return externalOwnerVerifier.verify(request, context);
-            }
-            return persistence.resolveProfileReconciliation.ownerVerifier.verify(request, context);
-          },
-        },
-      })),
+    profileServicesForVerifiedScope(transaction, scope).pipe(
+      Effect.map((persistence): ResolveProfileReconciliationServices => persistence.resolveProfileReconciliation),
     ),
 );
-
-export {
-  ProfileReconciliationOwnerVerifier,
-  ProfileReconciliationOwnerVerifierUnavailableLive,
-  profileReconciliationOwnerVerifierUnavailable,
-} from '../profile-reconciliation-owner-verifier.ts';
 
 // <generated-outbox-message-exports>
 export {

@@ -239,6 +239,14 @@ const resolveSelection = (
 const effectiveRisk = ({ entry, item }: ResolvedSelection): AccessRisk =>
   entry === undefined ? item.risk : higherRisk(item.risk, entry.risk);
 
+/** The effect a person confirms. A removed capability has no entry, so its item names the removal. */
+export const adoptionEffectLabel = (item: AccessChangeItem, entry: CatalogSnapshotEntry | undefined): string =>
+  entry === undefined ? `${item.capabilityKey} [removed/${item.risk}]` : capabilityEffectLabel(entry);
+
+/** Whether one item takes its own decision. A changed meaning does whatever its risk: a batch would hide it. */
+export const needsIndividualDecision = (risk: AccessRisk, kind: AccessChangeItem['kind']): boolean =>
+  risk !== 'routine' || kind === 'declaration_changed';
+
 /**
  * Routine releases are adopted as one batch decision; anything sensitive or critical is a single
  * decision that names the effect it grants (guarantee 2, D7c). A person cannot confirm an effect
@@ -250,7 +258,7 @@ const batchIssue = (
 ): AccessChangesError | undefined => {
   const individual: string[] = [];
   for (const selection of resolved) {
-    if (effectiveRisk(selection) !== 'routine') {
+    if (needsIndividualDecision(effectiveRisk(selection), selection.item.kind)) {
       individual.push(selection.item.capabilityKey);
     }
   }
@@ -267,12 +275,12 @@ const batchIssue = (
   if (single === undefined) {
     return noItemSelected();
   }
-  const expected = single.entry === undefined ? undefined : capabilityEffectLabel(single.entry);
+  const expected = adoptionEffectLabel(single.item, single.entry);
   return namedEffects.get(single.item.id) === expected
     ? undefined
     : accessChangesError(
         'access_changes_named_effect_mismatch',
-        `adopting ${single.item.capabilityKey} requires confirming the effect "${expected ?? ''}"`,
+        `adopting ${single.item.capabilityKey} requires confirming the effect "${expected}"`,
       );
 };
 

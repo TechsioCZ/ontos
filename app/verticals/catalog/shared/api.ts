@@ -31,6 +31,7 @@ import { BindInitialVariantSourceRecoveryApi } from './apis/bind-initial-variant
 import { BrandCurrentApi } from './apis/brand-current.ts';
 import { BrandHistoryApi } from './apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
+import { CatalogDocumentDisclosureApi } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';
@@ -194,6 +195,7 @@ import { ReviseProductUnitRecoveryApi } from './apis/revise-product-unit-recover
 import { ReviseSetCompositionActionApi } from './apis/revise-set-composition-action.ts';
 import { ReviseSetCompositionRecoveryApi } from './apis/revise-set-composition-recovery.ts';
 import { SelectionEvidenceApi } from './apis/selection-evidence.ts';
+import { SelectionStockMeaningApi } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { SetCompositionCurrentApi } from './apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './apis/set-composition-history.ts';
 import { SetProductAttributeValuesActionApi } from './apis/set-product-attribute-values-action.ts';
@@ -270,6 +272,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof BrandCurrentApi
   | typeof BrandHistoryApi
   | typeof CatalogDocumentCurrentApi
+  | typeof CatalogDocumentDisclosureApi
   | typeof CatalogMediaCurrentApi
   | typeof CatalogSourceProductPageApi
   | typeof CatalogSourceResolutionApi
@@ -432,6 +435,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof ReviseSetCompositionActionApi
   | typeof ReviseSetCompositionRecoveryApi
   | typeof SelectionEvidenceApi
+  | typeof SelectionStockMeaningApi
   | typeof SetCompositionCurrentApi
   | typeof SetCompositionHistoryApi
   | typeof SetProductAttributeValuesActionApi
@@ -484,6 +488,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(BrandCurrentApi)
   .addHttpApi(BrandHistoryApi)
   .addHttpApi(CatalogDocumentCurrentApi)
+  .addHttpApi(CatalogDocumentDisclosureApi)
   .addHttpApi(CatalogMediaCurrentApi)
   .addHttpApi(CatalogSourceProductPageApi)
   .addHttpApi(CatalogSourceProductsApi)
@@ -647,6 +652,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ReviseSetCompositionActionApi)
   .addHttpApi(ReviseSetCompositionRecoveryApi)
   .addHttpApi(SelectionEvidenceApi)
+  .addHttpApi(SelectionStockMeaningApi)
   .addHttpApi(SetCompositionCurrentApi)
   .addHttpApi(SetCompositionHistoryApi)
   .addHttpApi(SetProductAttributeValuesActionApi)
@@ -713,6 +719,7 @@ const manufacturerRelationBusinessTarget = 'manufacturer-relation';
 const productTypeBusinessTarget = 'product-type';
 const setCompositionBusinessTarget = 'set-composition';
 const catalogSourceBusinessTarget = 'catalog-source';
+const selectionEvidenceBusinessTarget = 'selection-evidence';
 const bindInitialVariantSourcePermission = 'commerce.catalog.bind-initial-variant-source';
 
 export const catalogPublicOperationContracts = {
@@ -823,7 +830,7 @@ export const catalogPublicOperationContracts = {
   'commerce.catalog.api.assortment-selection-assessment-v1': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
-    businessTarget: 'selection-evidence',
+    businessTarget: selectionEvidenceBusinessTarget,
     permission: 'commerce.catalog.read.assortment-selection-assessment-v1',
     scope: 'tenant',
     version: '1',
@@ -865,6 +872,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'catalog-document',
     permission: 'commerce.catalog.read.catalog-document-current',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-document-disclosure': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'catalog-document',
+    permission: 'commerce.catalog.read.catalog-document-disclosure',
     scope: 'tenant',
     version: '1',
   },
@@ -1639,8 +1654,16 @@ export const catalogPublicOperationContracts = {
   'commerce.catalog.api.selection-evidence': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
-    businessTarget: 'selection-evidence',
+    businessTarget: selectionEvidenceBusinessTarget,
     permission: 'commerce.catalog.read.selection-evidence',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.selection-stock-meaning': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: selectionEvidenceBusinessTarget,
+    permission: 'commerce.catalog.read.selection-stock-meaning',
     scope: 'tenant',
     version: '1',
   },
@@ -2440,9 +2463,11 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.import-source-assertion-recovery',
     'commerce.catalog.read.release-local-override-recovery',
     'commerce.catalog.read.catalog-document-current',
+    'commerce.catalog.read.catalog-document-disclosure',
     'commerce.catalog.read.catalog-source-resolution',
     'commerce.catalog.read.external-target-resolution',
     'commerce.catalog.read.selection-evidence',
+    'commerce.catalog.read.selection-stock-meaning',
     'commerce.catalog.read.assortment-selection-assessment-v1',
     'commerce.catalog.read.assortment-set-composition-v1',
     'commerce.catalog.read.assortment-product-classification-batch-v1',

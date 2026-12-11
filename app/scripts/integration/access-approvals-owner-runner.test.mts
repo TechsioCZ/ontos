@@ -31,7 +31,7 @@ import { freezeCommand } from '../../packages/core-runtime/src/access/approvals/
 import {
   ApprovalStore,
   ApprovalStoreLive,
-  makeJoinedDrizzleApprovalStore,
+  joinedDrizzleApprovalStore,
 } from '../../packages/core-runtime/src/access/approvals/drizzle-store.ts';
 import { makeDrizzleFrozenCommandStore } from '../../packages/core-runtime/src/access/approvals/frozen-command-drizzle-store.ts';
 import type { FrozenCommandStore } from '../../packages/core-runtime/src/access/approvals/frozen-command.ts';
@@ -66,7 +66,7 @@ import type {
 } from '../../packages/core-runtime/src/access/ids.ts';
 import { callerTransactions, requestTransactions } from '../../packages/core-runtime/src/access/intent/persistence.ts';
 import {
-  makeJoinedTenantIntentLoader,
+  joinedTenantIntentLoader,
   makeTenantIntentLoader,
 } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
 import type { Cell, DecisionOutcome, Holder } from '../../packages/core-runtime/src/access/model.ts';
@@ -534,10 +534,10 @@ const liveApprovals = Effect.fn('OwnerRunnerFixture.liveApprovals')(function* li
   );
   const joinedServices = (transaction: CoreTransaction): LiveApprovalServices => ({
     crypto,
-    intent: makeJoinedTenantIntentLoader(transaction),
+    intent: joinedTenantIntentLoader(transaction),
     join: joinedServices,
     loadRelease: () => changes.loadPublishedCatalog(transaction),
-    records: makeJoinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto),
+    records: joinedDrizzleApprovalStore({ frozenCommands, transaction }, crypto),
     transactions: callerTransactions(transaction),
   });
   const services: LiveApprovalServices = {

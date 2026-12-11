@@ -9,11 +9,14 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, inArray } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Logger, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
+import { AdmitSymmySyncPayloadSchema } from '../../shared/actions/admit-symmy-sync.ts';
+import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
+import { SymmyPriceListRowsSchema } from '../../shared/domain/symmy-price-list-batch.ts';
 import { symmyImportJobs, symmyIntegrationRelations, symmyJobRoutes } from '../../src/db/schema.ts';
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 
@@ -242,5 +245,156 @@ it.effect('retains one exact scoped job across concurrent admission, lost respon
       Effect.scoped,
     );
     expect(unscoped).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
+it.effect('answers missing runtime retention configuration as unavailable and keeps real route denials', () =>
+  Effect.gen(function* verifyRetentionPreflight() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const tenantId = crypto.randomUUID();
+    const principalId = crypto.randomUUID();
+    const syncRouteId = crypto.randomUUID();
+    const jobRouteId = crypto.randomUUID();
+    const tenantScope = (principal: string): OperationalScope => {
+      const { legalEntityId: _company, ...scope } = fixtureScope(tenantId, principal, crypto.randomUUID());
+      return scope;
+    };
+    const owner = tenantScope(principalId);
+    yield* Effect.addFinalizer(() =>
+      admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId)).pipe(Effect.orDie),
+    );
+    const lifecyclePolicy = { policyId: 'preflight-retention', revision: 'v1' };
+    // The enrolled operations plan neither request, so past the retention check each admission is a real denial.
+    const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      items: [
+        {
+          effects: [
+            {
+              effectKey: 'unrelated',
+              operation: {
+                entrypointKey: 'integration.symmy.fixture-effect',
+                moduleId: 'integration.symmy',
+                schemaVersion: '1',
+              },
+            },
+          ],
+          itemKey: 'enrolled',
+          source: {
+            entityKind: 'CUSTOMER_GROUP',
+            issuerId: 'issuer',
+            sourceNamespace: 'groups',
+            sourceRecordId: 'any',
+          },
+        },
+      ],
+    });
+    const route = {
+      active: true,
+      fixtureIds: ['INTERNAL_C14'],
+      fixturePlan,
+      lifecyclePolicy,
+      mappingVersion: 'mapping-v1',
+      principalId,
+      routeRevision: 'route-v1',
+      tenantId,
+    };
+    yield* admin.insert(symmyJobRoutes).values([
+      { ...route, routeId: syncRouteId, routeKey: 'customerGroupsBatch' },
+      { ...route, routeId: jobRouteId, routeKey: 'priceListsBatchUpsert' },
+    ]);
+    const syncRequest = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema)({
+      customerGroups: [
+        {
+          businessCode: 'WHOLESALE_BUYERS',
+          code: 'wholesale',
+          description: 'Wholesale buyers',
+          meaningKey: 'symmy.wholesale-buyers',
+          membershipCriteria: 'Assigned by the source',
+          name: 'Wholesale buyers',
+          purpose: 'Classification',
+        },
+      ],
+      idempotencyKey: 'retention-preflight-sync',
+      routeKey: 'customerGroupsBatch',
+    });
+    const jobRequest = {
+      idempotencyKey: 'retention-preflight-job',
+      priceLists: Schema.decodeUnknownSync(SymmyPriceListRowsSchema)([
+        {
+          businessCode: 'WHOLESALE',
+          code: 'wholesale',
+          description: 'Wholesale prices',
+          effectiveFrom: '2026-01-01T00:00:00Z',
+          name: 'Wholesale',
+          purpose: 'Wholesale pricing',
+        },
+      ]),
+      routeKey: 'priceListsBatchUpsert' as const,
+    };
+    const entry = (routeId: string) => ({
+      ...lifecyclePolicy,
+      governanceLegalEntityId: crypto.randomUUID(),
+      retentionMs: 86_400_000,
+      routeId,
+      targetLegalEntityId: null,
+      tenantId,
+    });
+    const entries = [entry(syncRouteId), entry(jobRouteId)];
+    const logged: unknown[] = [];
+    const logger = Logger.layer([
+      Logger.make(({ message }) => {
+        logged.push(message);
+      }),
+    ]);
+    const refusalCodes = (configured: string | undefined, caller = owner) => {
+      const environment = configured === undefined ? {} : { ONTOS_SYMMY_JOB_RETENTION_POLICIES: configured };
+      const attempt = <A>(run: (store: Store) => Effect.Effect<A, SymmyJobStoreError>) =>
+        withScopedStore(connections.runtime.connectionString, caller, run).pipe(
+          Effect.flip,
+          Effect.map((error) => (Schema.is(SymmyJobStoreError)(error) ? error.code : error)),
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
+          Effect.provide(logger),
+        );
+      return Effect.all([
+        attempt((store) => store.admitSync(syncRequest, crypto.randomUUID())),
+        attempt((store) => store.admit(jobRequest)),
+      ]);
+    };
+
+    const misconfigured = [
+      undefined,
+      '[]',
+      JSON.stringify(entries.map((policy) => ({ ...policy, revision: 'v2' }))),
+      JSON.stringify([...entries, ...entries]),
+    ];
+    for (const configured of misconfigured) {
+      logged.length = 0;
+      expect(yield* refusalCodes(configured)).toEqual(['unavailable', 'unavailable']);
+      expect(logged).toEqual([
+        [{ boundary: 'symmy-retention-preflight', code: 'retention_policy_not_configured' }],
+        [{ boundary: 'symmy-retention-preflight', code: 'retention_policy_not_configured' }],
+      ]);
+    }
+
+    logged.length = 0;
+    expect(yield* refusalCodes('not-a-policy-list')).toEqual(['unavailable', 'unavailable']);
+    expect(logged).toEqual([
+      [{ boundary: 'symmy-retention-preflight', code: 'retention_policy_invalid' }],
+      [{ boundary: 'symmy-retention-preflight', code: 'retention_policy_invalid' }],
+    ]);
+
+    // With the policy configured the same requests are refused for what the route enrolls, as before.
+    logged.length = 0;
+    expect(yield* refusalCodes(JSON.stringify(entries))).toEqual(['route_denied', 'route_denied']);
+    // A caller without the enrollment is denied before any configuration is read.
+    expect(yield* refusalCodes(undefined, tenantScope(crypto.randomUUID()))).toEqual(['route_denied', 'route_denied']);
+    expect(logged).toEqual([]);
+
+    // A route that pins no lifecycle policy is not enrolled to admit private payload.
+    yield* admin.update(symmyJobRoutes).set({ lifecyclePolicy: null }).where(eq(symmyJobRoutes.tenantId, tenantId));
+    expect(yield* refusalCodes(JSON.stringify(entries))).toEqual(['route_denied', 'route_denied']);
+    expect(logged).toEqual([]);
+    expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toEqual([]);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );

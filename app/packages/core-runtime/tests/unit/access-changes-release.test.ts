@@ -1,0 +1,137 @@
+import { fileURLToPath } from 'node:url';
+
+import { NodeServices } from '@effect/platform-node';
+import { Effect, FileSystem, Result, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { diffCatalogSnapshots } from '../../src/access/changes/catalog-diff.ts';
+import { itemDecisionFactsOf } from '../../src/access/changes/commands.ts';
+import { suggestRoleIds } from '../../src/access/changes/items.ts';
+import type { RoleWithRevision } from '../../src/access/changes/role-edits.ts';
+import { isAccessChangeKind } from '../../src/access/model.ts';
+import type { CatalogSnapshotEntry } from '../../src/access/model.ts';
+
+import {
+  CATALOG,
+  OTHER_ROLE,
+  ROLE,
+  cell,
+  changeItem,
+  entry,
+  fixedId,
+  roleState,
+  snapshot,
+  succeeded,
+} from './access-changes-fixtures.ts';
+
+/*
+ * What a later release may tell a tenant, and what adopting it may write (#1553, #1777): a same-key
+ * declaration change is never silent, and an adoption never widens or restores a grant a person
+ * configured.
+ */
+const KEY = 'test.party.note';
+const OTHER_KEY = 'test.party.archive';
+
+const changed = (before: Partial<Parameters<typeof entry>[0]>, after: Partial<Parameters<typeof entry>[0]>) =>
+  succeeded(
+    diffCatalogSnapshots(
+      snapshot([entry({ key: KEY, modes: ['run', 'propose'], ...before })], 1),
+      snapshot([entry({ key: KEY, modes: ['run', 'propose'], ...after })], 2),
+    ),
+  ).map(({ kind }) => kind);
+
+it('reports a same-key declaration change at an unchanged risk', () => {
+  expect(changed({}, { modes: ['run', 'propose', 'approve'] })).toEqual(['declaration_changed']);
+  expect(changed({}, { modes: ['run'] })).toEqual(['declaration_changed']);
+  expect(changed({ selectors: ['assigned'] }, { selectors: ['all'] })).toEqual(['declaration_changed']);
+  expect(changed({}, { kind: 'admin' })).toEqual(['declaration_changed']);
+  expect(changed({}, { amountInput: 'payload.amountMinor' })).toEqual(['declaration_changed']);
+  expect(changed({ fieldClass: 'personal_data' }, { fieldClass: 'salaries' })).toEqual(['declaration_changed']);
+});
+
+it('stays silent for a reordering and for a placement move', () => {
+  expect(changed({}, { modes: ['propose', 'run'] })).toEqual([]);
+  expect(changed({}, { group: 'elsewhere' })).toEqual([]);
+});
+
+it('never folds a declaration change into the risk change beside it', () => {
+  expect(changed({}, { modes: ['run'], risk: 'sensitive' })).toEqual(['declaration_changed', 'risk_changed']);
+});
+
+const facts = (input: {
+  readonly entry: CatalogSnapshotEntry;
+  readonly item: Parameters<typeof changeItem>[0];
+  readonly roles: readonly RoleWithRevision[];
+}) =>
+  itemDecisionFactsOf({
+    entries: new Map([[input.entry.key, input.entry]]),
+    item: changeItem(input.item),
+    releaseId: CATALOG,
+    roles: input.roles,
+  });
+
+it('never adds a mode a person removed when the capability only changed its risk or declaration', () => {
+  const declared = entry({ key: KEY, modes: ['run', 'propose'], risk: 'sensitive' });
+  for (const kind of ['risk_changed', 'declaration_changed']) {
+    // The role holds `run` only: `propose` was removed by a person.
+    const narrowed = facts({
+      entry: declared,
+      item: { capabilityKey: KEY, kind, risk: 'sensitive' },
+      roles: [roleState({ cells: [cell(KEY)] })],
+    });
+    expect(narrowed.addedCells).toEqual([]);
+    expect(narrowed.removedCells).toEqual([]);
+    // The whole capability was removed after the item was recorded: acknowledging gives nothing back.
+    const revoked = facts({
+      entry: declared,
+      item: { capabilityKey: KEY, kind, risk: 'sensitive' },
+      roles: [roleState({ cells: [] })],
+    });
+    expect(revoked.addedCells).toEqual([]);
+  }
+});
+
+it('carries a rename with exactly the grant the role still holds', () => {
+  const renamed = entry({ key: KEY, lineage: { renamedFrom: [OTHER_KEY] }, modes: ['run', 'propose'] });
+  const carried = facts({
+    entry: renamed,
+    item: { capabilityKey: KEY, kind: 'renamed', lineageFrom: [OTHER_KEY] },
+    roles: [roleState({ cells: [cell(OTHER_KEY)] })],
+  });
+  expect(carried.addedCells.map(({ cell: added }) => [added.capabilityKey, added.mode])).toEqual([[KEY, 'run']]);
+});
+
+it('suggests a new capability to the roles that hold the whole catalog and to its own editor row only', () => {
+  const added = entry({ group: 'parties', key: KEY });
+  const foreign = entry({ group: 'parties', key: 'other.party.view', moduleKey: 'other' });
+  const [draft] = succeeded(diffCatalogSnapshots(snapshot([foreign], 1), snapshot([foreign, added], 2)));
+  const entries = new Map([added, foreign].map((value) => [value.key, value]));
+  const emptyRole = roleState({ cells: [], revisionId: fixedId(41), roleId: OTHER_ROLE });
+  const roles = [roleState({ cells: [cell(foreign.key)], roleId: ROLE }), emptyRole];
+  // Another module's row is no row of this module, and a role is not "full" by its name.
+  expect(draft && suggestRoleIds(draft, roles, entries)).toEqual([]);
+  expect(draft && suggestRoleIds(draft, roles, entries, new Set([emptyRole.role.id]))).toEqual([emptyRole.role.id]);
+});
+
+const PREVIOUS_KINDS = ['new', 'renamed', 'split', 'removed', 'risk_changed'] as const;
+const FIRST_MIGRATION = fileURLToPath(
+  new URL('../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql', import.meta.url),
+);
+
+it.layer(NodeServices.layer)('what the previous build could read', (suite) => {
+  suite.effect('is exactly what its migration allowed, and excludes the new kind', () =>
+    Effect.gen(function* previousBuildKinds() {
+      // The previous build decoded every stored item through a literal of exactly these kinds, the ones the
+      // migration that created the table allowed; reading that migration pins the copy below to the source.
+      const migration = yield* (yield* FileSystem.FileSystem).readFileString(FIRST_MIGRATION);
+      const allowed = /"access_change_items_kind_ck" CHECK \("kind" in \((?<kinds>[^)]*)\)\)/u.exec(migration)
+        ?.groups?.['kinds'];
+      expect(allowed?.split(',').map((kind) => kind.trim().replaceAll("'", ''))).toEqual([...PREVIOUS_KINDS]);
+      const previousKinds = Schema.decodeUnknownResult(Schema.Literals(PREVIOUS_KINDS));
+      expect(Result.isSuccess(previousKinds('risk_changed'))).toBe(true);
+      expect(Result.isFailure(previousKinds('declaration_changed'))).toBe(true);
+      // This build reads what it knows and leaves out what a later build records, instead of failing the tenant.
+      expect([isAccessChangeKind('declaration_changed'), isAccessChangeKind('a_later_kind')]).toEqual([true, false]);
+    }),
+  );
+});

@@ -10,6 +10,7 @@ import { Argument, CliConfig, Command, Flag, GlobalFlag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import coreActionHttpGenerator from './action-http/core.mts';
 import actionHttpGenerator from './action-http/scaffold.mts';
+import { actionHttpApprovedGenerator } from './action-http/approved-execution.mts';
 import { actionHttpProposalGenerator } from './action-http/proposal.mts';
 import actionServiceGenerator from './action-service/scaffold.mts';
 import actionGenerator from './action/scaffold.mts';
@@ -101,6 +102,7 @@ const ACCESS_SELECTORS_FLAG = 'access-selectors';
 const ACCESS_WORKLOAD_FLAG = 'access-workload';
 const ACCESS_WORKLOAD_KEYS_FLAG = 'access-workload-keys';
 const PROPOSAL_ONLY_FLAG = 'proposal-only';
+const APPROVED_EXECUTION_FLAG = 'approved-execution';
 /** The `scaffold:action-http` flags that may repeat; their values join with commas. */
 const REPEATABLE_ACTION_HTTP_FLAGS: ReadonlySet<string> = new Set([DOMAIN_PROBLEM_FLAG, DOMAIN_ERROR_KIND_FLAG]);
 
@@ -174,6 +176,7 @@ interface ParsedScaffoldFlags {
   readonly accessWorkload: string | undefined;
   readonly accessWorkloadKeys: string | undefined;
   readonly action: string | undefined;
+  readonly approvedExecution: boolean;
   readonly authorizationMode: string | undefined;
   readonly contractModule: string | undefined;
   readonly core: boolean;
@@ -306,7 +309,8 @@ const defineCommand = <Config extends GeneratorConfig, Result extends GeneratorR
 
 /**
  * `scaffold:action-http` selects its mode explicitly: the full scaffold stays the default for a fresh
- * endpoint, and `--proposal-only` runs the surgical proposal upgrade instead.
+ * endpoint, `--proposal-only` runs the surgical proposal upgrade instead and `--approved-execution`
+ * adds the one operation that runs an approved command.
  */
 const actionHttpGeneratorEntry: LocalGenerator<
   ActionHttpScaffoldConfig | CoreActionHttpScaffoldConfig,
@@ -315,6 +319,9 @@ const actionHttpGeneratorEntry: LocalGenerator<
   const { config } = context;
   if ('scope' in config) {
     return coreActionHttpGenerator({ ...context, config }, core);
+  }
+  if (config.approvedExecution === true) {
+    return actionHttpApprovedGenerator({ ...context, config }, core);
   }
   return config.proposalOnly === true
     ? actionHttpProposalGenerator({ ...context, config }, core)
@@ -473,13 +480,14 @@ const coreActionHttpConfig = (
       return yield* failScaffolding('--contract-module is required for Core Action ownership');
     }
     if (
+      flags.approvedExecution ||
       flags.proposalOnly ||
       flags.domainProblem !== undefined ||
       flags.schemaModule !== undefined ||
       flags.resultSchema !== undefined
     ) {
       return yield* failScaffolding(
-        'a Core Action transport takes no --proposal-only, --domain-problem, --schema-module or --result-schema',
+        'a Core Action transport takes no --proposal-only, --approved-execution, --domain-problem, --schema-module or --result-schema',
       );
     }
     return {
@@ -511,7 +519,12 @@ const verticalActionHttpConfig = (
         '--vertical is mutually exclusive with --scope, --module, --contract-module, --domain-error-kind, --request-services and --host-layer',
       );
     }
-    const config = { action: flags.action ?? '', proposalOnly: flags.proposalOnly, vertical };
+    const config = {
+      action: flags.action ?? '',
+      approvedExecution: flags.approvedExecution,
+      proposalOnly: flags.proposalOnly,
+      vertical,
+    };
     if (flags.domainProblem !== undefined) {
       Object.assign(config, { domainProblems: flags.domainProblem.split(',') });
     }
@@ -521,12 +534,16 @@ const verticalActionHttpConfig = (
     if (flags.resultSchema !== undefined) {
       Object.assign(config, { resultSchema: flags.resultSchema });
     }
+    const upgradeOnly = flags.proposalOnly || flags.approvedExecution;
+    if (flags.proposalOnly && flags.approvedExecution) {
+      return yield* failScaffolding('--proposal-only and --approved-execution are separate upgrades');
+    }
     if (
-      flags.proposalOnly &&
+      upgradeOnly &&
       (flags.domainProblem !== undefined || flags.schemaModule !== undefined || flags.resultSchema !== undefined)
     ) {
       return yield* failScaffolding(
-        '--proposal-only upgrades only the parked-proposal transport and takes no --domain-problem, --schema-module or --result-schema',
+        'an upgrade of existing artifacts takes no --domain-problem, --schema-module or --result-schema',
       );
     }
     return config;
@@ -626,6 +643,7 @@ Options:
   'action-http': defineCommand({
     flags: [
       'action',
+      APPROVED_EXECUTION_FLAG,
       PROPOSAL_ONLY_FLAG,
       'vertical',
       SCHEMA_MODULE_FLAG,
@@ -640,7 +658,7 @@ Options:
     ],
     generator: actionHttpGeneratorEntry,
     help: `Usage:
-  pnpm scaffold:action-http -- --vertical <vertical> --action <action> [--proposal-only]
+  pnpm scaffold:action-http -- --vertical <vertical> --action <action> [--proposal-only | --approved-execution]
   pnpm scaffold:action-http -- --scope core --module <core.module> --action <action> --contract-module <@app/core-runtime/export> [--domain-error-kind <Tag=kind>] [--request-services <./file.ts#export | name>] [--host-layer <name>]
 
 Generate one explicit, typed public HTTP transport for an existing Action: a MicroVertical Action on its own
@@ -656,6 +674,9 @@ Required flags:
                          Action's <Type>PayloadSchema and <Type>ResultSchema; they must be the registration's own
 
 Options:
+  --approved-execution   Add the one operation that runs an approved command by its mandate to an existing,
+                         proposable endpoint: POST .../execute-approved, whose body is only mandateId.
+                         Never part of the default scaffold.
   --proposal-only        Upgrade only the parked-proposal transport of an existing endpoint: the 202
                          success entry, the trusted handler's success contract and the client intent.
                          Preserves owner error schemas, problem mappers, recovery text, custom server
@@ -1183,10 +1204,17 @@ const parseFlags = (
       return yield* failScaffolding(`flag --${PROPOSAL_ONLY_FLAG} may be supplied only once`);
     }
     const proposalOnly = command === ACTION_HTTP_COMMAND && proposalOnlyCount === 1;
+    const approvedCount = argumentsList.filter((argument) => argument === `--${APPROVED_EXECUTION_FLAG}`).length;
+    if (approvedCount > 1) {
+      return yield* failScaffolding(`flag --${APPROVED_EXECUTION_FLAG} may be supplied only once`);
+    }
+    const approvedExecution = command === ACTION_HTTP_COMMAND && approvedCount === 1;
     const booleanArguments = new Set(
-      [core ? '--core' : undefined, proposalOnly ? `--${PROPOSAL_ONLY_FLAG}` : undefined].filter(
-        (argument) => argument !== undefined,
-      ),
+      [
+        core ? '--core' : undefined,
+        proposalOnly ? `--${PROPOSAL_ONLY_FLAG}` : undefined,
+        approvedExecution ? `--${APPROVED_EXECUTION_FLAG}` : undefined,
+      ].filter((argument) => argument !== undefined),
     );
     const normalizedArguments =
       booleanArguments.size === 0 ? argumentsList : argumentsList.filter((argument) => !booleanArguments.has(argument));
@@ -1206,6 +1234,7 @@ const parseFlags = (
       accessWorkload: parsed.get(ACCESS_WORKLOAD_FLAG),
       accessWorkloadKeys: parsed.get(ACCESS_WORKLOAD_KEYS_FLAG),
       action: parsed.get('action'),
+      approvedExecution,
       authorizationMode: parsed.get('authorization'),
       contractModule: parsed.get(CONTRACT_MODULE_FLAG),
       core,
@@ -1263,6 +1292,7 @@ const cliFlags = {
   accessWorkload: optionalTextFlag(ACCESS_WORKLOAD_FLAG),
   accessWorkloadKeys: optionalTextFlag(ACCESS_WORKLOAD_KEYS_FLAG),
   action: optionalTextFlag('action'),
+  approvedExecution: Flag.Boolean(APPROVED_EXECUTION_FLAG).pipe(Flag.withDefault(false)),
   authorization: optionalTextFlag('authorization'),
   contractModule: optionalTextFlag(CONTRACT_MODULE_FLAG),
   core: Flag.Boolean('core').pipe(Flag.withDefault(false)),
@@ -1301,13 +1331,18 @@ const cliFlags = {
 const cliFlagName = (key: string): string => key.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`);
 
 const toCliArguments = (
-  values: Readonly<Partial<Record<Exclude<keyof typeof cliFlags, 'core' | 'proposalOnly'>, Option.Option<string>>>> & {
+  values: Readonly<
+    Partial<
+      Record<Exclude<keyof typeof cliFlags, 'approvedExecution' | 'core' | 'proposalOnly'>, Option.Option<string>>
+    >
+  > & {
+    readonly approvedExecution?: boolean;
     readonly core?: boolean;
     readonly proposalOnly?: boolean;
   },
 ): readonly string[] =>
   Object.entries(values).flatMap(([key, value]) => {
-    if (key === 'core' || key === 'proposalOnly') {
+    if (key === 'approvedExecution' || key === 'core' || key === 'proposalOnly') {
       return value === true ? [`--${cliFlagName(key)}`] : [];
     }
     return value !== undefined && Option.isOption(value) && Option.isSome(value)
@@ -1320,7 +1355,12 @@ const executeCliCommand =
   ({
     forwarded,
     ...values
-  }: Readonly<Partial<Record<Exclude<keyof typeof cliFlags, 'core' | 'proposalOnly'>, Option.Option<string>>>> & {
+  }: Readonly<
+    Partial<
+      Record<Exclude<keyof typeof cliFlags, 'approvedExecution' | 'core' | 'proposalOnly'>, Option.Option<string>>
+    >
+  > & {
+    readonly approvedExecution?: boolean;
     readonly core?: boolean;
     readonly forwarded: readonly string[];
     readonly proposalOnly?: boolean;

@@ -24,6 +24,7 @@ import type {
   StorefrontPurchasingContextResponse,
 } from '../../shared/apis/storefront-purchasing-context.ts';
 import { MarketBootstrapResolutionRequestSchema } from '../../shared/apis/market-bootstrap-resolution.ts';
+import { GuestSessionRefSchema, guestSessionIdOf } from '../../shared/domain/guest-session.ts';
 import { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
 import type { PurchaseCurrencyPolicyPortService } from '../../shared/domain/purchase-currency-policy-port.ts';
 import {
@@ -32,6 +33,9 @@ import {
 } from '../../shared/domain/purchase-currency-resolution.ts';
 import { purchaseCurrencyPolicyPortForRepository } from '../integrations/purchase-currency-policy.ts';
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
+import { guestSessionPersistenceForTransaction } from '../persistence/guest-session-persistence.ts';
+import type { GuestSessionPersistence } from '../persistence/guest-session-persistence.ts';
+import { currentGuestSession } from '../services/guest-session.service.ts';
 import {
   MAX_SEALED_CURRENCIES,
   PURCHASING_CONTEXT_LIFETIME,
@@ -49,6 +53,7 @@ const moduleKey = 'commerce.customer-context';
 
 export interface StorefrontPurchasingContextServices extends MarketBootstrapResolutionServices {
   readonly currencyPolicy: PurchaseCurrencyPolicyPortService;
+  readonly guestSessions: Pick<GuestSessionPersistence, 'read'>;
 }
 
 export const storefrontPurchasingContextCalls = {
@@ -168,9 +173,36 @@ const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency
 });
 
 /**
+ * The Guest session the visitor presented, as this owner holds it: `none` when it is not a Current session of this
+ * Storefront and company, and a `B2B` context has no anonymous visitor to hold one. An unreadable record is
+ * unavailable, never an unknown session.
+ */
+const decideGuestSession = Effect.fn('StorefrontPurchasingContextRead.decideGuestSession')(function* decide(
+  input: StorefrontPurchasingContextRequest,
+  context: StorefrontPurchasingContextRunContext,
+  guestSessionRef: string,
+  storefrontAppId: string,
+) {
+  if (input.channel !== 'B2C' || !Schema.is(GuestSessionRefSchema)(guestSessionRef)) {
+    return Option.none();
+  }
+  const guestSessionId = guestSessionIdOf(guestSessionRef);
+  const session = yield* context
+    .transaction((services) =>
+      currentGuestSession(services.guestSessions.read({ guestSessionId, storefrontAppId })).pipe(Effect.result),
+    )
+    .pipe(Effect.mapError(unavailable));
+  if (Result.isFailure(session)) {
+    return yield* unavailable(session.failure);
+  }
+  return session.success.pipe(Option.map(({ expiresAt }) => ({ expiresAt, guestSessionId })));
+});
+
+/**
  * Issues the display context of one storefront request before any Cart exists (ADR-0036): the Market and the Current
- * Purchase Currency, sealed. For B2C it is also the Guest Purchase Context Pricing prices; a signed-in customer's own
- * context is issued from the same reference. It records nothing and creates no Guest session or Party.
+ * Purchase Currency, sealed. For B2C it is also the Guest Purchase Context Pricing prices, bound to the presented Guest
+ * session where there is one; a signed-in customer's own context is issued from the same reference. It records nothing
+ * and creates no Guest session or Party.
  */
 const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRead.run')(function* issue(
   input: StorefrontPurchasingContextRequest,
@@ -184,6 +216,13 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
     });
   }
   const key = yield* purchasingContextKey.pipe(Effect.mapError(unavailable));
+  const guestSession =
+    input.guestSessionRef === undefined
+      ? Option.none()
+      : yield* decideGuestSession(input, context, input.guestSessionRef, trustedStorefrontId);
+  if (input.guestSessionRef !== undefined && Option.isNone(guestSession)) {
+    return refused('GUEST_SESSION_NOT_CURRENT');
+  }
   const market = yield* decideMarket(input, context, { legalEntityId, storefrontId: trustedStorefrontId });
   if (market.outcome === 'MARKET_SELECTION_REQUIRED') {
     return refused('MARKET_SELECTION_REQUIRED');
@@ -215,19 +254,28 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
     return yield* unavailable();
   }
   const issuedAtMillis = DateTime.toEpochMillis(issuedAt);
+  const lifetimeEnd = issuedAtMillis + Duration.toMillis(PURCHASING_CONTEXT_LIFETIME);
   const decided: PurchasingContextFacts = {
     audience: input.channel === 'B2C' ? 'GUEST' : 'MARKET',
     channel: input.channel,
     currencyCode: currency.currencyCode,
-    expiresAt: issuedAtMillis + Duration.toMillis(PURCHASING_CONTEXT_LIFETIME),
+    // A context of a Guest session never outlives the session.
+    expiresAt: Option.match(guestSession, {
+      onNone: () => lifetimeEnd,
+      onSome: ({ expiresAt }) => Math.min(lifetimeEnd, expiresAt),
+    }),
     issuedAt: issuedAtMillis,
     marketId: marketRef.resourceId,
     nonce: yield* purchasingContextNonce,
     principalId,
     supportedCurrencies: supportedCurrencies.join(','),
   };
-  const facts: PurchasingContextFacts =
+  const chosen: PurchasingContextFacts =
     currency.source === 'EXPLICIT_CHOICE' ? { ...decided, explicitCurrency: '1' } : decided;
+  const facts: PurchasingContextFacts = Option.match(guestSession, {
+    onNone: () => chosen,
+    onSome: ({ guestSessionId }) => ({ ...chosen, guestSessionId }),
+  });
   const marketContextRef = yield* sealPurchasingContextReference(
     key,
     { sellingLegalEntityId: legalEntityId, storefrontAppId: trustedStorefrontId, tenantId },
@@ -255,6 +303,7 @@ const storefrontPurchasingContextServicesForTransaction = Effect.fn('StorefrontP
     const repository = yield* customerCommercePolicyRepositoryForScope(transaction, scope);
     return {
       currencyPolicy: purchaseCurrencyPolicyPortForRepository(repository),
+      guestSessions: guestSessionPersistenceForTransaction(transaction),
       loadPolicyCandidates: (sellerIds, at) =>
         repository.loadCurrentMarketBootstrapPolicyCandidates(sellerIds, at).pipe(
           Effect.mapError((cause) =>

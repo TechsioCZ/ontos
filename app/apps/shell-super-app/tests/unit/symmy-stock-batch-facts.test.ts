@@ -112,6 +112,8 @@ const harness = (
     readonly ownerStatus?: 403 | 503;
     readonly response?: SourceStockPositionResolutionResponse;
     readonly route?: typeof route;
+    /** The one item key Inventory has not provisioned; every other key resolves. */
+    readonly unprovisionedItemKey?: string;
   } = {},
 ) => {
   const requests: Request[] = [];
@@ -147,9 +149,11 @@ const harness = (
       const payload = await Schema.decodeUnknownPromise(SourceStockPositionResolutionRequestSchema)(
         await request.clone().json(),
       );
-      return Response.json(
-        Schema.encodeSync(SourceStockPositionResolutionResponseSchema)(options.response ?? resolved(payload.itemKey)),
-      );
+      const answer =
+        payload.itemKey === options.unprovisionedItemKey
+          ? ({ _tag: 'UNRESOLVED', reason: 'ITEM_NOT_PROVISIONED' } as const)
+          : (options.response ?? resolved(payload.itemKey));
+      return Response.json(Schema.encodeSync(SourceStockPositionResolutionResponseSchema)(answer));
     }
     if (options.admissionConflict === true) {
       return Response.json(
@@ -164,19 +168,19 @@ const harness = (
         { headers: { 'content-type': 'application/problem+json' }, status: 409 },
       );
     }
+    // The owner answers one outcome per submitted row.
+    const sent = await Schema.decodeUnknownPromise(syncPayloadSchema)(await request.clone().json());
     return Response.json({
-      items: [
-        {
-          effects: [
-            {
-              effectId: '99999999-9999-4999-8999-999999999999',
-              owner: 'commerce.inventory',
-              status: 'accepted_change',
-            },
-          ],
-          itemId: '99999999-9999-4999-8999-999999999998',
-        },
-      ],
+      items: sent.stock.map(() => ({
+        effects: [
+          {
+            effectId: '99999999-9999-4999-8999-999999999999',
+            owner: 'commerce.inventory',
+            status: 'accepted_change',
+          },
+        ],
+        itemId: '99999999-9999-4999-8999-999999999998',
+      })),
     });
   };
   const dispatch = makeSymmyGovernedDispatch(Effect.succeed('transport-id'));
@@ -306,6 +310,29 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
       expect(Schema.is(SymmyStockDependencyNotReadyProblemSchema)(failure)).toBe(true);
       expect(failure).toMatchObject({ reason: 'ITEM_NOT_PROVISIONED', retryable: true, status: 503 });
       expect(h.requests.every((request) => request.url.includes('/reads/'))).toBe(true);
+    }),
+  );
+
+  it.effect('a retired Stock Item is a nonretryable row refusal, not a pending dependency', () =>
+    Effect.gen(function* test() {
+      const h = harness({ response: { _tag: 'UNRESOLVED', reason: 'STOCK_ITEM_RETIRED' } });
+      const failure = yield* h.apply().pipe(Effect.flip);
+      expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(true);
+      expect(failure).toMatchObject({ itemKey: 'new-A', reason: 'STOCK_ITEM_RETIRED', status: 422 });
+      expect(failure).not.toHaveProperty('retryable');
+      expect(h.requests.every((request) => request.url.includes('/reads/'))).toBe(true);
+    }),
+  );
+
+  it.effect('one unready row after a ready one admits no part of the batch', () =>
+    Effect.gen(function* test() {
+      const h = harness({ unprovisionedItemKey: 'new-B' });
+      const failure = yield* h.apply().pipe(Effect.flip);
+      expect(failure).toMatchObject({ itemKey: 'new-B', reason: 'ITEM_NOT_PROVISIONED', retryable: true });
+      expect(h.requests.map((request) => new URL(request.url).pathname.split('/').at(-1))).toEqual([
+        'source-stock-position-resolution',
+        'source-stock-position-resolution',
+      ]);
     }),
   );
 

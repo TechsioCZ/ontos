@@ -25,6 +25,7 @@ import { assert, describe, expect, layer } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 
+import { invitationDefaultCopy } from '../../verticals/communications/src/domain/catalog/invitation-copy-draft.ts';
 import {
   INVITATION_PRIVACY_REFERENCES,
   invitationOwnerDouble,
@@ -48,9 +49,10 @@ import type { ProviderSide } from '../../verticals/communications/tests/support/
  * deployment variables.
  *
  * providerMode: CONTROLLED_DOUBLE. LABELLED DOUBLES: the provider's HTTP side (it counts what reaches it), every key and
- * sender, the copy, Privacy and its references (Privacy binds no invitee unless a policy exists, and no deployment has one),
- * the approved company name, the original address and the claim link (no deployment supplies them), the grant engine of the owner Reads and the signed
- * workload context. Intake runs the real handler with an in-memory Action collector, and the Read transports are test code
+ * sender, Privacy and its references (Privacy binds no invitee unless a policy exists, and no deployment has one),
+ * the approved company name, the original address and the claim link (no deployment supplies them), the grant engine of the
+ * owner Reads and the signed workload context. The message text is the approved Czech wording, prepared and activated by
+ * the Communications domain directly (no public prepare or activate Action runs). Intake runs the real handler with an in-memory Action collector, and the Read transports are test code
  * that answer every failure as 503. A STAND-IN confirmation (the Communications double of the owner's assessment) is used
  * only to queue and gate a message the real owner would never have let in, so that a handoff really runs against the real
  * release. NOT RUN here: the relay hop between the committed message and the source worker, the Shell, any HTTP leg
@@ -60,7 +62,8 @@ import type { ProviderSide } from '../../verticals/communications/tests/support/
 
 const SOURCE = 'commerce.customer-context';
 const TYPE_ID = 'commerce.customer-context.counterparty-access-invitation';
-const COPY = '[FICTIONAL TEST COPY]';
+/** The approved Czech wording of the invitation (#1405), as an administrator's own activated revision would hold it. */
+const [APPROVED_COPY] = invitationDefaultCopy;
 /** A line the capture must have seen before an empty search of it means anything. */
 const CONTROL = 'capture-control';
 const PROVIDER_KEY = 're_fictional_x';
@@ -161,14 +164,7 @@ const composedWorld = Effect.fn('InvitationTransportTest.world')(function* compo
   const communications = yield* makeSourceOwnerWorld(database, {
     languages: ['cs'],
     privacyOwner: privacy.transport,
-    revisionOf: (type) =>
-      type.typeId === TYPE_ID
-        ? Option.some({
-            body: `${COPY} {{inviting_company_name}}\n\n{{invitation_link}}`,
-            requiredPlaceholders: ['invitation_link', 'inviting_company_name'],
-            subject: `${COPY} invitation`,
-          })
-        : Option.none(),
+    revisionOf: (type) => (type.typeId === TYPE_ID ? Option.fromNullishOr(APPROVED_COPY) : Option.none()),
     tenantId: owner.tenantId,
     types: approvedMessageTypes,
   });
@@ -422,6 +418,30 @@ const altered = (
     'another proof': { ...delivery, proofReference: randomUUID() },
   })[foreign];
 
+/**
+ * The provider unavailable AFTER the owner committed (CRT-02-C02): either it received the one request and answered 503,
+ * which proves no refusal, or this deployment has no sender for the Tenant, so no request exists at all.
+ */
+const OUTAGES = [
+  [
+    'answers unavailable to the one request',
+    'PROVIDER_503',
+    1,
+    { providerStatus: 503, reason: 'provider_unavailable' },
+  ],
+  ['is definitely not reached for want of a sender', 'NO_SENDER', 0, { reason: 'configuration' }],
+] as const;
+const NO_SENDER_TENANT = '00000000-0000-4000-8000-0000000000ff';
+
+/** A deployment whose only sender is another Tenant's: it makes no request for this one. */
+const withoutSender = () => {
+  const adapter = resendAdapter(accepting());
+  return {
+    deploy: () => ({ layer: adapter.deployed(variablesOf(senderOf(NO_SENDER_TENANT))) }),
+    requests: adapter.requests,
+  };
+};
+
 const INVALIDATIONS = [
   ['revoked by the governed Action', 'REVOKE', 'SOURCE_REVOKED'],
   ['rotated by the governed resend', 'RESEND', 'SOURCE_SUPERSEDED'],
@@ -469,7 +489,7 @@ describe('The real invitation owner and Communications, composed to the provider
           assert(body !== undefined);
           expect(body.to).toEqual([invitation.address]);
           expect(body.attachments).toBeUndefined();
-          expect(body.subject).toBe(`${COPY} invitation`);
+          expect(body.subject).toBe(APPROVED_COPY?.subject);
           const proof = proofInside(body.text);
           expect(yield* owner.isProofOf(invitation.delivery, proof)).toBe(true);
           assert.isDefined(body.html);
@@ -932,6 +952,50 @@ describe('The real invitation owner and Communications, composed to the provider
               expect((yield* attemptsOf(next.intentId)).map(({ state }) => state)).toEqual(['ACCEPTED']);
               expect((yield* attemptsOf(intentId)).map(({ state }) => state)).toEqual(['INDETERMINATE']);
               return [original, replacement];
+            }),
+          );
+        }),
+    );
+
+    it.effect.each(OUTAGES)(
+      '[#1798, CRT-02-C02] after the owner commit a provider that %s leaves the same pending invitation and no new proof',
+      ([, outage, requests, evidence]) =>
+        Effect.gen(function* retainedPending() {
+          const world = yield* Composed;
+          const { adapterOver, attemptsOf, intake, owner, queued } = world;
+          yield* world.saysNothingProtected(
+            [...SPAN.submit, ...SPAN.assess, ...SPAN.release, ...SPAN.step],
+            Effect.gen(function* providerUnavailable() {
+              const invitation = yield* owner.create();
+              const held = yield* world.protectedOf(invitation);
+              // the commit receipt: a new public owner read finds the invitation before anything is asked of a provider
+              const committed = yield* owner.read(invitation);
+              expect(committed.invitation).toMatchObject({
+                invitationRef: invitation.delivery.invitationRef,
+                revision: invitation.revision,
+                state: 'PENDING',
+              });
+              expect(committed.delivery).toEqual({ state: 'NOT_OBSERVED' });
+              const { intentId } = yield* queued(invitation.delivery);
+              const owned = yield* owner.ownerCounts;
+              const messages = yield* owner.messages;
+
+              const unavailable =
+                outage === 'NO_SENDER'
+                  ? withoutSender()
+                  : adapterOver(providerAnswering(503, { name: 'service_unavailable' }));
+              yield* intake.step(unavailable.deploy(), intentId);
+              expect(unavailable.requests).toHaveLength(requests);
+              const [attempt, ...others] = yield* attemptsOf(intentId);
+              expect([attempt?.state, others.length]).toEqual(['UNAVAILABLE', 0]);
+              expect(attempt?.evidence).toMatchObject({ kind: 'UNAVAILABLE', ...evidence });
+
+              // a fresh read: the same pending invitation, no recorded send, no claim, no grant and no replacement proof
+              expect(yield* owner.read(invitation)).toEqual(committed);
+              expect(yield* owner.ownerCounts).toEqual(owned);
+              expect(yield* owner.messages).toEqual(messages);
+              expect(yield* owner.proofOf(invitation.delivery)).toBe(held.proof);
+              return [held];
             }),
           );
         }),

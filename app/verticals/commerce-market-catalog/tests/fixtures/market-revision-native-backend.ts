@@ -1,6 +1,9 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { commerceMarketCatalogBackendRegistration } from '../../vertical.runtime-declaration.ts';
-import type { MarketRevisionNativeCustomerContextState } from '../support/market-revision-native-protocol.ts';
+import type {
+  MarketRevisionNativeCustomerContextFault,
+  MarketRevisionNativeCustomerContextState,
+} from '../support/market-revision-native-protocol.ts';
 import {
   DatabaseConfig,
   parseDatabaseConfig,
@@ -454,6 +457,7 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
       .select({ status: marketRetirementAdmissions.status })
       .from(marketRetirementAdmissions)
       .where(eq(marketRetirementAdmissions.tenantId, fixture.tenantId));
+    const referenceOwner = yield* customerContext.observe(fixture.tenantId);
     return yield* Schema.decodeUnknownEffect(Schema.toType(MarketRevisionNativeEvidenceSchema))({
       accesses: recorded.accesses.map(({ outcome, outcomeCode, outcomeStage, principalId, servingModuleKey }) => ({
         outcome,
@@ -479,6 +483,7 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
               : Option.none(),
         }),
       ),
+      injectedFaults: referenceOwner.injectedFaults,
       invocations: recorded.invocations.map(({ actionInvocationId, actionKey, principalId, status }) => ({
         actionInvocationId,
         actionKey,
@@ -486,6 +491,11 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
         status,
       })),
       outboxCount: recorded.outbox.filter((row) => row.producerModuleKey === moduleKey).length,
+      reservations: referenceOwner.reservations.map((reservation) => ({
+        ...reservation,
+        evaluatedAt: DateTime.fromDateUnsafe(reservation.evaluatedAt),
+        sourceActionInvocationId: Option.fromNullOr(reservation.sourceActionInvocationId),
+      })),
       type: 'EVIDENCE',
     });
   });
@@ -649,6 +659,7 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     relayBinding,
     revisedAt,
     sellerRef,
+    setCustomerContextFault: (fault: MarketRevisionNativeCustomerContextFault) => customerContext.setFault(fault),
     setCustomerContextState: (state: MarketRevisionNativeCustomerContextState) =>
       fixture.setConfiguredModuleState(customerContextModuleId, state),
     shell,
@@ -884,6 +895,7 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
       revisedAt: scenario.revisedAt,
       reviseR2,
       sellerRef: scenario.sellerRef,
+      setCustomerContextFault: scenario.setCustomerContextFault,
       setCustomerContextState: scenario.setCustomerContextState,
       snapshot: scenario.snapshot,
       storefrontRef: { appId: storefrontAppId, tenantId: scenario.principal.tenantId },

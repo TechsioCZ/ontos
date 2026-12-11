@@ -80,17 +80,24 @@ const resolveCommitForScope = Effect.fn('PriceResultLookupRead.resolveCommitForS
 ) {
   const runtime = yield* ActionRuntime;
   return Effect.fn('PriceResultLookupRead.resolveCommit')(function* resolveCommit(input: PriceResultLookupRequest) {
-    return yield* runtime.resolveActionCommit({ invocationId: input.actionInvocationId, principal: scope }).pipe(
-      Effect.as('OPEN' as const),
-      Effect.catchTags({
-        ActionAlreadyCommitted: () => Effect.succeed('COMMITTED' as const),
-        ActionCommitIndeterminate: () => Effect.succeed('UNAVAILABLE' as const),
-        ActionInvocationNotFound: () => Effect.succeed('ABSENT' as const),
-        ActionInvocationStateError: () => Effect.succeed('UNAVAILABLE' as const),
-        ActionPayloadValidationError: () => Effect.succeed('UNAVAILABLE' as const),
-        ActionTrustedContextValidationError: () => Effect.succeed('UNAVAILABLE' as const),
-      }),
-    );
+    // Pinned: a commit made with another Selling Legal Entity selected is as unknown here as one nobody made.
+    return yield* runtime
+      .resolveActionCommit({
+        invocationId: input.actionInvocationId,
+        legalEntityScope: 'required',
+        principal: scope,
+      })
+      .pipe(
+        Effect.as('OPEN' as const),
+        Effect.catchTags({
+          ActionAlreadyCommitted: () => Effect.succeed('COMMITTED' as const),
+          ActionCommitIndeterminate: () => Effect.succeed('UNAVAILABLE' as const),
+          ActionInvocationNotFound: () => Effect.succeed('ABSENT' as const),
+          ActionInvocationStateError: () => Effect.succeed('UNAVAILABLE' as const),
+          ActionPayloadValidationError: () => Effect.succeed('UNAVAILABLE' as const),
+          ActionTrustedContextValidationError: () => Effect.succeed('UNAVAILABLE' as const),
+        }),
+      );
   });
 });
 

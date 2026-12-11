@@ -644,13 +644,13 @@ it.live(
           body: yield* groupBody([groupRow]),
           headers: { ...headers, 'idempotency-key': 'INTERNAL_C14_GROUP_REVOKED_WRITER' },
         });
-        expect(deniedGroupWrite.status).toBe(503);
+        expect(deniedGroupWrite.status).toBe(403);
         yield* deniedGroupWrite.json.pipe(
           Effect.flatMap((body) =>
             decodeInternalSyncProblem({
               body,
               phase: 'group-revoked-writer',
-              schema: syncNegativeResponseSchemas.unavailable,
+              schema: syncNegativeResponseSchemas.forbidden,
               status: deniedGroupWrite.status,
             }),
           ),
@@ -1442,8 +1442,8 @@ it.live(
           });
           expect(retired.status).toBe(400);
         }
-        // Public groups are caller payload the admission retains, so a route whose lifecycle policy is absent or matches
-        // no configured retention policy refuses them before admission: no sync admission and no owner write follow.
+        // Public groups are caller payload the admission retains, so neither a route that pins no lifecycle policy nor one
+        // whose pin matches no configured retention policy admits them: no sync admission and no owner write follow.
         const groupAdmissions =
           admin`select count(*)::integer as count from symmy_integration.sync_admissions where tenant_id=${tenantId} and route_id=${groupRouteId}`.pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(countSchema))),
@@ -1451,15 +1451,22 @@ it.live(
           );
         const admittedGroups = yield* groupAdmissions;
         const unconfiguredPolicy = yield* json({ ...groupPolicy, revision: 'INTERNAL_C14_UNCONFIGURED' });
-        for (const [idempotencyKey, setPolicy] of [
-          [
-            'INTERNAL_C14_GROUP_WITHOUT_POLICY',
-            admin`update symmy_integration.job_routes set lifecycle_policy=null where tenant_id=${tenantId} and route_id=${groupRouteId}`,
-          ],
-          [
-            'INTERNAL_C14_GROUP_UNCONFIGURED_POLICY',
-            admin`update symmy_integration.job_routes set lifecycle_policy=${unconfiguredPolicy}::jsonb where tenant_id=${tenantId} and route_id=${groupRouteId}`,
-          ],
+        // The unpinned route is a denial; the unconfigured pin is the running owner's own fault, so it is unavailable.
+        for (const { idempotencyKey, phase, schema, setPolicy, status } of [
+          {
+            idempotencyKey: 'INTERNAL_C14_GROUP_WITHOUT_POLICY',
+            phase: 'group-without-lifecycle-policy',
+            schema: syncNegativeResponseSchemas.forbidden,
+            setPolicy: admin`update symmy_integration.job_routes set lifecycle_policy=null where tenant_id=${tenantId} and route_id=${groupRouteId}`,
+            status: 403,
+          },
+          {
+            idempotencyKey: 'INTERNAL_C14_GROUP_UNCONFIGURED_POLICY',
+            phase: 'group-unconfigured-lifecycle-policy',
+            schema: syncNegativeResponseSchemas.unavailable,
+            setPolicy: admin`update symmy_integration.job_routes set lifecycle_policy=${unconfiguredPolicy}::jsonb where tenant_id=${tenantId} and route_id=${groupRouteId}`,
+            status: 503,
+          },
         ] as const) {
           yield* setPolicy;
           const unretained = yield* client.put(`${shell.baseUrl}/api/symmy/v1/${groupPath}`, {
@@ -1473,19 +1480,10 @@ it.live(
             ]),
             headers: { ...headers, 'idempotency-key': idempotencyKey },
           });
-          // The owner refuses the admission as ineligible, which the Shell answers as unavailable, as for a revoked writer.
-          expect(unretained.status).toBe(503);
+          expect(unretained.status).toBe(status);
           yield* unretained.json.pipe(
             Effect.flatMap((body) =>
-              decodeInternalSyncProblem({
-                body,
-                phase:
-                  idempotencyKey === 'INTERNAL_C14_GROUP_WITHOUT_POLICY'
-                    ? 'group-without-lifecycle-policy'
-                    : 'group-unconfigured-lifecycle-policy',
-                schema: syncNegativeResponseSchemas.unavailable,
-                status: unretained.status,
-              }),
+              decodeInternalSyncProblem<unknown>({ body, phase, schema, status: unretained.status }),
             ),
           );
         }
@@ -1559,13 +1557,13 @@ it.live(
         expect(yield* submitStock(stockRevision2Key, [stockRevision2])).toEqual(stockResult);
         yield* retryTransport.deactivate;
         const deniedStockWrite = yield* putStockRaw(stockBody(staleRows), 'INTERNAL_C14_STOCK_REVOKED_WRITER');
-        expect(deniedStockWrite.status).toBe(503);
+        expect(deniedStockWrite.status).toBe(403);
         yield* deniedStockWrite.json.pipe(
           Effect.flatMap((body) =>
             decodeInternalSyncProblem({
               body,
               phase: 'stock-revoked-writer',
-              schema: syncNegativeResponseSchemas.unavailable,
+              schema: syncNegativeResponseSchemas.forbidden,
               status: deniedStockWrite.status,
             }),
           ),
@@ -1600,7 +1598,7 @@ it.live(
             decodeInternalSyncProblem({
               body,
               phase: 'stock-cancelled-replay',
-              schema: syncNegativeResponseSchemas.unavailable,
+              schema: syncNegativeResponseSchemas.unresolved,
               status: cancelledReplay.status,
             }),
           ),

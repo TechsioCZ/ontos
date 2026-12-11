@@ -33,6 +33,7 @@ import {
   makeIssue779Scenario as makeScenario,
   money,
   occurrenceId,
+  restateIssue779PromotionAmounts,
 } from './support/issue-779-line-value.fixture.ts';
 
 const threshold = (basis: string) =>
@@ -413,14 +414,7 @@ describe('issue #779 Pricing line value calculation acceptance', () => {
       }
       const promotionComposition = {
         ...selectedPromotion,
-        composition: {
-          ...selectedPromotion.composition,
-          lines: selectedPromotion.composition.lines.map((line) => ({
-            ...line,
-            prePromotionValue: money('50'),
-            rawPreTaxValue: money('50'),
-          })),
-        },
+        composition: restateIssue779PromotionAmounts(selectedPromotion.composition, ['50']),
       };
       const raw = yield* composePricingRawLines({
         ...fixture.compositionRequest,

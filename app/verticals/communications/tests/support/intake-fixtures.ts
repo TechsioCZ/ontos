@@ -73,6 +73,7 @@ export interface RequestInput {
     readonly form?: 'ATTACHMENT' | 'LINK';
     readonly moduleId?: string;
     readonly recipientScope?: 'ANOTHER_RECIPIENT' | 'ORIGINAL_RECIPIENT';
+    readonly resourceType?: string;
   }[];
   readonly idempotencyKey?: string;
   readonly legalEntityId?: string | undefined;
@@ -110,7 +111,7 @@ export const communicationRequest = (input: RequestInput): CommunicationRequest 
       document: {
         moduleId: entry.moduleId ?? 'fixture.documents',
         resourceId: entry.documentId,
-        resourceType: 'fixture.documents.document',
+        resourceType: entry.resourceType ?? 'fixture.documents.document',
       },
       recipientScope: entry.recipientScope ?? 'ORIGINAL_RECIPIENT',
     };

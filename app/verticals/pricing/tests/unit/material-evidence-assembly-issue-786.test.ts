@@ -14,7 +14,6 @@ import {
   PricingSourceEvidenceResultSchema,
   PricingSourceEvidenceVerifiedPresentSchema,
 } from '@app/pricing-contracts/domain/source-revision-evidence';
-import { PromotionContributionOutcomeSchema } from '@app/pricing-contracts/domain/promotion-contribution';
 import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -471,31 +470,6 @@ const publicationRequest = Effect.fn('test.issue786PublicationRequest')(function
   if (promotion.outcome !== 'PROMOTION_NOT_APPLICABLE') {
     throw new Error('Issue #786 publication fixture requires a non-applicable Promotion decision');
   }
-  const promotionOutcome = yield* Schema.decodeEffect(PromotionContributionOutcomeSchema)({
-    _tag: 'PROMOTION_CONTRIBUTION_NOT_APPLICABLE',
-    ownerEvidence: promotion.ownerEvidence,
-    reason: promotion.reason,
-    request: {
-      applicationRequestRef: promotion.acceptedRequest.applicationRequestRef,
-      candidate: { candidateRef: commercialTotal.candidateRef, decision },
-      currencyCompatibility: promotionComposition.currentnessEvidence.currencySupport,
-      exactPredicateRef: promotion.acceptedRequest.exactPredicateRef,
-      prePromotionBasis: {
-        completedPricingAllocationRefs: promotionComposition.completedPricingAllocationRefs,
-        currencyCode: decision.currencyCode,
-        lines: promotionComposition.lines.map((line) => ({
-          amount: line.prePromotionValue,
-          catalogSelection: line.catalogSelection,
-          occurrenceId: line.occurrenceId,
-        })),
-        monetaryBoundary: 'PRE_TAX',
-        pricingCompositionRef: promotionComposition.currentnessEvidence.pricingCompositionRef,
-        pricingCompositionRevision: promotionComposition.currentnessEvidence.pricingCompositionRevision,
-        stage: 'AFTER_PRICE_TIER_FEES_AND_ALL_PRICING_DISCOUNTS',
-      },
-      subjectEvidence: promotion.acceptedRequest.subjectEvidence,
-    },
-  });
   const catalog = decision.lines.map((line, index) => {
     const retained = externalOwnerEvidence.catalogSelections[index];
     if (retained === undefined) {
@@ -534,7 +508,7 @@ const publicationRequest = Effect.fn('test.issue786PublicationRequest')(function
       promotion: {
         kind: 'PROMOTION_SELECTED',
         validation: {
-          outcome: promotionOutcome,
+          composition: promotionComposition,
           ...ownerExpectation(promotionSourceEvidence),
           sourceEvidence: promotionSourceEvidence,
         },

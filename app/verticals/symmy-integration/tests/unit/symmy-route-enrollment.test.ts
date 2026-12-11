@@ -76,6 +76,7 @@ const createVariant = operation('commerce.catalog', 'commerce.catalog.create-var
 const definePrice = operation('commerce.pricing', 'commerce.pricing.define-price', '2');
 const revisePrice = operation('commerce.pricing', 'commerce.pricing.revise-price', '2');
 const productPage = operation('commerce.catalog', 'commerce.catalog.api.catalog-source-product-page');
+const sourceProducts = operation('commerce.catalog', 'commerce.catalog.api.catalog-source-products');
 const associations = operation(
   'pricing.price-group-catalog',
   'pricing.price-group-catalog.api.price-group-source-associations',
@@ -197,7 +198,11 @@ const valid = {
   productsBatch: () => ({
     ...write,
     configuration: {
-      items: [item('PRODUCT', [createProduct]), item('VARIANT', [createVariant]), item('PRICE', [definePrice])],
+      items: [
+        item('PRODUCT', [createProduct, sourceProducts]),
+        item('VARIANT', [createVariant]),
+        item('PRICE', [definePrice]),
+      ],
       ...priceSource,
     },
   }),
@@ -519,14 +524,14 @@ describe('Symmy route request refusals', () => {
     expect(
       codes(
         withConfiguration('productsBatch', {
-          items: [item('PRODUCT', [createProduct, productPage]), item('PRICE', [definePrice])],
+          items: [item('PRODUCT', [createProduct, sourceProducts, productPage]), item('PRICE', [definePrice])],
         }),
       ),
     ).toEqual(['operation_not_in_route_inventory']);
     expect(
       codes(
         withConfiguration('productsBatch', {
-          items: [item('PRODUCT', [createProduct, createVariant]), item('PRICE', [definePrice])],
+          items: [item('PRODUCT', [createProduct, sourceProducts, createVariant]), item('PRICE', [definePrice])],
         }),
       ),
     ).toEqual(['operation_entity_kind_mismatch']);
@@ -542,9 +547,19 @@ describe('Symmy route request refusals', () => {
   it('refuses a route without an operation every request needs, and a write route without an owner write', () => {
     expect(
       codes(
-        withConfiguration('productsBatch', { items: [item('VARIANT', [createVariant]), item('PRICE', [definePrice])] }),
+        withConfiguration('productsBatch', {
+          items: [item('PRODUCT', [sourceProducts]), item('VARIANT', [createVariant]), item('PRICE', [definePrice])],
+        }),
       ),
     ).toEqual(['required_operation_missing']);
+    // A products route that cannot read the Variants Catalog already holds is enrolled again with that read.
+    expect(
+      requestRefusals(
+        withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct]), item('PRICE', [definePrice])] }),
+      ),
+    ).toEqual([
+      'required_operation_missing: productsBatch cannot serve a request without commerce.catalog.api.catalog-source-products@1',
+    ]);
     expect(
       codes(
         withConfiguration('priceListPricesBatch', { items: [item('PRICE', [associations])] }, [
@@ -557,12 +572,12 @@ describe('Symmy route request refusals', () => {
 
   it('names the price source and source system exactly when the route writes prices', () => {
     expect(codes(withConfiguration('productsBatch', {}, ['priceSource']))).toEqual(['price_source_mismatch']);
-    expect(codes(withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct])] }))).toEqual([
-      'price_source_mismatch',
-    ]);
+    expect(
+      codes(withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct, sourceProducts])] })),
+    ).toEqual(['price_source_mismatch']);
     expect(
       codes(
-        withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct])] }, [
+        withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct, sourceProducts])] }, [
           'priceSource',
           'pricingSourceSystem',
         ]),
@@ -625,7 +640,7 @@ describe('Symmy route request refusals', () => {
       codes(
         withConfiguration('productsBatch', {
           items: [
-            item('PRODUCT', [createProduct], 'OTHER'),
+            item('PRODUCT', [createProduct, sourceProducts], 'OTHER'),
             item('VARIANT', [createVariant]),
             item('PRICE', [definePrice]),
           ],
@@ -660,7 +675,7 @@ it('requires every readiness action and a tenant-local Unit when the Product rou
   const complete = withConfiguration('productsBatch', {
     catalogReadiness,
     items: [
-      item('PRODUCT', [createProduct, ...readinessOperations]),
+      item('PRODUCT', [createProduct, sourceProducts, ...readinessOperations]),
       item('VARIANT', [createVariant]),
       item('PRICE', [definePrice]),
     ],
@@ -1021,6 +1036,12 @@ describe('Symmy route runtime prerequisites', () => {
     ]);
     expect(prerequisitesOf('productsBatch')).toEqual(['ONTOS_SYMMY_JOB_RETENTION_POLICIES:operator_copy_only']);
     expect(prerequisitesOf('adminProducts')).toEqual([]);
+    // A missing retention entry reads as unavailable for synchronous and job writes alike, never as a denial.
+    for (const routeKey of ['customerGroupsBatch', 'productsBatch'] as const) {
+      expect(symmyRuntimePrerequisites(request(routeKey)).map(({ whenMissing }) => whenMissing)).toEqual([
+        expect.stringContaining('refused as unavailable, which the Shell answers as 503 SymmyUnavailableProblem'),
+      ]);
+    }
     for (const prerequisite of symmyRuntimePrerequisites(request('adminRegions'))) {
       expect(prerequisite.whenMissing).toContain('projection_not_configured');
     }

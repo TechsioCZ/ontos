@@ -4987,5 +4987,1150 @@
       }
     ],
     "remainingEvidence": "#1297 owns current integrated checks, both real supported staging targets and joint browser R2 acceptance. No staging/production deployment, current installation, activation, live grant or universal isolation claim follows from this source reconciliation or earlier local receipts."
+  },
+  "graphKinds": {
+    "issue": 1801,
+    "observedAt": "2026-12-10",
+    "generator": "app/docs/evidence/1773/1801-dependency-graphs.mjs",
+    "evidenceLevel": "SOURCE_INSPECTION; no build, start, request, worker or provider run.",
+    "ownerVerdicts": {
+      "partyNormalizer": {
+        "owner": "Party Registry",
+        "status": "OPEN",
+        "recommendation": "Keep normalizeOfficialIdentifier public; no change."
+      },
+      "cccPricingCodecParity": {
+        "owner": "Customer Context and Pricing",
+        "status": "OPEN",
+        "recommendation": "No schema change until an owner names an accepted version that one side rejects."
+      },
+      "cartMixedEdge": {
+        "owner": "Cart, Customer Context, Core Architecture",
+        "status": "OPEN",
+        "recommendation": "Keep: production public-contract use, test-only reverse edge."
+      }
+    },
+    "result": {
+      "schemaVersion": 1,
+      "checkout": "2a54e9ba68c7bddcbc7588ea566f9b9bb393bb65",
+      "packageGraphs": [
+        {
+          "revision": "e204e62807a2485f962dc83b3a79d1ef7b24a288",
+          "packages": 40,
+          "declarations": {
+            "dependencies": 197,
+            "peerDependencies": 0,
+            "optionalDependencies": 0,
+            "devDependencies": 8
+          },
+          "production": {
+            "edges": 197,
+            "components": [
+              [
+                "@app/assortment",
+                "@app/catalog",
+                "@app/commerce-customer-context",
+                "@app/inventory",
+                "@app/party-registry",
+                "@app/pricing",
+                "@app/privacy",
+                "@app/symmy-integration"
+              ]
+            ]
+          },
+          "development": {
+            "edges": 8,
+            "components": []
+          },
+          "productionAndDevelopment": {
+            "edges": 205,
+            "components": [
+              [
+                "@app/assortment",
+                "@app/catalog",
+                "@app/commerce-cart",
+                "@app/commerce-customer-context",
+                "@app/commerce-market-catalog",
+                "@app/inventory",
+                "@app/party-registry",
+                "@app/payment",
+                "@app/pricing",
+                "@app/privacy",
+                "@app/shell-super-app",
+                "@app/symmy-integration"
+              ]
+            ]
+          },
+          "cartEdges": {
+            "production": [
+              [
+                "@app/commerce-cart",
+                "@app/commerce-customer-context"
+              ]
+            ],
+            "development": [
+              [
+                "@app/commerce-customer-context",
+                "@app/commerce-cart"
+              ]
+            ]
+          }
+        },
+        {
+          "revision": "2a54e9ba68c7bddcbc7588ea566f9b9bb393bb65",
+          "packages": 50,
+          "declarations": {
+            "dependencies": 243,
+            "peerDependencies": 0,
+            "optionalDependencies": 0,
+            "devDependencies": 8
+          },
+          "production": {
+            "edges": 243,
+            "components": [
+              [
+                "@app/assortment",
+                "@app/catalog",
+                "@app/commerce-customer-context",
+                "@app/inventory",
+                "@app/party-registry",
+                "@app/pricing",
+                "@app/privacy",
+                "@app/symmy-integration"
+              ]
+            ]
+          },
+          "development": {
+            "edges": 8,
+            "components": []
+          },
+          "productionAndDevelopment": {
+            "edges": 251,
+            "components": [
+              [
+                "@app/assortment",
+                "@app/catalog",
+                "@app/commerce-cart",
+                "@app/commerce-customer-context",
+                "@app/commerce-market-catalog",
+                "@app/inventory",
+                "@app/party-registry",
+                "@app/payment",
+                "@app/pricing",
+                "@app/privacy",
+                "@app/shell-super-app",
+                "@app/symmy-integration"
+              ]
+            ]
+          },
+          "cartEdges": {
+            "production": [
+              [
+                "@app/commerce-cart",
+                "@app/commerce-customer-context"
+              ]
+            ],
+            "development": [
+              [
+                "@app/commerce-customer-context",
+                "@app/commerce-cart"
+              ]
+            ]
+          }
+        }
+      ],
+      "sourceImports": {
+        "files": 7743,
+        "value": {
+          "packageEdges": 243,
+          "components": [
+            [
+              "@app/assortment",
+              "@app/catalog",
+              "@app/commerce-customer-context",
+              "@app/inventory",
+              "@app/party-registry",
+              "@app/pricing",
+              "@app/privacy",
+              "@app/symmy-integration"
+            ]
+          ]
+        },
+        "valueAndType": {
+          "packageEdges": 244,
+          "components": [
+            [
+              "@app/assortment",
+              "@app/catalog",
+              "@app/commerce-customer-context",
+              "@app/inventory",
+              "@app/party-registry",
+              "@app/pricing",
+              "@app/privacy",
+              "@app/symmy-integration"
+            ]
+          ]
+        },
+        "typeOnlyPackageEdges": 1,
+        "dynamicOccurrences": [
+          {
+            "file": "verticals/assortment/vertical.registration.ts",
+            "specifier": "@app/assortment-storefront-contracts/storefront-product-listing/client"
+          },
+          {
+            "file": "verticals/assortment/vertical.registration.ts",
+            "specifier": "@app/assortment-storefront-contracts/storefront-product-visibility/client"
+          },
+          {
+            "file": "verticals/availability/vertical.registration.ts",
+            "specifier": "@app/availability-contracts/current-availability/client"
+          },
+          {
+            "file": "verticals/catalog/vertical.registration.ts",
+            "specifier": "@app/catalog-customer-product-contracts/customer-product-detail/client"
+          },
+          {
+            "file": "verticals/catalog/vertical.registration.ts",
+            "specifier": "@app/catalog-customer-product-contracts/customer-product-page/client"
+          },
+          {
+            "file": "verticals/commerce-cart/vertical.registration.ts",
+            "specifier": "@app/commerce-cart-finalization-contracts/final-cart-candidate/client"
+          },
+          {
+            "file": "verticals/commerce-cart/vertical.registration.ts",
+            "specifier": "@app/commerce-cart-contracts/open-selection-population/client"
+          },
+          {
+            "file": "verticals/commerce-cart/vertical.registration.ts",
+            "specifier": "@app/commerce-cart-contracts/preapproval-cart-observation/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/counterparty-invitation-contracts/counterparty-invitation-assessment/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/counterparty-invitation-contracts/counterparty-invitation-history-visibility/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/counterparty-invitation-contracts/counterparty-invitation-release/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/customer-market-retirement-contracts/market-affected-use-assessment/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/customer-market-retirement-contracts/market-retirement-reservation-recovery/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/customer-market-retirement-contracts/market-subject-restrictions-current/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/customer-payment-term-contracts/payment-term-affected-use-assessment/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/portal-auth-contracts/portal-auth-issuance-source/client"
+          },
+          {
+            "file": "verticals/commerce-customer-context/vertical.registration.ts",
+            "specifier": "@app/portal-auth-contracts/portal-auth-protected-release/client"
+          },
+          {
+            "file": "verticals/commerce-order/vertical.registration.ts",
+            "specifier": "@app/commerce-order-contracts/committed-order-approval-evidence/client"
+          },
+          {
+            "file": "verticals/commerce-order/vertical.registration.ts",
+            "specifier": "@app/commerce-order-contracts/prepared-order-approval-binding/client"
+          },
+          {
+            "file": "verticals/commerce-order/vertical.registration.ts",
+            "specifier": "@app/commerce-order-contracts/prepared-order-pricing-binding/client"
+          },
+          {
+            "file": "verticals/commerce-order/vertical.registration.ts",
+            "specifier": "@app/commerce-order-contracts/verify-order-commitment-binding/client"
+          },
+          {
+            "file": "verticals/communications/vertical.registration.ts",
+            "specifier": "@app/communications-contracts/communication-outcome-feed/client"
+          },
+          {
+            "file": "verticals/communications/vertical.registration.ts",
+            "specifier": "@app/communications-contracts/privacy-owner-coverage/client"
+          },
+          {
+            "file": "verticals/communications/vertical.registration.ts",
+            "specifier": "@app/communications-contracts/privacy-owner-execution-outcome/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-changes/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-external-domains/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-history/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-management-detail/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-management-list/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-media-current/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-revision-preview/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/content-selection-list/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/published-content/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/published-content-set/client"
+          },
+          {
+            "file": "verticals/content/vertical.registration.ts",
+            "specifier": "@app/content-contracts/published-wording/client"
+          },
+          {
+            "file": "verticals/payment-term-catalog/vertical.registration.ts",
+            "specifier": "@app/payment-term-catalog-contracts/current-payment-terms/client"
+          },
+          {
+            "file": "verticals/price-group-catalog/vertical.registration.ts",
+            "specifier": "@app/price-group-catalog-contracts/price-group-definition/client"
+          },
+          {
+            "file": "verticals/price-group-catalog/vertical.registration.ts",
+            "specifier": "@app/price-group-catalog-contracts/validate-price-group-compatibility/client"
+          },
+          {
+            "file": "verticals/pricing/vertical.registration.ts",
+            "specifier": "@app/pricing-contracts/commitment-confirmation-verification/client"
+          },
+          {
+            "file": "verticals/pricing/vertical.registration.ts",
+            "specifier": "@app/pricing-contracts/current-pricing-decision/client"
+          },
+          {
+            "file": "verticals/pricing/vertical.registration.ts",
+            "specifier": "@app/pricing-contracts/current-supported-currencies/client"
+          },
+          {
+            "file": "verticals/pricing/vertical.registration.ts",
+            "specifier": "@app/pricing-contracts/price-definition/client"
+          },
+          {
+            "file": "verticals/pricing/vertical.registration.ts",
+            "specifier": "@app/pricing-contracts/quotation-verification/client"
+          },
+          {
+            "file": "verticals/privacy/vertical.registration.ts",
+            "specifier": "@app/privacy-contracts/pre-verification-eligibility/client"
+          },
+          {
+            "file": "verticals/privacy/vertical.registration.ts",
+            "specifier": "@app/privacy-contracts/source-processing-eligibility/client"
+          },
+          {
+            "file": "verticals/storefront-registry/vertical.registration.ts",
+            "specifier": "@app/storefront-registry-contracts/current-storefront-application/client"
+          },
+          {
+            "file": "verticals/storefront-registry/vertical.registration.ts",
+            "specifier": "@app/storefront-registry-contracts/resolve-storefront-client-binding/client"
+          },
+          {
+            "file": "verticals/storefront-registry/vertical.registration.ts",
+            "specifier": "@app/storefront-registry-contracts/verify-current-storefront-application-v1/client"
+          }
+        ],
+        "relativeImportsIntoAnotherPackage": [
+          {
+            "file": "packages/shared-contracts/tooling/modern-config.ts",
+            "specifier": "../../core-runtime/src/db/database-identity-manifest.ts"
+          }
+        ],
+        "unexportedSpecifiers": [],
+        "valueFileCyclesAcrossPackages": [],
+        "cartOccurrences": [
+          {
+            "file": "verticals/commerce-cart/shared/actions/finalize-cart-candidate.ts",
+            "specifier": "@app/commerce-customer-context/resources/purchase-approval-request",
+            "kind": "value"
+          },
+          {
+            "file": "verticals/commerce-cart/src/services/final-cart-candidate-owners.service.ts",
+            "specifier": "@app/commerce-customer-context/resources/purchase-approval-request",
+            "kind": "type"
+          },
+          {
+            "file": "verticals/commerce-cart/src/services/final-cart-candidate-owners.service.ts",
+            "specifier": "@app/commerce-customer-context/api/order-service-approval-evidence/client",
+            "kind": "value"
+          }
+        ]
+      },
+      "effectInit": [
+        {
+          "entrypoint": "@app/shell-super-app:api",
+          "foreignBusinessOwners": [
+            "@app/assortment",
+            "@app/catalog",
+            "@app/commerce-customer-context",
+            "@app/commerce-market-catalog",
+            "@app/inventory",
+            "@app/party-registry",
+            "@app/payment",
+            "@app/price-group-catalog",
+            "@app/pricing",
+            "@app/privacy",
+            "@app/symmy-integration",
+            "@app/tax"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/assortment:api",
+          "foreignBusinessOwners": [
+            "@app/catalog",
+            "@app/commerce-customer-context",
+            "@app/commerce-market-catalog",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/availability:api",
+          "foreignBusinessOwners": [
+            "@app/catalog",
+            "@app/commerce-customer-context",
+            "@app/inventory",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/catalog:api",
+          "foreignBusinessOwners": [
+            "@app/party-registry",
+            "@app/privacy"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/commerce-cart:api",
+          "foreignBusinessOwners": [
+            "@app/catalog",
+            "@app/commerce-customer-context",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/commerce-customer-context:api",
+          "foreignBusinessOwners": [
+            "@app/catalog",
+            "@app/commerce-market-catalog",
+            "@app/party-registry",
+            "@app/privacy",
+            "@app/symmy-integration"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/commerce-customer-context:outbox-worker-host",
+          "foreignBusinessOwners": [
+            "@app/catalog",
+            "@app/commerce-market-catalog",
+            "@app/party-registry",
+            "@app/privacy",
+            "@app/symmy-integration"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/commerce-market-catalog:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/commerce-order:api",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/commerce-market-catalog",
+            "@app/party-registry",
+            "@app/privacy",
+            "@app/tax"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/commerce-order:outbox-worker-host",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/commerce-market-catalog",
+            "@app/party-registry",
+            "@app/privacy",
+            "@app/tax"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/commerce-storefront-api:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/communications:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/communications:outbox-worker-host",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/content:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/inventory:api",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/inventory:outbox-worker-host",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/party-registry:api",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/privacy",
+            "@app/symmy-integration"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/party-registry:outbox-worker-host",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/privacy",
+            "@app/symmy-integration"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/payment:api",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/payment:outbox-worker-host",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/payment-term-catalog:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/price-group-catalog:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/pricing:api",
+          "foreignBusinessOwners": [
+            "@app/catalog",
+            "@app/commerce-customer-context",
+            "@app/commerce-market-catalog",
+            "@app/party-registry"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/privacy:api",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/party-registry",
+            "@app/symmy-integration"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/privacy:outbox-worker-host",
+          "foreignBusinessOwners": [
+            "@app/commerce-customer-context",
+            "@app/party-registry",
+            "@app/symmy-integration"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/projects:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/promotion:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/storefront-registry:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        },
+        {
+          "entrypoint": "@app/symmy-integration:api",
+          "foreignBusinessOwners": [
+            "@app/assortment",
+            "@app/catalog",
+            "@app/commerce-customer-context",
+            "@app/commerce-market-catalog",
+            "@app/inventory",
+            "@app/party-registry",
+            "@app/price-group-catalog",
+            "@app/pricing",
+            "@app/privacy",
+            "@app/tax"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/symmy-integration:outbox-worker-host",
+          "foreignBusinessOwners": [
+            "@app/assortment",
+            "@app/catalog",
+            "@app/commerce-customer-context",
+            "@app/commerce-market-catalog",
+            "@app/inventory",
+            "@app/party-registry",
+            "@app/price-group-catalog",
+            "@app/pricing",
+            "@app/privacy",
+            "@app/tax"
+          ],
+          "foreignSourceFolders": [
+            "api"
+          ]
+        },
+        {
+          "entrypoint": "@app/tax:api",
+          "foreignBusinessOwners": [],
+          "foreignSourceFolders": []
+        }
+      ],
+      "operationCall": {
+        "manifests": 22,
+        "requirements": 311,
+        "moduleDirections": 40,
+        "components": [
+          [
+            "commerce.assortment",
+            "commerce.catalog",
+            "commerce.customer-context",
+            "commerce.market-catalog",
+            "commerce.pricing",
+            "communications.core",
+            "integration.symmy",
+            "party.registry",
+            "payment.term-catalog",
+            "privacy.core"
+          ]
+        ],
+        "reciprocalModulePairs": [
+          "commerce.customer-context <-> commerce.market-catalog",
+          "commerce.customer-context <-> commerce.pricing",
+          "commerce.customer-context <-> communications.core",
+          "commerce.customer-context <-> payment.term-catalog",
+          "commerce.customer-context <-> privacy.core",
+          "communications.core <-> privacy.core",
+          "integration.symmy <-> privacy.core",
+          "party.registry <-> privacy.core"
+        ],
+        "declarations": [
+          "commerce.assortment commerce.assortment.api.storefront-product-listing [commerce.assortment.condition.anonymous-storefront-visibility] -> commerce.catalog.api.assortment-product-classification-batch-v1",
+          "commerce.assortment commerce.assortment.api.storefront-product-listing [commerce.assortment.condition.anonymous-storefront-visibility] -> commerce.market-catalog.api.resolve-commerce-market",
+          "commerce.assortment commerce.assortment.api.storefront-product-listing [commerce.assortment.condition.anonymous-storefront-visibility] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment commerce.assortment.api.storefront-product-visibility [commerce.assortment.condition.anonymous-storefront-visibility] -> commerce.catalog.api.assortment-product-classification-batch-v1",
+          "commerce.assortment commerce.assortment.api.storefront-product-visibility [commerce.assortment.condition.anonymous-storefront-visibility] -> commerce.market-catalog.api.resolve-commerce-market",
+          "commerce.assortment commerce.assortment.api.storefront-product-visibility [commerce.assortment.condition.anonymous-storefront-visibility] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment commerce.assortment.import-symmy-rule [commerce.assortment.condition.enrolled-symmy-rule-fixture] -> commerce.catalog.api.assortment-product-classification-v1",
+          "commerce.assortment commerce.assortment.import-symmy-rule [commerce.assortment.condition.enrolled-symmy-rule-fixture] -> commerce.customer-context.api.customer-group-detail",
+          "commerce.assortment commerce.assortment.import-symmy-rule [commerce.assortment.condition.enrolled-symmy-rule-fixture] -> commerce.market-catalog.api.assortment-fixture-market-association",
+          "commerce.assortment commerce.assortment.import-symmy-rule [commerce.assortment.condition.enrolled-symmy-rule-fixture] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.availability commerce.availability.api.current-availability [commerce.availability.condition.current-availability-decision] -> commerce.catalog.api.selection-stock-meaning",
+          "commerce.availability commerce.availability.api.current-availability [commerce.availability.condition.current-availability-decision] -> commerce.customer-context.api.purchasing-context-resolution",
+          "commerce.availability commerce.availability.api.current-availability [commerce.availability.condition.current-availability-decision] -> commerce.inventory.api.catalog-to-stock-binding-resolution",
+          "commerce.availability commerce.availability.api.current-availability [commerce.availability.condition.current-availability-decision] -> commerce.inventory.api.current-relevant-stock-position-set",
+          "commerce.availability commerce.availability.api.current-availability [commerce.availability.condition.current-availability-decision] -> commerce.inventory.api.current-stock-evidence-for-availability",
+          "commerce.availability commerce.availability.api.current-availability [commerce.availability.condition.current-availability-decision] -> commerce.inventory.api.inventory-backend-configuration-current",
+          "commerce.availability commerce.availability.api.current-availability [commerce.availability.condition.current-availability-decision] -> commerce.inventory.api.stock-sharing-eligibility-resolution",
+          "commerce.catalog commerce.catalog.api.catalog-document-current [commerce.catalog.condition.core-media-current] -> core.media.api.asset-current",
+          "commerce.catalog commerce.catalog.api.manufacturer-relation-current [commerce.catalog.condition.retained-manufacturer-target-legal-entity] -> core.identity.api.legal-entity-detail",
+          "commerce.catalog commerce.catalog.api.manufacturer-relation-current [commerce.catalog.condition.retained-manufacturer-target-party] -> party.registry.api.party-detail",
+          "commerce.catalog commerce.catalog.change-product-manufacturer [commerce.catalog.condition.manufacturer-target-party] -> party.registry.api.party-detail",
+          "commerce.catalog commerce.catalog.set-product-manufacturer [commerce.catalog.condition.manufacturer-target-party] -> party.registry.api.party-detail",
+          "commerce.content commerce.content.api.content-changes [commerce.content.condition.storefront-context] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.content commerce.content.api.content-media-current [commerce.content.condition.core-media-current] -> core.media.api.asset-current",
+          "commerce.content commerce.content.api.content-media-current [commerce.content.condition.storefront-context] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.content commerce.content.api.published-content [commerce.content.condition.storefront-context] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.content commerce.content.api.published-content-set [commerce.content.condition.storefront-context] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.content commerce.content.change-selection [commerce.content.condition.storefront-context] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context commerce.customer-context.add-saved-address [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.add-saved-address [commerce.customer-context.condition.saved-address-explicit-party-origin] -> party.registry.api.party-contact-point-detail",
+          "commerce.customer-context commerce.customer-context.admit-customer-group-membership-snapshot [commerce.customer-context.condition.current-membership-snapshot-privacy] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.admit-customer-group-membership-snapshot [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.api.counterparty-invitation-assessment [commerce.customer-context.condition.releasable-invitation-proof] -> party.registry.api.contact-point-counterparty-link",
+          "commerce.customer-context commerce.customer-context.api.counterparty-invitation-assessment [commerce.customer-context.condition.releasable-invitation-proof] -> party.registry.api.contact-point-original-email",
+          "commerce.customer-context commerce.customer-context.api.counterparty-invitation-release [commerce.customer-context.condition.releasable-invitation-proof] -> party.registry.api.contact-point-counterparty-link",
+          "commerce.customer-context commerce.customer-context.api.counterparty-invitation-release [commerce.customer-context.condition.releasable-invitation-proof] -> party.registry.api.contact-point-original-email",
+          "commerce.customer-context commerce.customer-context.api.customer-group-membership-source-receipt [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.api.customer-group-membership-source-receipt [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.api.customer-price-group-assignment-receipt [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.api.customer-price-group-assignment-receipt [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.api.customer-price-group-resolution [commerce.customer-context.condition.complete-current-single-price-group-assignment] -> pricing.price-group-catalog.api.validate-price-group-compatibility",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-ico-migration [commerce.customer-context.condition.counterparty-ico-migration] -> party.registry.api.counterparty-migration-correlation",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-ico-migration [commerce.customer-context.condition.current-source-processing] -> party.registry.api.counterparty-organization-ico-facts",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-ico-migration [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-profile-ico-applicability",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-ico-migration [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-ico-migration [commerce.customer-context.condition.legacy-ico-inventory] -> party.registry.api.legacy-ico-inventory",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-organization-ico-facts [commerce.customer-context.condition.current-source-processing] -> party.registry.api.counterparty-organization-ico-facts",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source [commerce.customer-context.condition.current-source-processing] -> party.registry.api.source-person-admission",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-counterparty-admission",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-person-admission",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source [commerce.customer-context.condition.current-source-profile] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source-page [commerce.customer-context.condition.current-source-processing] -> party.registry.api.source-person-admission",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source-page [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source-page [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-counterparty-admission",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source-page [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-person-admission",
+          "commerce.customer-context commerce.customer-context.api.customer-profile-source-page [commerce.customer-context.condition.current-source-profile] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.api.delivery-destination-resolution [commerce.customer-context.condition.retained-address-origin-party] -> party.registry.api.party-contact-point-detail",
+          "commerce.customer-context commerce.customer-context.api.guest-payment-terms-resolution [commerce.customer-context.condition.referenced-payment-term-definitions-nonempty] -> payment.term-catalog.api.current-payment-terms",
+          "commerce.customer-context commerce.customer-context.api.invoice-recipient-resolution [commerce.customer-context.condition.retained-address-origin-party] -> party.registry.api.party-contact-point-detail",
+          "commerce.customer-context commerce.customer-context.api.market-bootstrap-resolution [commerce.customer-context.condition.bootstrap-eligibility-required] -> commerce.market-catalog.api.eligible-market-tuples",
+          "commerce.customer-context commerce.customer-context.api.market-bootstrap-resolution [commerce.customer-context.condition.bootstrap-owner-resolution-required] -> commerce.market-catalog.api.resolve-commerce-market",
+          "commerce.customer-context commerce.customer-context.api.organization-customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-profile-ico-applicability",
+          "commerce.customer-context commerce.customer-context.api.organization-customer-profile-ico-migration [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-profile-ico-applicability",
+          "commerce.customer-context commerce.customer-context.api.organization-customer-profile-ico-migration [commerce.customer-context.condition.legacy-ico-inventory] -> party.registry.api.counterparty-organization-ico-facts",
+          "commerce.customer-context commerce.customer-context.api.organization-customer-profile-ico-migration [commerce.customer-context.condition.legacy-ico-inventory] -> party.registry.api.legacy-ico-inventory",
+          "commerce.customer-context commerce.customer-context.api.payment-terms-resolution [commerce.customer-context.condition.referenced-payment-term-definitions-nonempty] -> payment.term-catalog.api.current-payment-terms",
+          "commerce.customer-context commerce.customer-context.api.purchase-currency-resolution [commerce.customer-context.condition.trusted-purchase-context-requires-currency-support] -> commerce.pricing.api.current-supported-currencies",
+          "commerce.customer-context commerce.customer-context.api.saved-address-source-receipt [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.api.storefront-purchasing-context [commerce.customer-context.condition.storefront-purchasing-context-currency-support] -> commerce.pricing.api.current-supported-currencies",
+          "commerce.customer-context commerce.customer-context.api.storefront-purchasing-context [commerce.customer-context.condition.storefront-purchasing-context-market] -> commerce.market-catalog.api.eligible-market-tuples",
+          "commerce.customer-context commerce.customer-context.api.storefront-purchasing-context [commerce.customer-context.condition.storefront-purchasing-context-market] -> commerce.market-catalog.api.resolve-commerce-market",
+          "commerce.customer-context commerce.customer-context.apply-customer-group-membership-source [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.apply-customer-group-membership-source [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.apply-customer-group-membership-source [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-counterparty-admission",
+          "commerce.customer-context commerce.customer-context.apply-customer-group-membership-source [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-person-admission",
+          "commerce.customer-context commerce.customer-context.assign-counterparty-price-group [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.assign-counterparty-price-group [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.assign-counterparty-price-group [commerce.customer-context.condition.price-group-catalog-compatibility-required] -> pricing.price-group-catalog.api.validate-price-group-compatibility",
+          "commerce.customer-context commerce.customer-context.assign-customer-price-group [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.assign-customer-price-group [commerce.customer-context.condition.price-group-catalog-compatibility-required] -> pricing.price-group-catalog.api.validate-price-group-compatibility",
+          "commerce.customer-context commerce.customer-context.attribute-guest-retail-customer [commerce.customer-context.condition.new-guest-attribution] -> party.registry.api.guest-party-resolution",
+          "commerce.customer-context commerce.customer-context.change-customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.change-customer-profile-ico [commerce.customer-context.condition.exact-profile-ico-recovery] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.change-organization-customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-profile-ico-applicability",
+          "commerce.customer-context commerce.customer-context.create-counterparty-access-invitation [commerce.customer-context.condition.administrator-named-company-contact] -> party.registry.api.contact-point-counterparty-link",
+          "commerce.customer-context commerce.customer-context.create-counterparty-access-invitation [commerce.customer-context.condition.inviter-named-delivery-contact] -> party.registry.api.party-contact-point-detail",
+          "commerce.customer-context commerce.customer-context.create-counterparty-purchasing-profile [commerce.customer-context.condition.current-source-processing] -> party.registry.api.source-person-admission",
+          "commerce.customer-context commerce.customer-context.create-counterparty-purchasing-profile [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-business-applicability",
+          "commerce.customer-context commerce.customer-context.create-counterparty-purchasing-profile [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-counterparty-admission",
+          "commerce.customer-context commerce.customer-context.create-counterparty-purchasing-profile [commerce.customer-context.condition.current-source-profile] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.ensure-retail-customer-profile [commerce.customer-context.condition.current-source-profile] -> party.registry.api.source-person-admission",
+          "commerce.customer-context commerce.customer-context.ensure-retail-customer-profile [commerce.customer-context.condition.current-source-profile] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.ensure-retail-customer-profile [commerce.customer-context.condition.new-retail-party-binding] -> party.registry.api.party-detail",
+          "commerce.customer-context commerce.customer-context.execute-privacy-measure-worker [commerce.customer-context.condition.persisted-original-privacy-owner-outcome] -> privacy.core.record-owner-execution-outcome",
+          "commerce.customer-context commerce.customer-context.migrate-counterparty-price-group [commerce.customer-context.condition.price-group-catalog-compatibility-required] -> pricing.price-group-catalog.api.validate-price-group-compatibility",
+          "commerce.customer-context commerce.customer-context.migrate-customer-price-group [commerce.customer-context.condition.price-group-catalog-compatibility-required] -> pricing.price-group-catalog.api.validate-price-group-compatibility",
+          "commerce.customer-context commerce.customer-context.migrate-customer-profile-ico [commerce.customer-context.condition.counterparty-ico-migration] -> party.registry.api.counterparty-migration-correlation",
+          "commerce.customer-context commerce.customer-context.migrate-customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> party.registry.api.counterparty-organization-ico-facts",
+          "commerce.customer-context commerce.customer-context.migrate-customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-profile-ico-applicability",
+          "commerce.customer-context commerce.customer-context.migrate-customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.migrate-customer-profile-ico [commerce.customer-context.condition.legacy-ico-inventory] -> party.registry.api.legacy-ico-inventory",
+          "commerce.customer-context commerce.customer-context.migrate-organization-customer-profile-ico [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.organization-profile-ico-applicability",
+          "commerce.customer-context commerce.customer-context.migrate-organization-customer-profile-ico [commerce.customer-context.condition.legacy-ico-inventory] -> party.registry.api.counterparty-organization-ico-facts",
+          "commerce.customer-context commerce.customer-context.migrate-organization-customer-profile-ico [commerce.customer-context.condition.legacy-ico-inventory] -> party.registry.api.legacy-ico-inventory",
+          "commerce.customer-context commerce.customer-context.observe-counterparty-invitation-communication-outcome [commerce.customer-context.condition.committed-invitation-proof-delivery] -> communications.core.api.communication-outcome-feed",
+          "commerce.customer-context commerce.customer-context.remove-saved-address [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.resend-counterparty-access-invitation [commerce.customer-context.condition.administrator-named-company-contact] -> party.registry.api.contact-point-counterparty-link",
+          "commerce.customer-context commerce.customer-context.resend-counterparty-access-invitation [commerce.customer-context.condition.inviter-named-delivery-contact] -> party.registry.api.party-contact-point-detail",
+          "commerce.customer-context commerce.customer-context.submit-counterparty-invitation-communication-request [commerce.customer-context.condition.committed-invitation-proof-delivery] -> communications.core.submit-communication-request",
+          "commerce.customer-context commerce.customer-context.submit-counterparty-invitation-communication-request [commerce.customer-context.condition.counterparty-invitation-pre-verification-subject] -> privacy.core.bind-pre-verification-subject",
+          "commerce.customer-context commerce.customer-context.submit-portal-auth-communication-request [commerce.customer-context.condition.portal-auth-committed-communication-request] -> communications.core.submit-communication-request",
+          "commerce.customer-context commerce.customer-context.submit-portal-auth-communication-request [commerce.customer-context.condition.portal-auth-pre-verification-subject] -> privacy.core.bind-pre-verification-subject",
+          "commerce.customer-context commerce.customer-context.update-saved-address [commerce.customer-context.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "commerce.customer-context commerce.customer-context.update-saved-address [commerce.customer-context.condition.saved-address-explicit-party-origin] -> party.registry.api.party-contact-point-detail",
+          "commerce.market-catalog commerce.market-catalog.api.eligible-market-tuples [commerce.market-catalog.condition.subject-qualified-market-eligibility] -> commerce.customer-context.api.market-subject-restrictions-current",
+          "commerce.market-catalog commerce.market-catalog.api.resolve-commerce-market [commerce.market-catalog.condition.subject-qualified-market-eligibility] -> commerce.customer-context.api.market-subject-restrictions-current",
+          "commerce.market-catalog commerce.market-catalog.api.verify-market-eligibility-v1 [commerce.market-catalog.condition.subject-qualified-market-eligibility] -> commerce.customer-context.api.market-subject-restrictions-current",
+          "commerce.market-catalog commerce.market-catalog.associate-storefront [commerce.market-catalog.condition.new-storefront-association-target] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.market-catalog commerce.market-catalog.manage-market-retirement-admission [commerce.market-catalog.condition.retirement-new-original-basis] -> commerce.customer-context.api.market-affected-use-assessment",
+          "commerce.market-catalog commerce.market-catalog.retire-market [commerce.market-catalog.condition.retirement-ambiguous-original-reservation] -> commerce.customer-context.api.market-retirement-reservation-recovery",
+          "commerce.market-catalog commerce.market-catalog.retire-market [commerce.market-catalog.condition.retirement-new-or-pending-reservation] -> commerce.customer-context.reserve-market-retirement",
+          "commerce.market-catalog commerce.market-catalog.revise-storefront-association [commerce.market-catalog.condition.new-storefront-association-target] -> commerce.storefront-registry.api.current-storefront-application",
+          "commerce.pricing commerce.pricing.api.current-pricing-decision [commerce.pricing.condition.assigned-price-group-compatibility-required] -> pricing.price-group-catalog.api.validate-price-group-compatibility",
+          "commerce.pricing commerce.pricing.api.current-pricing-decision [commerce.pricing.condition.material-current-quantity-basis-required] -> commerce.catalog.api.quantity-basis-compatibility",
+          "commerce.pricing commerce.pricing.api.current-pricing-decision [commerce.pricing.condition.material-market-publication-fence] -> commerce.market-catalog.api.pricing-current-market-evidence",
+          "commerce.pricing commerce.pricing.api.current-pricing-decision [commerce.pricing.condition.material-multiple-participant-purpose-equivalence] -> commerce.catalog.api.pricing-purpose-equivalence",
+          "commerce.pricing commerce.pricing.api.current-pricing-decision [commerce.pricing.condition.profile-price-group-assignment-required] -> commerce.customer-context.api.customer-price-group-resolution",
+          "commerce.pricing commerce.pricing.api.current-pricing-decision [commerce.pricing.condition.trusted-pricing-purchasing-context] -> commerce.customer-context.api.pricing-purchase-context-verification",
+          "commerce.pricing commerce.pricing.api.quotation-verification [commerce.pricing.condition.quotation-current-purchasing-context-required] -> commerce.customer-context.api.pricing-purchase-context-verification",
+          "commerce.pricing commerce.pricing.define-commercial-fee [commerce.pricing.condition.new-catalog-commercial-fee-target] -> commerce.catalog.api.product-variant-snapshot",
+          "commerce.pricing commerce.pricing.define-price [commerce.pricing.condition.new-price-definition] -> commerce.catalog.api.selection-evidence",
+          "commerce.pricing commerce.pricing.define-price [commerce.pricing.condition.new-price-definition] -> commerce.market-catalog.api.current-market-catalog",
+          "commerce.pricing commerce.pricing.manage-product-commercial-fees-bulk [commerce.pricing.condition.complete-bulk-catalog-commercial-fee-targets] -> commerce.catalog.api.product-variant-snapshot",
+          "commerce.pricing commerce.pricing.manage-product-prices-bulk [commerce.pricing.condition.bulk-define-price-target] -> commerce.catalog.api.selection-evidence",
+          "commerce.pricing commerce.pricing.manage-product-prices-bulk [commerce.pricing.condition.bulk-define-price-target] -> commerce.market-catalog.api.current-market-catalog",
+          "commerce.pricing commerce.pricing.manage-quotation [commerce.pricing.condition.assigned-price-group-compatibility-required] -> pricing.price-group-catalog.api.validate-price-group-compatibility",
+          "commerce.pricing commerce.pricing.manage-quotation [commerce.pricing.condition.material-current-quantity-basis-required] -> commerce.catalog.api.quantity-basis-compatibility",
+          "commerce.pricing commerce.pricing.manage-quotation [commerce.pricing.condition.material-market-publication-fence] -> commerce.market-catalog.api.pricing-current-market-evidence",
+          "commerce.pricing commerce.pricing.manage-quotation [commerce.pricing.condition.material-multiple-participant-purpose-equivalence] -> commerce.catalog.api.pricing-purpose-equivalence",
+          "commerce.pricing commerce.pricing.manage-quotation [commerce.pricing.condition.profile-price-group-assignment-required] -> commerce.customer-context.api.customer-price-group-resolution",
+          "commerce.pricing commerce.pricing.manage-quotation [commerce.pricing.condition.trusted-pricing-purchasing-context] -> commerce.customer-context.api.pricing-purchase-context-verification",
+          "commerce.pricing commerce.pricing.revise-commercial-fee [commerce.pricing.condition.revised-catalog-commercial-fee-target] -> commerce.catalog.api.product-variant-snapshot",
+          "communications.core communications.core.api.message-history-detail [communications.core.condition.own-outbox-delivery-state] -> core.outbox.api.delivery-state",
+          "communications.core communications.core.api.message-history-list [communications.core.condition.own-outbox-delivery-state] -> core.outbox.api.delivery-state",
+          "communications.core communications.core.prepare-message-handoff [communications.core.condition.cleared-attempt-preparation] -> commerce.customer-context.api.counterparty-invitation-release",
+          "communications.core communications.core.prepare-message-handoff [communications.core.condition.cleared-attempt-preparation] -> commerce.customer-context.api.portal-auth-protected-release",
+          "communications.core communications.core.prepare-message-handoff [communications.core.condition.current-invitation-proof] -> commerce.customer-context.api.counterparty-invitation-assessment",
+          "communications.core communications.core.prepare-message-handoff [communications.core.condition.current-pre-verification-processing] -> privacy.core.api.pre-verification-eligibility",
+          "communications.core communications.core.prepare-message-handoff [communications.core.condition.current-source-occurrence] -> commerce.customer-context.api.portal-auth-issuance-source",
+          "communications.core communications.core.prepare-message-handoff [communications.core.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "communications.core communications.core.receive-privacy-measure [communications.core.condition.persisted-original-privacy-owner-outcome] -> privacy.core.record-owner-execution-outcome",
+          "communications.core communications.core.report-privacy-owner-outcome [communications.core.condition.human-recorded-owner-execution-evidence] -> privacy.core.record-owner-execution-outcome",
+          "communications.core communications.core.submit-communication-request [communications.core.condition.current-invitation-proof] -> commerce.customer-context.api.counterparty-invitation-assessment",
+          "communications.core communications.core.submit-communication-request [communications.core.condition.current-pre-verification-processing] -> privacy.core.api.pre-verification-eligibility",
+          "communications.core communications.core.submit-communication-request [communications.core.condition.current-source-occurrence] -> commerce.customer-context.api.portal-auth-issuance-source",
+          "communications.core communications.core.submit-communication-request [communications.core.condition.current-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "integration.symmy integration.symmy.admit-symmy-job [integration.symmy.condition.personal-customer-source-intake] -> privacy.core.admit-source-processing-subject",
+          "integration.symmy integration.symmy.admit-symmy-job [integration.symmy.condition.personal-customer-source-intake] -> privacy.core.api.source-processing-eligibility",
+          "integration.symmy integration.symmy.admit-symmy-sync [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.customer-group-definition-source",
+          "integration.symmy integration.symmy.admit-symmy-sync [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.create-customer-group",
+          "integration.symmy integration.symmy.admit-symmy-sync [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.update-customer-group",
+          "integration.symmy integration.symmy.admit-symmy-sync [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.api.inventory-source-import-receipt",
+          "integration.symmy integration.symmy.admit-symmy-sync [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.api.source-stock-position-resolution",
+          "integration.symmy integration.symmy.admit-symmy-sync [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.import-source-assertion",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.assortment.import-symmy-rule",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.add-product-category-assignment",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.add-product-category-assignment-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.bind-initial-variant-source-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.catalog-source-products",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.confirm-gtin-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.confirm-variant-combination-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.correct-product-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.create-product-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.create-variant-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.decide-product-type-unnecessary-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.govern-variant-axes-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.gtin-current",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.set-product-localized-facts-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.set-product-unit-target-divisibility-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.set-variant-localized-facts-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.api.update-product-recovery",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.bind-initial-variant-source",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.confirm-gtin",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.confirm-variant-combination",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.correct-product",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.create-product",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.create-variant",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.decide-product-type-unnecessary",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.govern-variant-axes",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.set-product-localized-facts",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.set-product-unit-target-divisibility",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.set-variant-localized-facts",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.catalog.update-product",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.add-saved-address",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.customer-group-definition-source",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.customer-group-membership-source-receipt",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.customer-price-group-assignment-receipt",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.customer-profile-ico",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.customer-profile-source",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.organization-customer-profile-ico",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.api.saved-address-source-receipt",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.apply-customer-group-membership-source",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.assign-counterparty-price-group",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.assign-customer-price-group",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.change-customer-profile-ico",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.change-organization-customer-profile-ico",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.create-counterparty-purchasing-profile",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.create-customer-group",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.ensure-retail-customer-profile",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.remove-saved-address",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.update-customer-group",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.customer-context.update-saved-address",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.api.inventory-source-import-receipt",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.api.source-stock-item-provisioning-receipt",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.api.source-stock-position-resolution",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.import-source-assertion",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.inventory.provision-source-stock-item",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.pricing.api.price-definition",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.pricing.api.price-source-result-lookup",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.pricing.define-price",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.pricing.revise-price",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> commerce.tax.import-seller-vat-regime-declarations",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.add-contact-point",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.api.party-source-effect-receipt",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.correct-party-fact",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.counterparty-customer-onboard",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.create-party",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.end-contact-point",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.match-party",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.update-contact-point",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> party.registry.update-party",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> pricing.price-group-catalog.api.price-group-catalog-head",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> pricing.price-group-catalog.api.price-group-result-lookup",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> pricing.price-group-catalog.api.price-group-source-associations",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> pricing.price-group-catalog.create-price-group",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> pricing.price-group-catalog.create-price-group-definition-revision",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> privacy.core.api.measure-execution-eligibility",
+          "integration.symmy integration.symmy.execute-symmy-job [integration.symmy.condition.accepted-owner-effect] -> privacy.core.api.source-processing-eligibility",
+          "integration.symmy integration.symmy.execute-symmy-retention [integration.symmy.condition.current-operational-retention-authority] -> privacy.core.api.measure-execution-eligibility",
+          "integration.symmy integration.symmy.symmy-job-privacy-dispatch [integration.symmy.condition.persisted-original-privacy-owner-outcome] -> privacy.core.record-owner-execution-outcome",
+          "party.registry party.registry.add-contact-point [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.duplicate-candidate-detail [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.legacy-ico-inventory [party.registry.condition.legacy-ico-current-organization-policy] -> privacy.core.api.organization-ico-applicability",
+          "party.registry party.registry.api.legacy-ico-inventory [party.registry.condition.legacy-ico-current-privacy] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.organization-business-name-export [party.registry.condition.governed-organization-business-name-export] -> privacy.core.api.organization-business-applicability",
+          "party.registry party.registry.api.party-correction [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.party-match [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.party-match-decision [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.party-source-effect-receipt [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.party-source-effect-receipt [party.registry.condition.governed-organization-business-receipt] -> privacy.core.api.organization-business-applicability",
+          "party.registry party.registry.api.source-counterparty-admission [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.source-party-search [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.source-party-search [party.registry.condition.governed-organization-business-name-export] -> privacy.core.api.organization-business-applicability",
+          "party.registry party.registry.api.source-person-admission [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.api.source-profile-export [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.confirm-duplicate-parties [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.correct-party-fact [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.counterparty-customer-onboard [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.counterparty-customer-onboard [party.registry.condition.governed-organization-source-processing] -> privacy.core.api.organization-business-applicability",
+          "party.registry party.registry.create-party [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.create-party [party.registry.condition.governed-organization-source-processing] -> privacy.core.api.organization-business-applicability",
+          "party.registry party.registry.dismiss-duplicate-candidate [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.end-contact-point [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.execute-privacy-measure-worker [party.registry.condition.persisted-original-privacy-owner-outcome] -> privacy.core.record-owner-execution-outcome",
+          "party.registry party.registry.fence-legacy-ico-authority [party.registry.condition.legacy-ico-current-organization-policy] -> privacy.core.api.organization-ico-applicability",
+          "party.registry party.registry.fence-legacy-ico-authority [party.registry.condition.legacy-ico-current-privacy] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.mark-duplicate-candidate-needs-evidence [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.match-party [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.match-party [party.registry.condition.governed-organization-source-processing] -> privacy.core.api.organization-business-applicability",
+          "party.registry party.registry.resolve-duplicate-candidate-create [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.resolve-duplicate-candidate-match [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.update-contact-point [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.update-party [party.registry.condition.client-source-processing] -> privacy.core.api.source-processing-eligibility",
+          "party.registry party.registry.update-party [party.registry.condition.governed-organization-business-update] -> privacy.core.api.organization-business-applicability",
+          "payment.core payment.core.api.payment-authorization-validation [payment.core.condition.validate-deferred-invoice-proof] -> commerce.customer-context.api.payment-terms-resolution",
+          "payment.core payment.core.api.payment-method-applicability [payment.core.condition.applicability-guest-payment-term] -> commerce.customer-context.api.guest-payment-terms-resolution",
+          "payment.core payment.core.api.payment-method-applicability [payment.core.condition.applicability-profile-payment-term] -> commerce.customer-context.api.payment-terms-resolution",
+          "payment.core payment.core.create-payment [payment.core.condition.create-guest-payment-term] -> commerce.customer-context.api.guest-payment-terms-resolution",
+          "payment.core payment.core.create-payment [payment.core.condition.create-profile-payment-term] -> commerce.customer-context.api.payment-terms-resolution",
+          "payment.core payment.core.issue-payment-authorization [payment.core.condition.issue-deferred-invoice-proof] -> commerce.customer-context.api.payment-terms-resolution",
+          "payment.core payment.core.process-provider-notification [payment.core.condition.gateway-evidence-notification] -> payment.core.accept-payment-observation",
+          "payment.core payment.core.recover-gateway-operation [payment.core.condition.gateway-evidence-recovery] -> payment.core.accept-payment-observation",
+          "payment.term-catalog payment.term-catalog.retire-payment-term [payment.term-catalog.condition.new-payment-term-retirement-reservation] -> commerce.customer-context.reserve-payment-term-retirement",
+          "payment.term-catalog payment.term-catalog.retire-payment-term [payment.term-catalog.condition.new-payment-term-retirement] -> commerce.customer-context.api.payment-term-affected-use-assessment",
+          "privacy.core privacy.core.admit-source-processing-subject [privacy.core.condition.current-person-owner-proof] -> commerce.customer-context.api.source-profile-subject",
+          "privacy.core privacy.core.api.organization-business-applicability [privacy.core.condition.native-organization-business-facts] -> commerce.customer-context.api.customer-profile-organization-ico-facts",
+          "privacy.core privacy.core.api.organization-business-applicability [privacy.core.condition.native-organization-business-facts] -> integration.symmy.api.symmy-source-organization-facts",
+          "privacy.core privacy.core.api.organization-business-applicability [privacy.core.condition.native-organization-business-facts] -> party.registry.api.organization-record-facts",
+          "privacy.core privacy.core.api.organization-ico-applicability [privacy.core.condition.native-organization-ico-facts] -> party.registry.api.organization-ico-facts",
+          "privacy.core privacy.core.api.organization-profile-ico-applicability [privacy.core.condition.native-organization-profile-ico-facts] -> commerce.customer-context.api.customer-profile-organization-ico-facts",
+          "privacy.core privacy.core.api.organization-profile-ico-applicability [privacy.core.condition.native-organization-profile-ico-facts] -> party.registry.api.organization-ico-facts",
+          "privacy.core privacy.core.api.owner-inventory [privacy.core.condition.communications-owner-coverage] -> communications.core.api.privacy-owner-coverage",
+          "privacy.core privacy.core.api.owner-inventory [privacy.core.condition.customer-context-retention-obligations] -> commerce.customer-context.api.privacy-retention-obligations",
+          "privacy.core privacy.core.api.privacy-subjects [privacy.core.condition.current-person-owner-proof] -> party.registry.api.party-detail",
+          "privacy.core privacy.core.api.privacy-subjects [privacy.core.condition.current-person-owner-proof] -> party.registry.api.source-person-admission",
+          "privacy.core privacy.core.api.source-processing-eligibility [privacy.core.condition.current-person-owner-proof] -> commerce.customer-context.api.source-profile-subject",
+          "privacy.core privacy.core.api.source-processing-eligibility [privacy.core.condition.current-person-owner-proof] -> party.registry.api.source-person-admission",
+          "privacy.core privacy.core.api.source-processing-eligibility [privacy.core.condition.native-organization-business-facts] -> commerce.customer-context.api.customer-profile-organization-ico-facts",
+          "privacy.core privacy.core.api.source-processing-eligibility [privacy.core.condition.native-organization-business-facts] -> party.registry.api.organization-record-facts",
+          "privacy.core privacy.core.create-privacy-subject [privacy.core.condition.current-person-owner-proof] -> party.registry.api.party-detail",
+          "privacy.core privacy.core.create-privacy-subject [privacy.core.condition.current-person-owner-proof] -> party.registry.api.source-person-admission",
+          "privacy.core privacy.core.record-owner-execution-outcome [privacy.core.condition.communications-owner-execution-outcome] -> communications.core.api.privacy-owner-execution-outcome",
+          "privacy.core privacy.core.record-owner-execution-outcome [privacy.core.condition.symmy-owner-execution-outcome] -> integration.symmy.api.symmy-job-privacy-execution",
+          "privacy.core privacy.core.record-privacy-applicability [privacy.core.condition.native-organization-business-facts] -> commerce.customer-context.api.customer-profile-organization-ico-facts",
+          "privacy.core privacy.core.record-privacy-applicability [privacy.core.condition.native-organization-business-facts] -> integration.symmy.api.symmy-source-organization-facts",
+          "privacy.core privacy.core.record-privacy-applicability [privacy.core.condition.native-organization-business-facts] -> party.registry.api.organization-record-facts",
+          "privacy.core privacy.core.record-privacy-applicability [privacy.core.condition.native-organization-ico-facts] -> party.registry.api.organization-ico-facts",
+          "privacy.core privacy.core.record-privacy-applicability [privacy.core.condition.native-organization-profile-ico-facts] -> commerce.customer-context.api.customer-profile-organization-ico-facts",
+          "privacy.core privacy.core.record-privacy-applicability [privacy.core.condition.native-organization-profile-ico-facts] -> party.registry.api.organization-ico-facts"
+        ],
+        "registeredWorkloadCalls": 151,
+        "directions": [
+          "commerce.assortment -> commerce.catalog",
+          "commerce.assortment -> commerce.customer-context",
+          "commerce.assortment -> commerce.market-catalog",
+          "commerce.assortment -> commerce.storefront-registry",
+          "commerce.availability -> commerce.catalog",
+          "commerce.availability -> commerce.customer-context",
+          "commerce.availability -> commerce.inventory",
+          "commerce.catalog -> party.registry",
+          "commerce.content -> commerce.storefront-registry",
+          "commerce.customer-context -> commerce.market-catalog",
+          "commerce.customer-context -> commerce.pricing",
+          "commerce.customer-context -> communications.core",
+          "commerce.customer-context -> party.registry",
+          "commerce.customer-context -> payment.term-catalog",
+          "commerce.customer-context -> pricing.price-group-catalog",
+          "commerce.customer-context -> privacy.core",
+          "commerce.market-catalog -> commerce.customer-context",
+          "commerce.market-catalog -> commerce.storefront-registry",
+          "commerce.pricing -> commerce.catalog",
+          "commerce.pricing -> commerce.customer-context",
+          "commerce.pricing -> commerce.market-catalog",
+          "commerce.pricing -> pricing.price-group-catalog",
+          "communications.core -> commerce.customer-context",
+          "communications.core -> privacy.core",
+          "integration.symmy -> commerce.assortment",
+          "integration.symmy -> commerce.catalog",
+          "integration.symmy -> commerce.customer-context",
+          "integration.symmy -> commerce.inventory",
+          "integration.symmy -> commerce.pricing",
+          "integration.symmy -> commerce.tax",
+          "integration.symmy -> party.registry",
+          "integration.symmy -> pricing.price-group-catalog",
+          "integration.symmy -> privacy.core",
+          "party.registry -> privacy.core",
+          "payment.core -> commerce.customer-context",
+          "payment.term-catalog -> commerce.customer-context",
+          "privacy.core -> commerce.customer-context",
+          "privacy.core -> communications.core",
+          "privacy.core -> integration.symmy",
+          "privacy.core -> party.registry"
+        ]
+      },
+      "intrinsicActivation": {
+        "manifests": 22,
+        "edges": [],
+        "components": []
+      },
+      "outbox": {
+        "workers": 41,
+        "ownerLocal": 36,
+        "crossOwner": [
+          {
+            "worker": "commerce.customer-context.execute-privacy-measure-worker",
+            "owner": "commerce.customer-context",
+            "producer": "privacy.core",
+            "topic": "privacy.measure.dispatched"
+          },
+          {
+            "worker": "commerce.customer-context.reconcile-party-merge",
+            "owner": "commerce.customer-context",
+            "producer": "party.registry",
+            "topic": "party.registry.party-merged.v1"
+          },
+          {
+            "worker": "communications.core.receive-privacy-measure",
+            "owner": "communications.core",
+            "producer": "privacy.core",
+            "topic": "privacy.measure.dispatched"
+          },
+          {
+            "worker": "party.registry.execute-privacy-measure-worker",
+            "owner": "party.registry",
+            "producer": "privacy.core",
+            "topic": "privacy.measure.dispatched"
+          },
+          {
+            "worker": "integration.symmy.symmy-job-privacy-dispatch",
+            "owner": "integration.symmy",
+            "producer": "privacy.core",
+            "topic": "privacy.measure.dispatched"
+          }
+        ],
+        "components": []
+      },
+      "releaseAdmission": {
+        "reviewedIntent": [
+          "assortment",
+          "party-registry",
+          "commerce-customer-context",
+          "payment-term-catalog",
+          "commerce-market-catalog",
+          "catalog",
+          "pricing",
+          "storefront-registry",
+          "price-group-catalog",
+          "inventory",
+          "tax",
+          "privacy",
+          "projects",
+          "symmy-integration"
+        ]
+      }
+    }
   }
 }

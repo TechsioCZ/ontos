@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-import { ActionRuntime, ContextAccessLive, ReadRuntime, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { ActionRuntime, ContextAccessLive, ReadRuntime } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
+import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
@@ -25,11 +27,15 @@ import {
 import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 
+import { applicationCompositionAuthority, coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import {
+  makeOutboxWorkerLegalEntityScopeFanout,
+  makePostgresOutboxWorkerLegalEntityScopeBackend,
+} from '../../../../packages/core-runtime/src/outbox/legal-entity-scope-fanout.ts';
 import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import type { ProfileReconciliationOwnerVerification } from '../../shared/actions/resolve-profile-reconciliation.ts';
 import { ProfileReconciliationReadRequestSchema } from '../../shared/apis/profile-reconciliation-read.ts';
 import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
 import {
@@ -62,19 +68,18 @@ import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/
 import { reconcilePartyMergePersistenceForTransaction } from '../../src/persistence/profile-persistence.ts';
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../../src/profile-counterparty-role-eligibility.ts';
 import {
-  ProfileReconciliationOwnerVerifier,
-  profileReconciliationOwnerVerifierUnavailable,
-} from '../../src/profile-reconciliation-owner-verifier.ts';
-import type { ProfileReconciliationOwnerVerifierService } from '../../src/profile-reconciliation-owner-verifier.ts';
+  handleReconcilePartyMerge,
+  ReconcilePartyMergePersistence,
+} from '../../src/workers/reconcile-party-merge.worker.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 /*
  * #327 on real PostgreSQL: the whole owner migration chain, the registered Actions and Reads, and the owner
  * routines under the runtime role, over two Retail profiles of one merged Party.
  *
- * No APPROVAL or CONNECTOR_CORRELATION owner publishes reconciliation evidence yet, so a deployment keeps a case
- * open. `externalOwnersStandIn` exists only to prove what this module does once such evidence exists; it is no
- * evidence that either owner is done.
+ * #1802: the same chain upgraded from the release that still asked for the retired owner, the real Party merge
+ * worker over Core's Legal Entity fanout, and the APPROVAL and CONNECTOR_CORRELATION owners this module verifies
+ * itself. Party Registry publishes no merge yet, so the delivered message is built here from its published contract.
  */
 
 const SCHEMA = 'commerce_customer_context';
@@ -86,17 +91,6 @@ const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
 /** One binding activation holds this module's Retail customer role, Pricing's display price role and Privacy's own-Consent role. */
 const ROLES_PER_ACTIVATION = 3;
-const EXTERNAL_OWNERS: readonly ReconciliationOwner[] = ['APPROVAL', 'CONNECTOR_CORRELATION'];
-
-const externalOwnersStandIn: ProfileReconciliationOwnerVerifierService = {
-  verify: ({ desiredOutcome: { owner, status } }) =>
-    Effect.succeed<ProfileReconciliationOwnerVerification>({
-      _tag: 'VERIFIED',
-      correlationRef: `test-stand-in:${owner}`,
-      durableOutcome: { evidenceRef: `test-stand-in:${owner}`, owner, status },
-    }),
-};
-
 /** The real CLI over a journal prefix or the whole owner journal. */
 const migrateOwnerFrom = Effect.fn('ProfileReconciliation.migrateOwner')(function* migrateOwner(
   migrations: string,
@@ -139,6 +133,9 @@ const migrateOwnerFrom = Effect.fn('ProfileReconciliation.migrateOwner')(functio
 });
 
 type SqlValue = boolean | number | string | null | readonly string[];
+
+const pendingOwners = (owners: readonly string[]) =>
+  JSON.stringify(owners.map((owner) => ({ owner, status: 'PENDING' })));
 
 const database = (connectionString: string) =>
   makeTestPgClient(connectionString).pipe(
@@ -302,12 +299,66 @@ it.live(
           ).pipe(Effect.flatMap(([row]) => (row === undefined ? Effect.die('No case') : Effect.succeed(row))));
         expect((yield* caseState(legacyCaseId)).owners).toContain('CURRENCY_PREFERENCE');
 
+        const observeRoutine = (mergeId: string, owners: readonly string[]) =>
+          rows<{ readonly outcome: string }>(
+            sql`select outcome from ${sql.identifier(SCHEMA)}.observe_party_merge_reconciliation(${scope}, ${mergeId},
+                  ${randomUUID()}::uuid, ${randomUUID()}::uuid, 1, ${AT}, 'party-merge.v1', ${partyC},
+                  array[${partyD}]::text[], ${pendingOwners(owners)}::jsonb, ${operator.principalId}::uuid)`,
+          ).pipe(Effect.map(([row]) => row?.outcome));
+        // The defect before the correction: the previous release refuses the catalog the module declares.
+        expect(yield* observeRoutine('merge-previous', RECONCILIATION_REQUIRED_OWNERS)).toBe('CURRENT_STATE_CONFLICT');
+        yield* rows(
+          sql`select outcome from ${sql.identifier(SCHEMA)}.record_profile_reconciliation_owner_outcome(${scope},
+                ${legacyCaseId}::uuid, ${suspended}::uuid, 'SUSPENDED', 'PROFILE_LIFECYCLE', 'BLOCKED', null, 1, 0,
+                'previous-release', ${AT}, 'Recorded by the previous release', ${randomUUID()}::uuid,
+                ${operator.principalId}::uuid)`,
+        );
+        const legacyReceipts = rows(
+          sql`select to_jsonb(receipt)::text as receipt
+              from ${sql.identifier(SCHEMA)}.profile_reconciliation_owner_outcomes receipt
+              where profile_reconciliation_case_id = ${legacyCaseId}::uuid and correlation_ref = 'previous-release'`,
+        );
+        const receiptsBefore = yield* legacyReceipts;
+        expect(receiptsBefore).toHaveLength(1);
+
         yield* migrateOwnerFrom(ownerDirectory, connections);
         expect(yield* caseState(legacyCaseId)).toMatchObject({
-          lifecycle: 'OPEN',
+          lifecycle: 'BLOCKED',
           owners: [...RECONCILIATION_REQUIRED_OWNERS],
-          revision: 1,
+          revision: 2,
         });
+        expect(yield* legacyReceipts).toStrictEqual(receiptsBefore);
+        // The deployed definitions, not the text of a migration file.
+        expect(
+          yield* rows(
+            sql`select proname::text as name, pg_get_functiondef(oid) ~ 'CURRENCY_PREFERENCE|<>11' as stale
+                from pg_proc where pronamespace = ${SCHEMA}::regnamespace and proname in (
+                  'observe_party_merge_reconciliation', 'open_profile_reconciliation',
+                  'record_profile_reconciliation_owner_outcome', 'resolve_profile_reconciliation')
+                order by proname`,
+          ),
+        ).toStrictEqual(
+          [
+            'observe_party_merge_reconciliation',
+            'open_profile_reconciliation',
+            'record_profile_reconciliation_owner_outcome',
+            'resolve_profile_reconciliation',
+          ].map((name) => ({ name, stale: false })),
+        );
+        const catalog: readonly string[] = [...RECONCILIATION_REQUIRED_OWNERS];
+        yield* Effect.forEach(
+          [
+            catalog.slice(1),
+            [...catalog.slice(1), 'APPROVAL'],
+            [...catalog, 'CURRENCY_PREFERENCE'],
+            [...catalog.slice(1), 'CURRENCY_PREFERENCE'],
+          ],
+          (owners) =>
+            observeRoutine('merge-inconsistent', owners).pipe(
+              Effect.map((outcome) => expect(outcome).toBe('CURRENT_STATE_CONFLICT')),
+            ),
+          { concurrency: 1, discard: true },
+        );
 
         const overlay = commerceCustomerContextOwnerAuthorizationOverlayLive.pipe(Layer.provide(ContextAccessLive));
         const ownerResolvers = Layer.mergeAll(
@@ -459,42 +510,61 @@ it.live(
         );
 
         const runtimeClient = yield* makeTestPgClient(connections.runtime);
-        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, commerceCustomerContextRelations);
-        const observeMerge = (eventVersion: bigint, domainEventId: string, messageId: string) =>
-          runtime.transaction((transaction) =>
-            transaction.execute(installScope, 'objects').pipe(
-              Effect.andThen(
-                reconcilePartyMergePersistenceForTransaction().observe(
-                  {
-                    completionPublisher: { publish: () => Effect.die('Observing a merge publishes no completion') },
-                    legalEntityId,
-                    routineInvoker: scopedRoutineInvokerFromTransaction(
-                      (statement) => transaction.execute<Record<string, never>>(statement, 'objects'),
-                      { legalEntityId, tenantId },
-                    ),
-                    tenantId,
-                  },
-                  {
-                    absorbedPartyRefs: [partyRef(tenantId, partyB)],
-                    actorPrincipalId: operator.principalId,
-                    domainEventId,
-                    eventVersion,
-                    initialOwnerOutcomes: RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({
-                      owner,
-                      status: 'PENDING' as const,
-                    })),
-                    legalEntityId,
-                    mergeId: 'merge-a-b',
-                    messageId,
-                    occurredAt: AT,
-                    policyVersion: 'party-merge.v1',
-                    survivorPartyRef: partyRef(tenantId, partyA),
-                    tenantId,
-                  },
-                ),
-              ),
-            ),
+        // The worker admits a delivery only under the active Application Composition.
+        yield* admin.insert(applicationCompositionAuthority).values({
+          authorityKey: 'active',
+          phase: 'active',
+          revision: 'a'.repeat(64),
+          subscriptionsJson: [],
+          validUntil: sql`clock_timestamp() + interval '1 hour'`,
+        });
+        const fanout = makeOutboxWorkerLegalEntityScopeFanout(
+          makePostgresOutboxWorkerLegalEntityScopeBackend({
+            executor: yield* makeTestDatabaseFromClient(runtimeClient, coreRelations),
+          }),
+        );
+        /** One delivery of Party Registry's published event to the owner's worker. */
+        const deliverMerge = (
+          eventVersion: bigint,
+          domainEventId: string,
+          messageId: string,
+          absorbedTenantId = tenantId,
+        ) =>
+          handleReconcilePartyMerge(
+            {
+              absorbedPartyRefs: [partyRef(absorbedTenantId, partyB)],
+              mergeId: 'merge-a-b',
+              occurredAt: AT,
+              policyVersion: 'party-merge.v1',
+              survivorPartyRef: partyRef(tenantId, partyA),
+              tenantId,
+            },
+            attestOutboxWorkerHandlerContext({
+              actorPrincipalId: operator.principalId,
+              attemptNumber: 1,
+              claimId: randomUUID(),
+              compositionRevision: 'a'.repeat(64),
+              consumerModuleKey: 'commerce.customer-context',
+              deliveryId: randomUUID(),
+              domainEventId,
+              legalEntityScope: 'required',
+              messageId,
+              producerModuleKey: 'party.registry',
+              tenantId,
+              tenantSequenceNo: eventVersion,
+              topic: 'party.registry.party-merged.v1',
+              workerKey: 'commerce.customer-context.reconcile-party-merge',
+            }),
+          ).pipe(
+            Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
+            Effect.provideService(ReconcilePartyMergePersistence, reconcilePartyMergePersistenceForTransaction()),
           );
+        const observations = rows(
+          sql`select event_version::text as version, outcome
+              from ${sql.identifier(SCHEMA)}.party_merge_profile_observations
+              where tenant_id = ${tenantId}::uuid and merge_resource_id = 'merge-a-b'
+              order by event_version`,
+        );
 
         // Finite periods on the losing profile, one of each already scheduled to end earlier than it was granted.
         const createGroup = (code: string) =>
@@ -551,15 +621,20 @@ it.live(
 
         const eventId = randomUUID();
         const messageId = randomUUID();
-        const observed = yield* observeMerge(1n, eventId, messageId);
-        expect(observed.outcome).toBe('RECONCILIATIONS_OBSERVED');
+        expect(yield* Effect.flip(deliverMerge(1n, eventId, messageId, randomUUID()))).toMatchObject({
+          code: 'CROSS_TENANT_EVENT',
+        });
+        yield* deliverMerge(1n, eventId, messageId);
+        expect(yield* observations).toStrictEqual([{ outcome: 'RECONCILIATIONS_OBSERVED', version: '1' }]);
         const [mergeCase] = yield* rows<{ readonly id: string }>(
           sql`select profile_reconciliation_case_id::text as id from ${sql.identifier(SCHEMA)}.profile_reconciliation_cases
               where tenant_id = ${tenantId}::uuid and merge_resource_id = 'merge-a-b'`,
         );
         const caseId = mergeCase?.id ?? (yield* Effect.die('The merge opened no case'));
-        expect((yield* caseState(caseId)).owners).toStrictEqual([...RECONCILIATION_REQUIRED_OWNERS]);
-        expect((yield* observeMerge(1n, eventId, messageId)).outcome).toBe('DUPLICATE');
+        const openedCase = yield* caseState(caseId);
+        expect(openedCase.owners).toStrictEqual([...RECONCILIATION_REQUIRED_OWNERS]);
+        yield* deliverMerge(1n, eventId, messageId);
+        expect(yield* caseState(caseId)).toStrictEqual(openedCase);
 
         // While the case is open nothing is guessed, and ordinary writes stay refused.
         expect(yield* allowedCodes(survivor)).toStrictEqual([]);
@@ -596,7 +671,7 @@ it.live(
         const resolve = Effect.fnUntraced(function* resolve(input: {
           readonly addressBook: 'NOT_APPLICABLE' | 'RESOLVED';
           readonly caseId: string;
-          readonly external: ProfileReconciliationOwnerVerifierService;
+          readonly declared?: Partial<Record<ReconciliationOwner, 'NOT_APPLICABLE' | 'RESOLVED'>>;
           readonly idempotencyKey?: string;
           readonly replayOf?: { readonly event_version: string; readonly revision: number };
           readonly resultingState?: 'ACTIVE' | 'SUSPENDED';
@@ -621,7 +696,7 @@ it.live(
                   } else if (owner === 'ADDRESS_BOOK') {
                     status = input.addressBook;
                   }
-                  return { owner, status };
+                  return { owner, status: input.declared?.[owner] ?? status };
                 }),
                 reason: 'One canonical Retail profile',
                 resultingState: input.resultingState ?? 'ACTIVE',
@@ -629,10 +704,7 @@ it.live(
               },
               registration: resolveProfileReconciliationAction,
             })
-            .pipe(
-              Effect.provideContext(context),
-              Effect.provideService(ProfileReconciliationOwnerVerifier, input.external),
-            );
+            .pipe(Effect.provideContext(context));
         });
         const mergeResolution = {
           addressBook: 'RESOLVED',
@@ -672,14 +744,22 @@ it.live(
         const profilesBefore = yield* profiles;
         const bindingsBefore = yield* bindings;
 
-        // The deployed composition: every local owner is proven, the two external ones keep the case open.
-        const partial = yield* resolve({ ...mergeResolution, external: profileReconciliationOwnerVerifierUnavailable });
+        // The deployed composition: every owner answers; the facts the retiring profile still holds keep the case open.
+        const partial = yield* resolve(mergeResolution);
         expect(partial).toMatchObject({
           conflictingOwners: ['ADDRESS_BOOK', 'RETAIL_PORTAL_BINDING'],
           outcome: 'RECONCILIATION_PROGRESS_RECORDED',
           state: 'OPEN',
-          unavailableOwners: [...EXTERNAL_OWNERS],
+          unavailableOwners: [],
         });
+        // Retail profiles hold no Purchase Approval and no external record is correlated with either.
+        expect('ownerOutcomes' in partial ? partial.ownerOutcomes : []).toStrictEqual(
+          expect.arrayContaining(
+            ['APPROVAL', 'CONNECTOR_CORRELATION'].map((owner) =>
+              expect.objectContaining({ owner, status: 'NOT_APPLICABLE' }),
+            ),
+          ),
+        );
         const blockingBinding = (bindingId: string) => ({
           fact: 'RETAIL_PORTAL_BINDING',
           factId: bindingId,
@@ -874,17 +954,16 @@ it.live(
             .pipe(Effect.provideContext(context));
         });
         expect(yield* decideAddresses).toMatchObject({ outcome: 'ADDRESS_BOOK_DECISION_RECORDED' });
-        expect(
-          yield* resolve({ ...mergeResolution, external: profileReconciliationOwnerVerifierUnavailable }),
-        ).toMatchObject({
-          conflictingOwners: [],
+        // A caller's declaration never replaces the owner's recorded outcome.
+        expect(yield* resolve({ ...mergeResolution, declared: { APPROVAL: 'RESOLVED' } })).toMatchObject({
+          conflictingOwners: ['APPROVAL'],
           outcome: 'RECONCILIATION_PROGRESS_RECORDED',
-          unavailableOwners: [...EXTERNAL_OWNERS],
+          unavailableOwners: [],
         });
 
         // A write accepted after its owner receipt must not be stranded on the profile being retired.
         const added = yield* addAddress(loser);
-        const stranded = yield* resolve({ ...mergeResolution, external: externalOwnersStandIn });
+        const stranded = yield* resolve(mergeResolution);
         expect(stranded).toMatchObject({
           blockingFacts: [
             { fact: 'SAVED_ADDRESS', factId: added, owner: 'ADDRESS_BOOK', profileId: loser, revision: 1 },
@@ -899,7 +978,6 @@ it.live(
         context = yield* start;
         const completion = {
           ...mergeResolution,
-          external: externalOwnersStandIn,
           idempotencyKey: randomUUID(),
           replayOf: yield* caseState(caseId),
         };
@@ -949,12 +1027,23 @@ it.live(
         // Retries and a restart leave the completed case as it is.
         context = yield* start;
         expect(yield* Effect.flip(resolve(completion))).toMatchObject({ code: 'action_already_committed' });
-        expect(yield* Effect.flip(resolve({ ...mergeResolution, external: externalOwnersStandIn }))).toMatchObject({
-          code: 'RECONCILIATION_OUT_OF_ORDER',
-        });
-        expect((yield* observeMerge(1n, eventId, messageId)).outcome).toBe('DUPLICATE');
-        expect((yield* observeMerge(2n, randomUUID(), randomUUID())).outcome).toBe('COMPLETED_NO_CHANGE');
-        expect((yield* observeMerge(1n, randomUUID(), randomUUID())).outcome).toBe('OUT_OF_ORDER');
+        expect(yield* Effect.flip(resolve(mergeResolution))).toMatchObject({ code: 'RECONCILIATION_OUT_OF_ORDER' });
+        const completedCase = yield* caseState(caseId);
+        // A redelivery, a later event over the retired profile and an older event leave the one case completed.
+        yield* deliverMerge(1n, eventId, messageId);
+        yield* deliverMerge(2n, randomUUID(), randomUUID());
+        yield* deliverMerge(1n, randomUUID(), randomUUID());
+        expect(yield* observations).toStrictEqual([
+          { outcome: 'RECONCILIATIONS_OBSERVED', version: '1' },
+          { outcome: 'COMPLETED_NO_CHANGE', version: '2' },
+        ]);
+        expect(yield* caseState(caseId)).toStrictEqual(completedCase);
+        expect(
+          yield* rows(
+            sql`select count(*)::integer as cases from ${sql.identifier(SCHEMA)}.profile_reconciliation_cases
+                where tenant_id = ${tenantId}::uuid and merge_resource_id = 'merge-a-b'`,
+          ),
+        ).toStrictEqual([{ cases: 1 }]);
         expect(yield* ensure(partyA)).toStrictEqual({ id: survivor, outcome: 'PROFILE_ALREADY_EXISTS_ACTIVE' });
         expect(yield* ensure(partyB)).toStrictEqual({ id: survivor, outcome: 'PROFILE_ALREADY_EXISTS_ACTIVE' });
         expect(
@@ -1027,7 +1116,6 @@ it.live(
           yield* resolve({
             addressBook: 'NOT_APPLICABLE',
             caseId: legacyCaseId,
-            external: externalOwnersStandIn,
             resultingState: 'SUSPENDED',
             retailBinding: 'NOT_APPLICABLE',
             survivorId: suspended,
@@ -1076,7 +1164,7 @@ it.live(
           rows<{ readonly id: string }>(
             sql`select payload->'profileRef'->>'resourceId' as id
                 from ${sql.identifier(SCHEMA)}.ensure_counterparty_profile(${scope}, ${counterpartyId}, '1',
-                  ${randomUUID()}, '1', ${AT}, 'AUTHORIZED_ONBOARDING', ${randomUUID()}::uuid,
+                  ${counterpartyId}, '1', ${AT}, 'AUTHORIZED_ONBOARDING', ${randomUUID()}::uuid,
                   ${operator.principalId}::uuid)`,
           ).pipe(
             Effect.flatMap(([row]) =>
@@ -1159,58 +1247,146 @@ it.live(
                 'COUNTERPARTY', 'ACTIVE', 1, 'SUSPENDED', ${AT}, 'Suspended before the collision', true, true,
                 ${randomUUID()}::uuid, ${operator.principalId}::uuid)`,
         );
-        const [counterpartyCase] = yield* rows<{ readonly id: string }>(
-          sql`select payload->'caseRef'->>'resourceId' as id
-              from ${sql.identifier(SCHEMA)}.open_profile_reconciliation(${scope},
-                array[${keptProfile}, ${retiredProfile}]::uuid[], 'counterparty-collision', 'CREATE_COLLISION',
-                ${JSON.stringify({
-                  counterpartyRef: {
-                    moduleId: 'party.registry',
-                    resourceId: keptCounterpartyId,
-                    resourceType: 'party.registry.counterparty',
-                    tenantId,
-                  },
-                  kind: 'COUNTERPARTY',
-                })}::jsonb,
-                ${JSON.stringify({ decisionRef: 'decision-4', evidenceKind: 'AUTHORIZED_OPERATOR_DECISION', observedAt: AT, policyVersion: 'v1' })}::jsonb,
-                ${AT}, 'Counterparty collision', ${randomUUID()}::uuid, ${operator.principalId}::uuid)`,
+        const openCounterpartyCase = (
+          evidenceRef: string,
+          survivorCounterpartyId: string,
+          profileIds: readonly [string, string],
+        ) =>
+          rows<{ readonly id: string }>(
+            sql`select payload->'caseRef'->>'resourceId' as id
+                from ${sql.identifier(SCHEMA)}.open_profile_reconciliation(${scope},
+                  array[${profileIds[0]}, ${profileIds[1]}]::uuid[], ${evidenceRef}, 'CREATE_COLLISION',
+                  ${JSON.stringify({
+                    counterpartyRef: {
+                      moduleId: 'party.registry',
+                      resourceId: survivorCounterpartyId,
+                      resourceType: 'party.registry.counterparty',
+                      tenantId,
+                    },
+                    kind: 'COUNTERPARTY',
+                  })}::jsonb,
+                  ${JSON.stringify({ decisionRef: evidenceRef, evidenceKind: 'AUTHORIZED_OPERATOR_DECISION', observedAt: AT, policyVersion: 'v1' })}::jsonb,
+                  ${AT}, 'Counterparty collision', ${randomUUID()}::uuid, ${operator.principalId}::uuid)`,
+          ).pipe(
+            Effect.flatMap(([row]) =>
+              row === undefined ? Effect.die('No Counterparty case') : Effect.succeed(row.id),
+            ),
+          );
+
+        // The Connector Registry's own writer correlates an external record with a profile.
+        yield* rows(
+          sql`insert into ${sql.identifier(SCHEMA)}.customer_profile_source_routes
+                (tenant_id, legal_entity_id, route_id, route_revision, mapping_revision, issuer, namespace, record_type,
+                 principal_id, active)
+              values (${tenantId}::uuid, ${legalEntityId}::uuid, 'crm', '1', '1', 'crm', 'customers', 'organization',
+                ${operator.principalId}::uuid, true)`,
         );
-        const counterpartyCaseId = counterpartyCase?.id ?? (yield* Effect.die('No Counterparty case'));
+        const correlate = (counterpartyId: string) =>
+          rows<{ readonly outcome: string }>(
+            sql`select outcome from ${sql.identifier(SCHEMA)}.ensure_source_customer_profile(${scope},
+                  ${operator.principalId}::uuid, ${randomUUID()}::uuid, ${AT}, ${JSON.stringify({
+                    payload: {
+                      effectiveAt: AT,
+                      source: {
+                        effectId: counterpartyId,
+                        issuer: 'crm',
+                        mappingRevision: '1',
+                        namespace: 'customers',
+                        occurrenceId: counterpartyId,
+                        order: 0,
+                        recordId: counterpartyId,
+                        recordType: 'organization',
+                        revision: '1',
+                        route: { id: 'crm', revision: '1' },
+                      },
+                      subject: { counterpartyRef: { resourceId: counterpartyId } },
+                      trigger: 'AUTHORIZED_ONBOARDING',
+                    },
+                    profileKind: 'COUNTERPARTY',
+                    proof: {
+                      counterpartyResourceRevision: '1',
+                      partyResourceId: counterpartyId,
+                      roleResourceId: counterpartyId,
+                      roleResourceRevision: '1',
+                    },
+                  })}::jsonb)`,
+          ).pipe(Effect.map(([row]) => row?.outcome));
+        expect(yield* correlate(keptCounterpartyId)).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
+        /** A live Purchase Approval Request of one profile, seeded as its two owner rows. */
+        const requestApproval = (profileId: string, counterpartyId: string) =>
+          Effect.gen(function* seedApprovalRequest() {
+            const proposal = randomUUID();
+            yield* rows(
+              sql`insert into ${sql.identifier(SCHEMA)}.purchase_proposal_revisions
+                    (tenant_id, legal_entity_id, proposal_revision_resource_id, revision, idempotency_key,
+                     proposal_sequence, buyer_principal_id, counterparty_resource_ref, profile_resource_ref,
+                     storefront_id, proposal_snapshot, source_revision_vector, canonicalization_version,
+                     canonical_hash, approval_evaluation, expires_at, action_invocation_id, actor_principal_id)
+                  values (${tenantId}::uuid, ${legalEntityId}::uuid, ${proposal}, 1, ${proposal}, 1,
+                    ${operator.principalId}::uuid, ${counterpartyId}, ${profileId}, 'storefront', '{}', '[]', 'v1',
+                    repeat('a', 64), 'APPROVAL_REQUIRED', now() + interval '1 day', ${randomUUID()}::uuid,
+                    ${operator.principalId}::uuid)`,
+            );
+            const [request] = yield* rows<{ readonly id: string }>(
+              sql`insert into ${sql.identifier(SCHEMA)}.purchase_approval_requests
+                    (tenant_id, legal_entity_id, proposal_revision_resource_id, request_resource_id,
+                     request_snapshot, route_resource_id, idempotency_key, submitted_at, expires_at,
+                     action_invocation_id, actor_principal_id)
+                  values (${tenantId}::uuid, ${legalEntityId}::uuid, ${proposal}, ${proposal}, '{}', 'route',
+                    ${proposal}, now(), now() + interval '1 day', ${randomUUID()}::uuid,
+                    ${operator.principalId}::uuid)
+                  returning purchase_approval_request_id::text as id`,
+            );
+            return request?.id ?? (yield* Effect.die('No approval request'));
+          });
+        yield* requestApproval(keptProfile, keptCounterpartyId);
+        const retiredRequest = yield* requestApproval(retiredProfile, retiredCounterpartyId);
+
+        const counterpartyCaseId = yield* openCounterpartyCase('counterparty-collision', keptCounterpartyId, [
+          keptProfile,
+          retiredProfile,
+        ]);
         // Nothing can be added or widened while the case is open.
         expect(
           yield* persistTerms(2, [...entitlements, entitlement(randomUUID(), '2028-01-01T00:00:00.000Z')]),
         ).toStrictEqual([{ outcome: 'PROFILE_RECONCILIATION_REQUIRED' }]);
-        const resolveCounterparty = Effect.gen(function* resolveCounterpartyCase() {
-          const current = yield* caseState(counterpartyCaseId);
-          return yield* Context.get(context, ActionRuntime)
-            .runAction({
-              ...invocation(operator),
-              payload: {
-                caseRef: caseRef(tenantId, counterpartyCaseId),
-                effectiveAt: AT,
-                expectedEventVersion: current.event_version,
-                expectedRevision: current.revision,
-                ownerOutcomes: RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({
-                  owner,
-                  status:
-                    owner === 'PROFILE_LIFECYCLE' || owner === 'PAYMENT_TERMS'
-                      ? ('RESOLVED' as const)
-                      : ('NOT_APPLICABLE' as const),
-                })),
-                reason: 'One canonical Counterparty profile',
-                resultingState: 'ACTIVE',
-                survivorProfileRef: { ...counterpartyProfileRef(keptProfile), kind: 'COUNTERPARTY' },
-              },
-              registration: resolveProfileReconciliationAction,
-            })
-            .pipe(
-              Effect.provideContext(context),
-              Effect.provideService(ProfileReconciliationOwnerVerifier, externalOwnersStandIn),
-            );
-        });
+        const resolveCounterpartyOf = (
+          targetCaseId: string,
+          survivorId: string,
+          resolved: readonly ReconciliationOwner[],
+        ) =>
+          Effect.gen(function* resolveCounterpartyCase() {
+            const resolvedOwners = new Set(resolved);
+            const current = yield* caseState(targetCaseId);
+            return yield* Context.get(context, ActionRuntime)
+              .runAction({
+                ...invocation(operator),
+                payload: {
+                  caseRef: caseRef(tenantId, targetCaseId),
+                  effectiveAt: AT,
+                  expectedEventVersion: current.event_version,
+                  expectedRevision: current.revision,
+                  ownerOutcomes: RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({
+                    owner,
+                    status: resolvedOwners.has(owner) ? ('RESOLVED' as const) : ('NOT_APPLICABLE' as const),
+                  })),
+                  reason: 'One canonical Counterparty profile',
+                  resultingState: 'ACTIVE',
+                  survivorProfileRef: { ...counterpartyProfileRef(survivorId), kind: 'COUNTERPARTY' },
+                },
+                registration: resolveProfileReconciliationAction,
+              })
+              .pipe(Effect.provideContext(context));
+          });
+        const resolveCounterparty = resolveCounterpartyOf(counterpartyCaseId, keptProfile, [
+          'PROFILE_LIFECYCLE',
+          'PAYMENT_TERMS',
+          'APPROVAL',
+          'CONNECTOR_CORRELATION',
+        ]);
         const blocked = yield* resolveCounterparty;
         expect(blocked).toMatchObject({
-          conflictingOwners: ['PAYMENT_TERMS'],
+          conflictingOwners: ['PAYMENT_TERMS', 'APPROVAL'],
           outcome: 'RECONCILIATION_PROGRESS_RECORDED',
         });
         expect(
@@ -1218,7 +1394,9 @@ it.live(
             'blockingFacts' in blocked ? (blocked.blockingFacts ?? []).map(({ factId }): string => factId) : [],
             Order.String,
           ),
-        ).toStrictEqual(EffectArray.sort([currentEntitlement, futureEntitlement].map(String), Order.String));
+        ).toStrictEqual(
+          EffectArray.sort([currentEntitlement, futureEntitlement, retiredRequest].map(String), Order.String),
+        );
         const endEntitlement = (
           resourceId: string,
           expectedRevision: number,
@@ -1278,7 +1456,94 @@ it.live(
         );
         yield* endEntitlement(currentEntitlement, 2);
         yield* endEntitlement(futureEntitlement, 3);
-        expect(yield* resolveCounterparty).toMatchObject({ outcome: 'RECONCILIATION_RESOLVED' });
+        expect(yield* resolveCounterparty).toMatchObject({
+          conflictingOwners: ['APPROVAL'],
+          outcome: 'RECONCILIATION_PROGRESS_RECORDED',
+        });
+        yield* rows(
+          sql`update ${sql.identifier(SCHEMA)}.purchase_approval_requests set status = 'REJECTED'
+              where purchase_approval_request_id = ${retiredRequest}::uuid`,
+        );
+        // A source write for the retiring Counterparty that races finalization waits for the profile lock and then
+        // correlates nothing with the retired profile.
+        const retiredLocked = yield* Deferred.make<boolean>();
+        const releaseRetired = yield* Deferred.make<boolean>();
+        const holdingRetired = yield* Effect.forkChild(
+          admin.transaction((transaction) =>
+            transaction.execute(installScope, 'objects').pipe(
+              Effect.andThen(
+                transaction.execute(
+                  sql`select 1 from ${sql.identifier(SCHEMA)}.customer_profiles
+                        where customer_profile_id = ${retiredProfile}::uuid for update`,
+                  'objects',
+                ),
+              ),
+              Effect.andThen(Deferred.succeed(retiredLocked, true)),
+              Effect.andThen(Deferred.await(releaseRetired)),
+            ),
+          ),
+        );
+        yield* Deferred.await(retiredLocked);
+        const finalizing = yield* Effect.forkChild(resolveCounterparty);
+        yield* Effect.sleep('2 seconds');
+        const racingSource = yield* Effect.forkChild(correlate(retiredCounterpartyId));
+        yield* Effect.sleep('2 seconds');
+        yield* Deferred.succeed(releaseRetired, true);
+        yield* Fiber.join(holdingRetired);
+        expect(yield* Fiber.join(finalizing)).toMatchObject({ outcome: 'RECONCILIATION_RESOLVED' });
+        expect(yield* Fiber.join(racingSource)).toBe('SOURCE_CONFLICT');
+        // The same holds for any later source write.
+        expect(yield* correlate(retiredCounterpartyId)).toBe('SOURCE_CONFLICT');
+        expect(
+          yield* rows(
+            sql`select record_id from ${sql.identifier(SCHEMA)}.customer_profile_source_bindings
+                where customer_profile_id = ${retiredProfile}::uuid`,
+          ),
+        ).toStrictEqual([]);
+        // The survivor's own request and correlation are why those owners are RESOLVED; both stay where they were.
+        expect((yield* readCase(counterpartyCaseId)).ownerOutcomes).toStrictEqual(
+          expect.arrayContaining(
+            ['APPROVAL', 'CONNECTOR_CORRELATION'].map((owner) =>
+              expect.objectContaining({ owner, status: 'RESOLVED' }),
+            ),
+          ),
+        );
+
+        // A retiring profile an external record is correlated with: no Connector Registry decision exists.
+        const targetCounterpartyId = randomUUID();
+        const correlatedCounterpartyId = randomUUID();
+        const target = yield* counterparty(targetCounterpartyId);
+        const correlated = yield* counterparty(correlatedCounterpartyId);
+        expect(yield* correlate(correlatedCounterpartyId)).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
+        const correlatedCaseId = yield* openCounterpartyCase('correlated-collision', targetCounterpartyId, [
+          target,
+          correlated,
+        ]);
+        const openCorrelated = yield* caseState(correlatedCaseId);
+        const resolveCorrelated = (resolved: readonly ReconciliationOwner[]) =>
+          resolveCounterpartyOf(correlatedCaseId, target, ['PROFILE_LIFECYCLE', ...resolved]);
+        const capabilityVerifier = sql`${sql.identifier(SCHEMA)}.verify_profile_capability_reconciliation_owner`;
+        // An owner that cannot be asked fails the whole attempt; nothing is recorded in its place.
+        yield* admin.execute(sql`revoke execute on function ${capabilityVerifier} from ontos_runtime`, 'objects');
+        expect(yield* Effect.flip(resolveCorrelated([]))).toMatchObject({
+          code: 'DEPENDENCY_UNAVAILABLE',
+          retryable: true,
+        });
+        yield* admin.execute(sql`grant execute on function ${capabilityVerifier} to ontos_runtime`, 'objects');
+        expect(yield* caseState(correlatedCaseId)).toStrictEqual(openCorrelated);
+        expect(yield* resolveCorrelated([])).toMatchObject({
+          conflictingOwners: ['CONNECTOR_CORRELATION'],
+          unavailableOwners: [],
+        });
+        expect(yield* resolveCorrelated(['CONNECTOR_CORRELATION'])).toMatchObject({
+          blockingFacts: [
+            { fact: 'PROFILE_SOURCE_CORRELATION', owner: 'CONNECTOR_CORRELATION', profileId: correlated, revision: 1 },
+          ],
+          conflictingOwners: [],
+          outcome: 'RECONCILIATION_PROGRESS_RECORDED',
+          unavailableOwners: ['CONNECTOR_CORRELATION'],
+        });
+        expect((yield* caseState(correlatedCaseId)).lifecycle).toBe('OPEN');
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   180_000,

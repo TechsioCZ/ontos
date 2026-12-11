@@ -43,18 +43,23 @@ import {
  */
 const drizzleDirectory = fileURLToPath(new URL('../../drizzle/', import.meta.url));
 const MIGRATION_SUFFIX = '_authorization-v2-access-intent';
-const readMigration = Effect.gen(function* readMigrationEffect() {
+const PROVENANCE_MIGRATION_SUFFIX = '_access-write-provenance';
+/** Access tables a later migration of their own creates; the access intent migration holds every other one. */
+const LATER_TABLES: ReadonlySet<string> = new Set(['access_write_provenance']);
+const INTENT_TABLE_INVENTORY = ACCESS_TABLE_INVENTORY.filter((table) => !LATER_TABLES.has(table));
+/** Evidence the runtime may only read and append. */
+const APPEND_ONLY_POLICY_TABLES: ReadonlySet<string> = new Set(['access_frozen_commands', 'access_write_provenance']);
+const readMigrationNamed = Effect.fn('readMigrationNamed')(function* readMigrationEffect(suffix: string) {
   const fileSystem = yield* FileSystem.FileSystem;
-  const folders = (yield* fileSystem.readDirectory(drizzleDirectory)).filter((folder) =>
-    folder.endsWith(MIGRATION_SUFFIX),
-  );
+  const folders = (yield* fileSystem.readDirectory(drizzleDirectory)).filter((folder) => folder.endsWith(suffix));
   const [name] = folders;
   if (name === undefined) {
-    throw new Error('The access intent migration is missing');
+    throw new Error(`The ${suffix} migration is missing`);
   }
   const migration = yield* fileSystem.readFileString(`${drizzleDirectory}/${name}/migration.sql`);
   return { folders, migration };
 });
+const readMigration = readMigrationNamed(MIGRATION_SUFFIX);
 
 const dialect = new PgDialect();
 /** A release is global, so the two catalog tables never carry tenant row security. */
@@ -139,7 +144,7 @@ it('keeps the global release catalog outside tenant RLS and every intent table i
     // The shared runtime keeps its four session-setting policies on every tenant table.
     const runtime = config.policies.filter((policy) => policyRolesOf(policy).includes('ontos_runtime'));
     expect(runtime.map((policy) => `${policy.name}:${policy.for}`)).toEqual(
-      config.name === 'access_frozen_commands'
+      APPEND_ONLY_POLICY_TABLES.has(config.name)
         ? [`${config.name}_select:select`, `${config.name}_insert:insert`]
         : [
             `${config.name}_select:select`,
@@ -416,7 +421,7 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
     Effect.fnUntraced(function* onlyAdds() {
       const { folders, migration } = yield* readMigration;
       expect(folders).toHaveLength(1);
-      for (const table of ACCESS_TABLE_INVENTORY) {
+      for (const table of INTENT_TABLE_INVENTORY) {
         expect(migration).toContain(`CREATE TABLE "core"."${table}"`);
       }
       const altered = [...migration.matchAll(/ALTER TABLE "core"\."(?<table>[a-z_]+)"/gu)].map(
@@ -557,7 +562,7 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
       const forced = [...migration.matchAll(/ALTER TABLE "core"\."(?<table>[a-z_]+)" FORCE ROW LEVEL SECURITY;/gu)].map(
         (match) => match.groups?.['table'] ?? '',
       );
-      const tenantTables = ACCESS_TABLE_INVENTORY.filter((table) => !CATALOG_TABLE_NAMES.has(table));
+      const tenantTables = INTENT_TABLE_INVENTORY.filter((table) => !CATALOG_TABLE_NAMES.has(table));
       expect(tenantTables).toHaveLength(21);
       expect(forced.toSorted((left, right) => left.localeCompare(right))).toEqual(
         [...tenantTables].toSorted((left, right) => left.localeCompare(right)),
@@ -585,7 +590,7 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
         statement,
         table: /ON "core"\."(?<table>[a-z_]+)"/u.exec(statement)?.groups?.['table'] ?? '',
       }));
-      const tenantTables = ACCESS_TABLE_INVENTORY.filter((table) => !CATALOG_TABLE_NAMES.has(table));
+      const tenantTables = INTENT_TABLE_INVENTORY.filter((table) => !CATALOG_TABLE_NAMES.has(table));
       const requestPolicies = policies.filter((policy) => policy.statement.includes('TO "party_registry_runtime"'));
       const runtimePolicies = policies.filter((policy) => !requestPolicies.includes(policy));
       expect(runtimePolicies).toHaveLength(82);
@@ -630,6 +635,26 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
       expect(update?.statement).toContain('USING (');
       expect(update?.statement).toContain('WITH CHECK (');
       expect(policies.filter((policy) => policy.table.startsWith('access_catalog'))).toHaveLength(0);
+    }),
+  );
+
+  suite.effect(
+    'adds write provenance as append-only evidence of one tenant',
+    Effect.fnUntraced(function* appendsProvenance() {
+      const { folders, migration } = yield* readMigrationNamed(PROVENANCE_MIGRATION_SUFFIX);
+      expect(folders).toHaveLength(1);
+      for (const table of LATER_TABLES) {
+        expect(migration).toContain(`CREATE TABLE "core"."${table}"`);
+        expect(migration).toContain(`ALTER TABLE "core"."${table}" FORCE ROW LEVEL SECURITY;`);
+      }
+      expect(migration).toContain('BEFORE UPDATE OR DELETE ON core.access_write_provenance');
+      expect(migration).toContain('BEFORE TRUNCATE ON core.access_write_provenance');
+      expect(migration).toContain('GRANT SELECT, INSERT ON core.access_write_provenance TO ontos_runtime');
+      expect(migration).toContain('REVOKE UPDATE, DELETE ON core.access_write_provenance FROM ontos_runtime');
+      expect(migration).not.toContain('DROP TABLE');
+      expect(migration).not.toContain('DROP COLUMN');
+      // No row is inferred for access written before this migration: those executors stay unknown.
+      expect(migration).not.toContain('INSERT INTO');
     }),
   );
 });

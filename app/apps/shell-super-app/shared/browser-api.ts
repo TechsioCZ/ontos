@@ -9,6 +9,8 @@ import {
 import { coreOperations } from '@app/core-runtime/sdk/core';
 import { ExternalIdentityApiGroup } from '@app/shared-contracts/external-identity';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
+import { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
+import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, Schema } from '@modern-js/bff-effect/effect-client';
 import { coreHostedOperationErrors } from './core-hosted-operations.ts';
 // @ontos-codesmith-core-read-contract-imports:start
@@ -43,6 +45,12 @@ import { SaveTenantThemeRequestSchema, SaveTenantThemeResultSchema } from './cor
 // @ontos-core-action attach-tenant-theme
 import { AttachTenantThemePayloadSchema } from '@app/core-runtime/themes/contract';
 import { AttachTenantThemeRequestSchema } from './core-actions/attach-tenant-theme.ts';
+
+// @ontos-core-action change-document-link
+import {
+  ChangeDocumentLinkRequestSchema,
+  ChangeDocumentLinkResultSchema,
+} from './core-actions/change-document-link.ts';
 // @ontos-codesmith-core-action-contract-imports:end
 
 export type SafeTenantIdentity = typeof SafeTenantIdentitySchema.Type;
@@ -1095,6 +1103,18 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
       }),
     ),
   )
+
+  // @ontos-core-action change-document-link
+  .add(
+    HttpApiGroup.make('coreActionChangeDocumentLink').add(
+      HttpApiEndpoint.post('executeChangeDocumentLink', '/core/actions/change-document-link', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        payload: ChangeDocumentLinkRequestSchema,
+        success: ChangeDocumentLinkResultSchema,
+      }),
+    ),
+  )
   // @ontos-codesmith-core-action-api-groups:end
 
   // Core Media byte delivery (#1443, #1436): a hand-written streaming edge. Its success body is the exact verified
@@ -1105,6 +1125,23 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
       HttpApiEndpoint.get('downloadAsset', '/core/media/assets/:mediaAssetId/content', {
         error: identityErrors,
         params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
+        success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
+      }),
+    ),
+  )
+  // The bytes of one asset a person linked to a business owner's document, for that owner's own deployment (#1791):
+  // authenticated by the deployment's module credential, never by a session, and decided by the same `download` Read.
+  .add(
+    HttpApiGroup.make('coreMediaDocumentDownload').add(
+      HttpApiEndpoint.post('downloadDocumentAsset', '/core/media/document-downloads', {
+        error: identityErrors,
+        headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
+        // `statOnly` answers as HEAD does: the whole decision and the stored object's facts, and no byte.
+        payload: Schema.Struct({
+          documentRef: LinkedDocumentRefSchema,
+          mediaAssetRef: MediaAssetRefSchema,
+          statOnly: Schema.optionalKey(Schema.Boolean),
+        }),
         success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
       }),
     ),

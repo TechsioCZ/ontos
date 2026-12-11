@@ -61,6 +61,10 @@ export const safeCauseOf = (cause: unknown): SafeCause => {
   });
 };
 
+/** A typed failure that keeps only the SAFE kind of the failure it replaces: a failed call can carry the exact request. */
+export const failedBecause = <Failure extends object>(failure: Failure, cause: unknown): Failure =>
+  Object.defineProperty(failure, 'cause', { enumerable: false, value: safeCauseOf(cause) });
+
 /**
  * What a log may print of a whole Cause: the safe kind of each of its reasons and never a message, a stack or the
  * value itself. A defect of an owner adapter can carry the exact request, a recipient reference or a secret, so the

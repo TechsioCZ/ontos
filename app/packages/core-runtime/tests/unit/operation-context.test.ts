@@ -98,6 +98,25 @@ it.layer(NodeCrypto.layer)('operation context', (suite) => {
     }),
   );
 
+  suite.effect('runs only company-free operations under a Tenant-context-only principal', () =>
+    Effect.gen(function* tenantContextOnly() {
+      const resolver = yield* makeOperationalScopeResolver({ load: () => Effect.succeed(active) }, access('allowed'));
+      const { legalEntityId, ...tenantPrincipal } = principal;
+      const restricted = { ...tenantPrincipal, tenantContextOnly: true as const };
+      const resolve = (legalEntityScope: 'forbidden' | 'optional' | 'required') =>
+        resolver.resolve({ correlationId: 'c-1', legalEntityScope, principal: restricted });
+
+      expect((yield* resolve('forbidden')).tenantId).toBe(principal.tenantId);
+      for (const legalEntityScope of ['optional', 'required'] as const) {
+        expect(Schema.is(OperationContextDenied)(yield* Effect.flip(resolve(legalEntityScope)))).toBe(true);
+      }
+      const named = yield* Effect.exit(
+        Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({ ...restricted, legalEntityId }),
+      );
+      expect(Exit.isFailure(named)).toBe(true);
+    }),
+  );
+
   suite.effect('rejects stale tenant, principal, revoked auth binding, and cross-tenant entity records', () =>
     Effect.gen(function* staleContextRecords() {
       const records = [

@@ -226,3 +226,57 @@ provide provenance; this table does not assert merge state or a new integrated/s
 Current integrated checks, both actual supported staging targets and joint browser R2 acceptance
 remain #1297 work. Source reconciliation and earlier local PASS receipts establish no staging or
 production rollout, installed membership, live Permission, business activation or universal isolation.
+
+## Graph kinds on the merged tree (#1801) — 10 December 2026
+
+This section reads source at `2a54e9ba68`, and package manifests also at the audit pin `e204e62807`. The earlier sections stay as historical evidence. The JSON's `graphKinds` holds the full output of [the generator](../1773/1801-dependency-graphs.mjs). Each graph answers a different question; **they are not unioned into a runtime graph**, and a component in one of them is not a defect in another. Nothing was built, started or called.
+
+| Graph                | Condition for an edge                                                                   | Components larger than one                                             | What it does not show (counter-evidence)                                                                                                                                                              |
+| -------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package.prod`       | `dependencies`, `peerDependencies` or `optionalDependencies` between workspace packages | One of 8, at both revisions                                            | No runtime wait, build or start failure, or redeploy duty                                                                                                                                             |
+| `package.prod+dev`   | The above plus `devDependencies`                                                        | One of 12, at both revisions; the dev graph alone has none             | Test and tooling reach only for the added edges                                                                                                                                                       |
+| file / type / value  | `import` or `export … from` in runtime sources, type-only told apart                    | Package level: the same 8. File level: no value cycle crosses packages | No relative import between runtime sources of two packages except one in `shared-contracts` build tooling; every `@app/*` specifier resolves through a package export                                 |
+| Effect init          | Files a server entrypoint evaluates through static value imports                        | Not a cycle graph                                                      | From another owner's `src/` only `src/api` (public clients) is reached; no foreign action, persistence, service or worker. Layers were not built or run                                               |
+| operation call       | Declared conditional requirement of a manifest, to another module                       | One of 10 modules                                                      | Each edge is one operation under its own condition, not a call that happens or an installation order                                                                                                  |
+| intrinsic activation | `requirements.intrinsic`                                                                | None: no edge in any of the 22 manifests                               | `assertAcyclicDependencies` rejects a true cycle ([`application-composition.ts`](../../../packages/core-runtime/src/modules/application-composition.ts)); reciprocal conditional calls stay out of it |
+| outbox               | Worker header whose producer differs from its owner                                     | None                                                                   | 36 of 41 workers are owner-local; no delivery was observed                                                                                                                                            |
+| release admission    | Candidate validation of the complete release                                            | Not a module graph                                                     | A refused candidate does not invalidate or restart the active release                                                                                                                                 |
+
+### Package components and the Cart mixed edge
+
+Production (8): `assortment`, `catalog`, `commerce-customer-context`, `inventory`, `party-registry`, `pricing`, `privacy`, `symmy-integration` (all `@app/`). Production plus dev (12) adds `commerce-cart`, `commerce-market-catalog`, `payment`, `shell-super-app`.
+
+Workspace declarations counted from `apps/`, `verticals/` and `packages/`: 197 production and 8 dev at the audit pin, 243 and 8 now. The audit published 207 and 19. Its components are reproduced; its edge counts are not, and its counting rule was not available.
+
+`commerce-cart` → `commerce-customer-context` is a **production** edge: Cart's finalize contract takes the purchase approval request reference and calls the public order-service approval evidence client. `commerce-customer-context` → `commerce-cart` is a **dev** edge only: one integration test and its support file call the public Cart client. It is a mixed projection of two source-only facts, not a production cycle between the two, and not an intrinsic dependency.
+
+### Operation calls
+
+40 module directions come from 311 declared requirements (151 registered workload calls are counted separately and are not requirements). Eight module pairs point both ways: Customer Context with Market, Pricing, Communications, PaymentTerm and Privacy; Privacy with Communications, Party and Symmy. Each side is a different operation with its own condition (`graphKinds.result.operationCall.declarations`). The declaring consumer owns the condition; the provider owns the operation. Shell is not a module here.
+
+### Effect init and outbox
+
+Server entrypoints and outbox hosts of Shell, Symmy, Customer Context, Pricing, Privacy and others load other owners' public clients at start. That is code in the same artifact, not a call to the provider.
+
+| Producer topic                                      | Consuming owners                               |
+| --------------------------------------------------- | ---------------------------------------------- |
+| `privacy.measure.dispatched` (`privacy.core`)       | Customer Context, Party, Communications, Symmy |
+| `party.registry.party-merged.v1` (`party.registry`) | Customer Context                               |
+
+### Release admission
+
+The reviewed intent lists 14 modules (13 when the 3 November section was written; Symmy is the addition). A candidate takes fresh receipts for changed slots and exact retained receipts for the others, then is validated as a whole. The UI-kit prerequisite is a strict singleton: a remote that loads the kit must declare the Shell's version with no remote fallback (`governedSingletons` in `scripts/active-application-composition.mts`, `assertShellCompatibility` in `application-composition.ts`). Executed unit witnesses and their limits are in [the #1801 receipt](../1773/1801.md). Bootstrap, worker, drain and provider receipts are separate and are not covered here.
+
+### Owner verdicts
+
+All three are **OPEN**. No owner decision was found in this repository or in the issue; the recommendations are not approvals.
+
+| Question                                                        | Facts                                                                                                                                                                                                                                                                                                  | Recommendation                                              | Who decides                               |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------------- |
+| Party wire normalizer (`A42-01`)                                | `normalizeOfficialIdentifier` is pure (padding, trimming, case), exported as `@app/party-registry/domain/identifier-contracts`, unchanged since the audit pin. Customer Context calls it in two files and Symmy now in one. A search of those two sources found no copy of Party tables or SQL on them | Keep it public                                              | Party Registry                            |
+| CCC/Pricing codec parity (`A42-02`, `39:66:OWNER-CODEC-PARITY`) | Parity witness and ten value-set differences in [the receipt](../1773/1801.md#differences-for-the-part-b-owner-verdict). The parity test was rerun in review at `2a54e9ba68` with no failures. No issued version is shown to hit a difference                                                          | No schema change until an owner names such a version        | Customer Context and Pricing              |
+| Cart mixed edge (`39:68`)                                       | Above                                                                                                                                                                                                                                                                                                  | Keep: public contract in production, test-only reverse edge | Cart, Customer Context, Core Architecture |
+
+### Limits
+
+Imports are read statically; the 48 dynamic imports are counted apart and are in no component. SQL, database grants, TypeScript project references and Effect Layer construction at run time are not graphed here. Manifests were evaluated with component files replaced by empty functions.

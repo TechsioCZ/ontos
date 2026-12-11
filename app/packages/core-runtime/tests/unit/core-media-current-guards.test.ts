@@ -104,13 +104,14 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
       expect(Schema.is(AssetCurrentResponseSchema)({ entries: [] })).toBe(true);
     });
 
-    it('adds no Action beyond the audited four, so there is no publication or Current-switch Action', () => {
+    it('adds no Action beyond the audited five, so there is no publication or Current-switch Action', () => {
       expect(
         coreActionCatalog
           .filter(({ owningModuleKey }) => owningModuleKey === 'core.media')
           .map(({ actionKey }) => actionKey)
           .toSorted(),
       ).toEqual([
+        'core.media.change-document-link',
         'core.media.confirm-asset',
         'core.media.record-asset-integrity-failure',
         'core.media.rename-display-filename',

@@ -101,6 +101,7 @@ const PaymentTermAffectedUseRoutineRowSchema = Schema.Struct({
 });
 
 const PaymentTermRetirementReservationPayloadSchema = Schema.Struct({
+  creationKey: ReservePaymentTermRetirementResultSchema.fields.creationKey,
   effectiveAt: PaymentTermsTimestampSchema,
   lifecycle: Schema.Literals(['RESERVED', 'COMMITTED', 'RELEASED']),
   paymentTermResourceIds: ReservePaymentTermRetirementResultSchema.fields.paymentTermResourceIds,
@@ -916,12 +917,9 @@ const invalidPaymentTermRetirementState = (cause: unknown): PaymentTermRetiremen
 const decodePaymentTermRetirementReservationResult = (
   result: typeof PaymentTermRetirementReservationPayloadSchema.Type,
 ) =>
-  Schema.decodeEffect(ReservePaymentTermRetirementResultSchema)({
-    effectiveAt: result.effectiveAt,
-    lifecycle: result.lifecycle,
-    paymentTermResourceIds: result.paymentTermResourceIds,
-    reservationRef: result.reservationRef,
-  }).pipe(Effect.mapError(invalidPaymentTermRetirementState));
+  Schema.decodeEffect(ReservePaymentTermRetirementResultSchema)(result).pipe(
+    Effect.mapError(invalidPaymentTermRetirementState),
+  );
 
 /**
  * Stages Payment Term retirement in Customer Context.  The routine owns the reservation row and
@@ -949,10 +947,8 @@ const makePaymentTermRetirementReservationServices = (
         ),
       );
     }
-    if (
-      (payload.operation === 'RESERVE' && payload.reservationRef !== undefined) ||
-      (payload.operation !== 'RESERVE' && payload.reservationRef === undefined)
-    ) {
+    const settlesAReservation = payload.operation === 'COMMIT' || payload.operation === 'RELEASE';
+    if (settlesAReservation === (payload.reservationRef === undefined)) {
       return Effect.fail(
         paymentTermRetirementReservationFailure(
           'INVALID_REQUEST',
@@ -968,6 +964,7 @@ const makePaymentTermRetirementReservationServices = (
         {
           actionInvocationId: attribution.actionInvocationId,
           actorPrincipalId: attribution.actorPrincipalId,
+          creationKey: payload.creationKey ?? null,
           effectiveAt: payload.effectiveAt,
           operation: payload.operation,
           paymentTermResourceIds,

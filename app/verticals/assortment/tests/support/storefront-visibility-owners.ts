@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import { AssortmentProductClassificationBatchV1ResponseSchema } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import type { AssortmentProductClassificationBatchV1Request } from '@app/catalog/api/assortment-product-classification-batch-v1';
+import { SelectionStockMeaningResponseSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type { SelectionStockMeaningRequest } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog/api/resolve-commerce-market';
 import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog/api/resolve-commerce-market';
 import { CallUnavailableSchema } from '@app/core-runtime/sdk';
+import type { ReadServiceFactory } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -12,11 +15,11 @@ import type { CurrentStorefrontApplicationRequest } from '@app/storefront-regist
 import { DateTime, Effect, Schema } from 'effect';
 
 import { storefrontProductListingCalls } from '../../src/api/storefront-product-listing.read.ts';
+import { storefrontPurchaseEligibilityCalls } from '../../src/api/storefront-purchase-eligibility.read.ts';
 import { storefrontVisibilityServicesForTransaction } from '../../src/services/storefront-decision-source.ts';
-import type {
-  StorefrontVisibilityContext,
-  StorefrontVisibilityServices,
-} from '../../src/services/storefront-decision-source.ts';
+import type { StorefrontVisibilityContext } from '../../src/services/storefront-decision-source.ts';
+import { storefrontPurchaseServicesForTransaction } from '../../src/services/storefront-purchase-decision-source.ts';
+import type { StorefrontPurchaseContext } from '../../src/services/storefront-purchase-decision-source.ts';
 import type { GuestVisibilityFixture } from './guest-visibility-fixture.ts';
 
 /** What Catalog knows of one Product: its direct categories, an unclassifiable state, or nothing. */
@@ -35,8 +38,11 @@ export interface OwnerWorld {
   readonly classificationProven: boolean;
   readonly marketOutcome: 'MARKET_RESOLVED' | 'MARKET_SELECTION_REQUIRED' | 'MARKET_NOT_ACTIVE';
   readonly marketRevision: number;
+  /** What Catalog states of the asked Selection, Unit and Quantity, and the revision a stated meaning rests on. */
+  readonly meaning: 'SELECTION_NOT_CURRENT' | 'STATED';
+  readonly meaningRevision: number;
   readonly products: ReadonlyMap<string, CatalogProductFact>;
-  readonly unavailable?: 'application' | 'classification' | 'market';
+  readonly unavailable?: 'application' | 'classification' | 'market' | 'meaning';
 }
 
 export const ownerWorld = (overrides: Partial<OwnerWorld> = {}): OwnerWorld => ({
@@ -47,6 +53,8 @@ export const ownerWorld = (overrides: Partial<OwnerWorld> = {}): OwnerWorld => (
   classificationProven: true,
   marketOutcome: 'MARKET_RESOLVED',
   marketRevision: 1,
+  meaning: 'STATED',
+  meaningRevision: 1,
   products: new Map(),
   ...overrides,
 });
@@ -212,11 +220,25 @@ const classificationAnswer = (
   });
 };
 
+const meaningAnswer = (world: OwnerWorld, { selection }: SelectionStockMeaningRequest) =>
+  answered(
+    SelectionStockMeaningResponseSchema,
+    world.meaning === 'STATED'
+      ? {
+          assessedAt: '2030-01-01T00:00:00.000Z',
+          exactSelectionMeaning: { id: `catalog-variant:${selection.variantRef.resourceId}`, kind: 'PRODUCT_VARIANT' },
+          outcome: 'STATED',
+          sourceRevisionRefs: [`commerce.catalog.variant:${selection.variantRef.resourceId}@${world.meaningRevision}`],
+        }
+      : { outcome: world.meaning },
+  );
+
 export const OwnerCallSchema = Schema.Literals([
   'application',
   'classification-observe',
   'classification-verify',
   'market',
+  'meaning',
 ]);
 type OwnerCall = typeof OwnerCallSchema.Type;
 
@@ -228,24 +250,17 @@ export interface VisibilityContextOptions {
 }
 
 /** One real transaction of the runtime role over the real Assortment owner services; a failed body rolls back. */
-const ownerTransaction = <A, E, R>(
+const ownerTransaction = <Services, A, E, R>(
   fixture: GuestVisibilityFixture,
-  body: (services: StorefrontVisibilityServices) => Effect.Effect<A, E, R>,
+  factory: ReadServiceFactory<Services>,
+  body: (services: Services) => Effect.Effect<A, E, R>,
 ) =>
   fixture
-    .asRuntime((scoped) =>
-      storefrontVisibilityServicesForTransaction(scoped, fixture.scope, compositionRevision).pipe(Effect.flatMap(body)),
-    )
+    .asRuntime((scoped) => factory(scoped, fixture.scope, compositionRevision).pipe(Effect.flatMap(body)))
     .pipe(Effect.catchTag(['SqlError', 'OperationContextUnavailable'], Effect.die));
 
-/**
- * The read's capabilities: Core's own stand-in rules (no call inside a transaction, none undeclared) around real
- * transactions of the runtime role against the real Assortment owner services.
- */
-export const visibilityContext = (
-  fixture: GuestVisibilityFixture,
-  { onCall, world }: VisibilityContextOptions,
-): StorefrontVisibilityContext => {
+/** The foreign owners' answers to one request, from their facts as they are at the moment of each call. */
+const ownerAnswers = (fixture: GuestVisibilityFixture, { onCall, world }: VisibilityContextOptions) => {
   const counts = new Map<string, number>();
   /** Runs the test's hook, then answers from the owners' facts as they are at that moment. */
   const owner = <A>(
@@ -258,24 +273,64 @@ export const visibilityContext = (
     const hook = onCall === undefined ? Effect.void : onCall(name, previous);
     return hook.pipe(Effect.andThen(Effect.suspend(() => (world().unavailable === outage ? down : answer()))));
   };
+  return {
+    application: (request: CurrentStorefrontApplicationRequest) =>
+      owner('application', 'application', () => applicationAnswer(world(), fixture, request)),
+    classification: (request: AssortmentProductClassificationBatchV1Request) =>
+      owner(
+        request.request.operation === 'OBSERVE' ? 'classification-observe' : 'classification-verify',
+        'classification',
+        () => classificationAnswer(world(), fixture.tenantId, request),
+      ),
+    market: (request: ResolveCommerceMarketRequest) =>
+      owner('market', 'market', () => marketAnswer(world(), fixture, request)),
+    selectionMeaning: (request: SelectionStockMeaningRequest) =>
+      owner('meaning', 'meaning', () => meaningAnswer(world(), request)),
+  };
+};
+
+const operationAt = DateTime.makeUnsafe('2030-01-01T00:00:00.000Z');
+
+/**
+ * The read's capabilities: Core's own stand-in rules (no call inside a transaction, none undeclared) around real
+ * transactions of the runtime role against the real Assortment owner services.
+ */
+export const visibilityContext = (
+  fixture: GuestVisibilityFixture,
+  options: VisibilityContextOptions,
+): StorefrontVisibilityContext => {
+  const { application, classification, market } = ownerAnswers(fixture, options);
   const standIn = makeExecutionStandIn(storefrontProductListingCalls, {
-    answers: {
-      application: (request) => owner('application', 'application', () => applicationAnswer(world(), fixture, request)),
-      classification: (request) =>
-        owner(
-          request.request.operation === 'OBSERVE' ? 'classification-observe' : 'classification-verify',
-          'classification',
-          () => classificationAnswer(world(), fixture.tenantId, request),
-        ),
-      market: (request) => owner('market', 'market', () => marketAnswer(world(), fixture, request)),
-    },
-    operationAt: DateTime.makeUnsafe('2030-01-01T00:00:00.000Z'),
+    answers: { application, classification, market },
+    operationAt,
     services: () => null,
   });
   return {
     call: standIn.call,
     scope: fixture.scope,
     transaction: (body) =>
-      standIn.transaction((_none, facts) => ownerTransaction(fixture, (services) => body(services, facts))),
+      standIn.transaction((_none, facts) =>
+        ownerTransaction(fixture, storefrontVisibilityServicesForTransaction, (services) => body(services, facts)),
+      ),
+  };
+};
+
+/** The same capabilities for the purchase decision, which also asks Catalog what exactly is selected. */
+export const purchaseContext = (
+  fixture: GuestVisibilityFixture,
+  options: VisibilityContextOptions,
+): StorefrontPurchaseContext => {
+  const standIn = makeExecutionStandIn(storefrontPurchaseEligibilityCalls, {
+    answers: ownerAnswers(fixture, options),
+    operationAt,
+    services: () => null,
+  });
+  return {
+    call: standIn.call,
+    scope: fixture.scope,
+    transaction: (body) =>
+      standIn.transaction((_none, facts) =>
+        ownerTransaction(fixture, storefrontPurchaseServicesForTransaction, (services) => body(services, facts)),
+      ),
   };
 };

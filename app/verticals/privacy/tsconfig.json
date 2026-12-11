@@ -28,6 +28,7 @@
     "tests/support/source-processing-native.ts",
     "tests/support/organization-ico-native.ts",
     "tests/support/source-processing-governance-native.ts",
+    "tests/support/source-processing-end-operation.ts",
     "tests/support/organization-business-source-native.ts",
     "tests/support/organization-business-profile-native.ts",
     "tests/support/organization-business-party-native.ts",

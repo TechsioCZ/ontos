@@ -200,3 +200,46 @@ export const catalogDocumentReadsForScope = (
   });
   return { current };
 };
+
+/** One assignment by its own id, as the disclosure decision needs it. */
+export interface CatalogDocumentAssignment {
+  readonly ownerModuleId: string;
+  readonly ownerResourceId: string;
+  readonly ownerResourceType: string;
+  readonly ownerTenantId: string;
+  readonly resourceKind: string;
+  readonly state: string;
+}
+
+export interface CatalogDocumentDisclosureReads {
+  readonly assignment: (
+    assignmentId: string,
+  ) => Effect.Effect<Option.Option<CatalogDocumentAssignment>, CatalogPersistenceUnavailable>;
+}
+
+export const catalogDocumentDisclosureReadsForScope = (
+  transaction: ScopedTransaction,
+  scope: Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[1],
+): CatalogDocumentDisclosureReads => ({
+  assignment: (assignmentId) =>
+    transaction
+      .select({
+        ownerModuleId: catalogMediaAssignments.ownerModuleId,
+        ownerResourceId: catalogMediaAssignments.ownerResourceId,
+        ownerResourceType: catalogMediaAssignments.ownerResourceType,
+        ownerTenantId: catalogMediaAssignments.ownerTenantId,
+        resourceKind: catalogMediaAssignments.resourceKind,
+        state: catalogMediaAssignments.state,
+      })
+      .from(catalogMediaAssignments)
+      .where(
+        and(
+          eq(catalogMediaAssignments.tenantId, scope.tenantId),
+          eq(catalogMediaAssignments.assignmentId, assignmentId),
+        ),
+      )
+      .pipe(
+        Effect.map(([row]) => Option.fromNullishOr(row)),
+        Effect.mapError(unavailable),
+      ),
+});

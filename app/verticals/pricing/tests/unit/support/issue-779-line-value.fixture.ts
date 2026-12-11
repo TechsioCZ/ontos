@@ -40,6 +40,79 @@ export const candidateRef = 'pricing-candidate:779';
 export const money = (amount: string, currencyCode = 'CZK') => ({ amount, currencyCode });
 const fixtureEffectiveFrom = '2026-09-01T00:00:00.000Z';
 
+const PROMOTION_MODULE = 'commerce.promotion' as const;
+const PURCHASE_REF = 'commerce.cart:purchase:779';
+const COMPOSITION_REF = 'pricing-composition:779';
+const COMPOSITION_REVISION = 'pricing-composition-r779';
+const PROMOTION_CURRENT_THROUGH = '2026-09-28T13:00:00.000Z';
+
+/** A stable UUID per occurrence, so merged scenarios keep distinct application identities. */
+const fixtureId = (seed: string): string =>
+  `00000000-0000-4000-8000-${Buffer.from(seed).toString('hex').slice(-12).padStart(12, '0')}`;
+
+type Issue779Composition = Extract<
+  PricingLineCompositionRequest['promotionComposition'],
+  { readonly kind: 'PROMOTION_SELECTED' }
+>['composition'];
+
+/** Two single-line owner answers as the one application set of a two-line purchase. */
+export const mergeIssue779PromotionCompositions = (
+  first: Issue779Composition,
+  second: Issue779Composition,
+  decision: Issue779Composition['decision'],
+): Issue779Composition => {
+  const parts = [first, second];
+  const applications = parts.flatMap(({ promotion }) => promotion.applicationSet.applications);
+  const allocations = parts.flatMap(({ promotion }) =>
+    promotion.outcome === 'PROMOTION_APPLIED' ? promotion.allocations : [],
+  );
+  const applicationSet = {
+    ...first.promotion.applicationSet,
+    applications,
+    lines: parts.flatMap(({ promotion }) => promotion.applicationSet.lines),
+    outcome: applications.length === 0 ? ('PROVEN_NONE' as const) : ('APPLIED' as const),
+  };
+  const shared = {
+    applicationSet,
+    ownerDecisionRevision: first.promotion.ownerDecisionRevision,
+    ownerEvidence: first.promotion.ownerEvidence,
+  };
+  const total = allocations.reduce((sum, { amount }) => sum + Number(amount.amount), 0);
+  return {
+    ...first,
+    decision,
+    lines: parts.flatMap(({ lines }) => lines),
+    promotion:
+      allocations.length === 0
+        ? { ...shared, outcome: 'PROMOTION_NOT_APPLICABLE' }
+        : { ...shared, allocations, contribution: money(total.toString()), outcome: 'PROMOTION_APPLIED' },
+  };
+};
+
+/** The same owner answer restated over other pre-Promotion line values, without any benefit. */
+export const restateIssue779PromotionAmounts = (
+  composition: Issue779Composition,
+  amounts: readonly string[],
+): Issue779Composition => ({
+  ...composition,
+  lines: composition.lines.map((line, index) => ({
+    ...line,
+    prePromotionValue: money(amounts[index] ?? '0'),
+    rawPreTaxValue: money(amounts[index] ?? '0'),
+  })),
+  promotion: {
+    ...composition.promotion,
+    applicationSet: {
+      ...composition.promotion.applicationSet,
+      lines: composition.promotion.applicationSet.lines.map((line, index) => ({
+        ...line,
+        exactRemainingAmount: amounts[index] ?? '0',
+        inputAmount: amounts[index] ?? '0',
+      })),
+    },
+  },
+});
+
 export const requireIssue779ProductUnitRef = (unitRef: CatalogResourceRef): ProductUnitRef => {
   if (!Schema.is(ProductUnitRefSchema)(unitRef)) {
     throw new Error('Issue #779 fixture requires a Catalog Product Unit');
@@ -388,22 +461,18 @@ export const makeIssue779Scenario: (
     ).toString();
     const promotionAmount = options?.promotionAmount;
     const rawAmount = (Number(prePromotionAmount) + Number(promotionAmount ?? '0')).toString();
-    const subjectEvidence = {
-      evidenceRef: 'subject-evidence:779',
-      observedAt: decision.operationTime,
-      ownerModuleId: 'commerce.customer-context',
-      ownerRevision: 'subject-r779',
-      provenanceRef: 'subject-proof:779',
-      revalidatedAt: decision.operationTime,
-      subject: { guestEvidenceRef: 'guest-session:779', kind: 'GUEST' as const, tenantId: unitPriceFixtureTenantId },
-    };
-    const exactPredicateRef = 'promotion-candidate:779';
+    const exactPredicateRef = 'commerce.promotion:predicate:779';
+    const ownerRevision = 'promotion-r779';
     const ownerEvidence = {
       completenessEvidence: {
-        nextApplicabilityBoundary: '2026-09-28T13:00:00.000Z',
+        nextApplicabilityBoundary: PROMOTION_CURRENT_THROUGH,
         observedAt: decision.operationTime,
-        ownerRevision: 'promotion-r779',
-        scope: { kind: 'EXACT_PREDICATE' as const, predicateRef: exactPredicateRef },
+        ownerRevision,
+        scope: {
+          declaredScopeRef: 'commerce.promotion:tenant-scope',
+          kind: 'SAFELY_BROADER_SCOPE' as const,
+          predicateRef: exactPredicateRef,
+        },
       },
       currentness: {
         evaluatedAt: decision.operationTime,
@@ -412,49 +481,76 @@ export const makeIssue779Scenario: (
         status: 'CURRENT' as const,
       },
       exactPredicateRef,
-      ownerModuleId: 'commerce.promotion' as const,
-      ownerRevision: 'promotion-r779',
-      provenanceRef: 'promotion-proof:779',
+      ownerModuleId: PROMOTION_MODULE,
+      ownerRevision,
+      provenanceRef: 'commerce.promotion:proof:00000000-0000-4000-8000-000000000779',
     };
-    const acceptedRequest = {
-      applicationRequestRef: 'promotion-request:779',
-      candidateRef: scenarioCandidateRef,
-      exactPredicateRef,
-      subjectEvidence,
-    };
-    const promotion =
-      promotionAmount === undefined
-        ? {
-            acceptedRequest,
-            outcome: 'PROMOTION_NOT_APPLICABLE' as const,
-            ownerDecisionRevision: ownerEvidence.ownerRevision,
-            ownerEvidence,
-            reason: 'NO_APPLICABLE_APPLICATION' as const,
-          }
-        : {
-            acceptedRequest,
-            allocations: [
+    // A zero benefit is the owner's PROVEN_NONE answer, never an applied application of nothing.
+    const benefit =
+      promotionAmount === undefined || Number(promotionAmount) === 0 ? undefined : promotionAmount.replace(/^-/u, '');
+    const applicationSet = {
+      applications:
+        benefit === undefined
+          ? []
+          : [
               {
-                amount: money(promotionAmount, currencyCode),
-                catalogSelection: selection,
+                activation: 'VOUCHER' as const,
+                allocations: [
+                  { amount: benefit, eligibleBasis: prePromotionAmount, occurrenceId: scenarioOccurrenceId },
+                ],
+                applicationId: fixtureId(scenarioOccurrenceId),
+                appliedBenefit: benefit,
+                configuredBenefit: { amount: benefit, currencyCode, kind: 'FIXED_MONETARY_AMOUNT' as const },
+                currencyCode,
+                eligibleBasis: prePromotionAmount,
+                layer: 'PRODUCT' as const,
                 occurrenceId: scenarioOccurrenceId,
-                recipientKind: 'MERCHANDISE' as const,
+                promotionRef: {
+                  moduleId: PROMOTION_MODULE,
+                  resourceId: '00000000-0000-4000-8000-000000000781',
+                  resourceType: 'commerce.promotion.promotion' as const,
+                  tenantId: unitPriceFixtureTenantId,
+                },
+                voucherRef: {
+                  moduleId: PROMOTION_MODULE,
+                  resourceId: fixtureId(scenarioOccurrenceId),
+                  resourceType: 'commerce.promotion.voucher' as const,
+                  tenantId: unitPriceFixtureTenantId,
+                },
               },
             ],
-            applicationIdentity: {
-              applicationKind: 'PROMOTION_APPLICATION' as const,
-              applicationRef: 'promotion-application:779',
-              applicationRevision: 'promotion-application-r779',
-              originalApplicationRef: acceptedRequest.applicationRequestRef,
-            },
-            contribution: money(promotionAmount, currencyCode),
-            outcome: 'PROMOTION_APPLIED' as const,
-            ownerDecisionRevision: ownerEvidence.ownerRevision,
-            ownerEvidence,
-            shippingAllocations: [],
-            target: { kind: 'MERCHANDISE_ONLY' as const, occurrenceIds: [scenarioOccurrenceId] },
+      basisEvidenceRef: COMPOSITION_REF,
+      basisMode: 'NET_TAX_EXCLUSIVE' as const,
+      basisSource: { kind: 'B2C_LAUNCH' as const, reference: 'basis-rule:779' },
+      cartRanking: { orderedPromotionIds: [], policyRevision: 1 },
+      completeness: 'COMPLETE_MERCHANDISE_MONETARY' as const,
+      currencyCode,
+      lines: [{ exactRemainingAmount: rawAmount, inputAmount: prePromotionAmount, occurrenceId: scenarioOccurrenceId }],
+      notApplicable: [],
+      outcome: benefit === undefined ? ('PROVEN_NONE' as const) : ('APPLIED' as const),
+      purchaseRef: PURCHASE_REF,
+      shipping: 'UNRESOLVED' as const,
+      tenantId: unitPriceFixtureTenantId,
+    };
+    const shared = { applicationSet, ownerDecisionRevision: ownerRevision, ownerEvidence };
+    const allocation =
+      benefit === undefined
+        ? undefined
+        : {
+            amount: money(`-${benefit}`, currencyCode),
+            catalogSelection: selection,
+            occurrenceId: scenarioOccurrenceId,
+            recipientKind: 'MERCHANDISE' as const,
           };
-    const promotionAllocation = promotion.outcome === 'PROMOTION_APPLIED' ? promotion.allocations[0] : undefined;
+    const promotion =
+      allocation === undefined
+        ? { ...shared, outcome: 'PROMOTION_NOT_APPLICABLE' as const }
+        : {
+            ...shared,
+            allocations: [allocation],
+            contribution: allocation.amount,
+            outcome: 'PROMOTION_APPLIED' as const,
+          };
     const promotionLine = {
       catalogSelection: selection,
       occurrenceId: scenarioOccurrenceId,
@@ -462,40 +558,49 @@ export const makeIssue779Scenario: (
       rawPreTaxValue: money(rawAmount, currencyCode),
       recipientKind: 'MERCHANDISE',
     };
-    const promotionComposition = yield* Schema.decodeUnknownEffect(PricingPromotionCompositionReadySchema, {
+    // Promotion is CZK-only, so another currency carries no selected contribution.
+    const buildPromotionComposition = Schema.decodeUnknownEffect(PricingPromotionCompositionReadySchema, {
       onExcessProperty: 'error',
     })({
       candidateRef: scenarioCandidateRef,
-      completedPricingAllocationRefs: ['pricing-composition:779'],
+      completedPricingAllocationRefs: [COMPOSITION_REF],
       currentnessEvidence: {
-        applicationRequestRef: acceptedRequest.applicationRequestRef,
         candidateRef: scenarioCandidateRef,
-        currencySupport: {
-          currencyCode,
-          evidenceRef: 'currency-support:779',
-          observedAt: decision.operationTime,
-          ownerRevision: 'currency-support-r779',
-          status: 'SUPPORTED_CURRENT',
-          tenantId: unitPriceFixtureTenantId,
-        },
         exactPredicateRef,
         ownerEvidence,
-        pricingCompositionRef: 'pricing-composition:779',
-        pricingCompositionRevision: 'pricing-composition-r779',
-        subjectEvidence,
+        pricingCompositionRef: COMPOSITION_REF,
+        pricingCompositionRevision: COMPOSITION_REVISION,
+        replay: {
+          ownerRequest: {},
+          pricingBasis: {
+            amountBasis: 'NET_TAX_EXCLUSIVE',
+            currencyCode: 'CZK',
+            lines: [{ amount: prePromotionAmount, occurrenceId: scenarioOccurrenceId }],
+            observedAt: decision.operationTime,
+            pricingCompositionRef: COMPOSITION_REF,
+            pricingCompositionRevision: COMPOSITION_REVISION,
+            purchaseRef: PURCHASE_REF,
+            validUntil: PROMOTION_CURRENT_THROUGH,
+          },
+          proofId: '00000000-0000-4000-8000-000000000779',
+        },
       },
       decision,
-      lines: [promotionAllocation === undefined ? promotionLine : { ...promotionLine, promotionAllocation }],
+      lines: [allocation === undefined ? promotionLine : { ...promotionLine, promotionAllocation: allocation }],
       outcome: 'PROMOTION_COMPOSITION_READY',
       promotion,
       stage: 'AFTER_PRICE_TIER_FEES_ALL_PRICING_DISCOUNTS_AND_PROMOTION',
     });
+    const promotionSelection =
+      currencyCode === 'CZK'
+        ? { composition: yield* buildPromotionComposition, kind: 'PROMOTION_SELECTED' as const }
+        : { kind: 'PROMOTION_NOT_SELECTED' as const };
     const compositionRequest: PricingLineCompositionRequest = {
       candidateRef: scenarioCandidateRef,
       decision,
       discountComposition,
       feeResults: [feeResult],
-      promotionComposition: { composition: promotionComposition, kind: 'PROMOTION_SELECTED' },
+      promotionComposition: promotionSelection,
       unitPrices: [unitPrice],
     };
     return { compositionRequest, counterpartyRef, feeRevision, priceGroupRef, unitPrice };

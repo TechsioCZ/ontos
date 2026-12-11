@@ -22,7 +22,9 @@
     "db:verify": "node scripts/verify-db-schema.mts"
   },
   "dependencies": {
+    "@app/assortment-storefront-contracts": "workspace:*",
     "@app/availability-contracts": "workspace:*",
+    "@app/catalog-customer-product-contracts": "workspace:*",
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/core-runtime": "workspace:*",

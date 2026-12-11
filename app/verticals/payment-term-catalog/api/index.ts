@@ -3,6 +3,7 @@ import { paymentTermCatalogRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
+  ActionAuthorizationPreflightDatabaseLive,
   makeActionRuntimeLive,
   ContextAccessLive,
   CorePersistenceLive,
@@ -36,6 +37,8 @@ import {
   GatewayAssertionRedemptionDatabaseLive,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
+import { PaymentTermRetirementAttemptsLive } from '../src/integrations/customer-payment-term-retirement-settlement.ts';
+import { PaymentTermRetirementPreflightLive } from '../src/integrations/payment-term-retirement-preflight.ts';
 import { unavailableCustomerContextGatewayCredentialLive } from './payment-term-catalog-production-layers.ts';
 import {
   paymentTermCatalogCorsAllowedHeaders,
@@ -137,6 +140,12 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, compositionHttpClientLive)))),
 );
 
+/** The retirement reservation is taken before the Action transaction, by Core's authorization preflight. */
+const paymentTermRetirementPreflightLive = PaymentTermRetirementPreflightLive.pipe(
+  Layer.provide(ActionAuthorizationPreflightDatabaseLive.pipe(Layer.provide(CorePersistenceLive))),
+  Layer.provide(DatabaseConfigLive),
+);
+
 /** Deployment composition seam. Trusted Customer Context issuance remains a requirement. */
 const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
   ultramodernDeliveryUnit,
@@ -153,12 +162,17 @@ const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
       moduleEntrypointGatewayLive,
       operationalScopeResolverLive,
       accessEnforcementLive,
+      paymentTermRetirementPreflightLive,
     ),
   ),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
 );
 const productionActionRuntimeLive = paymentTermCatalogActionRuntime.pipe(
   Layer.provideMerge(unavailableCustomerContextGatewayCredentialLive),
+  // What each attempt reserved, read by its handler and settlement.
+  Layer.provideMerge(PaymentTermRetirementAttemptsLive),
+  // Reservation keys are generated per attempt on the server, never taken from the caller.
+  Layer.provideMerge(nodeCryptoLayer),
 );
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(

@@ -70,7 +70,7 @@ import type { EncodedWitness, MandateRow, ProposalRow } from './persistence/reco
  * The Core executor the store is built over; the caller owns the pool, its scope and its deadlines.
  *
  * A store that must read and write inside a transaction an owner Action already holds is built by
- * `makeJoinedDrizzleApprovalStore` instead, with that transaction: a mandate's own read then joins the
+ * `joinedDrizzleApprovalStore` instead, with that transaction: a mandate's own read then joins the
  * transaction whose lock and receipt it is part of (O75).
  */
 export interface ApprovalStoreDatabase {
@@ -151,6 +151,14 @@ export interface ApprovalStoreService {
     scope: OperationalScope,
     input: { readonly actionInvocationId: ActionInvocationRef },
   ) => Effect.Effect<Option.Option<Proposal>, ApprovalStorageUnavailableError>;
+  /**
+   * The handle of the mandate an approval of this proposal created, or `None` before one exists. It
+   * only names the approval: executing it still requires the approving person and the live witnesses.
+   */
+  readonly loadMandateId: (
+    scope: OperationalScope,
+    input: { readonly proposalId: ProposalId },
+  ) => Effect.Effect<Option.Option<string>, ApprovalStorageUnavailableError>;
   /**
    * The workload's own end of a proposal: an expiry or an authority loss, observed by Core and never
    * decided by a person. Only `lapsed` and `expired` may be written here, and the person's `save`
@@ -828,6 +836,20 @@ const buildApprovalStore = ({
     return yield* readOnly(runInScope(scope, (transaction) => readProposal(transaction, scope.tenantId, input)));
   });
 
+  const loadMandateId: ApprovalStoreService['loadMandateId'] = Effect.fn('approvals.persistence.loadMandateId')(
+    function* loadMandateIdEffect(scope, { proposalId }) {
+      return yield* readOnly(
+        runInScope(scope, (transaction) =>
+          transaction
+            .select({ mandateId: accessMandates.mandateId })
+            .from(accessMandates)
+            .where(and(eq(accessMandates.tenantId, scope.tenantId), eq(accessMandates.proposalId, proposalId)))
+            .pipe(Effect.map(([row]) => Option.fromUndefinedOr(row?.mandateId))),
+        ),
+      );
+    },
+  );
+
   const loadByActionInvocation: ApprovalStoreService['loadByActionInvocation'] = Effect.fn(
     'approvals.persistence.loadByActionInvocation',
   )(function* loadByActionInvocationEffect(scope, { actionInvocationId }) {
@@ -946,6 +968,7 @@ const buildApprovalStore = ({
     listOpen,
     load,
     loadByActionInvocation,
+    loadMandateId,
     recordEnd,
     recordsFor,
     save,
@@ -970,7 +993,7 @@ export const makeDrizzleApprovalStore = (
  * and its receipt are part of that transaction, so a claim decides from what its own receipt commits
  * with, and a rolled-back owner write leaves no proposal, no frozen command and no receipt behind.
  */
-export const makeJoinedDrizzleApprovalStore = (
+export const joinedDrizzleApprovalStore = (
   database: JoinedApprovalStoreDatabase,
   crypto: SecureRandom.SecureRandom['Service'],
 ): ApprovalStoreService =>
@@ -983,7 +1006,7 @@ export const makeJoinedDrizzleApprovalStore = (
 /**
  * The approvals store as Core provides it over the pool: one instance for the process, scoped by the
  * caller's `OperationalScope` on every call (O66). A store joined to an owner's transaction is built
- * by `makeJoinedDrizzleApprovalStore` instead (O75).
+ * by `joinedDrizzleApprovalStore` instead (O75).
  */
 export class ApprovalStore extends Context.Service<ApprovalStore, ApprovalStoreService>()(
   '@app/core-runtime/access/approvals/drizzle-store/ApprovalStore',

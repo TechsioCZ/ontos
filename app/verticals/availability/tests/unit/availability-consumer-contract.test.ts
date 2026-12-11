@@ -41,8 +41,6 @@ import {
   availabilityConsumerCurrentnessLive,
 } from '../../src/services/availability-consumer-contract.service.ts';
 import { executeCurrentAvailabilityWithAuthorization } from '@app/availability-contracts/current-availability/client';
-import { availabilityEvidenceOwnersUnavailableLive } from '../../shared/domain/availability-evidence-owners.ts';
-import { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
 
 const currentAvailabilityProblems = makeGovernedReadProblems({
@@ -535,7 +533,6 @@ describe('Availability governed server seam', () => {
   ]) {
     it.effect(`maps ${failure.name} before owner business resolution`, () =>
       Effect.gen(function* governedDenial() {
-        let ownerResolutionCalls = 0;
         const handler = makeGovernedReadHttpHandler({
           authenticatePrincipal: () => Effect.succeed(scope),
           problems: currentAvailabilityProblems,
@@ -552,14 +549,6 @@ describe('Availability governed server seam', () => {
             HttpServerRequest.HttpServerRequest,
             HttpServerRequest.fromWeb(new Request('https://availability.example/reads/current-availability')),
           ),
-          Effect.provideService(AvailabilityCatalogOwner, {
-            attest: () => Effect.die('No attestation is reached'),
-            resolveStockMeaning: () => {
-              ownerResolutionCalls += 1;
-              return Effect.die('No meaning is resolved');
-            },
-          }),
-          Effect.provide(availabilityEvidenceOwnersUnavailableLive, { local: true }),
           Effect.result,
         );
         expect(Result.isFailure(result)).toBe(true);
@@ -567,7 +556,6 @@ describe('Availability governed server seam', () => {
           expect(result.failure.status).toBe(Schema.is(OperationContextUnavailable)(failure) ? 503 : 403);
           expect(JSON.stringify(result.failure)).not.toContain('private');
         }
-        expect(ownerResolutionCalls).toBe(0);
       }),
     );
   }
@@ -593,7 +581,6 @@ describe('Availability governed server seam', () => {
           HttpServerRequest.HttpServerRequest,
           HttpServerRequest.fromWeb(new Request('https://availability.example/reads/current-availability')),
         ),
-        Effect.provide(availabilityEvidenceOwnersUnavailableLive),
         Effect.result,
       );
       expect(Result.isFailure(result)).toBe(true);
@@ -627,9 +614,7 @@ it.effect('real HTTP codec failures produce declared sanitized Problem Details d
       },
     };
     const unusedRuntime = Layer.succeed(ReadRuntime, unusedRuntimeService);
-    const requestContext = Context.make(ReadRuntime, unusedRuntimeService).pipe(
-      Context.merge(yield* Layer.build(availabilityEvidenceOwnersUnavailableLive)),
-    );
+    const requestContext = Context.make(ReadRuntime, unusedRuntimeService);
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         HttpRouter.toWebHandler(
@@ -637,7 +622,6 @@ it.effect('real HTTP codec failures produce declared sanitized Problem Details d
             Layer.provide(handlers),
             Layer.provideMerge(RequestSchemaProblemLive),
             Layer.provide(unusedRuntime),
-            Layer.provide(availabilityEvidenceOwnersUnavailableLive),
             Layer.provide(HttpServer.layerServices),
           ),
           { disableLogger: true },

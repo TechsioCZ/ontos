@@ -1,6 +1,19 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, inArray } from 'drizzle-orm';
-import { ConfigProvider, DateTime, Deferred, Effect, Fiber, Layer, Option, Ref, Schema } from 'effect';
+import {
+  Array as Arr,
+  Config,
+  ConfigProvider,
+  DateTime,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -20,7 +33,7 @@ import type { CoreDatabaseExecutor, CoreTransaction } from '../../src/db/types.t
 import { lockApplicationCompositionPublication } from '../../src/modules/application-composition-authority.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineOutboxWorker, extractOutboxWorkerSubscriptions } from '../../src/outbox/definition.ts';
-import { defineOutboxWorkerEntry, runOutboxWorkerHost } from '../../src/outbox/process.ts';
+import { defineOutboxWorkerEntry, hostedOutboxWorkerEntry, runOutboxWorkerHost } from '../../src/outbox/process.ts';
 import { OutboxRepositoryLive } from '../../src/outbox/repository.ts';
 import { OutboxRuntimeLive } from '../../src/outbox/runtime.ts';
 import { purgeFixtureRows } from '../support/fixture-cleanup.ts';
@@ -89,7 +102,7 @@ const recordingWorker = (consumerModuleKey: string, handled: Handled) => {
 const insertMatchedMessage = (
   database: CoreDatabaseExecutor,
   tenantId: string,
-  workers: readonly ReturnType<typeof recordingWorker>[],
+  workers: readonly { readonly descriptor: ReturnType<typeof recordingWorker>['descriptor'] }[],
 ) =>
   Effect.gen(function* insertMatchedMessageEffect() {
     const messageKey = yield* nextUuid;
@@ -150,6 +163,145 @@ const cleanupTenant = (database: CoreDatabaseExecutor, tenantId: string) =>
     ]);
   });
 
+/** The tenant of one case, removed with everything it produced when the case ends. */
+const scopedTenant = (database: CoreDatabaseExecutor) =>
+  Effect.acquireRelease(
+    Effect.gen(function* insertTenant() {
+      const id = yield* nextUuid;
+      yield* database.insert(tenants).values({
+        defaultLocale: 'en',
+        name: 'Outbox Worker Host Integration',
+        slug: `outbox-worker-host-${id}`,
+        status: 'active',
+        tenantId: id,
+      });
+      return id;
+    }),
+    (id) => cleanupTenant(database, id).pipe(Effect.orDie),
+  );
+
+/** Publishes the case's composition as the active authority and puts the previous one back afterwards. */
+const scopedAuthority = (
+  adminDatabase: CoreDatabaseExecutor,
+  revision: string,
+  subscriptionsJson: (typeof applicationCompositionAuthority.$inferInsert)['subscriptionsJson'],
+  validUntil: Date,
+) =>
+  Effect.acquireRelease(
+    adminDatabase.transaction(
+      Effect.fn('seedHostCompositionAuthority')(function* seedHostCompositionAuthority(transaction: CoreTransaction) {
+        yield* lockApplicationCompositionPublication(transaction);
+        const [previous] = yield* transaction
+          .select()
+          .from(applicationCompositionAuthority)
+          .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+        const authority: typeof applicationCompositionAuthority.$inferInsert = {
+          authorityKey: 'active',
+          phase: 'active',
+          revision,
+          subscriptionsJson,
+          validUntil,
+        };
+        yield* transaction.insert(applicationCompositionAuthority).values(authority).onConflictDoUpdate({
+          set: authority,
+          target: applicationCompositionAuthority.authorityKey,
+        });
+        return previous;
+      }),
+    ),
+    (previous) =>
+      adminDatabase
+        .transaction(
+          Effect.fn('restoreHostCompositionAuthority')(function* restoreHostCompositionAuthority(
+            transaction: CoreTransaction,
+          ) {
+            yield* lockApplicationCompositionPublication(transaction);
+            yield* transaction
+              .delete(applicationCompositionAuthority)
+              .where(eq(applicationCompositionAuthority.revision, revision));
+            if (previous !== undefined) {
+              yield* transaction.insert(applicationCompositionAuthority).values(previous);
+            }
+          }),
+        )
+        .pipe(Effect.orDie),
+  );
+
+/** A worker whose handler reads the module credential per delivery, as a delegated API call does. */
+const credentialedWorker = (consumerModuleKey: string, seen: Ref.Ref<readonly string[]>) => {
+  const workerKey = `${consumerModuleKey}.host-caller`;
+  return defineOutboxWorker(
+    {
+      consumerModuleKey,
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'background',
+        authorization: { kind: 'owner_local_background' },
+        entrypointKey: workerKey,
+        moduleKey: consumerModuleKey,
+        role: 'worker',
+      }),
+      leaseDurationMs: 60_000,
+      payloadSchema,
+      producerModuleKey: PRODUCER_MODULE,
+      retryPolicy: { initialBackoffMs: 50, maxAttempts: 2, maxBackoffMs: 100, multiplier: 2 },
+      topic: TOPIC,
+      workerKey,
+    },
+    () =>
+      Config.Redacted('ONTOS_GATEWAY_MODULE_API_KEY').pipe(
+        Effect.flatMap((credential) =>
+          Ref.update(seen, (all) => [...all, `${consumerModuleKey} ${Redacted.value(credential)}`]),
+        ),
+      ),
+  );
+};
+
+const deploymentOf = (moduleKey: string) => ({
+  appId: moduleKey.replace('.', '-'),
+  buildMarker: `${moduleKey}-build`,
+});
+
+/** The distinct `status attempts` of one Tenant's deliveries, per owning module. */
+const deliveryOutcomes = (
+  database: CoreDatabaseExecutor,
+  tenantId: string,
+  workers: readonly ReturnType<typeof credentialedWorker>[],
+) =>
+  database
+    .select({
+      attempts: outboxDeliveries.attemptsCount,
+      status: outboxDeliveries.status,
+      workerKey: outboxDeliveries.workerKey,
+    })
+    .from(outboxDeliveries)
+    .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+    .where(eq(outboxMessages.tenantId, tenantId))
+    .pipe(
+      Effect.map((rows) =>
+        Object.fromEntries(
+          workers.map(({ descriptor }) => {
+            const owned = rows.filter(({ workerKey }) => workerKey === descriptor.workerKey);
+            const states = owned.map(({ attempts, status }) => `${status} ${attempts}`);
+            return [descriptor.consumerModuleKey, [...new Set(states)]];
+          }),
+        ),
+      ),
+    );
+
+/** Each repetition is a database read, so PostgreSQL paces the loop and the test timeout bounds it. */
+const untilAlphaDeadAndBetaDone = <Failure>(
+  outcomes: Effect.Effect<Record<string, string[]>, Failure>,
+  alphaModule: string,
+  betaModule: string,
+): Effect.Effect<Record<string, string[]>, Failure> =>
+  outcomes.pipe(
+    Effect.flatMap((state) =>
+      state[alphaModule]?.join(',') === 'dead 2' && state[betaModule]?.join(',') === 'done 1'
+        ? Effect.succeed(state)
+        : untilAlphaDeadAndBetaDone(outcomes, alphaModule, betaModule),
+    ),
+  );
+
 /** Each hosted entry builds its own PostgreSQL pool, exactly as the deployed host does. */
 const ownerWorkerLayer = OutboxRuntimeLive.pipe(
   Layer.provide(OutboxRepositoryLive),
@@ -165,20 +317,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker host', 
       const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
       const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
       const suffix = (yield* nextUuid).slice(0, 8);
-      const tenantId = yield* Effect.acquireRelease(
-        Effect.gen(function* insertTenant() {
-          const id = yield* nextUuid;
-          yield* database.insert(tenants).values({
-            defaultLocale: 'en',
-            name: 'Outbox Worker Host Integration',
-            slug: `outbox-worker-host-${id}`,
-            status: 'active',
-            tenantId: id,
-          });
-          return id;
-        }),
-        (id) => cleanupTenant(database, id).pipe(Effect.orDie),
-      );
+      const tenantId = yield* scopedTenant(database);
       const alphaModule = `alpha${suffix}.host`;
       const betaModule = `beta${suffix}.host`;
       yield* database.insert(tenantModuleStates).values([
@@ -199,46 +338,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker host', 
         { ...betaDeployment, moduleId: betaModule, subscriptions: extractOutboxWorkerSubscriptions([betaWorker]) },
       ]);
       const snapshot = yield* freshOutboxWorkerCompositionSnapshot(composition);
-      yield* Effect.acquireRelease(
-        adminDatabase.transaction(
-          Effect.fn('seedHostCompositionAuthority')(function* seedHostCompositionAuthority(
-            transaction: CoreTransaction,
-          ) {
-            yield* lockApplicationCompositionPublication(transaction);
-            const [previous] = yield* transaction
-              .select()
-              .from(applicationCompositionAuthority)
-              .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-            const authority: typeof applicationCompositionAuthority.$inferInsert = {
-              authorityKey: 'active',
-              phase: 'active',
-              revision: composition.revision,
-              subscriptionsJson: extractOutboxWorkerSubscriptions([alphaWorker, betaWorker]),
-              validUntil: DateTime.toDateUtc(snapshot.validUntil),
-            };
-            yield* transaction.insert(applicationCompositionAuthority).values(authority).onConflictDoUpdate({
-              set: authority,
-              target: applicationCompositionAuthority.authorityKey,
-            });
-            return previous;
-          }),
-        ),
-        (previous) =>
-          adminDatabase
-            .transaction(
-              Effect.fn('restoreHostCompositionAuthority')(function* restoreHostCompositionAuthority(
-                transaction: CoreTransaction,
-              ) {
-                yield* lockApplicationCompositionPublication(transaction);
-                yield* transaction
-                  .delete(applicationCompositionAuthority)
-                  .where(eq(applicationCompositionAuthority.revision, composition.revision));
-                if (previous !== undefined) {
-                  yield* transaction.insert(applicationCompositionAuthority).values(previous);
-                }
-              }),
-            )
-            .pipe(Effect.orDie),
+      yield* scopedAuthority(
+        adminDatabase,
+        composition.revision,
+        extractOutboxWorkerSubscriptions([alphaWorker, betaWorker]),
+        DateTime.toDateUtc(snapshot.validUntil),
       );
       const layer = Layer.merge(ownerWorkerLayer, outboxWorkerCompositionLayer(composition));
       yield* Effect.forEach(
@@ -309,6 +413,94 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker host', 
       }
       const claimingHosts = new Set(records.map(({ claimId }) => claimId.split(':')[1]));
       expect([...claimingHosts].every((identity) => identity === 'host-a' || identity === 'host-b')).toBe(true);
+    }),
+  );
+
+  suite.effect('keeps hosting the other owners when one lacks its module credential or is not composed', () =>
+    Effect.gen(function* absentOwner() {
+      const configuration = yield* loadDatabaseConnectionPair();
+      const { executor: database } = yield* makeCoreDatabase(configuration.runtime);
+      const { executor: adminDatabase } = yield* makeCoreDatabase(configuration.admin);
+      const suffix = (yield* nextUuid).slice(0, 8);
+      const tenantId = yield* scopedTenant(database);
+      const modules = ['alpha', 'beta', 'gamma'].map((name) => `${name}${suffix}.host`);
+      const [alphaModule = '', betaModule = '', gammaModule = ''] = modules;
+      yield* database
+        .insert(tenantModuleStates)
+        .values(modules.map((moduleKey) => ({ moduleKey, state: 'active' as const, tenantId })));
+      const seen = yield* Ref.make<readonly string[]>([]);
+      const alphaWorker = credentialedWorker(alphaModule, seen);
+      const betaWorker = credentialedWorker(betaModule, seen);
+      const workers = [alphaWorker, betaWorker, credentialedWorker(gammaModule, seen)];
+      // The third owner's build is hosted, but its module is not part of the approved composition.
+      const composed = [alphaWorker, betaWorker];
+      const composition = makeOutboxWorkerComposition([
+        { appId: 'producer-host', moduleId: PRODUCER_MODULE },
+        ...composed.map((worker) => ({
+          ...deploymentOf(worker.descriptor.consumerModuleKey),
+          moduleId: worker.descriptor.consumerModuleKey,
+          subscriptions: extractOutboxWorkerSubscriptions([worker]),
+        })),
+      ]);
+      const snapshot = yield* freshOutboxWorkerCompositionSnapshot(composition);
+      yield* scopedAuthority(
+        adminDatabase,
+        composition.revision,
+        extractOutboxWorkerSubscriptions(composed),
+        DateTime.toDateUtc(snapshot.validUntil),
+      );
+      const layer = Layer.merge(ownerWorkerLayer, outboxWorkerCompositionLayer(composition));
+      yield* Effect.forEach(
+        Array.from({ length: MESSAGES_PER_TOPIC }),
+        () => insertMatchedMessage(database, tenantId, workers),
+        { concurrency: 1, discard: true },
+      );
+      const entries = Arr.zip(workers, ['ALPHA', 'BETA', 'GAMMA']).map(([worker, owner]) => {
+        const moduleKey = worker.descriptor.consumerModuleKey;
+        return hostedOutboxWorkerEntry(
+          defineOutboxWorkerEntry({
+            claimOwnerPrefix: `${moduleKey}-outbox-worker`,
+            expectedDeployment: deploymentOf(moduleKey),
+            layer,
+            registrations: [worker],
+            subscriptions: extractOutboxWorkerSubscriptions([worker]),
+          }),
+          `ONTOS_GATEWAY_MODULE_API_KEY_${owner}`,
+        );
+      });
+      const host = yield* runOutboxWorkerHost({ entries }).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.orElse(
+            ConfigProvider.fromUnknown({
+              // A credential under the unprefixed name belongs to no hosted owner; only BETA has its own.
+              ONTOS_GATEWAY_MODULE_API_KEY: 'unprefixed',
+              ONTOS_GATEWAY_MODULE_API_KEY_BETA: 'beta-only',
+              OUTBOX_WORKER_MAX_DELIVERIES: '2',
+              OUTBOX_WORKER_POLL_INTERVAL_MS: '25',
+              OUTBOX_WORKER_PROCESS_IDENTITY: 'absent-owner',
+            }),
+            ConfigProvider.fromEnv(),
+          ),
+        ),
+        Effect.forkChild,
+      );
+      const settled = yield* untilAlphaDeadAndBetaDone(
+        deliveryOutcomes(database, tenantId, workers),
+        alphaModule,
+        betaModule,
+      );
+      // One owner dead-letters every delivery, its sibling settles every one, the third claims nothing.
+      expect(settled).toEqual({
+        [alphaModule]: ['dead 2'],
+        [betaModule]: ['done 1'],
+        [gammaModule]: ['pending 0'],
+      });
+      expect(host.pollUnsafe()).toBeUndefined();
+      yield* Fiber.interrupt(host);
+      // No handler ever read another owner's credential or the unprefixed one.
+      expect([...new Set(yield* Ref.get(seen))]).toEqual([`${betaModule} beta-only`]);
+      expect(yield* Ref.get(seen)).toHaveLength(MESSAGES_PER_TOPIC);
     }),
   );
 });

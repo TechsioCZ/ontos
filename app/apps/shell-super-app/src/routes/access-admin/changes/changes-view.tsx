@@ -16,7 +16,7 @@ import { AsyncResult } from 'effect/reactivity';
 
 import { browserAtomRuntime } from '../../../runtime/browser-effect-runtime.ts';
 
-import { ChangeCells, ChangeRoleDiff, ChangeSkips } from './changes-diff.tsx';
+import { ChangeCells, ChangeDeclaration, ChangeRoleDiff, ChangeSkips } from './changes-diff.tsx';
 import { canConfirmPreview, canPreviewDecision, isBatchEligible } from './changes-model.ts';
 import type {
   ChangeDecision,
@@ -75,40 +75,52 @@ const ChangeDetails = ({ item }: { readonly item: ChangeItemView }) => {
   const unavailable = t('shell.accessAdmin.common.notAvailable');
   const none = t('shell.accessAdmin.common.none');
   return (
-    <dl className="grid gap-150 text-sm">
-      <dt>{t('shell.accessAdmin.changes.sourceCatalog')}</dt>
-      <dd>{item.catalogSnapshotId}</dd>
-      <dt>{t('shell.accessAdmin.changes.provenance')}</dt>
-      <dd>{item.provenance ?? unavailable}</dd>
-      <dt>{t('shell.accessAdmin.changes.suggestedRoles')}</dt>
-      <dd>{item.suggestedRoles.join(', ') || none}</dd>
-      <dt>{t('shell.accessAdmin.changes.affectedHolders')}</dt>
-      <dd>{item.affectedHolders.join(', ') || unavailable}</dd>
-      <dt>{t('shell.accessAdmin.changes.lineage')}</dt>
-      <dd>{item.lineage.join(', ') || none}</dd>
-      <dt>{t('shell.accessAdmin.changes.addedCells')}</dt>
-      <dd>
-        {item.addedCells.length === 0
-          ? none
-          : item.addedCells.map(({ cell, roleId }) => (
-              <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
-                <h4>{item.roleNames[roleId] ?? roleId}</h4>
-                <ChangeCells cells={[cell]} />
-              </div>
-            ))}
-      </dd>
-      <dt>{t('shell.accessAdmin.changes.removedCells')}</dt>
-      <dd>
-        {item.removedCells.length === 0
-          ? none
-          : item.removedCells.map(({ cell, roleId }) => (
-              <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
-                <h4>{item.roleNames[roleId] ?? roleId}</h4>
-                <ChangeCells cells={[cell]} />
-              </div>
-            ))}
-      </dd>
-    </dl>
+    <>
+      <ChangeDeclaration declaration={item.declaration} />
+      {item.status === 'pending' && item.addedCells.length === 0 && item.removedCells.length === 0 && (
+        <StatusText status="default">
+          {t(
+            item.suggestedRoles.length === 0
+              ? 'shell.accessAdmin.changes.noSuggestedRole'
+              : 'shell.accessAdmin.changes.acknowledgeOnly',
+          )}
+        </StatusText>
+      )}
+      <dl className="grid gap-150 text-sm">
+        <dt>{t('shell.accessAdmin.changes.sourceCatalog')}</dt>
+        <dd>{item.catalogSnapshotId}</dd>
+        <dt>{t('shell.accessAdmin.changes.provenance')}</dt>
+        <dd>{item.provenance ?? unavailable}</dd>
+        <dt>{t('shell.accessAdmin.changes.suggestedRoles')}</dt>
+        <dd>{item.suggestedRoles.join(', ') || none}</dd>
+        <dt>{t('shell.accessAdmin.changes.affectedHolders')}</dt>
+        <dd>{item.affectedHolders.join(', ') || unavailable}</dd>
+        <dt>{t('shell.accessAdmin.changes.lineage')}</dt>
+        <dd>{item.lineage.join(', ') || none}</dd>
+        <dt>{t('shell.accessAdmin.changes.addedCells')}</dt>
+        <dd>
+          {item.addedCells.length === 0
+            ? none
+            : item.addedCells.map(({ cell, roleId }) => (
+                <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
+                  <h4>{item.roleNames[roleId] ?? roleId}</h4>
+                  <ChangeCells cells={[cell]} />
+                </div>
+              ))}
+        </dd>
+        <dt>{t('shell.accessAdmin.changes.removedCells')}</dt>
+        <dd>
+          {item.removedCells.length === 0
+            ? none
+            : item.removedCells.map(({ cell, roleId }) => (
+                <div key={`${roleId}:${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`}>
+                  <h4>{item.roleNames[roleId] ?? roleId}</h4>
+                  <ChangeCells cells={[cell]} />
+                </div>
+              ))}
+        </dd>
+      </dl>
+    </>
   );
 };
 

@@ -1,6 +1,7 @@
 import { readSymmyMembershipCustomerFacts } from './membership-customer-facts.ts';
 import { SYMMY_FIXTURE_ROUTES } from '@app/shared-contracts/symmy';
 import { GatewayAuthenticationRequiredProblemSchema, GatewayForbiddenProblemSchema } from '@app/shared-contracts';
+import { AdmitSymmyJobPayloadSchema } from '@app/symmy-integration/api/admit-symmy-job-action';
 import { executeAdmitSymmyJobWithAuthorization } from '@app/symmy-integration/api/admit-symmy-job-action/client';
 import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '@app/symmy-integration/symmy-internal-contracts';
 import { executeAdmitSymmySyncWithAuthorization } from '@app/symmy-integration/api/admit-symmy-sync-action/client';
@@ -9,10 +10,16 @@ import { executeSymmyJobStatusWithAuthorization } from '@app/symmy-integration/a
 import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
 import { Array as EffectArray, Config, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import type { HttpClientError } from 'effect/http';
 
-import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
+import { failSymmyAdmissionUnresolved, settleSymmyAdmission } from './http-error-seam.ts';
+import { isSymmyReleaseNotForwarded, resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
+import { failSymmyUnavailable } from './unavailable.ts';
 
 import {
+  symmyAlreadyCommittedProblem,
+  symmyApprovalRequiredProblem,
+  symmyCommitUnresolvedProblem,
   symmyFixtureIntentConflictProblem,
   SymmyFixtureJobIdSchema,
   symmyFixtureJobNotFoundProblem,
@@ -29,7 +36,7 @@ import { mapSymmyPriceListPricesBatchRequest } from './price-lists-prices-batch-
 import { mapSymmyProductsBatchRequest } from './products-batch-public-contract.ts';
 import { readSymmyCustomerGroupDefinitionFacts } from './customer-group-batch-facts.ts';
 import { readSymmyPriceBatchFacts } from './price-batch-facts.ts';
-import { readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
+import { readSymmyProductCatalogFacts, readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
 import {
   acquireSymmyReadAssertion,
   mapSymmyOwnerReadProblem,
@@ -122,6 +129,69 @@ const verifySelectedSource = (
 const resolveRelayBase = (path: string) => resolveSymmyOwnerReleaseBase(path, symmyAudience);
 
 const priceGroupModule = 'pricing.price-group-catalog';
+/*
+ * Admission outcomes. A write may be sent again only after an answer that says it did not commit: the owner's own,
+ * or the relay's refusal to forward. Every other failure of a sent admission (commit uncertain, an owner failure, a
+ * lost, undeclared or unreadable response) leaves the original request unresolved, so the fallback of both matches
+ * is the non-retryable one.
+ */
+/** An approval that is needed is not a denial of the operation; the owner's reasons stay with the owner. */
+const refusalProblem = (code: string) =>
+  code === 'action_approval_required' ? symmyApprovalRequiredProblem : forbidden;
+/**
+ * A relay refusal reaches the generated client as a transport failure caused by the relay's own rejection. Only that
+ * cause, decoded as one of the relay's typed rejections, is read.
+ */
+const unansweredProblem = (reason: HttpClientError.HttpClientError['reason']) =>
+  Match.value(reason).pipe(
+    Match.tag('TransportError', ({ cause }) =>
+      isSymmyReleaseNotForwarded(cause) ? symmyUnavailableProblem : symmyCommitUnresolvedProblem,
+    ),
+    Match.orElse(() => symmyCommitUnresolvedProblem),
+  );
+const syncAdmissionProblem = (error: Effect.Error<ReturnType<typeof executeAdmitSymmySyncWithAuthorization>>) =>
+  Match.value(error).pipe(
+    Match.tag('AdmitSymmySyncActionAuthenticationProblem', () => authenticationRequired),
+    Match.tag('AdmitSymmySyncActionForbiddenProblem', ({ code }) => refusalProblem(code)),
+    Match.tag('AdmitSymmySyncActionIneligibleProblem', () => forbidden),
+    Match.tag('AdmitSymmySyncActionConflictProblem', () => symmyFixtureIntentConflictProblem),
+    Match.tag('AdmitSymmySyncActionInvalidProblem', () => symmyInvalidProblem),
+    Match.tag('AdmitSymmySyncActionAlreadyCommittedProblem', () => symmyAlreadyCommittedProblem),
+    Match.tag(
+      'AdmitSymmySyncActionNotFoundProblem',
+      'AdmitSymmySyncActionPreconditionProblem',
+      'AdmitSymmySyncActionUnavailableProblem',
+      () => symmyUnavailableProblem,
+    ),
+    Match.tag('HttpClientError', ({ reason }) => unansweredProblem(reason)),
+    Match.orElse(() => symmyCommitUnresolvedProblem),
+  );
+const jobAdmissionProblem = (error: Effect.Error<ReturnType<typeof executeAdmitSymmyJobWithAuthorization>>) =>
+  Match.value(error).pipe(
+    Match.tag('AdmitSymmyJobActionAuthenticationProblem', () => authenticationRequired),
+    Match.tag('AdmitSymmyJobActionForbiddenProblem', ({ code }) => refusalProblem(code)),
+    Match.tag('AdmitSymmyJobActionIneligibleProblem', 'AdmitSymmyJobRouteDeniedProblem', () => forbidden),
+    Match.tag(
+      'AdmitSymmyJobIntentConflictProblem',
+      'AdmitSymmyJobActionConflictProblem',
+      () => symmyFixtureIntentConflictProblem,
+    ),
+    Match.tag('AdmitSymmyJobActionInvalidProblem', () => symmyInvalidProblem),
+    Match.tag('AdmitSymmyJobPlanLimitProblem', () => ({
+      ...symmyInvalidProblem,
+      detail: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
+    })),
+    Match.tag('AdmitSymmyJobActionAlreadyCommittedProblem', () => symmyAlreadyCommittedProblem),
+    Match.tag(
+      'AdmitSymmyJobActionNotFoundProblem',
+      'AdmitSymmyJobActionPreconditionProblem',
+      'AdmitSymmyJobActionUnavailableProblem',
+      'AdmitSymmyJobPersistenceUnavailableProblem',
+      () => symmyUnavailableProblem,
+    ),
+    Match.tag('HttpClientError', ({ reason }) => unansweredProblem(reason)),
+    Match.orElse(() => symmyCommitUnresolvedProblem),
+  );
 const requireReadOperation = (
   route: typeof SymmyRouteContextResponseSchema.Type,
   moduleId: string,
@@ -146,7 +216,7 @@ const acquireScopedRouteContext = Effect.fn('SymmyGovernedDispatch.acquireScoped
   if (admission.acquireRouteAssertion !== undefined) {
     const current = yield* admission.acquireRouteAssertion(payload);
     if (current.compositionRevision !== admission.compositionRevision) {
-      return yield* unavailable();
+      return yield* failSymmyUnavailable('release_unavailable');
     }
     const baseUrl = yield* resolveRelayBase(current.apiBaseUrl);
     const scoped: SymmyOwnerAssertion = {
@@ -207,8 +277,9 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
  * here for the tenant of the admitted route. The price lists carry nothing more: the adapter reads the
  * catalog head right before each create. The price batch is authorized here (403 for a list the key may not write to) and carries what the owner holds
  * about each REVISE price, which the owner admission uses on the first admission only. The products carry the price
- * list each price group code names, read the same way. The customers carry nothing more: the route enrollment and
- * the route scope the owner admission reads give it the source and the selling legal entity.
+ * list each price group code names, read the same way, and the Variant ids Catalog holds for each named product, unless
+ * the key is one the route already admitted. The customers carry nothing more: the route enrollment and the route
+ * scope the owner admission reads give it the source and the selling legal entity.
  */
 const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* submitSource(
   request: Parameters<SymmyIngressDispatch['submit']>[0]['request'],
@@ -239,13 +310,19 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
       return yield* unavailable();
     }
     const products = yield* mapSymmyProductsBatchRequest({ products: request.products }, selected.route.tenantId);
-    return {
-      priceGroupFacts: yield* readSymmyProductPriceGroupFacts(
-        { admission, products, routeScope: selected.route },
-        newRequestIdentifier,
-      ),
+    // A key the route already admitted is answered from its saved job, so nothing is read from any owner for it.
+    if (selected.route.replayIdempotencyDigest !== undefined) {
+      return { priceGroupFacts: [], products };
+    }
+    const facts = { admission, products, routeScope: selected.route };
+    const source = {
+      priceGroupFacts: yield* readSymmyProductPriceGroupFacts(facts, newRequestIdentifier),
       products,
     };
+    return Option.match(yield* readSymmyProductCatalogFacts(facts, newRequestIdentifier), {
+      onNone: () => source,
+      onSome: (catalogFacts) => ({ ...source, catalogFacts }),
+    });
   }
   if ('priceBatch' in request) {
     if (selected === undefined) {
@@ -325,26 +402,23 @@ export const makeSymmyGovernedDispatch = (
       idempotencyKey: request.idempotencyKey ?? (yield* newRequestIdentifier),
       routeKey: request.route,
     }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+    const correlationId = yield* newRequestIdentifier;
+    const annotations = { correlationId, operation: 'integration.symmy.admit-symmy-sync' };
     const response = yield* executeAdmitSymmySyncWithAuthorization(
       payload,
       `Bearer ${Redacted.value(scoped.assertion)}`,
-      yield* newRequestIdentifier,
+      correlationId,
       {
         baseUrl: new URL(scoped.apiBaseUrl),
         compositionRevision: admission.compositionRevision,
         idempotencyKey: yield* newRequestIdentifier,
       },
-    ).pipe(
-      Effect.mapError((error) =>
-        Match.value(error._tag).pipe(
-          Match.when('AdmitSymmySyncActionAuthenticationProblem', () => authenticationRequired),
-          Match.when('AdmitSymmySyncActionForbiddenProblem', () => forbidden),
-          Match.when('AdmitSymmySyncActionConflictProblem', () => symmyFixtureIntentConflictProblem),
-          Match.when('AdmitSymmySyncActionInvalidProblem', () => symmyInvalidProblem),
-          Match.orElse(() => symmyUnavailableProblem),
-        ),
-      ),
-    );
+    ).pipe(settleSymmyAdmission(syncAdmissionProblem), Effect.annotateLogs(annotations));
+    // The owner answers one outcome per row. Any other count says nothing reliable about what committed.
+    const sent = 'stock' in request ? request.stock.length : request.customerGroups.length;
+    if (response.items.length !== sent) {
+      return yield* failSymmyAdmissionUnresolved('item_count_mismatch').pipe(Effect.annotateLogs(annotations));
+    }
     return response.items;
   }),
   poll: Effect.fn('SymmyGovernedDispatch.poll')(function* poll({
@@ -509,27 +583,21 @@ export const makeSymmyGovernedDispatch = (
     const selectedCode = selected === undefined ? Option.none<string>() : selected.selectedCode;
     const payload =
       'code' in request ? { ...basePayload, code: Option.getOrElse(selectedCode, () => request.code) } : basePayload;
+    // The client encodes before it sends, so a payload it cannot encode is refused here, while nothing is sent.
+    yield* Schema.encodeUnknownEffect(AdmitSymmyJobPayloadSchema)(payload).pipe(
+      Effect.catchTag('SchemaError', unavailable),
+    );
+    const annotations = { correlationId: requestIdentifier, operation: 'integration.symmy.admit-symmy-job' };
     const { jobId } = yield* executeAdmitSymmyJobWithAuthorization(
       payload,
       `Bearer ${Redacted.value(scopedAdmission.assertion)}`,
       requestIdentifier,
       { baseUrl, compositionRevision: admission.compositionRevision, idempotencyKey: transportKey },
-    ).pipe(
-      Effect.mapError((error) =>
-        Match.value(error._tag).pipe(
-          Match.when('AdmitSymmyJobActionAuthenticationProblem', () => authenticationRequired),
-          Match.whenOr('AdmitSymmyJobActionForbiddenProblem', 'AdmitSymmyJobRouteDeniedProblem', () => forbidden),
-          Match.when('AdmitSymmyJobIntentConflictProblem', () => symmyFixtureIntentConflictProblem),
-          Match.when('AdmitSymmyJobPlanLimitProblem', () => ({
-            ...symmyInvalidProblem,
-            detail: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
-          })),
-          Match.orElse(() => symmyUnavailableProblem),
-        ),
-      ),
-    );
+    ).pipe(settleSymmyAdmission(jobAdmissionProblem), Effect.annotateLogs(annotations));
     return yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId).pipe(
-      Effect.catchTag('SchemaError', unavailable),
+      Effect.catchTag('SchemaError', () =>
+        failSymmyAdmissionUnresolved('job_id_unreadable').pipe(Effect.annotateLogs(annotations)),
+      ),
     );
   }),
 });

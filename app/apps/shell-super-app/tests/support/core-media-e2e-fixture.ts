@@ -11,6 +11,7 @@ import {
   registerSystemWorkload,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
+import type { MediaRestoreHold } from '../../../../packages/core-runtime/src/media/restore-hold.ts';
 import { AccessDecisionLive } from '@app/core-runtime/access/enforcement';
 import { TenantAccessBootstrapLive } from '@app/core-runtime/access/bootstrap';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
@@ -80,6 +81,7 @@ import {
 import { bindLiveAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import type { OperationalScope } from '../../../../packages/core-runtime/src/operations/context.ts';
 import type { makeReadRuntime, ReadRuntimeService } from '../../../../packages/core-runtime/src/reads/runtime.ts';
+import { mediaRestoreHoldReleasedLayer } from '../../../../packages/core-runtime/src/testing/media-restore-hold.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { openModuleStateGate } from '../../../../packages/core-runtime/tests/support/open-module-state-gate.ts';
@@ -390,7 +392,7 @@ const openFaultInjection = (storage: OpenedStorage) =>
 // ---------------------------------------------------------------------------------------------
 
 export interface ShellRequest {
-  readonly actor: E2eActor | undefined;
+  readonly actor?: E2eActor | undefined;
   readonly body?: Uint8Array<ArrayBuffer> | string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly method: string;
@@ -865,7 +867,7 @@ const requireEnvironment = (ctx: { readonly skip: (note?: string) => void }, nam
 export const withMediaE2eWorld = <Value, Failure>(
   ctx: { readonly skip: (note?: string) => void },
   platform: E2ePlatform,
-  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure>,
+  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure, MediaRestoreHold>,
   options: { readonly contracts?: readonly unknown[]; readonly requires?: readonly string[] } = {},
 ) =>
   Effect.scoped(
@@ -946,5 +948,5 @@ export const withMediaE2eWorld = <Value, Failure>(
         tenantId,
         withStorage: (effect) => Effect.provideService(effect, ObjectStorage, storage.shellFacingStorage),
       });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, mediaRestoreHoldReleasedLayer))),
   );

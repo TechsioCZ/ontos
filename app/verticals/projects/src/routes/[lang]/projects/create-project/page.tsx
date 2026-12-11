@@ -28,6 +28,7 @@ import { executeCreateProject } from '../../../../api/create-project-action-clie
 import { executeProjectOwnerCandidates } from '../../../../api/project-owner-candidates-client.ts';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
+import { ownerCandidateOptions } from './owner-candidate-options.ts';
 import { OwnerLookupFailed } from './owner-lookup-failed.ts';
 import { CreateProjectRefused } from './refusals.ts';
 import { projectsI18nResources } from '../../../../i18n/resources';
@@ -86,11 +87,7 @@ const loadOwnerCandidates = Effect.fn('ProjectsPage.loadOwnerCandidates')(functi
         }),
     ),
   );
-  // Field-projected results may omit personal names. Never render an unnamed candidate.
-  const candidates = response.candidates.flatMap((candidate) =>
-    candidate.displayName === undefined ? [] : [{ label: candidate.displayName, value: candidate.principalId }],
-  );
-  return { candidates, input };
+  return { candidates: ownerCandidateOptions(response.candidates), input };
 });
 
 const ownerCandidates = browserAtomRuntime.fn(loadOwnerCandidates);

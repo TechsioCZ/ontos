@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -19,7 +21,7 @@ import {
   Schema,
 } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { HttpClient, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 
 import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { parseDatabaseConnectionPair } from '../../packages/core-runtime/src/db/config.ts';
@@ -33,7 +35,15 @@ import {
 } from '../../packages/core-runtime/src/db/schema.ts';
 import { moduleReleaseAssetWorkerName } from '../../packages/core-runtime/src/http/module-release-identity.ts';
 import { ACTIVE_APPLICATION_COMPOSITION_EDGE_KEY } from '../../packages/core-runtime/src/modules/active-application-composition-edge.ts';
-import { ActiveApplicationCompositionSnapshotSchema } from '../../packages/core-runtime/src/modules/active-application-composition.ts';
+import {
+  ActiveApplicationCompositionConfigLive,
+  ActiveApplicationCompositionService,
+  ActiveApplicationCompositionSnapshotSchema,
+  loadCheckedActiveApplicationComposition,
+} from '../../packages/core-runtime/src/modules/active-application-composition.ts';
+import { ActiveApplicationCompositionSourceLive } from '../../packages/core-runtime/src/modules/active-application-composition-source.node.ts';
+import { installedModuleKeysOf } from '../../packages/core-runtime/src/install/installation-runtime.ts';
+import { STAGE_MODULE_KEY } from '../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
 import {
   ApplicationCompositionAuthorityError,
   isApplicationCompositionDurableWorkDrained,
@@ -49,12 +59,23 @@ import {
   withApplicationCompositionPublicationLock,
 } from '../application-composition-authority-publication.mts';
 import {
+  ACTIVE_APPLICATION_COMPOSITION_POLICY,
+  deriveActiveApplicationCompositionSnapshot,
+} from '../active-application-composition.mts';
+import {
+  AUTHORIZATION_CATALOG_ARTIFACT_PATH,
+  AccessCatalogArtifactSchema,
+} from '../authorization-catalog-artifact.mts';
+import { scanAccessCatalogSource } from '../authorization-catalog.mts';
+import {
   InitialCutoverProviderError,
   verifyInitialCutoverProviderInventory,
 } from '../initial-composition-cutover-provider.mts';
 import { publishSnapshot } from '../publish-active-application-composition.mts';
 import { ZeropsPublicApiLive } from '../zerops-public-api.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
+import { withOwnerLocalImportSources } from '../stage-access-catalog.mts';
+import { releaseIntentArtifacts } from './support/release-composition.mts';
 
 const nativeLegacyOwners = Layer.unwrap(
   Effect.gen(function* nativeLegacyPublicationEvidence() {
@@ -1121,6 +1142,189 @@ it.live(
         revision: implementationOnly.composition.revision,
       });
       expect(database.executor).toBeDefined();
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(ApplicationCompositionAuthorityAdminDatabaseLive, nativeLegacyOwners, NodeServices.layer),
+      ),
+    ),
+);
+
+/**
+ * Published actions that no role can be granted, so the authorization catalog describes none of them, each with
+ * the file that declares it. A new one has to be classified here.
+ */
+const ACTIONS_WITHOUT_ROLE_GRANT = {
+  'commerce.customer-context.relay-counterparty-invitation-communication':
+    'verticals/commerce-customer-context/src/actions/relay-counterparty-invitation-communication.action.ts',
+  'commerce.customer-context.relay-portal-auth-communication-request':
+    'verticals/commerce-customer-context/src/actions/relay-portal-auth-communication-request.action.ts',
+  'integration.symmy.admit-symmy-job': 'verticals/symmy-integration/src/actions/admit-symmy-job.action.ts',
+  'integration.symmy.admit-symmy-sync': 'verticals/symmy-integration/src/actions/admit-symmy-sync.action.ts',
+};
+
+/**
+ * Described pages the Composition does not serve: each is a module's own home screen, which the Shell does not
+ * mount. Their capabilities open nothing in a release.
+ */
+const PAGES_THE_SHELL_DOES_NOT_MOUNT = [
+  'commerce.assortment: commerce.assortment.page.assortment-home',
+  'commerce.market-catalog: commerce.market-catalog.page.home',
+];
+
+/**
+ * Why no role can run them: a role is made of the capabilities that declarations name, and each of these
+ * actions declares a workload instead. The access gate refuses a person on a workload carrier with
+ * `deny.workload_only`, whatever roles that person holds (`access-enforcement-gate.test.ts`).
+ */
+const expectWorkloadOnlyActions = Effect.gen(function* readsWorkloadOnlyCarriers() {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const appRoot = fileURLToPath(new URL('../../', import.meta.url));
+  for (const [actionKey, file] of Object.entries(ACTIONS_WITHOUT_ROLE_GRANT)) {
+    const source = yield* fileSystem.readFileString(`${appRoot}${file}`);
+    const sources = yield* withOwnerLocalImportSources(appRoot, [{ file, source }]);
+    const moduleSources = new Map(sources.map((read) => [read.file, read.source] as const));
+    const { carriers } = scanAccessCatalogSource(source, file, moduleSources);
+    expect(
+      carriers.map(({ accessDeclaration, accessWorkload, entrypoint }) => ({
+        declaresCapability: accessDeclaration !== null,
+        declaresWorkload: accessWorkload !== null,
+        entrypointKey: entrypoint.entrypointKey,
+      })),
+    ).toEqual([{ declaresCapability: false, declaresWorkload: true, entrypointKey: actionKey }]);
+  }
+});
+
+it.live(
+  'a release of the reviewed intent is published, read back by the consumer and matches the shipped catalog and the installed set',
+  () =>
+    Effect.gen(function* provesReleaseReadback() {
+      const [runtimeUrl, adminUrl] = yield* Effect.all([
+        Config.String('DATABASE_URL'),
+        Config.String('DATABASE_ADMIN_URL'),
+      ]);
+      const connections = yield* parseDatabaseConnectionPair({
+        DATABASE_ADMIN_URL: adminUrl,
+        DATABASE_URL: runtimeUrl,
+      });
+      const observer = yield* makeCoreDatabase(connections.admin);
+      expect(yield* observer.executor.select().from(applicationCompositionAuthority)).toEqual([]);
+      yield* Effect.addFinalizer(() =>
+        observer.executor
+          .delete(applicationCompositionAuthority)
+          .where(eq(applicationCompositionAuthority.authorityKey, 'active'))
+          .pipe(Effect.orDie),
+      );
+
+      const { modules, shell } = yield* releaseIntentArtifacts;
+      const published = yield* deriveActiveApplicationCompositionSnapshot({
+        environment: 'stage',
+        modules,
+        observedAt: yield* DateTime.now,
+        shell,
+        validity: ACTIVE_APPLICATION_COMPOSITION_POLICY.validity,
+      });
+
+      // One in-memory value stands for the provider's storage; the publisher writes it and the consumer reads it.
+      let stored: string | undefined;
+      const answer = () =>
+        stored === undefined ? new Response(null, { status: 404 }) : new Response(stored, { status: 200 });
+      const publisherStorage = HttpClient.make((request, url) =>
+        Effect.sync(() => {
+          expect(url.href).toBe(KV_URL);
+          if (request.method !== 'PUT') {
+            return HttpClientResponse.fromWeb(request, answer());
+          }
+          stored = Match.value(request.body).pipe(
+            Match.tag('Uint8Array', (body) => new TextDecoder().decode(body.body)),
+            Match.orElse(() => ''),
+          );
+          return HttpClientResponse.fromWeb(request, Response.json({ success: true }));
+        }),
+      );
+      yield* publishSnapshot(published, Option.none(), initialCutoverProvider(undefined, false).proof, {
+        retainedModuleAppIds: [],
+        revision: null,
+        shellMode: 'fresh',
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.succeed(HttpClient.HttpClient, publisherStorage),
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({
+                CLOUDFLARE_API_TOKEN: 'publication-native-kv-token',
+                DATABASE_ADMIN_URL: adminUrl,
+                DATABASE_URL: runtimeUrl,
+                ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: KV_URL,
+              }),
+            ),
+          ),
+        ),
+      );
+
+      const consumerFetch: typeof globalThis.fetch = (input) => {
+        expect(new Request(input).url).toBe(KV_URL);
+        return Promise.resolve(answer());
+      };
+      const { catalog, snapshot: consumed } = yield* ActiveApplicationCompositionService.pipe(
+        Effect.flatMap(loadCheckedActiveApplicationComposition),
+        Effect.provide(
+          ActiveApplicationCompositionConfigLive.pipe(
+            Layer.provide(ActiveApplicationCompositionSourceLive),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(Layer.succeed(FetchHttpClient.Fetch, consumerFetch)),
+            Layer.provide(
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: KV_URL })),
+            ),
+          ),
+        ),
+      );
+      const [authority] = yield* observer.executor.select().from(applicationCompositionAuthority);
+      expect(authority).toMatchObject({ phase: 'active', revision: consumed.composition.revision });
+      expect(consumed.composition.revision).toBe(published.composition.revision);
+
+      const shipped = yield* Schema.decodeEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(
+        readFileSync(new URL(`../../${AUTHORIZATION_CATALOG_ARTIFACT_PATH}`, import.meta.url), 'utf-8'),
+      );
+      const installed = installedModuleKeysOf([STAGE_MODULE_KEY], shipped.modules);
+      expect(catalog.moduleIds).toHaveLength(modules.length);
+      // Everything a stage installation installs is either served by this Composition or is Core's own.
+      expect(
+        installed.filter((id) => !id.startsWith('core.') && !catalog.moduleIds.some((active) => active === id)),
+      ).toEqual([]);
+      const withoutDescriptor: string[] = [];
+      const unserved: string[] = [];
+      for (const contract of catalog.contracts) {
+        const { actions, api, shellContributions } = contract.manifest.publicSurface;
+        const declared = shipped.modules.find(({ moduleId }) => moduleId === contract.manifest.module.id);
+        expect(declared).toBeDefined();
+        const keysOf = (role: string): readonly string[] =>
+          (declared?.descriptors ?? []).flatMap(({ entrypoint }) =>
+            entrypoint.role === role ? [String(entrypoint.entrypointKey)] : [],
+          );
+        const publishedActions = new Set(actions.map(({ actionKey }): string => actionKey));
+        const publishedApi = new Set(api.map(({ key }): string => key));
+        const publishedPages = new Set(
+          shellContributions.pages.map(({ entrypoint }): string => entrypoint.entrypointKey),
+        );
+        const publishedSearch = new Set(
+          shellContributions.search.map(({ entrypoint }): string => entrypoint.entrypointKey),
+        );
+        // A Read's catalog key carries an `.api.` segment that its published HTTP key does not.
+        unserved.push(
+          ...[
+            ...keysOf('action').filter((key) => !publishedActions.has(key)),
+            ...keysOf('api').filter((key) => !publishedApi.has(key.replace('.api.', '.'))),
+            ...keysOf('page').filter((key) => !publishedPages.has(key)),
+            ...keysOf('search').filter((key) => !publishedSearch.has(key)),
+          ].map((key) => `${contract.manifest.module.id}: ${key}`),
+        );
+        const described = new Set(keysOf('action'));
+        withoutDescriptor.push(...[...publishedActions].filter((key) => !described.has(key)));
+      }
+      expect(unserved).toEqual(PAGES_THE_SHELL_DOES_NOT_MOUNT);
+      expect(withoutDescriptor.toSorted()).toEqual(Object.keys(ACTIONS_WITHOUT_ROLE_GRANT));
+      yield* expectWorkloadOnlyActions;
     }).pipe(
       Effect.provide(
         Layer.mergeAll(ApplicationCompositionAuthorityAdminDatabaseLive, nativeLegacyOwners, NodeServices.layer),

@@ -17,6 +17,7 @@ import {
 import { PrivacyApplicabilityBusinessFactAuthority } from './privacy-applicability-business-fact-authority-service.ts';
 import type { PrivacyApplicabilityBusinessFactAuthorityService } from './privacy-applicability-business-fact-authority-service.ts';
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
+import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
 import type {
   PrivacyEligibilityRecord,
   PrivacyOperationRepositoryService,
@@ -25,7 +26,6 @@ import type {
 import {
   PrivacyActionAuditEvidenceSchema,
   PrivacyActionErrorSchema,
-  PrivacyActionRejected,
   completePrivacyAction,
   privacyActionDomainEvents,
   requirePrivacyActionScope,
@@ -53,8 +53,13 @@ const handleEvaluateProcessingEligibility = Effect.fn('EvaluateProcessingEligibi
         tenantId: scope.tenantId,
       })
       .pipe(
+        // No authority answer means nothing was evaluated: unavailable like the Read, never a rejection.
         Effect.mapError(
-          (error) => new PrivacyActionRejected({ code: 'privacy_action_rejected', reason: error.reason }),
+          (error) =>
+            new PrivacyOperationPersistenceError({
+              code: 'privacy_operation_persistence_unavailable',
+              reason: error.reason,
+            }),
         ),
       );
     const resolved: ResolvedPrivacyEligibilityInputs = yield* context.services.resolveEligibilityInputs(

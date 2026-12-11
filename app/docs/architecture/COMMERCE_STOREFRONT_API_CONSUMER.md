@@ -29,7 +29,8 @@ The examples are fictional and are not evidence that a route works in a deployme
    `Ontos-Channel`. Customer routes also need `Ontos-Customer-Session`
    ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes ignore it.
 4. Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (1 to 200 characters, no control
-   characters); a `GET` takes none. Keep the key for the same intent. Only `POST`, `PUT` and `PATCH` carry a
+   characters); a `GET` takes none. Keep the key for the same intent, and use a fresh random key for each visitor and
+   each new [Guest session](./COMMERCE_STOREFRONT_API.md#guest-session). Only `POST`, `PUT` and `PATCH` carry a
    JSON body, with `Content-Length`, and a new invitation delivery carries none.
 5. A `PATCH`, `PUT` or `DELETE` of a versioned resource (a saved address, the default addresses), the set and
    clear of the payment term preference, the change of a Consent, and a new delivery or the revoke of an invitation
@@ -61,15 +62,16 @@ Swagger UI at `/commerce-storefront-api-api/storefront/v1/docs`; the same docume
 
 ### Headers and answers
 
-| Request header           | When                                                                                 |
-| ------------------------ | ------------------------------------------------------------------------------------ |
-| `Authorization`          | always, `Bearer <access token>`                                                      |
-| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                              |
-| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                  |
-| `Idempotency-Key`        | every change method; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it              |
-| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it        |
-| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent |
-| `traceparent`            | optional, W3C Trace Context version 00                                               |
+| Request header           | When                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------- |
+| `Authorization`          | always, `Bearer <access token>`                                                        |
+| `Ontos-Channel`          | always, `B2C` or `B2B`; it must be one the route admits                                |
+| `Ontos-Customer-Session` | customer routes: the Commerce Portal session cookie                                    |
+| `Ontos-Guest-Session`    | optional, Variant price and availability: a `guestSessionRef` of `POST guest-sessions` |
+| `Idempotency-Key`        | every change method; `428` `ACTION_IDEMPOTENCY_KEY_REQUIRED` without it                |
+| `If-Match`               | a change of a versioned resource; `428` `ACTION_REVISION_REQUIRED` without it          |
+| `x-correlation-id`       | optional, at most 128 of `A-Z a-z 0-9 _ . : -`; answered back, generated when absent   |
+| `traceparent`            | optional, W3C Trace Context version 00                                                 |
 
 | Answer                           | Meaning                                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -138,21 +140,20 @@ again. No answer ever carries the recipient, the secret or the reason behind a s
 
 ## What the OpenAPI document does not tell you
 
-The document states the request headers (`Ontos-Channel` and the correlation headers on all 48 operations,
-`Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 23 changes, `If-Match` on 17 of them),
-one Bearer scheme, and the `x-ontos-*` facts of each route. Six changes read an `If-Match` they never use, and a
+The document states the request headers (`Ontos-Channel` and the correlation headers on all 52 operations,
+`Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 25 changes, `If-Match` on 17 of them),
+one Bearer scheme, and the `x-ontos-*` facts of each route. Eight changes read an `If-Match` they never use, and a
 malformed one is `400`, without declaring it
 ([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). This is what the document still leaves out.
 The interface is as shipped and is frozen
 ([ADR-0037, As built](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#as-built)); a
 difference below is a fact of the shipped routes, not an agreement to change them.
 
-**Which statuses a route can answer.** All 48 operations declare the same 13 error statuses (`400`, `401`, `403`,
+**Which statuses a route can answer.** All 52 operations declare the same 13 error statuses (`400`, `401`, `403`,
 `404`, `409`, `412`, `413`, `422`, `428`, `429`, `500`, `503`, `504`) as `application/problem+json`, the public reads
 included. Read the operation's `x-ontos-error-codes` instead: it lists the codes the route can answer, and the
 [catalogue](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) gives each code its status.
-The 25 reads list none of the `ACTION_*` revision, idempotency or commit codes. The 23 change operations all list the
-idempotency, commit and `ACTION_REVISION_CONFLICT` codes, and 17 of them `ACTION_REVISION_REQUIRED` (the saved address
+The 27 reads list none of the `ACTION_*` revision, idempotency or commit codes. The 23 changes of a signed-in customer all list the idempotency, commit and `ACTION_REVISION_CONFLICT` codes, and 17 of them `ACTION_REVISION_REQUIRED` (the saved address
 and default address changes, a new delivery and a revoke of an invitation, the payment term preference set and
 clear, and the Consent change). A path or method the API does not publish is answered by the framework with an empty
 `404`, no body and no `Content-Type`, which is no Problem Details and in no operation.
@@ -224,6 +225,7 @@ or format (#1415).
 | Product list and detail                                | Published for anonymous `B2C` visitors only                                                                                                          |
 | Product browsing of a signed-in customer               | Not published; visibility for it is undecided                                                                                                        |
 | Display price (before Tax, no Quotation)               | Routes published, `B2C` only; owner gate #895 open; no `B2B`                                                                                         |
+| Guest session                                          | `POST guest-sessions`, `B2C`; optional on the Variant price and availability ([Guest session](./COMMERCE_STOREFRONT_API.md#guest-session))           |
 | Guest Quotation                                        | Not published                                                                                                                                        |
 | Availability                                           | Own route per Variant (`…/variants/{variantId}/availability`), `B2C`; needs `locale`, `quantity` and `unitId`; production is `INDETERMINATE`         |
 | Content and media                                      | Content reads published for anonymous `B2C` visitors (a text by use key, a Product's and a Variant's text, uses, changes); no media                  |
@@ -281,6 +283,7 @@ and the #1427 acceptance rows it asserts; the last entry of each route is its ne
 | `counterparty-profile.read`                        | GET `/commerce-storefront-api-api/storefront/v1/counterparties/:counterpartyId/profiles/:profileId`                               | B2B      | Blocked on owner | #327, #328                | `commerce-storefront-counterparty.test.ts` (ID-08, RD-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                                        |
 | `customer-enrollment-detail.read`                  | GET `/commerce-storefront-api-api/storefront/v1/customer-enrollments/:attemptId`                                                  | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (RD-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                             |
 | `customer-enrollments.start`                       | POST `/commerce-storefront-api-api/storefront/v1/customer-enrollments`                                                            | B2C      | Available        | none                      | `verticals/commerce-storefront-api/tests/unit/storefront-registered-access.test.ts` (ACT-01, ACT-05); `verticals/commerce-customer-context/tests/integration/enrollment-journeys-http.test.ts` (ACT-05); `commerce-storefront-refusals.test.ts` (ID-03, RD-08) |
+| `guest-sessions.issue`                             | POST `/commerce-storefront-api-api/storefront/v1/guest-sessions`                                                                  | B2C      | Available        | none                      | `commerce-storefront-price.test.ts` (ID-06, RD-04); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                                      |
 | `invitation-acceptance.accept`                     | PUT `/commerce-storefront-api-api/storefront/v1/invitations/:invitationId/acceptance`                                             | B2B      | Blocked on owner | #328                      | `commerce-storefront-invitation-acceptance.test.ts` (ACT-06); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                                                                                                                                     |
 | `markets.list`                                     | GET `/commerce-storefront-api-api/storefront/v1/markets`                                                                          | B2C, B2B | Available        | none                      | `commerce-storefront-price.test.ts` (ID-09); `commerce-storefront-refusals.test.ts` (ID-03, RD-08)                                                                                                                                                             |
 | `me.read`                                          | GET `/commerce-storefront-api-api/storefront/v1/me`                                                                               | B2C, B2B | Blocked on owner | #325, #328                | `commerce-storefront-api-context.test.ts` (ID-04, RD-06); `commerce-storefront-counterparty.test.ts` (ID-08); `commerce-storefront-permission-context.test.ts` (ID-07); `commerce-storefront-refusals.test.ts` (ID-03, ID-04, RD-08)                           |
@@ -354,6 +357,7 @@ is a selector the owner checks, never proof.
 | Routes                                                   | Acting person      | Subject and Market selectors                                                  | Deciding owners                                |
 | -------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------- |
 | `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId`                                   | Customer Context, Market Catalog               |
+| `guest-sessions.issue`                                   | None (Guest)       | none                                                                          | Customer Context                               |
 | `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`                                    | Assortment (with Market Catalog), Catalog      |
 | `products.availability`                                  | None (Guest)       | `productId`, `variantId`; `locale`, `quantity`, `unitId`; optional `marketId` | Availability (with Inventory)                  |
 | `products.price`                                         | None (Guest)       | the same                                                                      | Customer Context, Catalog, Pricing             |
@@ -363,8 +367,9 @@ is a selector the owner checks, never proof.
 | `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`                                    | Customer Context                               |
 | `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`                                                 | Customer Context, then Payment Term Catalog    |
 
-A Market is chosen only on the context and Product routes. No route takes a Cart, Order or Guest
-session reference.
+A Market is chosen only on the context and Product routes. No route takes a Cart or Order reference.
+`products.price` and `products.availability` optionally take a Guest session in `Ontos-Guest-Session`; one that
+Customer Context does not hold current is `400` `REQUEST_INVALID`.
 
 ## Errors and recovery
 
@@ -495,5 +500,6 @@ token still spends it. Either answers 429 `REQUEST_LIMIT_EXCEEDED`: wait the
 ## Not covered by this API
 
 Guest Checkout without registration or Commerce Portal login remains a Launch requirement for later
-steps (#341). The edge creates, accepts and forwards no Guest session or evidence today. Browser
+steps (#341). A [Guest session](./COMMERCE_STOREFRONT_API.md#guest-session) serves the price and availability only; it
+is no Guest Checkout. Browser
 sessions, cookies and customer screens belong to the storefront (D25).

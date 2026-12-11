@@ -308,11 +308,12 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
     executePublishedContentSetWithAuthorization(payload, credential, channel.correlationId, options),
     mapContentReadFailure('set'),
   );
-  const decided = yield* decideProducts(
-    channel,
-    query.marketId,
-    answer.entries.flatMap((entry) => [...namedCatalog(entry).productIds]),
-  );
+  // The subjects come first: only they decide whether an entry is dropped from a page that may claim completeness,
+  // and a page has fewer of them than the visibility budget holds.
+  const decided = yield* decideProducts(channel, query.marketId, [
+    ...answer.entries.flatMap((entry) => [...namedCatalog(entry.use).productIds]),
+    ...answer.entries.flatMap((entry) => [...namedCatalog(entry).productIds]),
+  ]);
   const shown = shownProducts(decided);
   const nextCursor =
     answer.nextCursor === undefined ? undefined : yield* sealContentCursor(key, binding, answer.nextCursor);

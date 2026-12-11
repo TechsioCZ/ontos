@@ -160,6 +160,7 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'counterparty-profile.read': declared('counterparty-profile.read'),
       'customer-enrollment-detail.read': declared('customer-enrollment-detail.read'),
       'customer-enrollments.start': declared('customer-enrollments.start'),
+      'guest-sessions.issue': declared('guest-sessions.issue'),
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
       'markets.list': declared('markets.list'),
       'me.read': declared('me.read'),

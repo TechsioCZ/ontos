@@ -1,8 +1,13 @@
-import { GatewayInternalProblemSchema, GatewayUnavailableProblemSchema } from '@app/shared-contracts';
+import {
+  GatewayForbiddenProblemSchema,
+  GatewayInternalProblemSchema,
+  GatewayUnavailableProblemSchema,
+} from '@app/shared-contracts';
 import { AdmitSymmySyncActionUnavailableProblemSchema } from '@app/symmy-integration/api/admit-symmy-sync-action';
 import { Effect, Option, Schema } from 'effect';
 
 import {
+  SymmyCommitUnresolvedProblemSchema,
   SymmyStockDependencyNotReadyProblemSchema,
   SymmyStockInputProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,
@@ -11,9 +16,11 @@ import {
 
 const unavailable = Schema.Union([GatewayUnavailableProblemSchema, SymmyUnavailableProblemSchema]);
 export const syncNegativeResponseSchemas = {
+  forbidden: GatewayForbiddenProblemSchema,
   stockDependency: SymmyStockDependencyNotReadyProblemSchema,
   stockInput: SymmyStockInputProblemSchema,
   unavailable,
+  unresolved: SymmyCommitUnresolvedProblemSchema,
 };
 
 const phaseSchema = Schema.Literals([
@@ -33,6 +40,8 @@ const envelopeSchema = Schema.Struct({
   retryable: Schema.optionalKey(Schema.Unknown),
 });
 const tagSchema = Schema.Union([
+  GatewayForbiddenProblemSchema.fields._tag,
+  SymmyCommitUnresolvedProblemSchema.fields._tag,
   GatewayInternalProblemSchema.fields._tag,
   GatewayUnavailableProblemSchema.fields._tag,
   SymmyUnavailableProblemSchema.fields._tag,

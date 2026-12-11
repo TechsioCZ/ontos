@@ -86,6 +86,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLE_INVENTORY = [
   'customer_profile_ico_target_inventory',
   'customer_setting_revisions',
   'guest_retail_attributions',
+  'guest_sessions',
   'market_bootstrap_policy_candidate_generations',
   'market_bootstrap_policy_candidate_revisions',
   'market_retirement_reservations',
@@ -1178,6 +1179,31 @@ const guestRetailAttributions = commerceCustomerContextSchema.table.withRLS(
   ],
 );
 
+/** One Guest session of one Storefront: identity, issue and expiry time and revision, and nothing about a person. */
+export const guestSessions = commerceCustomerContextSchema.table.withRLS(
+  'guest_sessions',
+  {
+    guestSessionId: uuid('guest_session_id').defaultRandom().primaryKey(),
+    ...scopeColumns(),
+    currentRevision: integer('current_revision').default(1).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    storefrontAppId: text('storefront_app_id').notNull(),
+    ...operationAttribution(),
+  },
+  (table) => [
+    scopeIdentity('ccc_guest_sessions_scope_id_uk', table, table.guestSessionId),
+    trimmed('ccc_guest_sessions_storefront_ck', table.storefrontAppId),
+    check('ccc_guest_sessions_lifetime_ck', sql`${table.expiresAt} > ${table.issuedAt}`),
+    check(
+      'ccc_guest_sessions_revision_ck',
+      sql`${table.currentRevision} = case when ${table.revokedAt} is null then 1 else 2 end`,
+    ),
+    ...scopedPolicies('ccc_guest_sessions_scope', table),
+  ],
+);
+
 export const customerGroups = commerceCustomerContextSchema.table.withRLS(
   'customer_groups',
   {
@@ -1613,6 +1639,8 @@ export const customerPaymentTermEntitlements = commerceCustomerContextSchema.tab
 const paymentTermRetirementReservations = commerceCustomerContextSchema.table.withRLS(
   'payment_term_retirement_reservations',
   {
+    /** The key the retirement attempt reserved under; null for a caller that holds no Catalog term lock. */
+    creationKey: text('creation_key'),
     paymentTermRetirementReservationId: uuid('payment_term_retirement_reservation_id').defaultRandom().primaryKey(),
     ...scopeColumns(),
     effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
@@ -1642,6 +1670,7 @@ const paymentTermRetirementReservations = commerceCustomerContextSchema.table.wi
       sql`${table.lifecycle} in ('RESERVED', 'COMMITTED', 'RELEASED')`,
     ),
     optionalTrimmed('ccc_payment_term_retirement_reservations_reason_ck', table.reason),
+    optionalTrimmed('ccc_payment_term_retirement_reservations_creation_key_ck', table.creationKey),
     ...scopedPolicies('ccc_payment_term_retirement_reservations_scope', table),
   ],
 );
@@ -3443,6 +3472,7 @@ const commerceCustomerContextDatabaseSchema = {
   customerSourceRouteHistory,
   gatewayAssertionRedemptions,
   guestRetailAttributions,
+  guestSessions,
   marketBootstrapPolicyCandidateGenerations,
   marketBootstrapPolicyCandidateRevisions,
   marketBootstrapPolicyRevisions,
@@ -3520,6 +3550,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLES = [
   customerProfiles,
   customerSettingRevisions,
   guestRetailAttributions,
+  guestSessions,
   marketBootstrapPolicyCandidateGenerations,
   marketBootstrapPolicyCandidateRevisions,
   marketRetirementReservations,

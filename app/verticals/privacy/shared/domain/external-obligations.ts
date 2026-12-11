@@ -115,7 +115,7 @@ const statesAnEffect = new Set<ExternalObligationStatus>(['ACHIEVED', 'PARTIAL']
  * holder or one affected scope of THIS obligation. A reference the obligation names itself by (its approval, subject,
  * scope, holder and provenance) existed before any effect, so it may be carried but never counts.
  */
-const effectRefsOf = (obligation: ExternalObligation): readonly string[] => {
+const effectsOf = (obligation: ExternalObligation): readonly ExternalObligationEvidence[] => {
   const ownRefs = new Set<string | null>([
     obligation.measureId,
     obligation.obligationId,
@@ -132,18 +132,34 @@ const effectRefsOf = (obligation: ExternalObligation): readonly string[] => {
   const targets = new Set(
     [obligation.roleHolder.holderRef, ...obligation.affectedScopeRefs].filter((ref) => ref !== null),
   );
-  return obligation.evidence.flatMap(({ issuerRef, kind, observedAt, ref, targetRef }) =>
-    kind === 'EXECUTION_EFFECT' &&
-    !ownRefs.has(ref) &&
-    observedAt !== null &&
-    issuerRef !== null &&
-    issuers.has(issuerRef) &&
-    targetRef !== null &&
-    targets.has(targetRef)
-      ? [ref]
-      : [],
+  return obligation.evidence.filter(
+    ({ issuerRef, kind, observedAt, ref, targetRef }) =>
+      kind === 'EXECUTION_EFFECT' &&
+      !ownRefs.has(ref) &&
+      observedAt !== null &&
+      issuerRef !== null &&
+      issuers.has(issuerRef) &&
+      targetRef !== null &&
+      targets.has(targetRef),
   );
 };
+
+/**
+ * Whether the effects close the WHOLE obligation and not only a part of it (#1790): an effect for every affected scope, or
+ * one about the role holder as a whole. A holder effect among `heldRefs` was already there while the obligation was not
+ * achieved, so it showed only a part.
+ */
+const closesEveryScope = (obligation: ExternalObligation, heldRefs: ReadonlySet<string> = new Set()): boolean => {
+  const effects = effectsOf(obligation);
+  const targets = new Set(effects.map(({ targetRef }) => targetRef));
+  return (
+    effects.some(({ ref, targetRef }) => targetRef === obligation.roleHolder.holderRef && !heldRefs.has(ref)) ||
+    obligation.affectedScopeRefs.every((scopeRef) => targets.has(scopeRef))
+  );
+};
+
+const PARTLY_EVIDENCED =
+  'An achieved execution result requires execution effect evidence for every affected scope or a new one about the role holder as a whole';
 
 const untypedEffectOf = (obligation: ExternalObligation): boolean =>
   obligation.evidence.some(
@@ -176,9 +192,10 @@ const invariantIssueOf = (input: ExternalObligation): string | undefined => {
   if (untypedEffectOf(input)) {
     return 'Execution effect evidence requires its issuer, target and observation time';
   }
-  return statesAnEffect.has(input.executionStatus) && effectRefsOf(input).length === 0
-    ? 'An achieved or partial execution result requires execution effect evidence from the role holder or the responsible owner of its exact target'
-    : undefined;
+  if (statesAnEffect.has(input.executionStatus) && effectsOf(input).length === 0) {
+    return 'An achieved or partial execution result requires execution effect evidence from the role holder or the responsible owner of its exact target';
+  }
+  return input.executionStatus === 'ACHIEVED' && !closesEveryScope(input) ? PARTLY_EVIDENCED : undefined;
 };
 
 /**
@@ -236,12 +253,24 @@ const revisionIssueOf = (current: ExternalObligation, next: ExternalObligation):
   if (!current.evidence.every((entry) => next.evidence.some((kept) => sameEvidence(entry, kept)))) {
     return 'A revision keeps every earlier evidence reference';
   }
+  // an acknowledgement or another scope's effect does not become an effect elsewhere by being declared again
+  if (
+    next.evidence.some(({ kind, ref, targetRef }) => {
+      const earlier = current.evidence.filter((entry) => entry.ref === ref);
+      return earlier.length > 0 && !earlier.some((entry) => entry.kind === kind && entry.targetRef === targetRef);
+    })
+  ) {
+    return 'A reference already held cannot be declared again with another kind or target';
+  }
   // what was already held may be the acknowledgement of the request, or may have proven only a part
   const held = new Set([...current.evidence.map(({ ref }) => ref), ...current.provenanceRefs]);
-  return statesMoreEffect(current.executionStatus, next.executionStatus) &&
-    effectRefsOf(next).every((ref) => held.has(ref))
-    ? 'A newly stated effect requires evidence the obligation did not already hold'
-    : undefined;
+  if (!statesMoreEffect(current.executionStatus, next.executionStatus)) {
+    return undefined;
+  }
+  if (effectsOf(next).every(({ ref }) => held.has(ref))) {
+    return 'A newly stated effect requires evidence the obligation did not already hold';
+  }
+  return next.executionStatus === 'ACHIEVED' && !closesEveryScope(next, held) ? PARTLY_EVIDENCED : undefined;
 };
 
 /**
@@ -266,6 +295,8 @@ export const assessExternalObligations = (obligations: readonly ExternalObligati
     if (
       !obligation.roleHolder.holderKnown ||
       !terminalExecution.has(obligation.executionStatus) ||
+      // a record stored before every scope had to be evidenced is not read as done
+      (obligation.executionStatus === 'ACHIEVED' && !closesEveryScope(obligation)) ||
       !deliveryComplete(obligation.notificationStatus) ||
       !deliveryComplete(obligation.forwardingStatus)
     ) {

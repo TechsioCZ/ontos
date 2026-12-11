@@ -35,6 +35,7 @@ const REGISTRATIONS = [
   'src/generated-reads/asset-current.ts',
   'src/generated-reads/asset-download.ts',
   'src/generated-reads/asset-metadata.ts',
+  'src/modules/actions/change-document-link.action.ts',
   'src/modules/actions/confirm-asset.action.ts',
   'src/modules/actions/rename-display-filename.action.ts',
   'src/modules/actions/upload-asset.action.ts',
@@ -92,7 +93,19 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
       Effect.gen(function* noGateCalls() {
         const sources = yield* mediaSources;
         // The sources import nothing from the access engine; the declaration shape comes from the entrypoint helpers.
-        forbid(sources, 'an access engine import', /from\s+['"][^'"]*\/access\/[^'"]*['"]/u, 'code');
+        // The download alone asks which admitted branch it runs in (#1791): a fact about the gate's own admission,
+        // used to narrow the document owner workload to linked assets, never to allow what the gate refused.
+        const branchFact = "import { readScopedAdmittedWorkload } from '../access/enforcement/workload-admission.ts';";
+        forbid(
+          sources.map(([file, code]) =>
+            file === 'src/generated-reads/asset-download.ts'
+              ? ([file, code.replace(branchFact, '')] as const)
+              : ([file, code] as const),
+          ),
+          'an access engine import',
+          /from\s+['"][^'"]*\/access\/[^'"]*['"]/u,
+          'code',
+        );
         forbid(sources, 'an AccessDecision', /AccessDecision/u);
         forbid(sources, 'a gate call', /\.\s*decide(?:Many)?\s*\(/u);
         forbid(sources, 'a decision outcome', /['"](?:ALLOWED|DENIED|NEEDS_APPROVAL)['"]/u, 'code');

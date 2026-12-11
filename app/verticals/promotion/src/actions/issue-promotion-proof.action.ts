@@ -5,13 +5,12 @@ import type { ActionCollectorError, ActionHandlerContext } from '@app/core-runti
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { PromotionIssuedProofSchema, PromotionProofIdSchema } from '../../shared/apis/preview-promotions.ts';
+import type { PromotionProofHandleSchema } from '../../shared/apis/preview-promotions.ts';
 import {
-  PromotionEvaluationRequestSchema,
-  PromotionIssuedProofSchema,
-  PromotionProofHandleSchema,
-  PromotionProofIdSchema,
-} from '../../shared/apis/preview-promotions.ts';
-import { PromotionDeliveryMethodRefSchema } from '../../shared/resources/promotion.ts';
+  IssuePromotionProofPayloadSchema,
+  IssuePromotionProofResultSchema,
+} from '../../shared/domain/promotion-proof-issue.ts';
 import { promotionEvaluationFactory, PromotionEvaluationFailure } from '../services/evaluation.service.ts';
 import type { PromotionExternalFactSource } from '../services/evaluation.service.ts';
 import { PromotionPersistenceUnavailable, PromotionStateConflict } from '../services/persistence.service.ts';
@@ -31,18 +30,6 @@ import {
 } from '../services/proof.service.ts';
 
 const MODULE_KEY = 'commerce.promotion';
-const reason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), Schema.isTrimmed());
-export const IssuePromotionProofPayloadSchema = Schema.Union([
-  Schema.Struct({ reason, request: PromotionEvaluationRequestSchema, stage: Schema.Literal('MERCHANDISE') }),
-  Schema.Struct({
-    merchandiseProofId: PromotionProofIdSchema,
-    reason,
-    request: PromotionEvaluationRequestSchema,
-    selectedOffer: PromotionDeliveryMethodRefSchema,
-    stage: Schema.Literal('SHIPPING'),
-  }),
-]);
-const IssuePromotionProofResultSchema = PromotionProofHandleSchema;
 const ProofAuditSchema = Schema.Struct({
   generation: Schema.Int,
   proofId: PromotionProofIdSchema,
@@ -70,17 +57,14 @@ export const handleIssuePromotionProof = Effect.fn('IssuePromotionProofAction.ha
   typeof ActionErrorSchema.Type | ActionCollectorError,
   SecureRandom.SecureRandom | PromotionExternalFactSource
 > {
+  const { evaluation, proofPort } = yield* context.services.withPricingBasis(payload.pricingBasis);
   yield* context.services.persistence.lockForWrite;
   const crypto = yield* SecureRandom.SecureRandom;
   const proofId = yield* crypto.uuidV4();
   const calculation =
     payload.stage === 'MERCHANDISE'
-      ? yield* context.services.evaluation.evaluateMerchandise(payload.request)
-      : yield* context.services.evaluation.evaluateShipping(
-          payload.request,
-          payload.merchandiseProofId,
-          payload.selectedOffer,
-        );
+      ? yield* evaluation.evaluateMerchandise(payload.request)
+      : yield* evaluation.evaluateShipping(payload.request, payload.merchandiseProofId, payload.selectedOffer);
   const issuedAt = calculation.result.operationAt;
   const completenessEvidence = yield* createPromotionCompletenessEvidence(
     calculation.request,
@@ -121,7 +105,7 @@ export const handleIssuePromotionProof = Effect.fn('IssuePromotionProofAction.ha
     ),
   );
   yield* context.services.persistence.storeProof(proof, payload.reason);
-  yield* verifyPromotionProof(context.services.proofPort, {
+  yield* verifyPromotionProof(proofPort, {
     at: issuedAt,
     claim: 'CURRENT',
     handle: { proofId, tenantId: context.scope.tenantId },
@@ -140,6 +124,11 @@ export const handleIssuePromotionProof = Effect.fn('IssuePromotionProofAction.ha
 
 export const issuePromotionProofAction = defineAction(
   {
+    accessActor: {
+      callers: ['pricing'],
+      reason: 'Pricing obtains the Promotion proof for the exact purchase it prices, from its own pre-Promotion basis.',
+      subject: 'identity',
+    },
     accessDeclaration: {
       key: 'commerce.promotion.promotion-proof.issue',
       kind: 'action',

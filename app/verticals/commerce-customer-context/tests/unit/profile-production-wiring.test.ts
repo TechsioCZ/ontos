@@ -64,6 +64,6 @@ it('attaches every stable Profile registration to scoped production persistence'
   );
   expect(getReadServiceFactory(retailPrincipalResolutionRead).toString()).toContain('profileServicesForVerifiedScope');
   expect(getActionServiceFactory(resolveProfileReconciliationAction).toString()).toContain(
-    'ProfileReconciliationOwnerVerifier',
+    'profileServicesForVerifiedScope',
   );
 });

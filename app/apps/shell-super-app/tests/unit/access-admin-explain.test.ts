@@ -2,6 +2,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 import type { AccessDecision } from '@app/core-runtime/access/decision/contract';
 import type { TestGateAnswer } from '@app/core-runtime/access/enforcement';
+import type { AccessWriteProvenance } from '@app/core-runtime/access/intent/write-provenance';
 import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import {
   AccessScopeIdSchema,
@@ -201,11 +202,17 @@ const bffOf = (input: {
   readonly catalog: CatalogFake;
   readonly directory?: ReturnType<typeof directoryOf>;
   readonly gate?: ReturnType<typeof gateFor>;
+  readonly provenance?: readonly AccessWriteProvenance[];
 }) => {
   const gate = input.gate ?? gateFor(input.answers);
   const catalog = catalogOf(input.catalog);
+  const provenanceReads: (readonly string[])[] = [];
   const base = {
     decide: gate.decide,
+    readProvenance: (_scope: OperationalScope, recordIds: readonly string[]) => {
+      provenanceReads.push(recordIds);
+      return Effect.succeed(input.provenance ?? []);
+    },
     readRelease: catalog.readRelease,
     readRoleLabels: catalog.readRoleLabels,
     requireTenantContext: tenantSession.requireTenantContext,
@@ -219,7 +226,7 @@ const bffOf = (input: {
           grantableBy: input.directory.answers.grantableBy,
           isTenantMember: input.directory.answers.isTenantMember,
         });
-  return { bff, catalog, directory: input.directory, gate };
+  return { bff, catalog, directory: input.directory, gate, provenanceReads };
 };
 
 it.effect('refuses a person who may not ask "Proč?" with 403 and reads nobody', () =>
@@ -257,7 +264,71 @@ it.effect('answers a retryable 503 when the gate cannot decide the surface', () 
   }),
 );
 
-it.effect('explains an allowed action with its role and deadline but without assigner identity', () =>
+const ASSIGNMENT = '60000000-0000-4000-8000-000000000001';
+const WORKER = '30000000-0000-4000-8000-0000000000fe';
+
+/** The assignment the evidence rests on, as a job wrote it for the person it is attributed to. */
+const machineProvenance: AccessWriteProvenance = {
+  change: 'created',
+  executorAuthMethod: 'system',
+  executorKind: 'system',
+  executorPrincipalId: WORKER,
+  recordedAt: new Date('2026-11-01T10:00:00.000Z'),
+  recordId: ASSIGNMENT,
+  recordKind: 'assignment',
+  sourceModuleKey: 'core.finance',
+  sourceRef: 'core.finance.grant:1',
+  subjectPrincipalId: PERSON,
+};
+
+it.effect('names the real executor of an assignment apart from the person it is attributed to', () =>
+  Effect.gen(function* explainsProvenance() {
+    const answers = {
+      [AUTHORITY_KEY]: { outcome: 'ALLOWED' },
+      [PAY_KEY]: { evidence: [evidenceOf()], outcome: 'ALLOWED' },
+      [SURFACE_KEY]: { outcome: 'ALLOWED' },
+    } satisfies Record<string, TestGateAnswer>;
+    const catalog = published([capability(PAY_KEY)]);
+    const recorded = bffOf({ answers, catalog, provenance: [machineProvenance] });
+
+    const response = yield* recorded.bff.explain(new Headers(), question());
+
+    expect(response.authority[0]?.provenance).toEqual({
+      attributedToPrincipalId: ASSIGNER,
+      created: {
+        authMethod: 'system',
+        executorKind: 'system',
+        executorPrincipalId: WORKER,
+        recordedAt: DateTime.fromDateUnsafe(machineProvenance.recordedAt),
+        sourceModuleKey: 'core.finance',
+        state: 'recorded',
+      },
+    });
+    expect(recorded.provenanceReads).toEqual([[ASSIGNMENT]]);
+    // The owner's source key names a record, so it never leaves Core.
+    expect(JSON.stringify(response)).not.toContain(machineProvenance.sourceRef);
+
+    // A legacy assignment has no recorded executor: it is unknown, never the attributed person.
+    const legacy = yield* bffOf({ answers, catalog }).bff.explain(new Headers(), question());
+    expect(legacy.authority[0]?.provenance).toEqual({
+      attributedToPrincipalId: ASSIGNER,
+      created: { state: 'unknown' },
+    });
+
+    // Without the authority-metadata capability nothing about provenance is even read.
+    const withheld = bffOf({
+      answers: { ...answers, [AUTHORITY_KEY]: { outcome: 'DENIED' } },
+      catalog,
+      provenance: [machineProvenance],
+    });
+    const hidden = yield* withheld.bff.explain(new Headers(), question());
+    expect(hidden.authority).toEqual([]);
+    expect(withheld.provenanceReads).toEqual([]);
+    expect(JSON.stringify(hidden)).not.toContain(WORKER);
+  }),
+);
+
+it.effect('explains an allowed action with its role, deadline and labelled attribution', () =>
   Effect.gen(function* explainsAllowed() {
     const deadline = new Date('2027-01-31T23:59:59.000Z');
     const directory = directoryOf({ people: [{ displayName: 'Jana Nováková', principalId: PERSON }] });
@@ -284,13 +355,14 @@ it.effect('explains an allowed action with its role and deadline but without ass
         capabilityKey: PAY_KEY,
         deadline: DateTime.fromDateUnsafe(deadline),
         mode: 'run',
+        provenance: { attributedToPrincipalId: ASSIGNER, created: { state: 'unknown' } },
         roleId: ROLE,
         roleName: ROLE_NAME,
         selector: 'all',
       },
     ]);
-    // The witness, the assigner and the grant incarnation stay server-side: an explanation is not a
-    // provenance dump, and none of them may reach a browser.
+    // The witness and the grant incarnation stay server-side. The person an assignment is attributed to
+    // appears only inside its labelled provenance, never as a bare assigner.
     const [firstAuthority] = response.authority;
     expect({
       assigned: Object.hasOwn(firstAuthority ?? {}, 'assignedAt'),
@@ -300,7 +372,7 @@ it.effect('explains an allowed action with its role and deadline but without ass
       assigner: false,
     });
     expect(JSON.stringify(response)).not.toContain(GRANT_INCARNATION);
-    expect(JSON.stringify(response)).not.toContain(ASSIGNER);
+    expect(JSON.stringify(response)).not.toContain(ASSIGNMENT);
     expect(response.grantableBy).toEqual([{ displayName: 'Jana Nováková', principalId: PERSON }]);
     expect(directory.asks).toEqual([{ capabilityKey: PAY_KEY, mode: 'run' }]);
     expect(response.admissionDeadline).toEqual(DateTime.fromDateUnsafe(deadline));
@@ -323,6 +395,29 @@ it.effect('answers an unreadable authority-metadata decision as a retryable 503 
 
     expect(refusal.status).toBe(503);
     expect(catalog.labelReads).toEqual([]);
+  }),
+);
+
+it.effect('reads and returns no provenance on a tenant question whose authority decision is unreadable', () =>
+  Effect.gen(function* unreadableAuthorityDisclosesNoProvenance() {
+    const pageKey = 'shell-super-app.access-roles.view';
+    const { bff, provenanceReads } = bffOf({
+      answers: {
+        [AUTHORITY_KEY]: { outcome: 'UNAVAILABLE' },
+        [pageKey]: { evidence: [evidenceOf()], outcome: 'ALLOWED' },
+        [SURFACE_KEY]: { outcome: 'ALLOWED' },
+      },
+      catalog: published([capability(pageKey, { kind: 'admin', modes: ['run'] })]),
+      provenance: [machineProvenance],
+    });
+
+    const response = yield* bff.explain(new Headers(), tenantQuestion(pageKey));
+
+    expect(response.outcome).toBe('ALLOWED');
+    expect(response.authorityMetadata).not.toBe('included');
+    expect(provenanceReads).toEqual([]);
+    expect(JSON.stringify(response)).not.toContain(ASSIGNER);
+    expect(JSON.stringify(response)).not.toContain(WORKER);
   }),
 );
 

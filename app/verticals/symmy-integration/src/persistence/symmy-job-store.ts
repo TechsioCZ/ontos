@@ -70,7 +70,11 @@ import type { SymmyPriceBatch, SymmyPriceReviseFacts } from '../../shared/domain
 import { SymmyPriceListRowsSchema, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
 import type { SymmyPriceListRows } from '../../shared/domain/symmy-price-list-batch.ts';
 import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.ts';
-import type { SymmyProductPriceGroupFacts, SymmyProductRows } from '../../shared/domain/symmy-product-batch.ts';
+import type {
+  SymmyProductCatalogFacts,
+  SymmyProductPriceGroupFacts,
+  SymmyProductRows,
+} from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import type { SymmyStockRows } from '../../shared/domain/symmy-stock-batch.ts';
 import { buildSymmyCustomerPlan, createPartyOperation, enrolledCustomerSource } from './symmy-customer-plan.ts';
@@ -107,6 +111,8 @@ export class SymmyJobStoreError extends Schema.TaggedError<SymmyJobStoreError>()
 }) {}
 
 export interface SymmyJobAdmissionRequest {
+  /** What Catalog holds for the named products, read when the request arrived. */
+  readonly catalogFacts?: SymmyProductCatalogFacts;
   readonly code?: string;
   readonly contractVersion?: 'INTERNAL_C14';
   readonly customerGroups?: SymmyCustomerGroupRows;
@@ -290,6 +296,14 @@ const inputPlanAllowed = (
   });
 };
 
+/** The log names only what is wrong with the runtime retention configuration, never anything it holds. */
+const logRetentionConfiguration = (code: 'retention_policy_invalid' | 'retention_policy_not_configured') =>
+  Effect.logWarning({ boundary: 'symmy-retention-preflight', code });
+
+/**
+ * A route that pins no lifecycle policy is not enrolled to admit private payload and is denied. A pinned policy the
+ * running process cannot match exactly once is its own configuration fault: unavailable, never a denial.
+ */
 const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')(function* requirePolicy(
   route: typeof symmyJobRoutes.$inferSelect,
   privatePayload: boolean,
@@ -305,7 +319,10 @@ const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')
       Schema.fromJsonString(Schema.Array(SymmyJobRetentionPolicySchema)),
       'ONTOS_SYMMY_JOB_RETENTION_POLICIES',
     ),
-  ).pipe(Effect.mapError(unavailable));
+  ).pipe(
+    Effect.tapError(() => logRetentionConfiguration('retention_policy_invalid')),
+    Effect.mapError(unavailable),
+  );
   const matches = Option.getOrElse(configured, () => []).filter(
     (policy) =>
       policy.tenantId === route.tenantId &&
@@ -316,7 +333,8 @@ const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')
       (route.legalEntityId === null || policy.governanceLegalEntityId === route.legalEntityId),
   );
   if (matches.length !== 1) {
-    return yield* routeDenied();
+    yield* logRetentionConfiguration('retention_policy_not_configured');
+    return yield* unavailable();
   }
   return yield* Effect.void;
 });
@@ -400,7 +418,8 @@ const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(funct
     );
   }
   if (input.products !== undefined) {
-    // The price lists the price group codes name are facts read when the request arrived, not caller intent.
+    // The price lists the price group codes name, and what Catalog holds for the named products, are facts read when
+    // the request arrived, not caller intent.
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyProductRowsSchema))(input.products).pipe(
       Effect.mapError(unavailable),
       Effect.map(Option.some),
@@ -644,6 +663,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
     return input.priceGroupFacts === undefined
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyProductPlan({
+          catalog: input.catalogFacts,
           digest: hash,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
@@ -1741,6 +1761,62 @@ const lockMembershipAdmission = Effect.fn('SymmyJobStore.lockMembershipAdmission
     .pipe(Effect.mapError(unavailable));
 });
 
+/** The plan the route saved for a key, with the digest of that key, when it admitted one. */
+const savedPlanOfKey = Effect.fn('SymmyJobStore.savedPlanOfKey')(function* savedPlanOfKey(
+  transaction: ScopedTransactionExecutor,
+  row: typeof symmyJobRoutes.$inferSelect,
+  replayIdempotencyKey: string,
+) {
+  const digest = yield* hash(replayIdempotencyKey);
+  const [saved] = yield* transaction
+    .select({ plan: symmyImportJobs.executionPlan })
+    .from(symmyImportJobs)
+    .where(
+      and(
+        eq(symmyImportJobs.tenantId, row.tenantId),
+        eq(symmyImportJobs.principalId, row.principalId),
+        eq(symmyImportJobs.routeId, row.routeId),
+        eq(symmyImportJobs.idempotencyDigest, digest),
+      ),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  return saved === undefined ? undefined : { digest, plan: saved.plan };
+});
+
+/**
+ * On an active products route, a key it already admitted resolves to its retained context, as a retired route's saved
+ * key does: nothing is read from any owner for it, and the context admits nothing new.
+ */
+const savedProductsRouteForKey = Effect.fn('SymmyJobStore.savedProductsRouteForKey')(function* savedProductsRouteForKey(
+  transaction: ScopedTransactionExecutor,
+  match: ConfiguredRouteContext,
+  rows: readonly (typeof symmyJobRoutes.$inferSelect)[],
+  replayIdempotencyKey: string,
+) {
+  const row = rows.find(({ routeId }) => routeId === match.routeId);
+  if (row === undefined) {
+    return yield* routeDenied();
+  }
+  const saved = yield* savedPlanOfKey(transaction, row, replayIdempotencyKey);
+  if (saved === undefined) {
+    return match;
+  }
+  const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(Effect.option);
+  if (Option.isSome(plan)) {
+    return yield* retainedRouteContext(row, plan.value, saved.digest, yield* decodeRouteTemplate(row));
+  }
+  // The owner returns a saved job from its key alone, so a plan that no longer decodes still answers the key, as the
+  // route's own source stands in for the one the plan would name.
+  return {
+    ...match,
+    allowedOwnerOperations: [],
+    replayIdempotencyDigest: yield* Schema.decodeUnknownEffect(
+      SymmyRouteContextResponseSchema.fields.replayIdempotencyDigest,
+    )(saved.digest).pipe(Effect.mapError(unavailable)),
+  };
+});
+
 /** On an active route, reuse a saved membership only if it still names the exact selected source and group. */
 const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(function* membershipRouteForKey(
   transaction: ScopedTransactionExecutor,
@@ -1760,23 +1836,11 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
   if (!row.fixtureIds.includes(SYMMY_ERP_MEMBERSHIP_CONTRACT)) {
     return match;
   }
-  const digest = yield* hash(input.replayIdempotencyKey);
-  const [saved] = yield* transaction
-    .select({ plan: symmyImportJobs.executionPlan })
-    .from(symmyImportJobs)
-    .where(
-      and(
-        eq(symmyImportJobs.tenantId, row.tenantId),
-        eq(symmyImportJobs.principalId, row.principalId),
-        eq(symmyImportJobs.routeId, row.routeId),
-        eq(symmyImportJobs.idempotencyDigest, digest),
-      ),
-    )
-    .limit(1)
-    .pipe(Effect.mapError(unavailable));
+  const saved = yield* savedPlanOfKey(transaction, row, input.replayIdempotencyKey);
   if (saved === undefined) {
     return match;
   }
+  const { digest } = saved;
   const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(
     Effect.mapError(routeDenied),
   );
@@ -1789,6 +1853,17 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
   }
   return yield* retainedRouteContext(row, plan, digest, yield* decodeRouteTemplate(row));
 });
+
+/** The context of an active route for a key it may already have admitted. */
+const savedKeyRoute = (
+  transaction: ScopedTransactionExecutor,
+  match: ConfiguredRouteContext,
+  rows: readonly (typeof symmyJobRoutes.$inferSelect)[],
+  input: Parameters<SymmyJobStore['routeContext']>[0],
+) =>
+  input.routeKey === 'productsBatch' && input.replayIdempotencyKey !== undefined
+    ? savedProductsRouteForKey(transaction, match, rows, input.replayIdempotencyKey)
+    : membershipRouteForKey(transaction, match, rows, input);
 
 export const symmyJobStoreFactory = (
   transaction: ScopedTransactionExecutor,
@@ -2238,7 +2313,7 @@ export const symmyJobStoreFactory = (
       const matches = checked.flatMap(Option.toArray);
       const [match] = matches;
       if (matches.length === 1 && match !== undefined) {
-        return yield* membershipRouteForKey(transaction, match, rows, input);
+        return yield* savedKeyRoute(transaction, match, rows, input);
       }
       if (matches.length > 1 || input.replayIdempotencyKey === undefined) {
         return yield* routeDenied();

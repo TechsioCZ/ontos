@@ -41,6 +41,7 @@ import { Config, DateTime, Effect, Match, Option, Schema, Redacted } from 'effec
 import { symmyInvalidProblem, symmyUnavailableProblem, symmyUnsupportedProblem } from './contract.ts';
 import type { SymmyCustomerFieldName, SymmyInternalReadQuerySchema, SymmyIngressProblem } from './contract.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
+import { failSymmyUnavailable } from './unavailable.ts';
 import { encodeSymmySourceSelector } from '@app/symmy-integration/symmy-source-selector';
 import type {
   SymmyInternalCustomersProjection,
@@ -120,12 +121,12 @@ export const acquireSymmyReadAssertion = Effect.fn('SymmyReadProjection.acquire'
   const target = legalEntityId === undefined ? { audience } : { audience, legalEntityId };
   const assertion = yield* admission.acquireOwnerAssertion(target);
   if (assertion.compositionRevision !== admission.compositionRevision) {
-    return yield* Effect.fail(symmyUnavailableProblem);
+    return yield* failSymmyUnavailable('release_unavailable');
   }
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, audience);
   return { ...assertion, apiBaseUrl: baseUrl.toString() };
 });
-const routeAllows = (scope: SymmySourceReadScope, moduleId: string, entrypointKey: string): boolean =>
+export const routeAllows = (scope: SymmySourceReadScope, moduleId: string, entrypointKey: string): boolean =>
   scope.allowedOwnerOperations.some(
     (operation) =>
       operation.moduleId === moduleId && operation.entrypointKey === entrypointKey && operation.schemaVersion === '1',

@@ -35,7 +35,13 @@ export const humanPrincipalCandidatesForTransaction = (
           Effect.mapError(unavailable),
           Effect.map(([principal]): HumanPrincipalCandidate | undefined => principal),
         ),
-    search: (query: string) => {
+    /**
+     * `matchDisplayName` is the caller's read decision on the name (O25). Without it the query selects
+     * nothing and orders nothing: the rows are the first active people by their opaque id, because a
+     * name that filtered or sorted them would still be disclosed, and an empty answer would read as
+     * nonexistence.
+     */
+    search: (query: string, { matchDisplayName }: { readonly matchDisplayName: boolean }) => {
       const escapedQuery = query
         .replaceAll('\\', String.raw`\\`)
         .replaceAll('%', String.raw`\%`)
@@ -43,8 +49,8 @@ export const humanPrincipalCandidatesForTransaction = (
       return transaction
         .select(fields)
         .from(principals)
-        .where(and(activeHuman, ilike(principals.displayName, `%${escapedQuery}%`)))
-        .orderBy(asc(principals.displayName), asc(principals.principalId))
+        .where(and(activeHuman, matchDisplayName ? ilike(principals.displayName, `%${escapedQuery}%`) : undefined))
+        .orderBy(...(matchDisplayName ? [asc(principals.displayName)] : []), asc(principals.principalId))
         .limit(50)
         .pipe(Effect.mapError(unavailable));
     },

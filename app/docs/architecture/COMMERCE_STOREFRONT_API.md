@@ -121,12 +121,13 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 48 operations, `Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 23 changes
+(optional) on all 52 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
+`Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 25 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
-on every operation. The two documentation routes are tokenless and not operations of the document. Six changes read
-an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
-`.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create` and
-`invitation-acceptance.accept`; `storefront-rest-conventions.test.ts` lists them, so a seventh fails there. What the
+on every operation. The two documentation routes are tokenless and not operations of the document. Eight changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
+`.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
+`customer-enrollments.start` and `guest-sessions.issue`; `storefront-rest-conventions.test.ts` lists them, so a ninth
+fails there. What the
 document still leaves out (the headers an error answer carries, the statuses a route can really answer, which
 `Location` is readable, which change answers `Idempotent-Replayed`) is in the consumer page, [What the OpenAPI document
 does not tell you](./COMMERCE_STOREFRONT_API_CONSUMER.md#what-the-openapi-document-does-not-tell-you).
@@ -403,8 +404,9 @@ refuses it and answers as it does when none is presented. A customer route refus
    one is answered with `Access-Control-Allow-Origin`, `Vary: Origin` and the exposed headers
    ([ADR-0039](../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md)). The server guard
    answers an `OPTIONS` preflight of a published path itself, for any well-formed origin.
-6. On a customer route, verify `Ontos-Customer-Session`. A public route or a visitor's change (`publicAction`,
-   `POST /storefront/v1/customer-enrollments`) does not look at it; a change of either kind needs `Idempotency-Key`.
+6. On a customer route, verify `Ontos-Customer-Session`. A public route or a visitor's change (`publicAction`:
+   `POST /storefront/v1/customer-enrollments` and `POST /storefront/v1/guest-sessions`) does not verify it, and only the
+   enrollment of an existing account hands it to the realm; a change of either kind needs `Idempotency-Key`.
 
 An expired session is `CUSTOMER_SESSION_INVALID` too. The portal realm's provider answers an expired
 session like an unknown one and removes it, so the realm reports no session.
@@ -936,15 +938,39 @@ refuse a Commerce Portal session themselves.
 ## Guest
 
 A request without `Ontos-Customer-Session` is a Guest. Public routes need no Account, login or
-Guest session. The edge creates and accepts no Guest session, cookie or evidence, and creates no
-Guest Principal. For the display price and the availability it forwards the reference of the display-only context
-Customer Context issues to the storefront ([Price](#price)). That context has a Guest-shaped subject whose references
+Guest session. The edge sets no cookie and creates no Guest Principal; it keeps no Guest session or evidence of its own.
+For the display price and the availability it forwards the reference of the context
+Customer Context issues to the storefront ([Price](#price)). Without a Guest session that context is display-only and has a Guest-shaped subject whose references
 are self-issued placeholders (`ccc:display-only:no-guest-session:…`, `ccc:display-only:no-owner-evidence:…`, in
 `verticals/commerce-customer-context/src/services/storefront-purchasing-context.service.ts:64-69`): they name no Guest
-session and no owner evidence, and the context is not an owner-verified Guest. So "forwards no Guest evidence" holds
-for real evidence only: Pricing and Availability resolve a context whose subject has the shape of a Guest
+session and no owner evidence, and the context is not an owner-verified Guest: Pricing and Availability resolve a
+context whose subject only has the shape of a Guest
 ([ADR-0036](../../../docs/adr/0036-display-price-before-a-cart.md) sanctions it). Owner-protected anonymous operations
-stay unpublished until an owner-backed Guest reader exists (#895, #1419).
+stay unpublished.
+
+#### Guest session
+
+Decided by the implementing agent under owner delegation, not approved by a Product Owner
+([ADR-0037 addition](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)).
+
+- `POST guest-sessions` (`guest-sessions.issue`, `B2C`, `Idempotency-Key`) runs Customer Context's
+  `commerce.customer-context.issue-guest-session` as the storefront workload and answers `201` with `guestSessionRef`,
+  `issuedAt`, `expiresAt` and `channel`. It names no person and opens no Account.
+- All visitors of a storefront share its key namespace and the request has no body, so a reused key answers the
+  earlier session, even an expired or revoked one. Send a fresh random `Idempotency-Key` for each visitor and each new
+  session, and repeat it only to retry that one request.
+- Both are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
+  listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
+- The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability; no
+  other route reads it, the Market list included. The
+  context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
+  Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
+  revision. The price is still a display price.
+- A malformed, unknown, expired or revoked reference, or one of another Tenant, company or Storefront, is
+  `400 REQUEST_INVALID`. Customer Context not answering is not that refusal.
+- Customer Context holds the record (Tenant, company, Storefront, session identity, issue, expiry and revocation time,
+  revision; no personal data). `ONTOS_GUEST_SESSION_LIFETIME` sets the lifetime, and
+  `commerce.customer-context.revoke-guest-session` revokes one; it has no Storefront route.
 
 Public product routes answer the public visibility context, stated as `visibilityContext: "PUBLIC"`.
 Like every public route they ignore a presented customer session (it neither changes the answer nor
@@ -1162,9 +1188,6 @@ the moved-out staff commands).
 ### Availability of a Variant
 
 _Implemented_ (`api/ingress/product-availability.ts`, `GET products/{productId}/variants/{variantId}/availability`).
-Production answers `INDETERMINATE` or the notice only, because two owner facts it needs have no operation yet
-(below).
-
 A request with `quantity` and `unitId` (the canonical Catalog Unit) asks Availability's
 protected `current-availability` Read once, as the same storefront workload, about that exact Variant,
 quantity and Unit for informational use. Assortment and Catalog have answered first: a hidden or
@@ -1211,14 +1234,20 @@ Those five Inventory Reads admit Availability's call for the storefront workload
 through Availability needs the same Inventory permissions as for calling the Read directly, and
 without them gets `INDETERMINATE`.
 
-**Not available in production.** Availability binds these two to an unavailable implementation
-(`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read decides only
-`INDETERMINATE` and the edge answers the notice:
+Before those reads, Availability asks Catalog for the exact selection stock meaning of the asked
+Selection, Unit and Quantity (`commerce.catalog.selection-stock-meaning`). For a plain Variant that
+meaning is `catalog-variant:<variantId>`; a Package Option, configuration or Set composition has none
+published, and a quantity the Variant's Unit rule would round, another Unit or a Selection that is no
+longer sold is not stated. Each of those is `INDETERMINATE`.
 
-| Missing operation                                                                                      | Owner      |
-| ------------------------------------------------------------------------------------------------------ | ---------- |
-| Publish the exact selection meaning of a Catalog Selection, which Inventory's binding Read is keyed by | Catalog    |
-| A production decision source for the `PURCHASE` eligibility evaluation, admitting Availability         | Assortment |
+Availability also asks Assortment, on every use, whether the exact Selection may be purchased
+(`commerce.assortment.storefront-purchase-eligibility`). Assortment decides from its own `PURCHASE`
+Rules and `SHARED` Bindings for the anonymous visitor of the verified `B2C` storefront; a `VISIBILITY`
+rule never permits a purchase. Only its `ELIGIBLE` lets Availability claim `AVAILABLE` or
+`UNAVAILABLE`. `INELIGIBLE`, no applicable or conflicting rules, a Selection that is not a plain
+Current Variant and anything that cannot be verified are `INDETERMINATE`. A signed-in buyer and a
+Cart, Checkout or Order use get no Assortment answer, so they are `INDETERMINATE` too. Until a company
+has published a `PURCHASE` rule, its storefront therefore shows no availability.
 
 ## Content
 
@@ -1307,7 +1336,8 @@ customer is therefore never priced for a Product the storefront shows nobody
 1. Customer Context `storefront-purchasing-context`, as the storefront workload, for the Market
    Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the display-only
    context of the request: valid for five minutes, bound to the Tenant, company, Storefront and Market,
-   and no Guest session and no owner-verified Guest (its references are `ccc:display-only:…`).
+   and, without `Ontos-Guest-Session`, no Guest session and no owner-verified Guest (its references are
+   `ccc:display-only:…`); with one, the context is of that [Guest session](#guest-session).
 2. Signed-in only: Customer Context `customer-purchasing-context`, as the customer, from that
    reference and the named Retail profile. It applies the profile's Current Market restrictions
    (`market-subject-restrictions-current`, its own facts): a Market they do not positively admit has no

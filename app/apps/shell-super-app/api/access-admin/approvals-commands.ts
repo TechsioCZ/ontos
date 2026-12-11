@@ -43,6 +43,16 @@ export interface AccessApprovalsCommandsService {
     scope: OperationalScope,
     proposalId: string,
   ) => Effect.Effect<Option.Option<ApprovalRecord>, ApprovalPortUnavailable>;
+  /** One proposal in any status, for the execution of an approval and the receipt of a finished one. */
+  readonly lookup: (
+    scope: OperationalScope,
+    proposalId: string,
+  ) => Effect.Effect<Option.Option<ApprovalRecord>, ApprovalPortUnavailable>;
+  /** The mandate handle of one approved proposal; `None` before an approval created one. */
+  readonly mandateOf: (
+    scope: OperationalScope,
+    proposalId: string,
+  ) => Effect.Effect<Option.Option<string>, ApprovalPortUnavailable>;
   readonly open: (
     scope: OperationalScope,
     input: { readonly status?: ApprovalStatus },

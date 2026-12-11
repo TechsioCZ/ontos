@@ -41,6 +41,9 @@ export interface SourceStockPositionResolutionServices {
   readonly findPosition: (
     scope: StockPositionScope,
   ) => Effect.Effect<Option.Option<StockPosition>, ReadHandlerUnavailable>;
+  readonly isItemRetired: (
+    stockItemRef: StockPositionScope['stockItemRef'],
+  ) => Effect.Effect<boolean, ReadHandlerUnavailable>;
   readonly isLocationAllowed: (
     policy: SourceProvisioningPolicy,
     locationKey: string,
@@ -108,6 +111,13 @@ const services: ReadServiceFactory<SourceStockPositionResolutionServices> = (tra
       }
       return yield* stockPositionPersistenceForScope(transaction, scope).findCurrent(positionScope);
     }, Effect.mapError(unavailable)),
+    isItemRetired: (stockItemRef) =>
+      makeDrizzleStockItemRepository(transaction)
+        .findById(scope.tenantId, stockItemRef.resourceId)
+        .pipe(
+          Effect.map((item) => Option.isSome(item) && item.value.lifecycle === 'RETIRED'),
+          Effect.mapError(unavailable),
+        ),
     isLocationAllowed: Effect.fn('SourceStockPositionResolution.isLocationAllowed')(function* currentLocationAuthority(
       policy: SourceProvisioningPolicy,
       locationKey: string,
@@ -184,6 +194,9 @@ export const sourceStockPositionResolutionHandler = Effect.fn('SourceStockPositi
     const { target } = correlation;
     if (!Schema.is(ExternalStockItemTargetSchema)(target)) {
       return unresolved('ITEM_NOT_PROVISIONED');
+    }
+    if (yield* context.services.isItemRetired(target.ref)) {
+      return unresolved('STOCK_ITEM_RETIRED');
     }
     const position = yield* context.services.findPosition({
       customerConfigurationId: policy.value.customerConfigurationId,

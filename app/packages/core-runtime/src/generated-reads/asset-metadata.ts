@@ -4,6 +4,7 @@ import type { MediaAssetNotFound, MediaUnavailable } from '../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../media/identity.ts';
 import { MediaAssetMetadataSchema, toMediaAssetMetadata } from '../media/public-contract.ts';
 import { mediaAssetRepositoryFromTransaction } from '../media/repository.ts';
+import { MediaRestoreHold } from '../media/restore-hold.ts';
 import { defineSystemModuleEntrypoint } from '../modules/module-entrypoint.ts';
 import { defineRead } from '../reads/definition.ts';
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '../reads/errors.ts';
@@ -47,7 +48,7 @@ export const assetMetadataRead = defineRead<
   'core.media',
   { readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction> },
   ReadHandlerNotFound | ReadHandlerUnavailable,
-  never
+  MediaRestoreHold
 >(
   {
     // Routine on purpose: the metadata is safe by construction and a read cannot move or expose bytes. The
@@ -80,6 +81,10 @@ export const assetMetadataRead = defineRead<
   },
   {
     load: Effect.fn('AssetMetadata.read')(function* assetMetadataHandler(input, context) {
+      // A restored row can show an asset as sealed and ready after it was erased: a tenant under a restore hold gets
+      // no row, and the same unavailable answer for an existing asset and an unknown id (#1792).
+      const restoreHold = yield* MediaRestoreHold;
+      yield* restoreHold.assertReleased(context.scope.tenantId).pipe(Effect.mapError(readFailureOf));
       const mediaAssetId = yield* resolveMediaAssetRef(input.mediaAssetRef, context.scope.tenantId).pipe(
         Effect.mapError(readFailureOf),
       );

@@ -22,6 +22,7 @@ import { AccessTeamMemberIdSchema } from '@app/core-runtime/access/intent/teams'
 import { membershipIsLive, soleAdministrationScopeIds } from '@app/core-runtime/access/lifecycle/people-commands';
 import { AccessPeopleCommands } from '@app/core-runtime/access/lifecycle/people-service';
 import type { AccessPeopleView, PeopleCommandFailure } from '@app/core-runtime/access/lifecycle/people-service';
+import type { AccessWriteProvenance } from '@app/core-runtime/access/intent/write-provenance';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Context, DateTime, Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import type { Headers as EffectHeaders } from 'effect/http/Headers';
@@ -49,6 +50,9 @@ import {
 } from '../../shared/access-admin-api.ts';
 import { ShellAuthenticationApi } from '../../shared/api.ts';
 import { AccessAdminClock } from './clock.ts';
+import { accessExplainDeclarations } from './explain.ts';
+import { accessProvenanceOf } from './provenance.ts';
+import type { AccessProvenanceRow } from './provenance.ts';
 import { coversNoRole, roleReadScope } from './role-read-scope.ts';
 import type { RoleReadScope } from './role-read-scope.ts';
 import {
@@ -59,7 +63,7 @@ import {
   accessAdminUnavailableProblem,
   accessAdminUnprocessableProblem,
 } from './session.ts';
-import { AccessChangesWriteAvailability } from './write-gate.ts';
+import { AccessPeopleWriteAvailability } from './people-write-gate.ts';
 
 /*
  * "Lidé": who belongs to the tenant, which roles they hold where, the delegations they manage and the
@@ -80,7 +84,7 @@ import { AccessChangesWriteAvailability } from './write-gate.ts';
  * 3. **The revision is the screen's.** It is a digest of exactly the rows this person may see, so a
  *    change outside their authority neither leaks through it nor makes their form stale; a write whose
  *    echoed revision is not the current one is a 409 the client repairs by re-reading.
- * 4. **Writes ship behind the access write gate** (`write-gate.ts`), like Novinky: while it is closed,
+ * 4. **Writes ship behind their own write gate** (`people-write-gate.ts`): while it is closed,
  *    every write is a retryable 503 and the options report every write as unavailable. Each write's
  *    identities (assignment incarnation, delegation, team place, management memberships) are derived
  *    from its idempotency key, so a retry names the same rows instead of forking new ones.
@@ -330,7 +334,27 @@ const withOptional = <Base extends object, Key extends string, Value>(
 const plainCeiling = (ceiling: { readonly currency: string; readonly limitMinor: number } | undefined) =>
   ceiling === undefined ? undefined : { currency: ceiling.currency, limitMinor: ceiling.limitMinor };
 
-const plainAssignment = (view: View, assignment: ViewAssignment, principalId: string) => {
+/** What this reader may be told about who changed rows: only in scopes the authority capability admits. */
+interface ProvenanceDisclosure {
+  readonly records: readonly AccessWriteProvenance[];
+  readonly scopeIds: ReadonlySet<string>;
+}
+
+const NOTHING_DISCLOSED: ProvenanceDisclosure = { records: [], scopeIds: new Set() };
+
+const disclosed = <Row extends object>(
+  disclosure: ProvenanceDisclosure,
+  scopeId: string,
+  row: Row,
+  subject: AccessProvenanceRow,
+) => (disclosure.scopeIds.has(scopeId) ? { ...row, provenance: accessProvenanceOf(disclosure.records, subject) } : row);
+
+const plainAssignment = (
+  view: View,
+  assignment: ViewAssignment,
+  principalId: string,
+  disclosure: ProvenanceDisclosure = NOTHING_DISCLOSED,
+) => {
   const role = view.roles.find((entry) => entry.role.id === assignment.roleId);
   const base = {
     incarnationId: assignment.incarnationId,
@@ -343,20 +367,27 @@ const plainAssignment = (view: View, assignment: ViewAssignment, principalId: st
     validUntil: assignment.validUntil?.toISOString() ?? null,
   };
   const { delegated } = assignment;
-  return delegated === undefined
-    ? base
-    : {
-        ...base,
-        delegated: withOptional(
-          {
-            capabilityKeys: [...delegated.capabilityKeys],
-            delegationId: delegated.delegationId,
-            until: delegated.until.toISOString(),
-          },
-          'amountCeiling',
-          plainCeiling(delegated.amountCeiling),
-        ),
-      };
+  const shown =
+    delegated === undefined
+      ? base
+      : {
+          ...base,
+          delegated: withOptional(
+            {
+              capabilityKeys: [...delegated.capabilityKeys],
+              delegationId: delegated.delegationId,
+              until: delegated.until.toISOString(),
+            },
+            'amountCeiling',
+            plainCeiling(delegated.amountCeiling),
+          ),
+        };
+  return disclosed(disclosure, assignment.scopeId, shown, {
+    attributedToPrincipalId: assignment.assignedBy,
+    ended: assignment.status === 'revoked',
+    recordId: assignment.incarnationId,
+    recordKind: 'assignment',
+  });
 };
 
 const plainDelegation = (view: View, delegation: ViewDelegation) =>
@@ -376,13 +407,24 @@ const plainDelegation = (view: View, delegation: ViewDelegation) =>
     plainCeiling(delegation.amountCeiling),
   );
 
-const plainMembership = (view: View, membership: ViewMembership) => ({
-  kind: membership.kind,
-  scope: scopeTargetOf(view, membership.scopeId),
-  status: membership.status,
-  validFrom: membership.validFrom.toISOString(),
-  validUntil: membership.validUntil?.toISOString() ?? null,
-});
+const plainMembership = (view: View, membership: ViewMembership, disclosure: ProvenanceDisclosure) =>
+  disclosed(
+    disclosure,
+    membership.scopeId,
+    {
+      kind: membership.kind,
+      scope: scopeTargetOf(view, membership.scopeId),
+      status: membership.status,
+      validFrom: membership.validFrom.toISOString(),
+      validUntil: membership.validUntil?.toISOString() ?? null,
+    },
+    {
+      attributedToPrincipalId: membership.recordedBy,
+      ended: membership.status === 'revoked',
+      recordId: membership.id,
+      recordKind: 'membership',
+    },
+  );
 
 const plainTeam = (view: View, entry: ViewTeam) => ({
   name: entry.team.name,
@@ -417,13 +459,18 @@ const ownershipOf = (view: View, reach: PeopleReach, principalId: string) => {
   };
 };
 
-const plainPerson = (view: View, reach: PeopleReach, person: AccessDirectoryPerson) => {
+const plainPerson = (
+  view: View,
+  reach: PeopleReach,
+  person: AccessDirectoryPerson,
+  disclosure: ProvenanceDisclosure,
+) => {
   const principalId = String(person.principalId);
   const memberships = visibleMemberships(view, reach).filter((membership) => holdsMembership(membership, principalId));
   return {
     assignments: view.assignments.flatMap((assignment) =>
       reach.scopeIds.has(assignment.scopeId) && principalOfHolder(assignment.holder) === principalId
-        ? [plainAssignment(view, assignment, principalId)]
+        ? [plainAssignment(view, assignment, principalId, disclosure)]
         : [],
     ),
     delegations: view.delegations.flatMap((delegation) =>
@@ -432,7 +479,7 @@ const plainPerson = (view: View, reach: PeopleReach, person: AccessDirectoryPers
         : [],
     ),
     displayName: person.displayName,
-    memberships: memberships.map((membership) => plainMembership(view, membership)),
+    memberships: memberships.map((membership) => plainMembership(view, membership, disclosure)),
     ownership: ownershipOf(view, reach, principalId),
     principalId,
     suspended: person.status !== 'active' || memberships.some((membership) => membership.status === 'suspended'),
@@ -585,7 +632,7 @@ const writeAllowed = Effect.fn('AccessAdminPeople.writeAllowed')(function* write
   declaration: AccessDeclaration,
   now: Date,
 ) {
-  const gate = yield* AccessChangesWriteAvailability;
+  const gate = yield* AccessPeopleWriteAvailability;
   if (!gate.available) {
     return false;
   }
@@ -610,11 +657,48 @@ const heldCapabilityKeys = (view: View, actor: string, scopeIds: ReadonlySet<str
   return held;
 };
 
+/**
+ * Who really changed the rows one answer shows. Authority metadata is its own capability, asked as "Proč?"
+ * asks it: in the tenant context, and again in each company's own scope (O88). Nothing is read for a
+ * person who holds it nowhere among the shown rows.
+ */
+const disclosureFor = Effect.fn('AccessAdminPeople.provenance')(function* provenanceDisclosureOf(
+  scope: OperationalScope,
+  view: View,
+  now: Date,
+  rows: readonly { readonly recordId: string; readonly scopeId: string }[],
+) {
+  if (rows.length === 0) {
+    return NOTHING_DISCLOSED;
+  }
+  const readable = yield* roleReadScope({
+    companies: companiesOf(view),
+    declaration: accessExplainDeclarations.readAuthority,
+    now,
+    scope,
+  });
+  if (!readable.tenant) {
+    return NOTHING_DISCLOSED;
+  }
+  const { scopeIds } = reachOf(view, readable);
+  const commands = yield* AccessPeopleCommands;
+  const records = yield* commands
+    .readProvenance(
+      scope,
+      rows.flatMap((row) => (scopeIds.has(row.scopeId) ? [row.recordId] : [])),
+    )
+    .pipe(Effect.mapError(accessPeopleFailureProblem));
+  return { records, scopeIds };
+});
+
+const assignmentRows = (assignments: readonly ViewAssignment[]) =>
+  assignments.map(({ incarnationId, scopeId }) => ({ recordId: incarnationId, scopeId }));
+
 const list = Effect.fn('AccessAdminPeople.list')(function* listPeople(
   headers: Headers,
   payload: ListAccessPeoplePayload,
 ) {
-  const { reach, scope, view } = yield* admitRead(headers, accessPeopleDeclarations.list);
+  const { now, reach, scope, view } = yield* admitRead(headers, accessPeopleDeclarations.list);
   const people = yield* visiblePeople(scope, view, reach);
   const query = payload.query?.toLocaleLowerCase();
   const target = payload.scope;
@@ -632,10 +716,18 @@ const list = Effect.fn('AccessAdminPeople.list')(function* listPeople(
           ))),
   );
   const page = yield* pageOf(matching, payload);
+  const shown = new Set(page.items.map((person) => String(person.principalId)));
+  const isShown = (holder: ViewAssignment['holder']) => shown.has(principalOfHolder(holder) ?? '');
+  const disclosure = yield* disclosureFor(scope, view, now, [
+    ...assignmentRows(view.assignments.filter(({ holder, scopeId }) => isShown(holder) && reach.scopeIds.has(scopeId))),
+    ...visibleMemberships(view, reach).flatMap(({ holder, id, scopeId }) =>
+      isShown(holder) ? [{ recordId: id, scopeId }] : [],
+    ),
+  ]);
   return yield* encoded(
     ListAccessPeopleResponseSchema,
     {
-      items: page.items.map((person) => plainPerson(view, reach, person)),
+      items: page.items.map((person) => plainPerson(view, reach, person, disclosure)),
       nextCursor: page.nextCursor,
       revision: revisionOf(view, reach),
     },
@@ -734,7 +826,7 @@ const assignments = Effect.fn('AccessAdminPeople.assignments')(function* listPer
   headers: Headers,
   payload: ListAccessAssignmentsPayload,
 ) {
-  const { reach, scope, view } = yield* admitRead(headers, accessPeopleDeclarations.assignments);
+  const { now, reach, scope, view } = yield* admitRead(headers, accessPeopleDeclarations.assignments);
   const people = yield* visiblePeople(scope, view, reach);
   if (!people.some((person) => String(person.principalId) === payload.principalId)) {
     // A person outside this reach is indistinguishable from one that does not exist.
@@ -745,10 +837,11 @@ const assignments = Effect.fn('AccessAdminPeople.assignments')(function* listPer
       reach.scopeIds.has(assignment.scopeId) && principalOfHolder(assignment.holder) === payload.principalId,
   );
   const page = yield* pageOf(held, payload);
+  const disclosure = yield* disclosureFor(scope, view, now, assignmentRows(page.items));
   return yield* encoded(
     ListAccessAssignmentsResponseSchema,
     {
-      items: page.items.map((assignment) => plainAssignment(view, assignment, payload.principalId)),
+      items: page.items.map((assignment) => plainAssignment(view, assignment, payload.principalId, disclosure)),
       nextCursor: page.nextCursor,
     },
     'person assignments',
@@ -777,7 +870,7 @@ const admitWrite = Effect.fn('AccessAdminPeople.admitWrite')(function* admitPeop
   expectedRevision: string,
 ) {
   const scope = yield* requireScope(headers);
-  const gate = yield* AccessChangesWriteAvailability;
+  const gate = yield* AccessPeopleWriteAvailability;
   if (!gate.available) {
     // The ship gate is closed: the surface ships the screen, never a partial write.
     return yield* Effect.fail(accessAdminUnavailableProblem());

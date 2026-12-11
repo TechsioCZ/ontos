@@ -1545,6 +1545,147 @@ it.effect('admits the public customers through the governed route without a plan
   }),
 );
 
+it.effect('answers an unresolved or already committed write without a retry claim or an owner invocation', () =>
+  Effect.gen(function* writeRecoveryOutcomes() {
+    const invocationId = '99999999-9999-4999-8999-999999999999';
+    // With nothing queued, the reply is lost after the owner received the command.
+    const admissionReplies: Response[] = [];
+    const paths: string[] = [];
+    const ownerFetch: typeof fetch = async (input, init) => {
+      const path = new URL(new Request(input, init).url).pathname;
+      paths.push(path);
+      return path.endsWith('/reads/symmy-route-context')
+        ? Response.json({
+            ...internalRoute,
+            allowedOwnerOperations: [internalProductInput.plan.items[0].effects[0].operation],
+          })
+        : (admissionReplies.shift() ?? (await Promise.reject(new TypeError('reply lost'))));
+    };
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          acquireOwnerAssertion: () =>
+            Effect.succeed({
+              apiBaseUrl,
+              assertion: Redacted.make('fresh-scoped-job-assertion'),
+              compositionRevision: revision,
+            }),
+          dispatch: makeSymmyGovernedDispatch(Effect.succeed('internal-request-correlation')),
+          ownerFetch,
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const post = Effect.fnUntraced(function* postCustomers() {
+      paths.length = 0;
+      const response = yield* Effect.promise(() =>
+        server.request(SYMMY_ROUTES.customersBatch.path, {
+          ...customersJson(),
+          headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
+          method: 'POST',
+        }),
+      );
+      return { body: yield* Effect.promise(() => response.text()), status: response.status };
+    });
+    const oneAdmission = [
+      `${releasePath}/reads/symmy-route-context`,
+      `${releasePath}/symmy-integration/actions/admit-symmy-job`,
+    ];
+
+    // The reply is lost before any public job id exists.
+    const lost = yield* post();
+    expect(lost.status).toBe(503);
+    expect(JSON.parse(lost.body)).toMatchObject({
+      resolution: 'RESOLVE_COMMIT',
+      retryCommand: false,
+      type: 'https://ontos.dev/problems/symmy-commit-unresolved',
+    });
+    expect(JSON.parse(lost.body)).not.toHaveProperty('retryable');
+    expect(paths).toEqual(oneAdmission);
+
+    admissionReplies.push(
+      Response.json(
+        {
+          _tag: 'AdmitSymmyJobActionAlreadyCommittedProblem',
+          code: 'action_already_committed',
+          detail: 'This Action is already committed. Refresh governed reads.',
+          invocationId,
+          resolution: 'REFRESH_GOVERNED_READS',
+          retryCommand: false,
+          status: 409,
+          title: 'Action already committed',
+          type: 'https://ontos.dev/problems/action-already-committed',
+        },
+        { headers: { 'content-type': 'application/problem+json' }, status: 409 },
+      ),
+    );
+    const committed = yield* post();
+    expect(committed.status).toBe(409);
+    expect(JSON.parse(committed.body)).toMatchObject({
+      resolution: 'REFRESH_GOVERNED_READS',
+      retryCommand: false,
+      type: 'https://ontos.dev/problems/symmy-already-committed',
+    });
+    expect(committed.body).not.toContain(invocationId);
+    expect(committed.body).not.toContain('invocationId');
+    expect(paths).toEqual(oneAdmission);
+
+    admissionReplies.push(
+      Response.json(
+        {
+          _tag: 'AdmitSymmyJobActionForbiddenProblem',
+          code: 'action_approval_required',
+          detail: 'owner approval wording',
+          reasons: ['owner approval reason'],
+          status: 403,
+          title: 'Action forbidden',
+          type: 'https://ontos.dev/problems/action-forbidden',
+        },
+        { headers: { 'content-type': 'application/problem+json' }, status: 403 },
+      ),
+    );
+    const approval = yield* post();
+    expect(approval.status).toBe(403);
+    expect(JSON.parse(approval.body)).toMatchObject({ type: 'https://ontos.dev/problems/symmy-approval-required' });
+    expect(approval.body).not.toContain('owner approval');
+  }),
+);
+
+it.effect('reports a synchronous answer that does not cover every submitted item as unresolved', () =>
+  Effect.gen(function* partialSynchronousAnswer() {
+    const only = yield* decodeSymmyItemOutcome({
+      effects: [{ effectId: '20000000-0000-4000-8000-000000000001', owner: 'commerce.inventory', status: 'stale' }],
+      itemId: '30000000-0000-4000-8000-000000000001',
+    });
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          dispatch: {
+            apply: () => Effect.succeed([only]),
+            poll: () => Effect.fail(symmyUnavailableProblem),
+            read: () => Effect.fail(symmyUnavailableProblem),
+            submit: () => Effect.fail(symmyUnavailableProblem),
+          },
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const headers = { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey };
+    for (const [path, body] of [
+      [SYMMY_ROUTES.customerGroupsBatch.path, customerGroupsJson(['first', 'second']).body],
+      [SYMMY_ROUTES.inventoryStockBatch.path, JSON.stringify({ stock: [stockRow('a'), stockRow('b')] })],
+    ] as const) {
+      const response = yield* Effect.promise(() => server.request(path, { body, headers, method: 'PUT' }));
+      expect(response.status, path).toBe(503);
+      expect(yield* Effect.promise(() => response.json()), path).toMatchObject({
+        resolution: 'RESOLVE_COMMIT',
+        retryCommand: false,
+        type: 'https://ontos.dev/problems/symmy-commit-unresolved',
+      });
+    }
+  }),
+);
+
 it.effect('derives async scope from the governed route and obtains a fresh scoped admission assertion', () =>
   Effect.gen(function* governedBusinessAdmission() {
     const scopes: { readonly audience: string; readonly legalEntityId?: string }[] = [];
@@ -1557,9 +1698,22 @@ it.effect('derives async scope from the governed route and obtains a fresh scope
       paths.push(path);
       tokens.push(request.headers.get('authorization') ?? '');
       bodies.push(Schema.decodeUnknownSync(Schema.Json)(await request.json()));
+      if (path.endsWith('/reads/catalog-source-products')) {
+        return Response.json({ items: [], outcome: 'NOT_FOUND' });
+      }
       return Response.json(
         path.endsWith('/reads/symmy-route-context')
-          ? { ...internalRoute, allowedOwnerOperations: [internalProductInput.plan.items[0].effects[0].operation] }
+          ? {
+              ...internalRoute,
+              allowedOwnerOperations: [
+                internalProductInput.plan.items[0].effects[0].operation,
+                {
+                  entrypointKey: 'commerce.catalog.api.catalog-source-products',
+                  moduleId: 'commerce.catalog',
+                  schemaVersion: '1',
+                },
+              ],
+            }
           : { jobId, phase: 'admitted' },
       );
     };
@@ -1570,8 +1724,9 @@ it.effect('derives async scope from the governed route and obtains a fresh scope
             Effect.sync(() => {
               scopes.push(scope);
               return {
-                apiBaseUrl,
-                assertion: Redacted.make('fresh-scoped-job-assertion'),
+                apiBaseUrl:
+                  scope.audience === 'catalog' ? moduleReleaseApiBaseUrl('catalog', 'fixture-build') : apiBaseUrl,
+                assertion: Redacted.make(`fresh-scoped-${scope.audience}-assertion`),
                 compositionRevision: revision,
               };
             }),
@@ -1589,15 +1744,35 @@ it.effect('derives async scope from the governed route and obtains a fresh scope
       }),
     );
     expect(response.status).toBe(202);
-    expect(scopes).toEqual([{ audience: 'symmy-integration', legalEntityId: internalRoute.legalEntityId }]);
+    const sourceKey = {
+      issuerId: internalRoute.issuerId,
+      recordNamespace: internalRoute.sourceNamespace,
+      routeScope: internalRoute.sourceRouteId,
+    };
+    expect(scopes).toEqual([
+      { audience: 'symmy-integration', legalEntityId: internalRoute.legalEntityId },
+      { audience: 'catalog' },
+    ]);
     expect(paths).toEqual([
       `${releasePath}/reads/symmy-route-context`,
+      '/module-api/catalog/fixture-build/catalog-api/reads/catalog-source-products',
       `${releasePath}/symmy-integration/actions/admit-symmy-job`,
     ]);
-    expect(tokens).toEqual(['Bearer synthetic-assertion-1', 'Bearer fresh-scoped-job-assertion']);
+    expect(tokens).toEqual([
+      'Bearer synthetic-assertion-1',
+      'Bearer fresh-scoped-catalog-assertion',
+      'Bearer fresh-scoped-symmy-integration-assertion',
+    ]);
     expect(bodies).toEqual([
       { replayIdempotencyKey: idempotencyKey, routeKey: 'productsBatch' },
-      { idempotencyKey, priceGroupFacts: [], products: publicProductRows, routeKey: 'productsBatch' },
+      { ...sourceKey, entityKind: 'PRODUCT', operation: 'LOOKUP', recordId: 'product:sku:SKU-1' },
+      {
+        catalogFacts: { ...sourceKey, products: [] },
+        idempotencyKey,
+        priceGroupFacts: [],
+        products: publicProductRows,
+        routeKey: 'productsBatch',
+      },
     ]);
   }),
 );
@@ -2168,9 +2343,10 @@ it.effect('serves the public stock batch route with one keyed result per row and
     ]);
     expect(forwarded[0]).not.toHaveProperty('contractVersion');
     expect(forwarded[0]).not.toHaveProperty('plan');
-    // A replayed answer carries no extra or missing result: the pairing is by position, so a count mismatch is a defect.
+    // A replayed answer carries no extra or missing result: the pairing is by position, so a count mismatch leaves
+    // what committed unknown.
     results = [accepted];
-    expect((yield* post(stockBatchJson(rows), authorized)).status).toBe(500);
+    expect((yield* post(stockBatchJson(rows), authorized)).status).toBe(503);
   }),
 );
 

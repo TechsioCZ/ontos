@@ -1,18 +1,15 @@
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { purchasingContextResolutionOperation } from '@app/commerce-customer-context/api/purchasing-context-resolution';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import type { AvailabilityMaterialEvidence } from '../../shared/domain/availability-currentness.ts';
-import {
-  AvailabilityOwnerEvidenceUnavailable,
-  AvailabilityOwnerEvidenceUnverifiable,
-} from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import {
   AvailabilityPurchasingContextSchema,
   AvailabilityVerifiedPurchasingContextSchema,
 } from '../../shared/domain/availability-subject.ts';
+import { ownerFailures } from './availability-owner-failures.ts';
 
 type VerifiedContext = typeof AvailabilityVerifiedPurchasingContextSchema.Type;
 type PurchasingContextResolutionRequest = typeof purchasingContextResolutionOperation.request.Type;
@@ -24,12 +21,7 @@ export type AvailabilityPurchasingContextRead = (
 ) => Effect.Effect<CallOutcome<PurchasingContextResolutionResponse>>;
 
 const owner = 'COMMERCE_PURCHASING_CONTEXT' as const;
-const withCause = <Failure extends object>(failure: Failure, cause: unknown) => {
-  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
-  return failure;
-};
-const unavailable = (cause: unknown) => withCause(new AvailabilityOwnerEvidenceUnavailable({ owner }), cause);
-const unverifiable = (cause: unknown) => withCause(new AvailabilityOwnerEvidenceUnverifiable({ owner }), cause);
+const { answerOf, unverifiable } = ownerFailures(owner);
 
 const materialEvidence = ({ evidence, request }: VerifiedContext): AvailabilityMaterialEvidence => {
   const { currentness, ownerRevisionRef, subjectAuthority, verificationRef } = evidence;
@@ -68,13 +60,7 @@ export const availabilityPurchasingContextOwnerService = (
     const request = yield* Schema.decodeUnknownEffect(Schema.toType(purchasingContextResolutionOperation.request))(
       reference,
     ).pipe(Effect.mapError(unverifiable));
-    return yield* Match.valueTags(yield* resolveReference(request), {
-      Forbidden: (refusal) => Effect.fail(unavailable(refusal)),
-      NotFound: (absence) => Effect.fail(unverifiable(absence)),
-      Ok: ({ value }) => Effect.succeed(value),
-      Rejected: (rejection) => Effect.fail(unverifiable(rejection)),
-      Unavailable: (outage) => Effect.fail(unavailable(outage)),
-    });
+    return yield* answerOf(yield* resolveReference(request));
   });
 
   return {

@@ -33,7 +33,7 @@ import {
   SUBMIT_PATH,
 } from '../support/source-worker-delivery.fixture.ts';
 import type { SourceWorkerCall } from '../support/source-worker-delivery.fixture.ts';
-import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
+import { approvedMessageTypes, sourceVerdictStateKey } from '../../src/domain/catalog/approved-registry.ts';
 import { templateContractOf } from '../../src/domain/catalog/template-contract.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
@@ -94,16 +94,32 @@ import type {
   ActivateTemplateRevisionPayloadSchema,
   PrepareTemplateRevisionPayloadSchema,
 } from '../../shared/template-revision.ts';
+import type { MessageHistoryDetailRequestSchema } from '../../shared/apis/message-history-detail.ts';
+import {
+  portalAuthCopyPreparePayloads,
+  portalAuthDefaultCopy,
+} from '../../src/domain/catalog/portal-auth-copy-draft.ts';
+import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declaration.ts';
+import { HandoffStoreUnavailable, processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
+import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
+import { intakeRunnerOver } from '../support/intake-runner.ts';
+import { privacyAllowed, processingScope } from '../unit/support/privacy-fixtures.ts';
+import { usable } from '../unit/support/recipient-fixtures.ts';
 import { PrivacyMeasureReporter, privacyMeasureReporterService } from '../../src/services/privacy-measure-reporter.ts';
 import type { PrivacyMeasureReporterService } from '../../src/services/privacy-measure-reporter.ts';
 import { handleReceivePrivacyMeasure } from '../../src/workers/receive-privacy-measure.worker.ts';
 import { reportPrivacyOwnerOutcomeWorker } from '../../src/workers/report-privacy-owner-outcome.worker.ts';
 import { decideOne, step, targetOf } from '../support/history-world.ts';
-import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
+import {
+  communicationRequest,
+  handoffDouble,
+  originalRecipient,
+  sourceAuthorityDouble,
+} from '../support/intake-fixtures.ts';
 import type { SetLanguagePolicyPayloadSchema } from '../../shared/language-policy.ts';
 import { EffectiveLanguagePolicySchema, SetLanguagePolicyResultSchema } from '../../shared/language-policy.ts';
 import type { MessageHistoryListRequestFieldsSchema } from '../../shared/message-history-read.ts';
-import { MessageHistoryListResultSchema } from '../../shared/message-history-read.ts';
+import { MessageHistoryDetailResultSchema, MessageHistoryListResultSchema } from '../../shared/message-history-read.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
@@ -112,8 +128,13 @@ import { executeIngestProviderObservationWithAuthorization } from '../../src/api
 import { invocationKeyOf } from '../../src/integrations/resend/resend-webhook.service.ts';
 import { answers, attemptsOf } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
-import type { SubmitCommunicationRequestPayloadSchema } from '../../shared/communication-intake.ts';
+import type {
+  MessageIntentIdSchema,
+  SubmitCommunicationRequestPayloadSchema,
+} from '../../shared/communication-intake.ts';
 import { PortalAuthIssuanceRefSchema } from '@app/portal-auth-contracts/portal-auth-issuance';
+import { CommunicationRequestSchema } from '@app/communications-contracts/communication-request';
+import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
 import { portalAuthVerificationRequest } from '../support/portal-auth-request.fixture.ts';
 
 /*
@@ -335,6 +356,7 @@ type RequestBody =
   | typeof ActivateTemplateRevisionPayloadSchema.Encoded
   | typeof BuiltInTemplateDefaultsRequestSchema.Encoded
   | typeof LanguagePolicyRequestSchema.Encoded
+  | typeof MessageHistoryDetailRequestSchema.Encoded
   | typeof MessageHistoryListRequestFieldsSchema.Encoded
   | typeof PrepareTemplateRevisionPayloadSchema.Encoded
   | typeof PrivacyOwnerCoverageRequestSchema.Encoded
@@ -2235,5 +2257,375 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
         }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
       ),
     240_000,
+  );
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* First use of the six Portal Auth texts (#1795)                                                                     */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+const HISTORY_READ = 'communications.core.message-history.read';
+const TEMPLATE_USE_READ = 'communications.core.message-history-template-use.read';
+const AUTH_FLOWS = ['verify-email', 'reset-password', 'otp'] as const;
+type AuthFlow = (typeof AUTH_FLOWS)[number];
+const authTypeOf = (flow: AuthFlow) => `commerce.customer-context.portal-auth.${flow}-message`;
+const PREPARE_PATH = '/communications/actions/prepare-template-revision';
+const ACTIVATE_PATH = '/communications/actions/activate-template-revision';
+/** The activation of these six texts here is a TEST activation, never the owners' content approval of the wording. */
+const FIXTURE_REASON = '[TEST FIXTURE] activation in an isolated Tenant; not a content approval';
+
+/**
+ * One Tenant's source side of the three Portal Auth messages: the REAL intake handler and pre-handoff step over native
+ * PostgreSQL with the production approved catalog. LABELLED doubles at every other owner's edge: Auth's source facts,
+ * recipient gate and protected release, Privacy and the producer's scope declaration, the recipient language and the
+ * Messaging Adapter. Nothing is seeded into the template store: only what the public Actions activated can be used.
+ */
+const authSourceOf = Effect.fnUntraced(function* authSourceOf(tenantId: string) {
+  const database = yield* makeRuntimeDatabase();
+  const world = yield* intakeWorld(database, { tenantId, types: approvedMessageTypes, withTemplates: false });
+  const authority = sourceAuthorityDouble({ state: sourceVerdictStateKey('CURRENT') });
+  const ports = Layer.mergeAll(
+    world.portsFor(approvedMessageTypes),
+    authority.layer,
+    Layer.succeed(ProcessingScopeDeclaration, {
+      declare: ({ binding, type }) =>
+        Effect.succeed(
+          processingScope(binding.recipientRef.resourceId, {
+            catalogPurposeRef: type.privacyPurposeRefs[0] ?? '',
+            recipient: binding.recipientRef,
+          }),
+        ),
+    }),
+  );
+  const runner = intakeRunnerOver(database, ports);
+  const handoff = handoffDouble();
+  const scoped: ScopedRunner = (program) =>
+    database
+      .inTenant(tenantId, (transaction) => program(transaction))
+      .pipe(Effect.mapError(() => new HandoffStoreUnavailable({ reason: 'test database' })));
+  const requestOf = Effect.fnUntraced(function* requestOf(flow: AuthFlow) {
+    const issuanceRef = PortalAuthIssuanceRefSchema.make(`pae-${randomUUID().replaceAll('-', '')}`);
+    const providerSubjectId = randomUUID();
+    world.recipientAuthority.answers.set(issuanceRef, usable());
+    world.privacy.answers.set(providerSubjectId, privacyAllowed);
+    const encoded = yield* portalAuthVerificationRequest(
+      {
+        expiresAt: DateTime.makeUnsafe('2099-01-01T00:00:00.000Z'),
+        issuanceRef,
+        issuedAt: DateTime.makeUnsafe('2026-11-25T08:00:00.000Z'),
+        providerSubjectId,
+      },
+      { tenantId },
+      flow,
+    );
+    return yield* Schema.decodeUnknownEffect(CommunicationRequestSchema)(encoded);
+  });
+  /** Submits one source request and returns its one decided intent. */
+  const submit = Effect.fnUntraced(function* submit(request: CommunicationRequest) {
+    const run = yield* runner.submit(tenantId, request, randomUUID(), SOURCE_MODULE);
+    const result = decided(run);
+    const [intent] = result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : [];
+    if (intent === undefined) {
+      return yield* Effect.die('a Portal Auth request must decide one intent');
+    }
+    return { intent, replayed: result.replayed };
+  });
+  const handOff = (intentId: typeof MessageIntentIdSchema.Type) =>
+    processIntentHandoff({ intentId, tenantId }, scoped).pipe(
+      Effect.provide(Layer.mergeAll(ports, handoff.layer, NodeCrypto.layer)),
+    );
+  const intentRows = database.inTenant(tenantId, (transaction) => transaction.select().from(messageIntents));
+  const everyStoredRow = database.everyRowOf(tenantId, {
+    schemas: ['communications'],
+    tables: ['core.outbox_messages', 'core.outbox_deliveries'],
+  });
+  return { everyStoredRow, handOff, handoff, intentRows, requestOf, submit, world };
+});
+
+describe('First use of the six Portal Auth texts through the public prepare and activate Actions (#1795)', () => {
+  it.live(
+    '[#1795 AC-02..07] prepares and activates all six texts, serves the first source requests with the exact revisions and keeps scope, permission and history',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* firstUse() {
+          const { core, document, snapshot } = yield* publishComposition();
+          const { revision } = snapshot.composition;
+          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+            const fixture = yield* makeLiveOperationFixture({
+              access: 'allowed',
+              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+              compositionRevision: revision,
+              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+            });
+            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+            yield* activateCommunications(core, fixture.tenantId);
+            return fixture;
+          });
+          const tenant = yield* fixtureOf();
+          const foreign = yield* fixtureOf();
+          const target = yield* environmentTestAccessTarget;
+          // `manager` prepares and reads; activation comes from its own revocable role below. `reader` holds nothing here.
+          yield* grantTestTenantRoleAccess({
+            ...target,
+            holders: [
+              {
+                capabilityKeys: [
+                  DEFAULTS_LIST,
+                  TEMPLATE('prepare'),
+                  LANGUAGE_SET,
+                  HISTORY_LIST,
+                  HISTORY_READ,
+                  TEMPLATE_USE_READ,
+                ],
+                principalId: tenant.manager.principalId,
+              },
+              { capabilityKeys: ['party.registry.party.read'], principalId: tenant.reader.principalId },
+            ],
+            legalEntityIds: [tenant.legalEntityId],
+            tenantId: tenant.tenantId,
+          });
+          yield* grantTestTenantRoleAccess({
+            ...target,
+            holders: [
+              {
+                capabilityKeys: [DEFAULTS_LIST, TEMPLATE('prepare'), TEMPLATE('activate'), LANGUAGE_SET],
+                principalId: foreign.manager.principalId,
+              },
+            ],
+            legalEntityIds: [foreign.legalEntityId],
+            tenantId: foreign.tenantId,
+          });
+          const roles = yield* makeTestTenantRoleAccess({
+            ...target,
+            legalEntityIds: [tenant.legalEntityId],
+            principalId: tenant.manager.principalId,
+            tenantId: tenant.tenantId,
+          });
+          const activator = yield* roles.capabilityRole([TEMPLATE('activate')]);
+          yield* activator.grant();
+
+          const gateway = yield* makeGateway();
+          const runtime = yield* mountRuntime(gateway, document);
+          const send = staffSender(gateway, revision, runtime);
+          const { manager, reader } = tenant;
+          const { manager: foreignManager } = foreign;
+          const source = yield* authSourceOf(tenant.tenantId);
+          const foreignSource = yield* authSourceOf(foreign.tenantId);
+
+          const seedPayloads = yield* portalAuthCopyPreparePayloads({
+            reason: FIXTURE_REASON,
+            scope: { kind: 'tenant' },
+          });
+          expect(seedPayloads).toHaveLength(6);
+
+          const review = Effect.fnUntraced(function* review(principal: Principal) {
+            const reply = yield* send(principal, '/reads/built-in-template-defaults', {});
+            expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+            return Schema.decodeUnknownSync(BuiltInTemplateDefaultsResponseSchema)(reply.body).entries.filter((entry) =>
+              AUTH_FLOWS.some((flow) => authTypeOf(flow) === entry.identity.messageType),
+            );
+          });
+          const entryOf = Effect.fnUntraced(function* entryOf(
+            principal: Principal,
+            flow: AuthFlow,
+            language: 'cs' | 'en',
+          ) {
+            return Option.getOrThrow(
+              Option.fromNullishOr(
+                (yield* review(principal)).find(
+                  (entry) => entry.identity.messageType === authTypeOf(flow) && entry.identity.language === language,
+                ),
+              ),
+            );
+          });
+          const prepare = Effect.fnUntraced(function* prepare(
+            principal: Principal,
+            payload: typeof PrepareTemplateRevisionPayloadSchema.Encoded,
+          ) {
+            const reply = yield* send(principal, PREPARE_PATH, payload, true);
+            expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+            return Schema.decodeUnknownSync(PrepareTemplateRevisionResultSchema)(reply.body);
+          });
+          const activate = (principal: Principal, revisionId: string) =>
+            send(principal, ACTIVATE_PATH, { reason: FIXTURE_REASON, revisionId }, true);
+
+          // DENIED prepare: a member without the capability changes nothing
+          const firstPayload = Option.getOrThrow(Option.fromNullishOr(seedPayloads[0]));
+          expect((yield* send(reader, PREPARE_PATH, firstPayload, true)).status).toBe(403);
+          expect((yield* review(manager)).every((entry) => entry.revisions.length === 0)).toBe(true);
+
+          // day one: a source request of each type is a stored NOT_SENT, never a message from the seed text
+          const dayOneRequests = yield* Effect.forEach(AUTH_FLOWS, (flow) => source.requestOf(flow), {
+            concurrency: 1,
+          });
+          const dayOne = yield* Effect.forEach(dayOneRequests, (request) => source.submit(request), { concurrency: 1 });
+          for (const { intent } of dayOne) {
+            expect(intent).toMatchObject({ reason: 'CZECH_REVISION_UNAVAILABLE', status: 'NOT_SENT' });
+          }
+          const historical = yield* source.intentRows;
+
+          // PREPARE: the six exact seed texts, and their digests are the catalog's
+          const drafts = yield* Effect.forEach(
+            seedPayloads,
+            (payload) => prepare(manager, payload).pipe(Effect.map((prepared) => ({ payload, prepared }))),
+            { concurrency: 1 },
+          );
+          for (const { payload, prepared } of drafts) {
+            const seed = portalAuthDefaultCopy.find(
+              (copy) => copy.messageType === payload.messageType && copy.language === payload.language,
+            );
+            expect(prepared.contentDigest).toBe(seed?.contentDigest);
+          }
+          // a draft is not in force
+          expect((yield* review(manager)).every((entry) => entry.inForce.source === 'NONE')).toBe(true);
+          // DENIED activate: no capability, and the permitted administrator of ANOTHER Tenant naming this revision
+          const firstDraft = Option.getOrThrow(Option.fromNullishOr(drafts[0]));
+          expect((yield* activate(reader, firstDraft.prepared.revisionId)).status).toBe(403);
+          const crossTenant = yield* activate(foreignManager, firstDraft.prepared.revisionId);
+          expect(crossTenant.status, JSON.stringify(crossTenant.body)).toBe(404);
+          expect((yield* review(manager)).every((entry) => entry.inForce.source === 'NONE')).toBe(true);
+
+          // ACTIVATE: one permitted person, no second approver
+          for (const { prepared } of drafts) {
+            const activated = yield* activate(manager, prepared.revisionId);
+            expect(activated.status, JSON.stringify(activated.body)).toBe(200);
+          }
+          const inForce = yield* review(manager);
+          expect(inForce).toHaveLength(6);
+          expect(inForce.every((entry) => entry.inForce.source === 'TENANT_REVISION')).toBe(true);
+          // the Tenant activation does not record an approval of the seed wording
+          expect(inForce.every((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toBe(true);
+          // the other Tenant got nothing
+          expect((yield* review(foreignManager)).every((entry) => entry.inForce.source === 'NONE')).toBe(true);
+          const foreignDayOne = yield* foreignSource.submit(yield* foreignSource.requestOf('otp'));
+          expect(foreignDayOne.intent.status).toBe('NOT_SENT');
+
+          const revisionOf = (flow: AuthFlow, language: 'cs' | 'en') =>
+            Option.getOrThrow(
+              Option.fromNullishOr(
+                drafts.find(({ payload }) => payload.messageType === authTypeOf(flow) && payload.language === language),
+              ),
+            ).prepared.revisionId;
+          const detailOf = Effect.fnUntraced(function* detailOf(intentId: typeof MessageIntentIdSchema.Type) {
+            const reply = yield* send(manager, '/reads/message-history-detail', { intentId });
+            expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+            const detail = Schema.decodeUnknownSync(MessageHistoryDetailResultSchema)(reply.body);
+            if (!('message' in detail)) {
+              return yield* Effect.die('the history detail has no message');
+            }
+            return { body: JSON.stringify(reply.body), message: detail.message };
+          });
+          /** A NEW legitimate source request, its handoff and what the public history says it used. */
+          const firstSend = Effect.fnUntraced(function* firstSend(flow: AuthFlow, language: 'cs' | 'en') {
+            const { intent } = yield* source.submit(yield* source.requestOf(flow));
+            expect((yield* source.handOff(intent.intentId)).kind).toBe('HANDED_OFF');
+            const call = source.handoff.calls.at(-1);
+            const revisionId = revisionOf(flow, language);
+            expect(call).toMatchObject({ intentId: intent.intentId, template: { language, revisionNumber: 1 } });
+            const history = yield* detailOf(intent.intentId);
+            expect(history.message.template).toMatchObject({ language, mode: 'B', revisionNumber: 1 });
+            expect(history.message.templateUse).toMatchObject({
+              activation: {
+                activatedByPrincipalId: manager.principalId,
+                reason: FIXTURE_REASON,
+                scope: { kind: 'tenant' },
+              },
+              revisionId,
+              source: 'TENANT_REVISION',
+            });
+            // [AC-06] the owner's secret slot value reaches no history answer
+            expect(history.body).not.toContain('fictional-');
+            return intent.intentId;
+          });
+          // Czech with no trusted language, English with a trusted one, for each of the three types
+          const czech = yield* Effect.forEach(AUTH_FLOWS, (flow) => firstSend(flow, 'cs'), { concurrency: 1 });
+          yield* Ref.set(source.world.language.ref, { kind: 'trusted', language: 'en' });
+          yield* Effect.forEach(AUTH_FLOWS, (flow) => firstSend(flow, 'en'), { concurrency: 1 });
+          yield* Ref.set(source.world.language.ref, { kind: 'not-established' });
+          // [AC-06] nor any stored row of the Tenant
+          const stored = JSON.stringify(yield* source.everyStoredRow);
+          for (const slot of ['verification_link', 'reset_link', 'otp_code']) {
+            expect(stored).not.toContain(`fictional-${slot}`);
+          }
+
+          // [AC-05] activation revived nothing: the day-one intents are unchanged, replayed as they were and never sent
+          const sentSoFar = source.handoff.calls.length;
+          for (const [index, request] of dayOneRequests.entries()) {
+            const replay = yield* source.submit(request);
+            expect(replay).toMatchObject({ intent: { status: 'NOT_SENT' }, replayed: true });
+            expect(replay.intent.intentId).toBe(dayOne[index]?.intent.intentId);
+            expect((yield* source.handOff(replay.intent.intentId)).kind).toBe('SKIPPED');
+          }
+          const historicalIds = new Set(historical.map((row) => row.intentId));
+          expect((yield* source.intentRows).filter((row) => historicalIds.has(row.intentId))).toEqual(historical);
+          expect(source.handoff.calls).toHaveLength(sentSoFar);
+
+          // [AC-07] two concurrent activations of one exact type, language and scope leave exactly one in force
+          const otpCzech = Option.getOrThrow(
+            Option.fromNullishOr(
+              seedPayloads.find((payload) => payload.messageType === authTypeOf('otp') && payload.language === 'cs'),
+            ),
+          );
+          const rivals = yield* Effect.forEach(['first', 'second'], (label) =>
+            prepare(manager, { ...otpCzech, body: `[TEST FIXTURE ${label}] ${otpCzech.body}` }),
+          );
+          const raced = yield* Effect.forEach(rivals, ({ revisionId }) => activate(manager, revisionId), {
+            concurrency: 'unbounded',
+          });
+          expect(raced.map(({ status }) => status)).toContain(200);
+          const afterRace = yield* entryOf(manager, 'otp', 'cs');
+          const winner = afterRace.inForce.source === 'NONE' ? undefined : afterRace.inForce.revisionId;
+          expect(rivals.map(({ revisionId }) => revisionId)).toContain(winner);
+          expect(afterRace.revisions.filter(({ lifecycleState }) => lifecycleState === 'active')).toHaveLength(1);
+
+          // [AC-05] the replacement never rewrites the older message
+          const verifyCzechIntent = Option.getOrThrow(Option.fromNullishOr(czech[0]));
+          const otpCzechIntent = Option.getOrThrow(Option.fromNullishOr(czech[2]));
+          expect((yield* detailOf(otpCzechIntent)).message.templateUse).toMatchObject({
+            revisionId: revisionOf('otp', 'cs'),
+          });
+
+          // [AC-07] after revocation nothing changes any more, and the earlier attribution stays
+          const verifyBefore = yield* detailOf(verifyCzechIntent);
+          const late = yield* prepare(manager, { ...otpCzech, body: `[TEST FIXTURE late] ${otpCzech.body}` });
+          yield* activator.revoke();
+          expect((yield* activate(manager, late.revisionId)).status).toBe(403);
+          const afterRevoke = yield* entryOf(manager, 'otp', 'cs');
+          expect(afterRevoke.inForce).toEqual(afterRace.inForce);
+          expect((yield* detailOf(verifyCzechIntent)).message.templateUse).toEqual(verifyBefore.message.templateUse);
+
+          // [AC-04] English only: mode B (proven absence of a choice) stops, explicit A sends to a trusted en recipient only
+          for (const payload of seedPayloads.filter(({ language }) => language === 'en')) {
+            const prepared = yield* prepare(foreignManager, payload);
+            expect((yield* activate(foreignManager, prepared.revisionId)).status).toBe(200);
+          }
+          const decideForeign = Effect.fnUntraced(function* decideForeign(flow: AuthFlow) {
+            return yield* foreignSource.submit(yield* foreignSource.requestOf(flow));
+          });
+          yield* Ref.set(foreignSource.world.language.ref, { kind: 'trusted', language: 'en' });
+          for (const flow of AUTH_FLOWS) {
+            expect((yield* decideForeign(flow)).intent).toMatchObject({
+              reason: 'CZECH_REVISION_REQUIRED_BY_MODE_B',
+              status: 'NOT_SENT',
+            });
+          }
+          const modeA = yield* send(foreignManager, '/communications/actions/set-language-policy', { mode: 'A' }, true);
+          expect(modeA.status, JSON.stringify(modeA.body)).toBe(200);
+          for (const flow of AUTH_FLOWS) {
+            const { intent } = yield* decideForeign(flow);
+            expect((yield* foreignSource.handOff(intent.intentId)).kind).toBe('HANDED_OFF');
+            expect(foreignSource.handoff.calls.at(-1)?.template).toMatchObject({ language: 'en' });
+          }
+          yield* Ref.set(foreignSource.world.language.ref, { kind: 'not-established' });
+          for (const flow of AUTH_FLOWS) {
+            expect((yield* decideForeign(flow)).intent).toMatchObject({
+              reason: 'CZECH_REVISION_UNAVAILABLE',
+              status: 'NOT_SENT',
+            });
+          }
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
+    300_000,
   );
 });

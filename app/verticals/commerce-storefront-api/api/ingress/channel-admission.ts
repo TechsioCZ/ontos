@@ -1,5 +1,10 @@
 import { StorefrontChannelSchema, StorefrontIdempotencyKeySchema } from '@app/commerce-storefront-api-contracts';
-import { StorefrontEntityTagSchema } from '@app/commerce-storefront-api-contracts/request-headers';
+import {
+  StorefrontEntityTagSchema,
+  StorefrontGuestSessionRefSchema,
+  storefrontAcceptsGuestSession,
+  storefrontHeaderNames,
+} from '@app/commerce-storefront-api-contracts/request-headers';
 import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
@@ -33,6 +38,17 @@ const admitIfMatch = (supplied: string | undefined) =>
         Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
       );
 
+/**
+ * The Guest session a route that asks for a Guest's purchasing context may be given; other routes never read the header.
+ * A value that is no session reference is an invalid request, never an anonymous one.
+ */
+const admitGuestSession = (supplied: string | undefined) =>
+  supplied === undefined
+    ? Effect.undefined
+    : Schema.decodeUnknownEffect(StorefrontGuestSessionRefSchema)(supplied).pipe(
+        Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
+      );
+
 /** The Channel is mandatory and must be one the route declares; a change also needs its key. */
 export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(function* admitHeaders(
   routeKey: ChannelRouteKey,
@@ -45,6 +61,10 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   const channels: readonly string[] = route.channels;
   if (!channels.includes(channel)) {
     return yield* reject('STOREFRONT_CHANNEL_FORBIDDEN');
+  }
+  if (route.form === 'publicRead' && storefrontAcceptsGuestSession(route.ownerCalls)) {
+    const guestSessionRef = yield* admitGuestSession(headers[storefrontHeaderNames.guestSession]);
+    return guestSessionRef === undefined ? { channel } : { channel, guestSessionRef };
   }
   if (!isChangeForm(route.form)) {
     return { channel };

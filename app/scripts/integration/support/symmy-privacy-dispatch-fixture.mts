@@ -20,6 +20,7 @@ import {
   startProductOwner,
   startProductWorker,
 } from './symmy-c14-product-runtime.mts';
+import { startPrivacyReportRelay } from './symmy-privacy-report-relay.mts';
 
 const marketApp = 'commerce-market-catalog';
 const symmyApp = 'symmy-integration';
@@ -28,6 +29,7 @@ const importWorkload = 'commerce.catalog.symmy-product-import';
 const evidenceReadWorkload = 'commerce.catalog.symmy-product-read';
 const sourceIssuer = 'INTERNAL_PRIVACY_DISPATCH_ISSUER';
 const sourceNamespace = 'INTERNAL_PRIVACY_DISPATCH_PRODUCTS';
+const reportRelayName = 'privacy-report-relay';
 export const privateIntentMarker = 'INTERNAL_PRIVACY_DISPATCH_PRIVATE_INTENT';
 export const retentionCapability = 'integration.symmy.symmy-retention.execute';
 const receiptCapability = 'integration.symmy.privacy-measure.read-receipt';
@@ -102,10 +104,23 @@ const bindKey = (
   admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)
     values(${randomUUID()},${principal.tenantId},${principal.principalId},${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','api_key',${keyId},'active')`;
 
-export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative.fixture')(function* fixture() {
-  const ports = yield* nativePorts(['catalog', symmyApp, 'privacy', marketApp]);
+export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative.fixture')(function* fixture(
+  omittedOwners?: Parameters<typeof productComposition>[2],
+) {
+  const ports = yield* nativePorts(['catalog', symmyApp, 'privacy', marketApp, reportRelayName]);
   const backends = Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`]));
-  const { contracts, snapshot } = yield* productComposition(backends);
+  // Other owners reach Privacy through the Composition backend, so their reports cross this relay.
+  const relayPort = ports.get(reportRelayName);
+  const privacyPort = ports.get('privacy');
+  if (relayPort === undefined || privacyPort === undefined) {
+    return yield* new PrivacyDispatchNativeFailure({ reason: 'The Privacy report relay has no port' });
+  }
+  backends['privacy'] = `http://127.0.0.1:${relayPort}/`;
+  const reportRelay = yield* startPrivacyReportRelay({
+    ownerOrigin: `http://127.0.0.1:${privacyPort}`,
+    port: relayPort,
+  });
+  const { contracts, snapshot } = yield* productComposition(backends, [], omittedOwners);
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
     mode: 'schema-only',
@@ -232,7 +247,26 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
         },
       ],
     });
-  const template = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(yield* planFor('INTERNAL_TEMPLATE'));
+  const plan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(yield* planFor('INTERNAL_TEMPLATE'));
+  // A new batch naming an identified product reads the Variant ids Catalog already holds, so the route enrolls that
+  // read next to the create (#1785).
+  const template = {
+    ...plan,
+    items: plan.items.map((item) => ({
+      ...item,
+      effects: [
+        ...item.effects,
+        {
+          effectKey: 'catalog-source-read',
+          operation: {
+            entrypointKey: 'commerce.catalog.api.catalog-source-products',
+            moduleId: 'commerce.catalog',
+            schemaVersion: '1',
+          },
+        },
+      ],
+    })),
+  };
   yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
     values(${routeId},${tenantId},${integration.principalId},true,array['INTERNAL_C14'],${yield* json({ ...template, sourceRouteId })}::jsonb,'v1','productsBatch','v1',${yield* json(policy)}::jsonb)`;
   const environment = {
@@ -304,9 +338,10 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
       headers: { 'idempotency-key': key, 'x-api-key': Redacted.value(sourceKey.secret) },
     });
     if (response.status !== 202) {
-      return yield* new PrivacyDispatchNativeFailure({
-        reason: `Actual source admission refused with ${response.status}: ${yield* response.text}`,
-      });
+      const reason = `Actual source admission refused with ${response.status}: ${yield* response.text}`;
+      // The test report prints no tagged-error fields, so a one-off refusal would otherwise lose them.
+      yield* Effect.logError(reason);
+      return yield* new PrivacyDispatchNativeFailure({ reason });
     }
     return { payload, receipt: yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema))) };
   });
@@ -314,6 +349,7 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
     admin,
     client,
     companyOnlyAssignments,
+    contracts,
     diagnostics,
     environment,
     grantHuman,
@@ -322,6 +358,7 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
     keys,
     legalEntityId,
     ports,
+    reportRelay,
     shell,
     snapshot,
     sourceKey,

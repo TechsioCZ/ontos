@@ -97,6 +97,13 @@ const attemptsOf = (world: AuthWorld) => world.attemptRows;
 const intentsOf = (world: AuthWorld) => world.intentRows;
 const verificationRows = (realm: PostgresRealm, subjectId: string) =>
   realm.database.executor.select({ id: verification.id }).from(verification).where(eq(verification.value, subjectId));
+/** The verification flag of every account holding the realm's address. */
+const verifiedOf = (realm: PostgresRealm) =>
+  realm.database.executor
+    .select({ emailVerified: user.emailVerified })
+    .from(user)
+    .where(eq(user.email, realm.email))
+    .pipe(Effect.map((rows) => rows.map(({ emailVerified }) => emailVerified)));
 
 describe('Verification e-mail: real Auth source -> public Action -> durable decision/intent -> authorized Read (#1406)', () => {
   it.live(
@@ -322,6 +329,64 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
       expect(world.mailbox).toHaveLength(1);
       expect(Option.getOrThrow(tokenFromLink(textOf(world.mailbox[0])))).toBe(secondToken);
     }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1797 AC-02] the delivered link is consumed through the owner verify path: acceptance verifies nothing, the consumption does',
+    () =>
+      Effect.gen(function* consumption() {
+        const { create, realm, world } = yield* setup();
+        const created = yield* create();
+        expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).toBe('HANDED_OFF');
+        expect(yield* verifiedOf(realm)).toEqual([false]);
+        // only the link the recipient was sent is used from here on
+        const token = Option.getOrThrow(tokenFromLink(textOf(world.mailbox[0])));
+        yield* realm.recovery.verifyEmail({ token: Redacted.make(token) });
+        expect(yield* verifiedOf(realm)).toEqual([true]);
+        const signedIn = yield* Effect.promise(
+          async () =>
+            await realm.auth.api.signInEmail({
+              body: { email: realm.email, password: PASSWORD },
+              headers: headersOf(realm.ip),
+            }),
+        );
+        expect(signedIn.user.id).toBe(created.providerSubjectId);
+        const [entry] = world.submissions;
+        assert(entry !== undefined);
+        expect(
+          yield* world.handoff.currentness(
+            Schema.decodeSync(PortalAuthIssuanceRefSchema)(entry.request.occurrence.occurrenceId),
+          ),
+        ).toBe('CONSUMED');
+        expect(yield* intentsOf(world)).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    '[#1797 AC-02] without a text, a Privacy allowance or a releasing source nothing is sent and the committed account stays unverified',
+    () =>
+      Effect.gen(function* committedTruth() {
+        const noText = yield* setup({ languages: [], mode: 'B' });
+        yield* noText.create();
+
+        const prohibited = yield* setup();
+        yield* prohibited.create();
+        prohibited.world.prohibitProcessing();
+        yield* step(prohibited.world, prohibited.world.messageHandoff, yield* onlyIntent(prohibited.world));
+
+        const unreleased = yield* setup();
+        yield* unreleased.create();
+        unreleased.world.releaseOutage.current = true;
+        yield* step(unreleased.world, unreleased.world.messageHandoff, yield* onlyIntent(unreleased.world));
+
+        for (const { realm, world } of [noText, prohibited, unreleased]) {
+          expect(world.mailbox).toHaveLength(0);
+          expect(yield* attemptsOf(world)).toHaveLength(0);
+          // the account Auth committed is still there, once, and nothing claims it was verified
+          expect(yield* verifiedOf(realm)).toEqual([false]);
+          expect(realm.issued.verification).toHaveLength(1);
+        }
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
   it.live(

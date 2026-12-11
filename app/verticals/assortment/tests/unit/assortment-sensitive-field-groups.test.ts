@@ -1,4 +1,4 @@
-import { Schema, SchemaAST } from 'effect';
+import { Result, Schema, SchemaAST } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { writtenFieldPaths } from '../../../../packages/core-runtime/src/actions/field-write-authorization.ts';
@@ -93,6 +93,13 @@ const terminalOptionality = (schema: Schema.Constraint, path: readonly string[])
   };
   return walk(schema.ast, path);
 };
+
+const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
+  moduleId,
+  resourceId,
+  resourceType,
+  tenantId: '10000000-0000-4000-8000-000000000001',
+});
 
 /** Every read in this module, with its declared result schema. */
 const assortmentReads = [
@@ -234,5 +241,85 @@ describe('commerce.assortment sensitive field groups', () => {
     expect(writtenFieldPaths(group, payload)).toEqual([['audience']]);
     // Negative control: a payload that names no governed path asks for no field authority.
     expect(writtenFieldPaths(group, { reason: 'Reviewed' })).toEqual([]);
+  });
+
+  it('admits no payload that omits a whole field_write group (F26-01)', () => {
+    // So an unreadable group decision never blocks a write unrelated to it: there is none to block.
+    const legalEntityId = '30000000-0000-4000-8000-000000000001';
+    const commercialScope = {
+      channelRef: ref('commerce.channel', 'commerce.channel.channel', 'B2C'),
+      sellingLegalEntityRef: ref('party.registry', 'party.registry.legal-entity', legalEntityId),
+    };
+    const audit = { provenanceRef: 'test', reason: 'test' };
+    const at = '2026-11-03T12:00:00.000Z';
+    const replacedAt = { effectiveAt: at, expectedExistingBasisFingerprint: 'a'.repeat(64), proposedEffectiveFrom: at };
+    const admissionSet = { entries: [] };
+    const subject = {
+      kind: 'RETAIL_CUSTOMER_PROFILE',
+      profileRef: ref('commerce.customer-context', 'commerce.customer-context.retail-customer-profile', 'profile-1'),
+    };
+    const ruleRevisionRef = {
+      ownerModuleId: 'commerce.assortment',
+      revision: '1',
+      sourceRef: ref('commerce.assortment', 'commerce.assortment.rule-revision', 'rule-revision-1'),
+    };
+    const writes = [
+      {
+        action: createApplicabilityBindingAction,
+        payload: { ...audit, audience: { kind: 'SHARED' }, commercialScope, effectiveFrom: at, ruleRevisionRef },
+        schema: CreateApplicabilityBindingPayloadSchema,
+      },
+      {
+        action: replaceApplicabilityBindingAction,
+        payload: {
+          ...audit,
+          ...replacedAt,
+          existingBindingRef: ref('commerce.assortment', 'commerce.assortment.applicability-binding', legalEntityId),
+          proposedAudience: { kind: 'SHARED' },
+          proposedCommercialScope: commercialScope,
+          proposedRuleRevisionRef: ruleRevisionRef,
+        },
+        schema: ReplaceApplicabilityBindingPayloadSchema,
+      },
+      {
+        action: createClosedAssortmentBoundaryAction,
+        payload: {
+          ...audit,
+          admissionSet,
+          commercialScope,
+          decisionPurpose: 'PURCHASE',
+          effectiveFrom: at,
+          subject,
+        },
+        schema: CreateClosedAssortmentBoundaryPayloadSchema,
+      },
+      {
+        action: replaceClosedAssortmentBoundaryAction,
+        payload: {
+          ...audit,
+          ...replacedAt,
+          existingBoundaryRef: ref(
+            'commerce.assortment',
+            'commerce.assortment.closed-assortment-boundary',
+            legalEntityId,
+          ),
+          proposedAdmissionSet: admissionSet,
+          proposedCommercialScope: commercialScope,
+          proposedDecisionPurpose: 'PURCHASE',
+          proposedSubject: subject,
+        },
+        schema: ReplaceClosedAssortmentBoundaryPayloadSchema,
+      },
+    ] as const;
+    for (const { action, payload, schema } of writes) {
+      const decode = Schema.decodeUnknownResult(schema);
+      expect(Result.isSuccess(decode(payload)), action.descriptor.actionKey).toBe(true);
+      const groups = action.descriptor.accessFieldGroups ?? [];
+      expect(groups).not.toHaveLength(0);
+      for (const group of groups) {
+        const omitted = Object.fromEntries(Object.entries(payload).filter(([key]) => !group.fields.includes(key)));
+        expect(Result.isFailure(decode(omitted)), group.key).toBe(true);
+      }
+    }
   });
 });

@@ -3,8 +3,6 @@ import { Effect, Schema } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
 import {
-  ProfileReconciliationOwnerVerifier,
-  profileReconciliationOwnerVerifierUnavailable,
   resolveProfileReconciliationAction,
   ResolveProfileReconciliationPayloadSchema,
   ResolveProfileReconciliationResultSchema,
@@ -129,7 +127,7 @@ it.effect('accepts evidence only from trusted owner verifiers and preserves conf
             ),
         },
       },
-    }).pipe(Effect.provideService(ProfileReconciliationOwnerVerifier, profileReconciliationOwnerVerifierUnavailable));
+    });
 
     expect(Schema.is(ResolveProfileReconciliationResultSchema)(result)).toBe(true);
     if (
@@ -233,7 +231,7 @@ it.effect('resumes from durable terminal outcomes without replacing their attrib
           },
         },
       },
-    }).pipe(Effect.provideService(ProfileReconciliationOwnerVerifier, profileReconciliationOwnerVerifierUnavailable));
+    });
 
     expect(Schema.is(ResolveProfileReconciliationResultSchema)(result)).toBe(true);
     expect(verifiedOwners).not.toContain(RECONCILIATION_REQUIRED_OWNERS[0]);

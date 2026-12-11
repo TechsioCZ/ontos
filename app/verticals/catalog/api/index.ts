@@ -15,14 +15,20 @@ import type { ActionRuntime, GatewayAssertionRedemptionService, ReadRuntime } fr
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import {
+  AccessChangesStoreLive,
   AccessDecisionLive,
   AccessEnforcementPortsLive,
+  AccessPrincipalKindSourceLive,
   ActionPermissionLive,
   ActionRepositoryLive,
+  ApprovalStoreLive,
+  FrozenCommandsLive,
+  MandateDispatchPortsLive,
   ModuleEntrypointGatewayLive,
   ModuleStateGateLive,
   OperationalScopeResolverLive,
   TenantIntentLoaderLive,
+  actionMandateDispatchLayer,
 } from '@app/core-runtime/actions/runtime-wiring';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import type { EffectBffRuntimeAssembly } from '@modern-js/bff-effect/assembly';
@@ -35,6 +41,7 @@ import { catalogImportAcceptanceServiceFactoryLive } from '../src/persistence/ca
 import { catalogLocalOverrideServiceFactoryLive } from '../src/persistence/catalog-local-override-service.ts';
 import { catalogSourceActionPersistenceFactoryLive } from '../src/persistence/catalog-source-action-persistence.ts';
 import { catalogExternalCorrelationResolverLive } from '../src/persistence/external-correlation-resolver.ts';
+import { createBrandAction } from '../src/actions/create-brand.action.ts';
 import { cartOpenSelectionPopulationLive } from './cart-open-selection-population.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -68,6 +75,7 @@ import { bindInitialVariantSourceRecoveryReadApiLive } from './bind-initial-vari
 import { brandCurrentReadApiLive } from './brand-current-read-server.ts';
 import { brandHistoryReadApiLive } from './brand-history-read-server.ts';
 import { catalogDocumentCurrentReadApiLive } from './catalog-document-current-read-server.ts';
+import { catalogDocumentDisclosureReadApiLive } from './catalog-document-disclosure-read-server.ts';
 import { catalogMediaCurrentReadApiLive } from './catalog-media-current-read-server.ts';
 import { catalogSourceProductPageReadApiLive } from './catalog-source-product-page-read-server.ts';
 import { catalogSourceProductsReadApiLive } from './catalog-source-products-read-server.ts';
@@ -231,6 +239,7 @@ import { reviseProductUnitRecoveryReadApiLive } from './revise-product-unit-reco
 import { reviseSetCompositionActionApiLive } from './revise-set-composition-action-server.ts';
 import { reviseSetCompositionRecoveryReadApiLive } from './revise-set-composition-recovery-read-server.ts';
 import { selectionEvidenceReadApiLive } from './selection-evidence-read-server.ts';
+import { selectionStockMeaningReadApiLive } from './selection-stock-meaning-read-server.ts';
 import { setCompositionCurrentReadApiLive } from './set-composition-current-read-server.ts';
 import { setCompositionHistoryReadApiLive } from './set-composition-history-read-server.ts';
 import { setProductAttributeValuesActionApiLive } from './set-product-attribute-values-action-server.ts';
@@ -351,8 +360,17 @@ const catalogReadRuntime = makeReadRuntimeLive(ultramodernDeliveryUnit, catalogB
 const catalogCartPopulationLive = cartOpenSelectionPopulationLive.pipe(
   Layer.provide(Layer.mergeAll(activeApplicationCompositionLive, nodeCryptoLayer)),
 );
+// The one Action of this deployment a person's approval may execute. Every other one stays unsupported.
+const catalogMandateDispatchLive = actionMandateDispatchLayer([createBrandAction.descriptor.actionKey]).pipe(
+  Layer.provide(MandateDispatchPortsLive),
+  Layer.provide(
+    Layer.mergeAll(ApprovalStoreLive, AccessChangesStoreLive, AccessPrincipalKindSourceLive, TenantIntentLoaderLive),
+  ),
+  Layer.provide(FrozenCommandsLive),
+);
 const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, catalogBackendRegistration).pipe(
   Layer.provide(Layer.mergeAll(catalogSourceActionPersistenceLive, accessEnforcementLive)),
+  Layer.provide(catalogMandateDispatchLive),
   Layer.provide(
     Layer.mergeAll(
       CorePersistenceLive,
@@ -420,6 +438,11 @@ export const makeCatalogApiRuntime = (
     brandCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     brandHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogDocumentCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogDocumentDisclosureReadApiLive.pipe(
+      GovernedReadLayer.provide(governedReadRuntimeLive),
+      // the one outbound call of that decision: Core Media's answer about the asset, asked of the Shell (#1791)
+      Layer.provide(nativeHttpClientLive),
+    ),
     catalogMediaCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -586,6 +609,7 @@ export const makeCatalogApiRuntime = (
     reviseSetCompositionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseSetCompositionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     selectionEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    selectionStockMeaningReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductAttributeValuesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

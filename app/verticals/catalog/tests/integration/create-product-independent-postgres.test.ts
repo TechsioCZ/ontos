@@ -625,6 +625,18 @@ it.live(
         .pipe(Effect.provide(ungranted.layer));
       expect(deniedProducts).toEqual([]);
       expect((yield* observe()).products).toHaveLength(beforeRejected.products.length);
+      // Revocation before a new effect: the manager who created Products above loses the capability, so
+      // the next new create is refused by the gate and writes no Product.
+      deniedAccess.deny(fixture.manager.principalId, 'commerce.catalog.product.create');
+      const revoked = yield* create({ name: 'Requested after revocation' }).pipe(
+        Effect.match({
+          onFailure: Schema.is(CreateProductActionForbiddenProblemSchema),
+          onSuccess: () => false,
+        }),
+      );
+      expect(revoked).toBe(true);
+      expect(yield* observe()).toEqual(beforeRejected);
+      deniedAccess.allow(fixture.manager.principalId, 'commerce.catalog.product.create');
       fixture.faultNextTransaction('rollback');
       const rollback = yield* create({ name: 'Must roll back completely' }).pipe(Effect.flip);
       expect(Schema.is(CreateProductActionUnavailableProblemSchema)(rollback)).toBe(true);

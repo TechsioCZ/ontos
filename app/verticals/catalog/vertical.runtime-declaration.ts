@@ -43,6 +43,8 @@ import { BrandCurrentApi } from './shared/apis/brand-current.ts';
 import { BrandHistoryApi } from './shared/apis/brand-history.ts';
 import { CatalogDocumentCurrentApi } from './shared/apis/catalog-document-current.ts';
 import { catalogDocumentCurrentRead } from './src/api/catalog-document-current.read.ts';
+import { CatalogDocumentDisclosureApi } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
+import { catalogDocumentDisclosureRead } from './src/api/catalog-document-disclosure.read.ts';
 import { CatalogMediaCurrentApi } from './shared/apis/catalog-media-current.ts';
 import { CatalogSourceProductPageApi } from './shared/apis/catalog-source-product-page.ts';
 import { catalogSourceProductPageRead } from './src/api/catalog-source-product-page.read.ts';
@@ -231,6 +233,8 @@ import { reviseSetCompositionAction } from './src/actions/revise-set-composition
 import { ReviseSetCompositionRecoveryApi } from './shared/apis/revise-set-composition-recovery.ts';
 import { SelectionEvidenceApi } from './shared/apis/selection-evidence.ts';
 import { selectionEvidenceRead } from './src/api/selection-evidence.read.ts';
+import { SelectionStockMeaningApi } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import { selectionStockMeaningRead } from './src/api/selection-stock-meaning.read.ts';
 import { SetCompositionCurrentApi } from './shared/apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './shared/apis/set-composition-history.ts';
 import { setProductAttributeValuesAction } from './src/actions/set-product-attribute-values.action.ts';
@@ -401,6 +405,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'brand-current': BrandCurrentApi,
       'brand-history': BrandHistoryApi,
       'catalog-document-current': CatalogDocumentCurrentApi,
+      'catalog-document-disclosure': CatalogDocumentDisclosureApi,
       'catalog-media-current': CatalogMediaCurrentApi,
       'catalog-source-product-page': CatalogSourceProductPageApi,
       'catalog-source-products': CatalogSourceProductsApi,
@@ -505,6 +510,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'revise-product-unit-recovery': ReviseProductUnitRecoveryApi,
       'revise-set-composition-recovery': ReviseSetCompositionRecoveryApi,
       'selection-evidence': SelectionEvidenceApi,
+      'selection-stock-meaning': SelectionStockMeaningApi,
       'set-composition-current': SetCompositionCurrentApi,
       'set-composition-history': SetCompositionHistoryApi,
       'set-product-attribute-values-recovery': SetProductAttributeValuesRecoveryApi,
@@ -555,6 +561,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'bind-initial-variant-source-recovery',
         operationKey: 'bindInitialVariantSourceRecovery.execute',
         registration: bindInitialVariantSourceRecoveryRead,
+      },
+      {
+        apiKey: 'catalog-document-disclosure',
+        operationKey: 'catalogDocumentDisclosure.execute',
+        registration: catalogDocumentDisclosureRead,
       },
       {
         apiKey: 'catalog-source-product-page',
@@ -664,6 +675,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: quantityPreparationRead,
       },
       { apiKey: 'selection-evidence', operationKey: 'selectionEvidence.execute', registration: selectionEvidenceRead },
+      {
+        apiKey: 'selection-stock-meaning',
+        operationKey: 'selectionStockMeaning.execute',
+        registration: selectionStockMeaningRead,
+      },
       {
         apiKey: 'set-product-localized-facts-action',
         operationKey: 'setProductLocalizedFactsAction.execute',
@@ -814,6 +830,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     assortmentProductClassificationV1Read,
     bindInitialVariantSourceRecoveryRead,
     catalogDocumentCurrentRead,
+    catalogDocumentDisclosureRead,
     catalogSourceProductPageRead,
     catalogSourceProductsRead,
     confirmGtinRecoveryRead,
@@ -832,6 +849,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     quantityBasisCompatibilityRead,
     quantityPreparationRead,
     selectionEvidenceRead,
+    selectionStockMeaningRead,
     setProductLocalizedFactsRecoveryRead,
     setProductUnitTargetDivisibilityRecoveryRead,
     setVariantLocalizedFactsRecoveryRead,

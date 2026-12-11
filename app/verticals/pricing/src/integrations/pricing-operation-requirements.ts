@@ -9,6 +9,7 @@ import {
 } from '../services/current-pricing-decision-subject-authority.service.ts';
 import type { CurrentPricingDecisionSubjectAuthorityInput } from '../services/current-pricing-decision-subject-authority.service.ts';
 import { PriceGroupInterpretationDependencyFailure } from '../services/price-group-interpretation.service.ts';
+import { PricingPromotionUnavailable } from '../services/pricing-promotion-unavailable.ts';
 import { PricingOwnerMaterialEvidenceFenceGatewayUnavailable } from './material-evidence-owner-final-fence.ts';
 
 /** Fixed by the genuine Read factory, never by the request's business input. */
@@ -16,6 +17,7 @@ export const currentPricingDecisionRequirements = {
   assignedGroupCompatibility: 'commerce.pricing.requirement.current-pricing-decision-assigned-group-compatibility',
   marketFinalFence: 'commerce.pricing.requirement.current-pricing-decision-market-final-fence',
   profilePriceGroup: 'commerce.pricing.requirement.current-pricing-decision-profile-price-group',
+  promotionReplay: 'commerce.pricing.requirement.current-pricing-decision-promotion-replay',
   purchaseContext: 'commerce.pricing.requirement.current-pricing-decision-purchase-context',
   purposeEquivalence: 'commerce.pricing.requirement.current-pricing-decision-purpose-equivalence',
   quantityBasis: 'commerce.pricing.requirement.current-pricing-decision-quantity-basis',
@@ -26,6 +28,7 @@ export const manageQuotationRequirements = {
   assignedGroupCompatibility: 'commerce.pricing.requirement.manage-quotation-assigned-group-compatibility',
   marketFinalFence: 'commerce.pricing.requirement.manage-quotation-market-final-fence',
   profilePriceGroup: 'commerce.pricing.requirement.manage-quotation-profile-price-group',
+  promotionReplay: 'commerce.pricing.requirement.manage-quotation-promotion-replay',
   purchaseContext: 'commerce.pricing.requirement.manage-quotation-purchase-context',
   purposeEquivalence: 'commerce.pricing.requirement.manage-quotation-purpose-equivalence',
   quantityBasis: 'commerce.pricing.requirement.manage-quotation-quantity-basis',
@@ -106,6 +109,20 @@ export const requirePricingPriceGroupOperation = (
           kind: 'UNAVAILABLE',
           owner,
           reason: 'The required Price Group owner operation is unavailable in the admitted composition',
+        }),
+        'cause',
+        { value: cause },
+      ),
+    ),
+  );
+
+export const requirePricingPromotionOperation = (key: PricingWholeEvaluationRequirements['promotionReplay']) =>
+  requireModuleOperation(key).pipe(
+    Effect.mapError((cause) =>
+      Object.defineProperty(
+        new PricingPromotionUnavailable({
+          reason: 'The required Promotion owner operation is unavailable in the admitted composition',
+          retryable: true,
         }),
         'cause',
         { value: cause },

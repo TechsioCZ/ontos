@@ -149,7 +149,7 @@ const observedFailure = (failure: Option.Option<unknown>) =>
   failure.pipe(Option.flatMap((value) => Schema.decodeUnknownOption(ObservedFailure)(value)));
 
 /** The tag of the typed failure an effect ended with, `none` when it succeeded, `defect` for anything untyped. */
-export const failureTagOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+export const failureTagOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
   Effect.exit(effect).pipe(
     Effect.map((exit) =>
       Exit.isSuccess(exit)
@@ -164,7 +164,7 @@ export const failureTagOf = <Value, Failure>(effect: Effect.Effect<Value, Failur
   );
 
 /** The stable code of the typed failure an effect ended with, `none` when it succeeded. */
-export const failureCodeOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+export const failureCodeOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
   Effect.exit(effect).pipe(
     Effect.map((exit) =>
       Exit.isSuccess(exit)

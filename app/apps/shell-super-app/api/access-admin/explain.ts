@@ -14,6 +14,8 @@ import type { LegalEntityId, RoleId } from '@app/core-runtime/access/ids';
 import { ModuleKeySchema, PrincipalIdSchema, RecordKeySchema } from '@app/core-runtime/access/ids';
 import { AccessMembershipStore } from '@app/core-runtime/access/intent/memberships';
 import type { AccessMembership } from '@app/core-runtime/access/intent/memberships';
+import type { AccessWriteProvenance } from '@app/core-runtime/access/intent/write-provenance';
+import { AccessPeopleCommands } from '@app/core-runtime/access/lifecycle/people-service';
 import { HttpApiBuilder, HttpEffect, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 import { Context, DateTime, Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import type { NonEmptyReadonlyArray } from 'effect/Array';
@@ -23,9 +25,11 @@ import {
   AccessCapabilityKeySchema,
   AccessDecisionReasonCodeSchema,
   AccessHumanIdSchema,
+  AccessProvenanceSchema,
   AccessRoleIdSchema,
 } from '../../shared/access-admin-api.ts';
 import { ShellAuthenticationApi } from '../../shared/api.ts';
+import { accessProvenanceOf } from './provenance.ts';
 import {
   AccessAdminSession,
   accessAdminForbiddenProblem,
@@ -567,6 +571,11 @@ interface AccessExplainPorts {
   readonly decide: (input: GateInput) => Effect.Effect<DecisionAnswer>;
   readonly grantableBy?: AccessExplainDirectoryAnswers['grantableBy'];
   readonly isTenantMember?: AccessExplainDirectoryAnswers['isTenantMember'];
+  /** Who really made the named assignments, read only for an answer that may show authority metadata. */
+  readonly readProvenance: (
+    scope: OperationalScope,
+    recordIds: readonly string[],
+  ) => Effect.Effect<readonly AccessWriteProvenance[], AccessExplainUnavailable>;
   readonly readRelease: AccessExplainReleaseReader;
   readonly readRoleLabels: AccessExplainRoleLabelReader;
   readonly requireTenantContext: (headers: Headers) => Effect.Effect<OperationalScope, AccessAdminProblem>;
@@ -581,6 +590,7 @@ export const makeAccessExplainBff = (ports: AccessExplainPorts): AccessExplainBf
     decide,
     grantableBy: readGrantableBy,
     isTenantMember,
+    readProvenance,
     readRelease,
     readRoleLabels,
     requireTenantContext,
@@ -728,6 +738,29 @@ export const makeAccessExplainBff = (ports: AccessExplainPorts): AccessExplainBf
     return { asker, subject };
   });
 
+  /** The provenance of each assignment the decision rests on, in the order of its evidence. */
+  const provenanceOf = Effect.fn('AccessExplainBff.provenance')(function* explainProvenance(
+    asker: OperationalScope,
+    evidence: DecisionAnswer['evidence'],
+  ) {
+    const records = yield* readProvenance(
+      asker,
+      evidence.map(({ witness }) => String(witness.assignmentIncarnationId)),
+    ).pipe(Effect.catch(unavailableBecause));
+    const plain = evidence.map((item) =>
+      accessProvenanceOf(records, {
+        attributedToPrincipalId: String(item.assignedBy),
+        ended: false,
+        recordId: String(item.witness.assignmentIncarnationId),
+        recordKind: 'assignment',
+      }),
+    );
+    return yield* Schema.decodeEffect(Schema.Array(AccessProvenanceSchema))(plain).pipe(
+      Effect.mapError((cause) => accessExplainUnavailable('the provenance matches no published contract', cause)),
+      Effect.catch(unavailableBecause),
+    );
+  });
+
   /**
    * The wire answer for one decision: Core's own projection, the authority block only when the asker may
    * see it, and the reason codes checked against the vocabulary this release can render.
@@ -777,7 +810,9 @@ export const makeAccessExplainBff = (ports: AccessExplainPorts): AccessExplainBf
       roleLabels,
     });
     const authorityMetadata = authorityMetadataOf(visibility, grantable);
-    const authority = explanation.authority.map((item) => {
+    // Who really made an assignment is authority metadata like the people above it, and never shown without it.
+    const provenance = visibility === 'granted' ? yield* provenanceOf(asker, decision.evidence) : undefined;
+    const authority = explanation.authority.map((item, index) => {
       const base = {
         capabilityKey: AccessCapabilityKeySchema.make(String(item.capabilityKey)),
         mode: item.mode,
@@ -785,7 +820,9 @@ export const makeAccessExplainBff = (ports: AccessExplainPorts): AccessExplainBf
         selector: item.selector,
       };
       const dated = item.deadline === undefined ? base : { ...base, deadline: DateTime.fromDateUnsafe(item.deadline) };
-      return item.roleLabel === undefined ? dated : { ...dated, roleName: item.roleLabel };
+      const named = item.roleLabel === undefined ? dated : { ...dated, roleName: item.roleLabel };
+      const made = provenance?.[index];
+      return made === undefined ? named : { ...named, provenance: made };
     });
     const grantableBy =
       authorityMetadata === 'included' && grantable !== undefined
@@ -889,7 +926,7 @@ export const selectableCompaniesOf =
 export const AccessExplainBffWithMembershipsLive: Layer.Layer<
   AccessExplainBff,
   never,
-  AccessAdminSession | AccessChangesCommands | AccessDecisionGate | AccessMembershipStore
+  AccessAdminSession | AccessChangesCommands | AccessDecisionGate | AccessMembershipStore | AccessPeopleCommands
 > = Layer.effect(
   AccessExplainBff,
   Effect.gen(function* accessExplainBffWithMemberships() {
@@ -897,6 +934,7 @@ export const AccessExplainBffWithMembershipsLive: Layer.Layer<
     const gate = yield* AccessDecisionGate;
     const session = yield* AccessAdminSession;
     const memberships = yield* AccessMembershipStore;
+    const people = yield* AccessPeopleCommands;
     const directory = makeAccessExplainDirectory((scope) =>
       memberships
         .loadTenantMemberships(scope)
@@ -906,6 +944,10 @@ export const AccessExplainBffWithMembershipsLive: Layer.Layer<
       decide: gate.decide,
       grantableBy: directory.grantableBy,
       isTenantMember: directory.isTenantMember,
+      readProvenance: (scope, recordIds) =>
+        people
+          .readProvenance(scope, recordIds)
+          .pipe(Effect.mapError((cause) => accessExplainUnavailable('the provenance could not be read', cause))),
       readRelease: releaseReader(commands),
       readRoleLabels: roleLabelReader(commands),
       requireTenantContext: session.requireTenantContext,

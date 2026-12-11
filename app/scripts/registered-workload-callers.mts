@@ -48,6 +48,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
 >([
   ['commerce.assortment.symmy-fixture-currentness', ['assortment']],
   ['commerce.assortment.symmy-fixture-rule-import', [symmyIntegration]],
+  ['commerce.catalog.communications-document-disclosure', ['communications']],
   ['commerce.catalog.symmy-product-import', [symmyIntegration]],
   ['commerce.catalog.symmy-product-read', ['pricing', symmyIntegration]],
   ['commerce.catalog.symmy-variant-gtin', [symmyIntegration]],
@@ -156,6 +157,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"privacy","declarationKey":"privacy.core.source-processing-eligibility.read","entrypointKey":"privacy.core.api.source-processing-eligibility","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"2","sourceWorkloadKey":"commerce.customer-context.source-write","workloadKey":"privacy.core.source-processing-check"}',
   ],
   communications: [
+    '{"audience":"catalog","declarationKey":"commerce.catalog.catalog-document-disclosure.read","entrypointKey":"commerce.catalog.api.catalog-document-disclosure","jobKey":"communications.core.message-handoff","legalEntityScope":"optional","schemaVersion":"1","workerKey":"communications.core.prepare-message-handoff","workloadKey":"commerce.catalog.communications-document-disclosure"}',
     '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.counterparty-invitation-assessment.read","entrypointKey":"commerce.customer-context.api.counterparty-invitation-assessment","jobKey":"communications.core.message-handoff","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"communications.core.request-source","workloadKey":"commerce.customer-context.communications-invitation-assessment"}',
     '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.counterparty-invitation-assessment.read","entrypointKey":"commerce.customer-context.api.counterparty-invitation-assessment","jobKey":"communications.core.message-handoff","legalEntityScope":"required","schemaVersion":"1","workerKey":"communications.core.prepare-message-handoff","workloadKey":"commerce.customer-context.communications-invitation-assessment"}',
     '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.counterparty-invitation-release.read","entrypointKey":"commerce.customer-context.api.counterparty-invitation-release","jobKey":"communications.core.message-handoff","legalEntityScope":"required","schemaVersion":"1","workerKey":"communications.core.prepare-message-handoff","workloadKey":"commerce.customer-context.communications-invitation-release"}',

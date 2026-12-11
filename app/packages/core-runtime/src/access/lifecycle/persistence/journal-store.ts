@@ -11,7 +11,7 @@ import { accessOperationJournals, accessScopeFences } from '../../../db/schema.t
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../../db/types.ts';
 import type { OperationalScope } from '../../../operations/context.ts';
 import { AccessOperationIdSchema, AccessScopeIdSchema, CommandDigestSchema, TenantIdSchema } from '../../ids.ts';
-import type { TenantId } from '../../ids.ts';
+import type { AccessOperationId, TenantId } from '../../ids.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
   OperationJournalSchema,
@@ -318,8 +318,13 @@ const requireScopedTenant = (
         refusal(`A command for tenant ${tenantId} is not this scope's work: the scope is tenant ${scope.tenantId}`),
       );
 
+/** A recovery's takeover of a held fence from the operation it observed holding it at that revision. */
+export interface FenceClaimCommand extends FenceAcquireCommand {
+  readonly previousOperationId: AccessOperationId;
+}
+
 interface FenceAcquireTransactionRequest {
-  readonly command: FenceAcquireCommand;
+  readonly command: FenceAcquireCommand | FenceClaimCommand;
   readonly transaction: CoreTransaction;
 }
 
@@ -340,7 +345,12 @@ const acquireFenceTransaction = Effect.fn('accessLifecycle.persistence.acquireFe
           eq(accessScopeFences.scopeId, command.scopeId),
           eq(accessScopeFences.tenantId, command.tenantId),
           eq(accessScopeFences.revision, command.expectedRevision),
-          eq(accessScopeFences.state, 'Ready'),
+          ...('previousOperationId' in command
+            ? [
+                eq(accessScopeFences.state, 'Changing'),
+                eq(accessScopeFences.owningOperationId, command.previousOperationId),
+              ]
+            : [eq(accessScopeFences.state, 'Ready')]),
         ),
       )
       .returning(fenceColumns);
@@ -370,7 +380,7 @@ const acquireFenceTransaction = Effect.fn('accessLifecycle.persistence.acquireFe
 const acquireFence = Effect.fn('accessLifecycle.persistence.acquireFence')(function* acquireFenceEffect(
   database: AccessJournalStoreDatabase,
   scope: OperationalScope,
-  command: FenceAcquireCommand,
+  command: FenceAcquireCommand | FenceClaimCommand,
 ): Effect.fn.Return<FenceAcquireOutcome, AccessLifecycleError> {
   yield* requireScopedTenant(scope, command.tenantId, fenceOutOfScope);
   return yield* runScoped({
@@ -661,6 +671,15 @@ export interface AccessWriteJournalStoreService {
     scope: OperationalScope,
     command: FenceAcquireCommand,
   ) => Effect.Effect<FenceAcquireOutcome, AccessLifecycleError>;
+  /**
+   * Moves a `Changing` fence to another operation in one compare-and-set, with a revision bump, so the
+   * fence is never open in between, only one of two claimants gets it and the previous owner's writes
+   * and release no longer match it.
+   */
+  readonly claimFence: (
+    scope: OperationalScope,
+    command: FenceClaimCommand,
+  ) => Effect.Effect<FenceAcquireOutcome, AccessLifecycleError>;
   readonly readFence: (
     scope: OperationalScope,
     command: FenceReadCommand,
@@ -689,6 +708,7 @@ export class AccessWriteJournalStore extends Context.Service<AccessWriteJournalS
 
 export const makeAccessWriteJournalStore = (database: AccessJournalStoreDatabase): AccessWriteJournalStoreService => ({
   acquireFence: (scope, command) => acquireFence(database, scope, command),
+  claimFence: (scope, command) => acquireFence(database, scope, command),
   readFence: (scope, command) => readFence(database, scope, command),
   readJournal: (scope, command) => readJournal(database, scope, command),
   releaseFence: (scope, command) => releaseFence(database, scope, command),
@@ -701,6 +721,20 @@ export const AccessWriteJournalStoreLive: Layer.Layer<AccessWriteJournalStore, n
   CoreDatabase.pipe(Effect.map(makeAccessWriteJournalStore)),
 );
 
+/** The store bound to one request scope, as the port the lifecycle rules read and write (O66). */
+export const accessWriteJournalPortOf = (
+  scope: OperationalScope,
+): Effect.Effect<AccessWriteJournalPortService, never, AccessWriteJournalStore> =>
+  AccessWriteJournalStore.pipe(
+    Effect.map((store): AccessWriteJournalPortService => ({
+      acquireFence: (command) => store.acquireFence(scope, command),
+      readFence: (command) => store.readFence(scope, command),
+      readJournal: (command) => store.readJournal(scope, command),
+      releaseFence: (command) => store.releaseFence(scope, command),
+      writeJournal: (journal) => store.writeJournal(scope, journal),
+    })),
+  );
+
 /**
  * The lifecycle port of one request scope. `runAccessWrite` carries no scope of its own, so the caller
  * that knows the request's scope provides this adapter beside the store. The commands still name
@@ -709,15 +743,4 @@ export const AccessWriteJournalStoreLive: Layer.Layer<AccessWriteJournalStore, n
 export const accessWriteJournalPortLayer = (
   scope: OperationalScope,
 ): Layer.Layer<AccessWriteJournalPort, never, AccessWriteJournalStore> =>
-  Layer.effect(
-    AccessWriteJournalPort,
-    AccessWriteJournalStore.pipe(
-      Effect.map((store): AccessWriteJournalPortService => ({
-        acquireFence: (command) => store.acquireFence(scope, command),
-        readFence: (command) => store.readFence(scope, command),
-        readJournal: (command) => store.readJournal(scope, command),
-        releaseFence: (command) => store.releaseFence(scope, command),
-        writeJournal: (journal) => store.writeJournal(scope, journal),
-      })),
-    ),
-  );
+  Layer.effect(AccessWriteJournalPort, accessWriteJournalPortOf(scope));

@@ -1,5 +1,5 @@
 import type { Effect as EffectType, Option as OptionType } from 'effect';
-import { Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Schema } from 'effect';
 
 import {
   InventorySourceAssertionRejected,
@@ -24,7 +24,9 @@ import type {
 } from '../../shared/domain/external-stock-correlation.ts';
 import { AppliedPhysicalStockEffectSchema } from '../../shared/domain/physical-stock-effect.ts';
 import type { PhysicalStockEffectRecord } from '../../shared/domain/physical-stock-effect.ts';
+import type { StockItem } from '../../shared/domain/stock-item.ts';
 import type { StockPosition } from '../../shared/domain/stock-position.ts';
+import type { StockItemRef } from '../../shared/resources/stock-item.ts';
 import type { StockPositionRef } from '../../shared/resources/stock-position.ts';
 
 interface InventorySourceAssertionCorrelationResolver {
@@ -39,6 +41,12 @@ interface InventorySourceAssertionPositionReader {
   ) => EffectType.Effect<OptionType.Option<StockPosition>, InventorySourceAssertionUnavailable>;
 }
 
+interface InventorySourceAssertionStockItemReader {
+  readonly read: (
+    stockItemRef: StockItemRef,
+  ) => EffectType.Effect<OptionType.Option<StockItem>, InventorySourceAssertionUnavailable>;
+}
+
 interface InventorySourceAssertionEffectReader {
   readonly listAppliedForPosition: (
     positionRef: StockPositionRef,
@@ -50,6 +58,7 @@ interface InventorySourceAssertionEvaluatorDependencies {
   readonly effects: InventorySourceAssertionEffectReader;
   readonly persistence: InventorySourceAssertionPersistence;
   readonly positions: InventorySourceAssertionPositionReader;
+  readonly stockItems: InventorySourceAssertionStockItemReader;
 }
 
 const rejected = (
@@ -89,6 +98,14 @@ const sameUnit = (left: StockPosition['scope']['unitRef'], right: StockPosition[
   left.resourceId === right.resourceId &&
   left.resourceType === right.resourceType &&
   left.tenantId === right.tenantId;
+
+/**
+ * A retired Item takes no observation from its retirement instant on. An earlier observation still describes
+ * the Item as it was then, as the as-of correlation resolution does.
+ */
+const retiredAsOf = (item: StockItem, businessObservedAt: string): boolean =>
+  item.retiredAt !== null &&
+  DateTime.isGreaterThanOrEqualTo(DateTime.makeUnsafe(businessObservedAt), DateTime.makeUnsafe(item.retiredAt));
 
 const requireResolved = (
   assertionId: InventorySourceAssertionProposal['assertionId'],
@@ -249,6 +266,16 @@ export const makeInventorySourceAssertionEvaluator = (dependencies: InventorySou
       !sameUnit(position.scope.unitRef, input.proposal.quantity.unitRef)
     ) {
       return yield* rejected(input.proposal.assertionId, 'POSITION_SCOPE_MISMATCH');
+    }
+
+    const maybeStockItem = yield* dependencies.stockItems
+      .read(itemResolution.target.ref)
+      .pipe(Effect.mapError((cause) => unavailable(input.proposal.assertionId, cause)));
+    const stockItem = yield* Effect.fromOption(maybeStockItem).pipe(
+      Effect.mapError((cause) => rejected(input.proposal.assertionId, 'POSITION_SCOPE_MISMATCH', cause)),
+    );
+    if (retiredAsOf(stockItem, input.proposal.businessObservedAt)) {
+      return yield* rejected(input.proposal.assertionId, 'STOCK_ITEM_RETIRED');
     }
 
     const assertion = yield* Schema.decodeEffect(InventorySourceAssertionSchema)({

@@ -34,6 +34,11 @@ const RECEIVERS = {
     declarationKey: 'commerce.customer-context.portal-auth-protected-release.read',
     workloadKey: 'commerce.customer-context.communications-protected-release',
   },
+  DOCUMENT_DISCLOSURE: {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.catalog-document-disclosure.read',
+    workloadKey: 'commerce.catalog.communications-document-disclosure',
+  },
   INVITATION_ASSESSMENT: {
     audience: CUSTOMER_CONTEXT_AUDIENCE,
     declarationKey: 'commerce.customer-context.counterparty-invitation-assessment.read',
@@ -85,6 +90,8 @@ export const communicationsRegisteredWorkloadCalls = [
   { ...callOf('PRIVACY_PRE_VERIFICATION', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   // Privacy decides a located source record or Party target only for a Legal Entity, so that Read is asked for one (AD-1)
   { ...callOf('PRIVACY_SOURCE_PROCESSING', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
+  // Catalog documents carry no company, so the decision is asked with the intent's company when it has one (#1791)
+  { ...callOf('DOCUMENT_DISCLOSURE', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   // the invitation owner's data is a company's, so both of its Reads are asked for that company only (#1405)
   { ...callOf('INVITATION_ASSESSMENT', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
   { ...callOf('INVITATION_RELEASE', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },

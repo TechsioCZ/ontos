@@ -233,6 +233,45 @@ describe('Symmy route bindings', () => {
     expect(symmyBindingWorkloads(plan.bindings)).toContain(nestedRecovery);
   });
 
+  it('needs the integration principal to hold the Catalog source read workload the Shell reads it under', () => {
+    const readOperation = 'commerce.catalog.api.catalog-source-products@1';
+    const { bindings, refusals } = deriveSymmyRouteBindings({
+      companyScoped: true,
+      contracts: [symmy, catalog, priceGroups],
+      enrolled: enrolledOf('productsBatch', [
+        'commerce.catalog.create-product',
+        'commerce.catalog.api.catalog-source-products',
+        'pricing.price-group-catalog.api.price-group-source-associations',
+      ]),
+      inventory: products(),
+    });
+    expect(refusals).toEqual([]);
+    expect(bindings).toContainEqual({ identity: 'integration', purpose: readOperation, workloads: [productRead] });
+    const holders = (readers: readonly WorkloadBindingHolder[]) =>
+      new Map<string, readonly WorkloadBindingHolder[]>(
+        symmyBindingWorkloads(bindings).map((workload) => [
+          workload,
+          workload === productRead
+            ? [...readers, { apiKey: false, kind: 'system' as const, principalId: systemId }]
+            : [
+                { apiKey: true, kind: 'integration' as const, principalId: integrationId },
+                { apiKey: false, kind: 'system' as const, principalId: systemId },
+              ],
+        ]),
+      );
+    const bound = [{ apiKey: true, kind: 'integration' as const, principalId: integrationId }];
+    expect(checkSymmyRouteBindings({ bindings, holders: holders(bound), principalId: integrationId }).refusals).toEqual(
+      [],
+    );
+    expect(
+      checkSymmyRouteBindings({ bindings, holders: holders([]), principalId: integrationId }).refusals.map(
+        ({ code, detail }) => `${code}: ${detail}`,
+      ),
+    ).toContain(
+      `integration_binding_missing: The integration principal holds none of ${productRead}, needed for ${readOperation}`,
+    );
+  });
+
   it('refuses a route whose calls or reads the active composition does not publish', () => {
     const plan = derive([symmy, priceGroups]);
     expect(plan.refusals.map(({ code }) => code)).toEqual([

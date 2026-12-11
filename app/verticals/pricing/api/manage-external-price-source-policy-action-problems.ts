@@ -74,6 +74,17 @@ const externalPriceSourcePolicyRejectedProblemByCode = {
 >;
 
 export const manageExternalPriceSourcePolicyActionProblem = {
+  alreadyCommitted: (invocationId: string): ProblemOf<'ManageExternalPriceSourcePolicyActionAlreadyCommittedProblem'> =>
+    ManageExternalPriceSourcePolicyActionAlreadyCommittedProblemSchema.make({
+      code: 'action_already_committed',
+      detail: 'This Action is already committed. Refresh governed reads.',
+      invocationId,
+      resolution: 'REFRESH_GOVERNED_READS',
+      retryCommand: false,
+      status: problemStatus.conflict,
+      title: 'Action already committed',
+      type: 'https://ontos.dev/problems/action-already-committed',
+    }),
   authentication: (): ProblemOf<'ManageExternalPriceSourcePolicyActionAuthenticationProblem'> =>
     ManageExternalPriceSourcePolicyActionAuthenticationProblemSchema.make({
       detail: 'A valid audience-scoped Bearer assertion is required.',
@@ -102,6 +113,16 @@ export const manageExternalPriceSourcePolicyActionProblem = {
       status: problemStatus.forbidden,
       title: 'Action forbidden',
       type: 'https://ontos.dev/problems/action-forbidden',
+    }),
+  indeterminate: (invocationId: string): ProblemOf<'ManageExternalPriceSourcePolicyActionCommitIndeterminateProblem'> =>
+    ManageExternalPriceSourcePolicyActionCommitIndeterminateProblemSchema.make({
+      detail: 'The Action commit is uncertain. Resolve this invocation before another attempt.',
+      invocationId,
+      resolution: 'RESOLVE_COMMIT',
+      retryCommand: false,
+      status: problemStatus.unavailable,
+      title: 'Action commit uncertain',
+      type: 'https://ontos.dev/problems/action-commit-indeterminate',
     }),
   ineligible: (
     code: ProblemOf<'ManageExternalPriceSourcePolicyActionIneligibleProblem'>['code'],
@@ -196,27 +217,10 @@ const mapCoreProblem = (error: ActionCoreError): ManageExternalPriceSourcePolicy
   Match.value(error).pipe(
     Match.tags({
       ActionAlreadyCommitted: (failure) =>
-        ManageExternalPriceSourcePolicyActionAlreadyCommittedProblemSchema.make({
-          code: failure.code,
-          detail: 'This Action is already committed. Refresh governed reads.',
-          invocationId: failure.invocationId,
-          resolution: 'REFRESH_GOVERNED_READS',
-          retryCommand: false,
-          status: problemStatus.conflict,
-          title: 'Action already committed',
-          type: 'https://ontos.dev/problems/action-already-committed',
-        }),
+        manageExternalPriceSourcePolicyActionProblem.alreadyCommitted(failure.invocationId),
       ActionCollectorError: manageExternalPriceSourcePolicyActionProblem.internal,
       ActionCommitIndeterminate: (failure) =>
-        ManageExternalPriceSourcePolicyActionCommitIndeterminateProblemSchema.make({
-          detail: 'The Action commit is uncertain. Resolve this invocation before another attempt.',
-          invocationId: failure.invocationId,
-          resolution: 'RESOLVE_COMMIT',
-          retryCommand: false,
-          status: problemStatus.unavailable,
-          title: 'Action commit uncertain',
-          type: 'https://ontos.dev/problems/action-commit-indeterminate',
-        }),
+        manageExternalPriceSourcePolicyActionProblem.indeterminate(failure.invocationId),
       ActionHandlerExecutionError: manageExternalPriceSourcePolicyActionProblem.internal,
       ActionIdempotencyKeyRequired: manageExternalPriceSourcePolicyActionProblem.precondition,
       ActionInvocationNotFound: (failure) => manageExternalPriceSourcePolicyActionProblem.notFound(failure.code),

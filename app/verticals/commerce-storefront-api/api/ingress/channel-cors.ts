@@ -18,6 +18,7 @@ export const STOREFRONT_CORS_ALLOWED_HEADERS = [
   'if-match',
   'ontos-channel',
   'ontos-customer-session',
+  'ontos-guest-session',
   'traceparent',
   'x-correlation-id',
 ] as const;

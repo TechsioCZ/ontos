@@ -32,6 +32,7 @@ import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { ActionRepositoryService } from '../actions/repository.ts';
 import { makeActionRepository } from '../actions/repository.ts';
+import { ActionAuthorizationPreflight } from '../actions/owner-proof-preflight.ts';
 import { ActionRuntime, makeActionRuntime } from '../actions/runtime.ts';
 import type { ActionRuntimeOptions } from '../actions/runtime.ts';
 import { TargetModuleKeySchema } from '../actions/string-schemas.ts';
@@ -82,6 +83,7 @@ import { fullyConsistent } from '../permissions/client.ts';
 import { OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
 import { openSpiceDbGrpcRpc } from '../permissions/spicedb-grpc-rpc.ts';
 import type { SpiceDbRpc, SpiceDbRpcError } from '../permissions/spicedb-rpc.ts';
+import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { makeScriptedBoundAccessGate, makeTestOperationalScopeAccess, TEST_ACCESS_OUTCOMES } from './access-gate.ts';
 import { ReadRuntime, makeReadRuntime } from '../reads/runtime.ts';
 import type { ReadRuntimeOptions } from '../reads/runtime.ts';
@@ -173,6 +175,8 @@ const LiveOperationFixtureConfigurationSchema = Schema.Struct({
 
 /** In-process runtime references only. Never included in the serializable creator/attachment handoff. */
 interface LiveOperationFixtureRuntimeBindings {
+  /** The real Core access gate, which then decides instead of the scripted `access` answer. */
+  readonly accessDecision?: BoundAccessGate;
   readonly applicationComposition?: ActiveApplicationCompositionServiceContract;
   readonly expectedDeployment?: typeof OntosDeploymentIdentitySchema.Type;
   readonly ownerRegistration?: VerticalRuntimeRegistration;
@@ -218,7 +222,7 @@ const fixtureFailure = (reason: string, cause?: unknown): LiveOperationFixtureEr
 
 const validateFixtureRuntimeBindings = Effect.fn('LiveOperations.validateRuntimeBindings')(
   function* validateRuntimeBindings(input: LiveOperationFixtureRuntimeBindings) {
-    const { applicationComposition, expectedDeployment, ownerRegistration } = input;
+    const { accessDecision, applicationComposition, expectedDeployment, ownerRegistration } = input;
     if (
       (applicationComposition !== undefined || expectedDeployment !== undefined) &&
       (applicationComposition === undefined || expectedDeployment === undefined || ownerRegistration === undefined)
@@ -228,6 +232,9 @@ const validateFixtureRuntimeBindings = Effect.fn('LiveOperations.validateRuntime
       );
     }
     const bindings: LiveOperationFixtureRuntimeBindings = {};
+    if (accessDecision !== undefined) {
+      Object.assign(bindings, { accessDecision });
+    }
     if (ownerRegistration !== undefined) {
       yield* Effect.try({
         catch: (cause) => fixtureFailure('Fixture runtime requires a genuine owner registration', cause),
@@ -1276,21 +1283,27 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
         },
         { concurrency: 2 },
       );
+      const accessDecision = input.runtimeBindings.accessDecision ?? liveAccessGate.bound;
       let actionOptions: ActionRuntimeOptions = {
-        accessDecision: liveAccessGate.bound,
+        accessDecision,
         contextAccess,
         moduleEntrypointGateway: actionModuleEntrypointGateway,
         moduleStateGate: actionModuleStateGate,
         ownerAuthorizationOverlay: Option.getOrElse(ownerAuthorization, () => failClosedOwnerAuthorizationOverlay),
       };
       let readOptions: ReadRuntimeOptions = {
-        accessDecision: liveAccessGate.bound,
+        accessDecision,
         ownerAuthorizationOverlay: Option.getOrElse(ownerAuthorization, () => failClosedOwnerAuthorizationOverlay),
       };
       const { applicationComposition, expectedDeployment, ownerRegistration } = input.runtimeBindings;
       if (ownerRegistration !== undefined) {
         actionOptions = { ...actionOptions, ownerRegistration };
         readOptions = { ...readOptions, ownerRegistration };
+      }
+      // A suite installs an owner's preflight as it installs its authorization overlay.
+      const authorizationPreflight = yield* Effect.serviceOption(ActionAuthorizationPreflight);
+      if (Option.isSome(authorizationPreflight)) {
+        actionOptions = { ...actionOptions, authorizationPreflight: authorizationPreflight.value };
       }
       if (applicationComposition !== undefined && expectedDeployment !== undefined) {
         // Core owns the actual revision resolver, authority lock and receiving checks in this mode.
