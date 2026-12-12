@@ -65,20 +65,41 @@ sign_in() {
       "$API/auth/sign-in" | grep -qx 200
   curl -sS -b "$OUT/$2.jar" "$API/shell/composition" | jq -er '.compositionRevision' >"$OUT/$2.revision"
 }
-sign_in demo-owner@ontos.web-revolution.cz owner
-sign_in superadmin@ontos.web-revolution.cz admin
+# The request line (ops/zerops-dev/diagnose-search.request) may name the query and the callers: `staff search alfa demo`
+# searches `alfa` as demo-admin (the "owner" phases) and demo-warehouse (the "admin" phases).
+read -r -a request_words <<<"$(tail -n 1 "$here/diagnose-search.request")"
+query="${request_words[2]:-alfazkfmieldejnaca}"
+typed="${request_words[2]:-alfazkfmieldejnac}"
+if [[ "${request_words[3]:-}" == demo ]]; then
+  sign_in demo-admin@ontos.web-revolution.cz owner
+  sign_in demo-warehouse@ontos.web-revolution.cz admin
+else
+  sign_in demo-owner@ontos.web-revolution.cz owner
+  sign_in superadmin@ontos.web-revolution.cz admin
+fi
 
 phases="$OUT/phases.tsv"
 : >"$phases"
 # phase NAME JAR PATH BODY COUNT PARALLEL
+# CPU ticks of every app process (utime + stime, /proc/<pid>/stat), with its command line.
+proc_cpu() {
+  printf '%s\n' 'for d in /proc/[0-9]*; do t=$(sed "s/^.*) //" "$d/stat" 2>/dev/null | cut -d" " -f12,13) || continue; [ -n "$t" ] && printf "%s %s %s\n" "${d#/proc/}" "$t" "$(tr "\0" " " <"$d/cmdline" | cut -c1-120)"; done' |
+    remote 2>/dev/null >"$OUT/cpu-$1.txt" || true
+}
 phase() {
   local name=$1 jar=$2 path=$3 body=$4 count=$5 parallel=$6 start
   local post=()
   [[ -z "$body" ]] || post=(-H 'content-type: application/json' --data "$body")
+  proc_cpu "$name-before"
   start="$(date +%s.%N)"
   seq "$count" | xargs -P "$parallel" -I{} curl -sS -b "$OUT/$jar.jar" -o /dev/null \
     -w '%{http_code} %{time_total}\n' "${post[@]}" "$API$path" >"$OUT/times-$name.txt" || true
   printf '%s\t%s\t%s\t%s\n' "$name" "$start" "$(date +%s.%N)" "$count" >>"$phases"
+  proc_cpu "$name-after"
+  # App CPU per request of this phase, by process (ticks of 10 ms; the busiest first).
+  awk -v n="$count" 'FNR == NR {b[$1] = $2 + $3; next} {d = $2 + $3 - b[$1]; if (d > 0) {total += d;
+      $2 = ""; $3 = ""; printf "    %7.1f ms/request  %s\n", d * 10 / n, $0}} END {printf "    %7.1f ms/request  app total\n", total * 10 / n}' \
+    "$OUT/cpu-$name-before.txt" "$OUT/cpu-$name-after.txt" | sort -rn | head -n 12
   snapshot "$name"
   sort -k2 -n "$OUT/times-$name.txt" | awk -v name="$name" '{t[NR] = $2 * 1000; c[$1]++}
     END {codes = ""; for (k in c) codes = codes " " k "x" c[k];
@@ -90,6 +111,17 @@ admin_rev="$(cat "$OUT/admin.revision")"
 full() { printf '{"compositionRevision":"%s","query":"%s"}' "$1" "$2"; }
 suggest() { printf '{"compositionRevision":"%s","purpose":"suggestions","query":"%s"}' "$1" "$2"; }
 
+# Writes to the access tables and every tenant's access intent generation: a staff search is answered warm only while
+# its tenant's generation and scope fences stay where its kept admission saw them.
+access_writes() {
+  psqlq -c "select relname, n_tup_ins + n_tup_upd + n_tup_del from pg_stat_user_tables
+    where schemaname = 'core' and (relname like 'access%' or relname in ('tenant_module_states', 'legal_entities',
+      'principals', 'principal_auth_bindings')) order by relname" >"$OUT/access-writes-$1.tsv"
+  psqlq -c "select tenant_id, generation from core.access_intent_generations order by tenant_id" >"$OUT/generations-$1.tsv"
+  psqlq -c "select tenant_id || ':' || scope_id, revision || ':' || state from core.access_scope_fences
+    order by 1" >"$OUT/fences-$1.tsv"
+}
+access_writes start
 snapshot start
 host_stats before
 shell_pid="$(printf '%s\n' "ps -o pid,args | awk '/serve-units[.]mts shell-super-app\$/ {print \"SHELL_PID=\" \$1}'" |
@@ -105,7 +137,7 @@ for _ in $(seq 100); do grep -q '^tracing' "$OUT/trace.txt" 2>/dev/null && break
 grep -q '^tracing' "$OUT/trace.txt" || { cat "$OUT/trace.txt" >&2; exit 1; }
 for _ in $(seq 15); do
   curl -sS -b "$OUT/owner.jar" -o /dev/null -w '%{http_code} %{time_total}\n' -H 'content-type: application/json' \
-    --data "$(full "$owner_rev" alfazkfmieldejnaca)" "$API/shell/search" >>"$OUT/times-owner-full-traced.txt"
+    --data "$(full "$owner_rev" $query)" "$API/shell/search" >>"$OUT/times-owner-full-traced.txt"
   sleep 1
 done
 echo 'touch /tmp/ontos-trace-stop' | remote
@@ -121,15 +153,23 @@ for _ in $(seq 100); do grep -q '^profiling' "$OUT/profile.txt" 2>/dev/null && b
 grep -q '^profiling' "$OUT/profile.txt" || { cat "$OUT/profile.txt" >&2; exit 1; }
 
 echo '### Latency by phase (client on the GitHub runner, through the public balancer)'
-phase owner-full-seq owner /shell/search "$(full "$owner_rev" alfazkfmieldejnaca)" 30 1
+phase owner-full-seq owner /shell/search "$(full "$owner_rev" $query)" 30 1
 echo 'touch /tmp/ontos-profile-stop' | remote
 wait "$profiler" || true
-phase owner-suggest-seq owner /shell/search-suggestions "$(suggest "$owner_rev" alfazkfmieldejnac)" 30 1
-phase admin-full-seq admin /shell/search "$(full "$admin_rev" alfazkfmieldejnaca)" 20 1
+phase owner-suggest-seq owner /shell/search-suggestions "$(suggest "$owner_rev" $typed)" 30 1
+phase admin-full-seq admin /shell/search "$(full "$admin_rev" $query)" 20 1
 phase owner-session-seq owner /auth/session '' 15 1
 phase owner-composition-seq owner /shell/composition '' 15 1
-phase owner-full-burst50 owner /shell/search "$(full "$owner_rev" alfazkfmieldejnaca)" 50 50
-phase owner-suggest-burst50 owner /shell/search-suggestions "$(suggest "$owner_rev" alfazkfmieldejnac)" 50 50
+phase owner-full-burst50 owner /shell/search "$(full "$owner_rev" $query)" 50 50
+phase owner-suggest-burst50 owner /shell/search-suggestions "$(suggest "$owner_rev" $typed)" 50 50
+access_writes end
+echo '### Access table writes during the load (all DEV traffic), and access intent generations that moved'
+awk 'FNR == NR {b[$1] = $2; next} $2 > b[$1] {printf "  %-40s +%d\n", $1, $2 - b[$1]}' \
+  "$OUT/access-writes-start.tsv" "$OUT/access-writes-end.tsv"
+awk 'FNR == NR {b[$1] = $2; next} $2 != b[$1] {printf "  generation %s: %s -> %s\n", $1, b[$1], $2}' \
+  "$OUT/generations-start.tsv" "$OUT/generations-end.tsv"
+awk 'FNR == NR {b[$1] = $2; next} $2 != b[$1] || $2 !~ /:Ready$/ {printf "  scope fence %s: %s -> %s\n", $1, b[$1], $2}' \
+  "$OUT/fences-start.tsv" "$OUT/fences-end.tsv"
 kill "$sampler" 2>/dev/null || true
 host_stats after
 wait "$sampler" 2>/dev/null || true
