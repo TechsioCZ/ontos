@@ -8,6 +8,7 @@ import {
   searchStructuredMembers,
   searchStructuredOccurrences,
   searchStructuredTextSegments,
+  searchStructuredUnits,
 } from '../../../db/schema.ts';
 import { STRUCTURED_LEXEME_EXACT_SURFACE, STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE } from '../build.ts';
 import { CORE_SEARCH_TIER_MECHANISMS } from '../contracts.ts';
@@ -50,7 +51,7 @@ import {
   structuredTextArray,
   structuredTsQuerySql,
 } from './candidates.ts';
-import type { StructuredCallerColumns, StructuredSqlPlan } from './candidates.ts';
+import type { StructuredCallerColumns, StructuredSqlPlan, StructuredSqlScope } from './candidates.ts';
 import type { StructuredCountColumn, StructuredCountRow } from './counts.ts';
 import { structuredCountColumn, structuredCountExpressions, structuredTermsCountRelations } from './counts.ts';
 import {
@@ -506,17 +507,35 @@ const hitObjectSql = (plan: StructuredSqlPlan, document: SQL): SQL => {
 
 const relation = (name: string, body: SQL): SQL => sql`${sql.raw(name)} as (${body})`;
 
+/**
+ * The staff entries related to a candidate (`coreSearchStaffRelatedRef` of the candidate's unit key and record key):
+ * they can hold through it (`doc`), so they are candidates too. The unit key is the stable JSON of the unit's three
+ * keys, whose grammar admits no character JSON escapes, written here as that JSON.
+ */
+const relatedCandidatesSql = (scope: StructuredSqlScope): SQL =>
+  sql`select s.entry_id from ${searchStructuredEntries} s where ${structuredScopePredicate(scope, 's')} and s.related_refs && array(select '["' || u.source_module_key || '","' || u.source_resource_type || '","' || u.writer_module_key || '"]' || chr(31) || t.record_key from cand0 c join ${searchStructuredEntries} t on t.entry_id = c.entry_id join ${searchStructuredUnits} u on u.tenant_id = t.tenant_id and u.scope_id = t.scope_id and u.unit_id = t.unit_id where t.record_key is not null)`;
+
+/** The candidate relation `cand`; on a staff corpus also the entries related to a candidate. */
+const candidateRelationsOf = (plan: StructuredSqlPlan, candidates: SQL): readonly SQL[] =>
+  plan.visibility === undefined
+    ? [relation('cand', candidates)]
+    : [
+        relation('cand0', candidates),
+        relation('cand', sql`select c.entry_id from cand0 c union ${relatedCandidatesSql(plan.scope)}`),
+      ];
+
 /** The relations every evaluation of paths starts from: the code probe and the candidate superset. */
 const sourceRelations = (plan: StructuredSqlPlan) => {
   const { compiled, scope } = plan;
   const candidates = structuredCandidatesSql(plan);
+  const candidateRelations = candidates === undefined ? [] : candidateRelationsOf(plan, candidates);
   return {
     candidates: candidates !== undefined,
     relations: [
       ...(compiled.codes === undefined
         ? []
         : [relation('code', structuredCodeProbesSql(scope, compiled.codes.probes))]),
-      ...(candidates === undefined ? [] : [relation('cand', candidates)]),
+      ...candidateRelations,
     ],
   };
 };

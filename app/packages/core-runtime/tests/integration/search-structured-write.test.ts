@@ -338,7 +338,7 @@ const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
  * The indexed registration of `unit` with company scope `legalEntityScope`: its title, label and
  * body fields, listed under the unit's own LIST read with no field gate.
  */
-const scopedRegistration = (
+const baseRegistration = (
   unit: StaffUnit,
   legalEntityScope: CoreSearchStaffLegalEntityScope,
 ): CoreSearchStaffUnitRegistration => ({
@@ -366,6 +366,15 @@ const scopedRegistration = (
   unit,
 });
 
+const scopedRegistration = (
+  unit: StaffUnit,
+  legalEntityScope: CoreSearchStaffLegalEntityScope,
+  relations?: readonly StaffUnit[],
+): CoreSearchStaffUnitRegistration => {
+  const registration = baseRegistration(unit, legalEntityScope);
+  return relations === undefined ? registration : { ...registration, relations };
+};
+
 /**
  * A staff scope of its own generation pinned to `pinned`, with the given units, epochs and company
  * scopes (`required` unless named).
@@ -375,6 +384,7 @@ const createStaffScope = Effect.fn('SearchStructuredWriteTest.createStaffScope')
   units: readonly {
     readonly building: string | null;
     readonly legalEntityScope?: CoreSearchStaffLegalEntityScope;
+    readonly relations?: readonly StaffUnit[];
     readonly serving: string;
     readonly unit: StaffUnit;
   }[],
@@ -393,7 +403,7 @@ const createStaffScope = Effect.fn('SearchStructuredWriteTest.createStaffScope')
   const scopeId = yield* Schema.decodeEffect(CoreSearchStructuredScopeIdSchema)(row?.scopeId ?? '');
   yield* Effect.forEach(
     units,
-    ({ building, legalEntityScope, serving, unit }) =>
+    ({ building, legalEntityScope, relations, serving, unit }) =>
       admin.unsafe(
         `insert into core.search_structured_units
            (tenant_id, scope_id, source_module_key, source_resource_type, writer_module_key, serving_epoch, building_epoch,
@@ -410,7 +420,7 @@ const createStaffScope = Effect.fn('SearchStructuredWriteTest.createStaffScope')
           pinned.fingerprint,
           generation,
           coreSearchStaffRegistrationFingerprint(
-            scopedRegistration(unit, legalEntityScope ?? 'required'),
+            scopedRegistration(unit, legalEntityScope ?? 'required', relations),
             pinned.fingerprint,
           ),
           legalEntityScope ?? 'required',
@@ -487,6 +497,8 @@ const inOwnerTransaction = <A, E, R = never>(
     readonly binding: CoreSearchStructuredBinding;
     /** The registration fingerprints the writer is deployed with; the scope's registered ones unless named. */
     readonly registrationFingerprints?: ReadonlyMap<string, string>;
+    /** The related units each unit declares, by unit key; none unless named. */
+    readonly relations?: ReadonlyMap<string, ReadonlySet<string>>;
     readonly scopeId: typeof CoreSearchStructuredScopeIdSchema.Type;
     readonly writerModuleKey?: string;
   },
@@ -521,6 +533,7 @@ const inOwnerTransaction = <A, E, R = never>(
           binding: deployment.binding,
           executor,
           registrationFingerprints,
+          relations: deployment.relations ?? new Map(),
           scopeId: deployment.scopeId,
           writerModuleKey: deployment.writerModuleKey ?? PARTY,
         });
@@ -745,19 +758,24 @@ const inCompanyOf = (
 const admission = (
   unit: StaffUnit,
   coverage: {
+    readonly hidden?: boolean;
     readonly legalEntityIds?: readonly string[];
     readonly legalEntityScope: CoreSearchStaffLegalEntityScope;
     readonly registrationFingerprint?: string;
+    readonly relations?: readonly StaffUnit[];
     readonly tenantWide?: boolean;
   },
 ): CoreSearchStaffAuthorizedUnit => ({
-  hiddenTitle: false,
-  hiddenWeightClasses: [],
+  hiddenTitle: coverage.hidden ?? false,
+  hiddenWeightClasses: coverage.hidden === true ? ['A'] : [],
   legalEntityIds: coverage.legalEntityIds ?? [],
   predicate: { groups: [] },
   registrationFingerprint:
     coverage.registrationFingerprint ??
-    coreSearchStaffRegistrationFingerprint(scopedRegistration(unit, coverage.legalEntityScope), binding.fingerprint),
+    coreSearchStaffRegistrationFingerprint(
+      scopedRegistration(unit, coverage.legalEntityScope, coverage.relations),
+      binding.fingerprint,
+    ),
   tenantWide: coverage.tenantWide ?? false,
   unit,
 });
@@ -994,6 +1012,10 @@ const pagesOf = <E>(
         : pagesOf(read, page.next).pipe(Effect.map((rest) => [...hits, ...rest]));
     }),
   );
+
+/** Every entry of `entries`, tenant-wide, through `writer`. */
+const writeAll = (writer: CoreSearchStaffWriterService, entries: readonly CoreSearchStaffEntryWriteInput[]) =>
+  Effect.forEach(entries, (entry) => writer.write(entry, tenantWide), { concurrency: 1, discard: true });
 
 /** The backfill of `party-1` and `party-2` at `version` into the building epoch `rebuildEpoch`. */
 const backfillAll = (writer: CoreSearchStaffWriterService, rebuildEpoch: string, version: string) =>
@@ -1761,6 +1783,113 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         }),
       // The serialized PostgreSQL writes and 16 real queries can exceed the default on shared runners.
       60_000,
+    );
+
+    suite.effect('an entry related to an admitted entry is found by its text, as the oracle', () =>
+      Effect.gen(function* relatedEntries() {
+        const { admin } = yield* WriteStorage;
+        const generation = 'staff-related-entries';
+        const relations = [counterpartyUnit];
+        const scoped = [
+          { building: null, legalEntityScope: 'required', serving: '1', unit: counterpartyUnit },
+          { building: null, legalEntityScope: 'optional', relations, serving: '1', unit: contactUnit },
+        ] as const;
+        const scopeId = yield* createStaffScope(binding, scoped, generation);
+        /** A contact entry of company A related to the counterparty `cp-a`. */
+        const relatedContact: CoreSearchStaffEntryWriteInput = {
+          columns: {
+            legalEntityId: entityA,
+            listAccess: { recordKey: 'contact-a', teamIds: [] },
+            related: [{ recordKey: 'cp-a', unit: counterpartyUnit }],
+            unit: contactUnit,
+          },
+          kind: 'upsert',
+          resourceId: 'contact-a',
+          structured: small('Objednavka prvni'),
+          title: 'Objednavka prvni',
+          version: '1',
+        };
+        const renamed = (name: string, version: string): CoreSearchStaffEntryWriteInput => ({
+          ...inCompanyOf(counterpartyUnit, 'cp-a', name, entityA),
+          version,
+        });
+        const declared = new Map([
+          [coreSearchStaffUnitKey(contactUnit), new Set([coreSearchStaffUnitKey(counterpartyUnit)])],
+        ]);
+        const oracle = yield* makeInMemoryCoreSearchStaffCorpus({
+          binding,
+          corpus: staffCorpus,
+          units: scoped.map((unit) =>
+            scopedRegistration(unit.unit, unit.legalEntityScope, 'relations' in unit ? unit.relations : undefined),
+          ),
+        });
+        yield* Effect.forEach(
+          scoped,
+          ({ unit }) =>
+            oracle
+              .writer(PARTY)
+              .changeEpoch({ kind: 'begin', unit }, tenantWide)
+              .pipe(
+                Effect.flatMap(({ buildingEpoch }) =>
+                  oracle
+                    .writer(PARTY)
+                    .changeEpoch(
+                      { expectedEpoch: '0', kind: 'flip', nextEpoch: buildingEpoch ?? '1', unit },
+                      tenantWide,
+                    ),
+                ),
+              ),
+          { concurrency: 1, discard: true },
+        );
+        const both = (entries: readonly CoreSearchStaffEntryWriteInput[]) =>
+          Effect.all([
+            inOwnerTransaction({ binding, relations: declared, scopeId }, (writer) => writeAll(writer, entries)),
+            writeAll(oracle.writer(PARTY), entries),
+          ]);
+        yield* both([renamed('Novak odberatel', '1'), relatedContact]);
+        const postgres = makePostgresCoreSearchStaffCorpus(
+          { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
+          { binding, corpus: staffCorpus, generationKey: generation },
+        );
+        const contact = admission(contactUnit, { legalEntityIds: [entityA], legalEntityScope: 'optional', relations });
+        const counterparty = admission(counterpartyUnit, { legalEntityIds: [entityA], legalEntityScope: 'required' });
+        const gated = admission(counterpartyUnit, {
+          hidden: true,
+          legalEntityIds: [entityA],
+          legalEntityScope: 'required',
+        });
+        const cases: readonly CoreSearchStaffAuthorization[] = [
+          { units: [contact, counterparty] },
+          { units: [contact] },
+          { units: [contact, gated] },
+          { units: [counterparty] },
+        ];
+        const inA = operationalScope(tenantA, entityA);
+        const answers = (store: typeof postgres, query: string) =>
+          Effect.forEach(
+            cases,
+            (authorization) => store.queryPage(staffRequest(query), authorization, inA).pipe(Effect.map(answerOf)),
+            { concurrency: 1 },
+          );
+        const contactHit = `${contactUnit.resourceType}/contact-a:Objednavka prvni`;
+        const expected = yield* answers(oracle, 'novak');
+        expect(yield* answers(postgres, 'novak')).toEqual(expected);
+        expect(expected).toEqual([
+          { hits: [`${counterpartyUnit.resourceType}/cp-a:Novak odberatel`, contactHit], total: 2 },
+          // Without the related unit, or with its name hidden, the related name finds and counts nothing.
+          { hits: [], total: 0 },
+          { hits: [], total: 0 },
+          { hits: [`${counterpartyUnit.resourceType}/cp-a:Novak odberatel`], total: 1 },
+        ]);
+        // A renamed related entry finds its related entries by the new name in the next read, never the old one.
+        yield* both([renamed('Svoboda odberatel', '2')]);
+        const after = yield* Effect.forEach([oracle, postgres], (store) =>
+          Effect.all([answers(store, 'svoboda'), answers(store, 'novak')]),
+        );
+        expect(after[1]).toEqual(after[0]);
+        expect(after[0]?.[0][0]?.hits).toEqual([contactHit, `${counterpartyUnit.resourceType}/cp-a:Svoboda odberatel`]);
+        expect(after[0]?.[1][0]).toEqual({ hits: [], total: 0 });
+      }),
     );
 
     suite.effect('staff entries expire at the owner boundary without another write', () =>
