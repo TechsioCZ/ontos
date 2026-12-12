@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { Effect, Match, Schema } from 'effect';
 
 import {
@@ -88,7 +89,7 @@ describe('SKU authoritative target absence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('returns not_found when the authoritative Package Definition lookup succeeds with no row', () =>
@@ -107,7 +108,7 @@ describe('SKU authoritative target absence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('keeps an authoritative lookup outage distinct from target absence', () =>
@@ -125,7 +126,7 @@ describe('SKU authoritative target absence', () => {
       );
       const failure = yield* Effect.flip(persistence.assign(base));
       expect(Schema.is(SkuPersistenceUnavailable)(failure)).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 });
 
