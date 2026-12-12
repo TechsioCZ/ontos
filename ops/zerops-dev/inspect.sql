@@ -101,3 +101,21 @@ from pg_stat_activity
 where backend_type = 'client backend'
 group by usename, state
 order by connections desc;
+
+-- Access catalog releases (ids, times and counts only): which release the tenants follow and whether it holds a key.
+select snapshot.catalog_snapshot_id, snapshot.published_at, jsonb_array_length(snapshot.retired_json) as retired,
+  (select count(*) from core.access_catalog_entries entry
+    where entry.catalog_snapshot_id = snapshot.catalog_snapshot_id) as entries,
+  exists (select 1 from core.access_catalog_entries entry
+    where entry.catalog_snapshot_id = snapshot.catalog_snapshot_id
+      and entry.capability_key = 'work.tasks.task.read') as has_task_read
+from core.access_catalog_snapshots snapshot
+order by snapshot.published_at desc
+limit 4;
+
+-- OntOS Search staff units per tenant (module, resource type and epochs only).
+select unit.tenant_id, unit.source_module_key, unit.source_resource_type, unit.serving_epoch, unit.building_epoch,
+  unit.generation_key
+from core.search_structured_units unit
+where unit.source_module_key in ('work.tasks', 'demo.workforce', 'demo.tagging', 'facility.operations')
+order by unit.tenant_id, unit.source_module_key, unit.source_resource_type;
