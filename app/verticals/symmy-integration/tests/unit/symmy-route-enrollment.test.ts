@@ -54,16 +54,24 @@ import type {
 } from '../../src/ops/symmy-route-enrollment.ts';
 import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
 
-it('offers only the external export original for enrollment, without advertising a registered call', () => {
+it('offers the job poll and the external export original for enrollment, without advertising a registered call', () => {
   const offered = projectOntosModuleOperationContracts(symmyIntegrationManifest).filter(
     (operation) => operation.integrationWorkloads !== undefined,
   );
-  expect(offered).toHaveLength(1);
-  expect(offered[0]).toMatchObject({
-    entrypoint: { entrypointKey: 'integration.symmy.api.symmy-route-context' },
-    integrationWorkloads: ['integration.symmy-customer-export'],
-  });
-  expect(offered[0]?.workloadCarrier).toBeUndefined();
+  expect(offered).toHaveLength(2);
+  expect(offered).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        entrypoint: expect.objectContaining({ entrypointKey: 'integration.symmy.api.symmy-job-status' }),
+        integrationWorkloads: ['integration.symmy-poll'],
+      }),
+      expect.objectContaining({
+        entrypoint: expect.objectContaining({ entrypointKey: 'integration.symmy.api.symmy-route-context' }),
+        integrationWorkloads: ['integration.symmy-customer-export'],
+      }),
+    ]),
+  );
+  expect(offered.every((operation) => operation.workloadCarrier === undefined)).toBe(true);
 });
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
