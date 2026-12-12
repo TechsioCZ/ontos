@@ -4,11 +4,11 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { CounterpartyRefSchema } from '../resources/counterparty.ts';
+import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
 import {
   PartyRegistryResourceIdJsonSchema,
   PartyRegistryTenantIdJsonSchema,
-} from '../resources/resource-ref-identifiers.ts';
+} from '@app/party-registry-contracts/resources/resource-ref-identifiers';
 
 const LegalEntityRefSchema = Schema.Struct({
   moduleId: Schema.Literal('core.identity'),
