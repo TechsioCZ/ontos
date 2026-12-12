@@ -18,7 +18,7 @@ export interface SymmyAdmissionOperationServices extends SymmyJobOperationServic
  * The admitting Actions' services: the job services and the writers composition binds to this transaction, so a job
  * or synchronous admission and its staff search entry commit or roll back together.
  */
-export const symmyAdmissionOperationFactory = Effect.fn('SymmyAdmission.services')(function* admissionServices(
+const symmyAdmissionOperationFactory = Effect.fn('SymmyAdmission.services')(function* admissionServices(
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
 ): Effect.fn.Return<SymmyAdmissionOperationServices, never, CoreSearchStaffWriters> {
@@ -36,8 +36,8 @@ export const symmyAdmissionOperationFactory = Effect.fn('SymmyAdmission.services
   };
 });
 
-/** The services of the job-admitting Action: they also require the staff writers the Action runtime provides. */
-export const symmyJobAdmissionServices: ActionServiceFactory<
+/** The services of the admitting Actions: they also require the staff writers the Action runtime provides. */
+export const symmyAdmissionServices: ActionServiceFactory<
   SymmyAdmissionOperationServices,
   SecureRandom.SecureRandom | CoreSearchStaffWriters
 > = symmyAdmissionOperationFactory;
