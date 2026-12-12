@@ -1,3 +1,4 @@
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 // @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * Finance's VAT settings and invoice VAT through Tax's own deployment root on PostgreSQL and SpiceDB.
@@ -194,7 +195,10 @@ const person = Effect.all({ authBindingId: uuid, principalId: uuid });
  * access scopes, the identities its access intent names and the bindings its Action evidence names; only the
  * module states are removed on close.
  */
-const seedRealm = Effect.fn('FinanceVatSettings.seedRealm')(function* seedRealm(admin: PgClient.PgClient) {
+const seedRealm = Effect.fn('FinanceVatSettings.seedRealm')(function* seedRealm(
+  admin: PgClient.PgClient,
+  snapshot: ActiveApplicationCompositionSnapshot,
+) {
   const realm: Realm = yield* Effect.all({
     author: person,
     financeService: uuid,
@@ -236,6 +240,14 @@ const seedRealm = Effect.fn('FinanceVatSettings.seedRealm')(function* seedRealm(
       [tenantId, moduleKey],
     );
   }
+  // Activation provisions the tenant's OntOS Search staff corpus, and Tax Rule Actions write their entries into it;
+  // these module states are seeded directly, so the corpus is provisioned as an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make((yield* loadDatabaseConnectionPair()).admin.connectionString),
+    principalId: realm.author.principalId,
+    snapshot,
+    tenantId,
+  });
   for (const staff of [realm.author, realm.staff, realm.reader]) {
     yield* admin.unsafe(
       "insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, provider_subject_id, subject_type, status) values ($1, $2, $3, $4, 'better-auth', $5, 'user', 'active')",
@@ -375,7 +387,7 @@ const setUp = Effect.fn('FinanceVatSettings.setUp')(function* setUp() {
   const [financeModule, undeclaredModule] = yield* Effect.all([moduleOf(FINANCE_APP), moduleOf(UNDECLARED_APP)]);
   const admin = yield* adminClient;
   yield* installCompositionAuthority(admin, revision);
-  const realm = yield* seedRealm(admin);
+  const realm = yield* seedRealm(admin, snapshot);
   // The accountant holds Tax's rule and regime rights; the clerk holds only Finance rights.
   yield* grantTestTenantRoleAccess({
     ...(yield* environmentTestAccessTarget),

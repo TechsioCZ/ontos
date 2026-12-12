@@ -1,3 +1,4 @@
+import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 /*
  * Merchandise prices with Tax's rates, end to end through both deployment roots on PostgreSQL and SpiceDB:
  *
@@ -233,6 +234,7 @@ const person = (kind: Person['kind']) =>
 const seedCompany = Effect.fn('MerchandiseTaxRoots.seedCompany')(function* seedCompany(
   admin: PgClient.PgClient,
   withTax: boolean,
+  snapshot: ActiveApplicationCompositionSnapshot,
 ) {
   const company: Company = yield* Effect.all(
     {
@@ -282,6 +284,14 @@ const seedCompany = Effect.fn('MerchandiseTaxRoots.seedCompany')(function* seedC
       [tenantId, moduleKey],
     );
   }
+  // Activation provisions the tenant's OntOS Search staff corpus, and Tax Rule Actions write their entries into it;
+  // these module states are seeded directly, so the corpus is provisioned as an activation leaves it.
+  yield* provisionFixtureStaffSearch({
+    adminConnectionString: Redacted.make((yield* loadDatabaseConnectionPair()).admin.connectionString),
+    principalId: company.author.principalId,
+    snapshot,
+    tenantId,
+  });
   // The Storefront client is a registered workload of this one company.
   const workloadBindingId = yield* uuid;
   yield* admin.unsafe(
@@ -589,8 +599,8 @@ it.live(
         const { revision } = snapshot.composition;
         const admin = yield* adminClient;
         yield* installCompositionAuthority(admin, revision);
-        const seller = yield* seedCompany(admin, true);
-        const taxless = yield* seedCompany(admin, false);
+        const seller = yield* seedCompany(admin, true, snapshot);
+        const taxless = yield* seedCompany(admin, false, snapshot);
         const gateway = yield* makeGateway(admin);
         const merchandiseModule = { appId: merchandiseMarker.appId, buildMarker: merchandiseMarker.buildMarker };
         const merchandiseService = yield* uuid;
