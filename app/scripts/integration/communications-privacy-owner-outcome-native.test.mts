@@ -499,7 +499,9 @@ it.live(
         // ONLY THE NAMED ACTION: another company-free Action the person holds is refused under the same assertion
         // (with the key removed from the Shell or ignored by Core, this Action is served and the test fails).
         yield* fixture.languagePolicyRole.grant();
-        expect(yield* Effect.flip(fixture.setLanguagePolicy(assertion.token))).toMatchObject({ status: 403 });
+        // A fresh assertion: the receiver redeems each one once, and a replay answers 401 before the check.
+        const replacement = yield* fixture.tenantAssertion;
+        expect(yield* Effect.flip(fixture.setLanguagePolicy(replacement.token))).toMatchObject({ status: 403 });
 
         // COMPANY-FREE ONLY: the Shell asserts no company for any Action that does not refuse one, or with one named.
         const refusedRequests = [
