@@ -20829,6 +20829,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "demo.merchandise.order.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.api.order-detail",
+            "moduleKey": "demo.merchandise",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.merchandise.page-merchandise-home.read",
             "kind": "read",
             "modes": [
@@ -20961,85 +20987,27 @@
         },
         {
           "accessDeclaration": {
-            "key": "demo.merchandise.request-search-rebuild.write",
-            "kind": "action",
+            "key": "demo.merchandise.product.read",
+            "kind": "read",
             "modes": [
-              "run",
-              "propose",
-              "approve"
+              "run"
             ],
             "placement": {
               "group": "merchandise",
-              "level": "manage"
+              "level": "basic"
             },
             "risk": "sensitive",
             "selectors": []
           },
           "accessFieldGroups": [],
           "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.merchandise.request-search-rebuild",
-            "moduleKey": "demo.merchandise",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.merchandise.search-orders.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "merchandise",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
             "access": "read",
             "authorization": {
               "kind": "protected"
             },
-            "entrypointKey": "demo.merchandise.search.orders",
+            "entrypointKey": "demo.merchandise.api.product-detail",
             "moduleKey": "demo.merchandise",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "demo.merchandise.search-products.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "merchandise",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.merchandise.search.products",
-            "moduleKey": "demo.merchandise",
-            "role": "search",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -22902,6 +22870,58 @@
         },
         {
           "accessDeclaration": {
+            "key": "finance.billing.document.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "finance-billing",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "finance.billing.api.document-detail",
+            "moduleKey": "finance.billing",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "finance.billing.invoice.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "finance-billing",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "finance.billing.api.invoice-detail",
+            "moduleKey": "finance.billing",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "finance.billing.navigation-records.read",
             "kind": "read",
             "modes": [
@@ -23027,86 +23047,6 @@
             "entrypointKey": "finance.billing.page.vat",
             "moduleKey": "finance.billing",
             "role": "page",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "finance.billing.request-search-rebuild.write",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "finance-billing",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "finance.billing.request-search-rebuild",
-            "moduleKey": "finance.billing",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "finance.billing.search-documents.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "finance-billing",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "finance.billing.search.documents",
-            "moduleKey": "finance.billing",
-            "role": "search",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "finance.billing.search-invoices.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "finance-billing",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "finance.billing.search.invoices",
-            "moduleKey": "finance.billing",
-            "role": "search",
             "scope": "tenant"
           }
         },

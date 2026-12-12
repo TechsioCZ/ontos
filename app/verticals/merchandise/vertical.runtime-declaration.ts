@@ -7,7 +7,6 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -27,18 +26,19 @@ import { importSourceCatalogAction } from './src/actions/import-source-catalog.a
 import { manageCatalogAction } from './src/actions/manage-catalog.action.ts';
 import { manageMarketsAction } from './src/actions/manage-markets.action.ts';
 import { MediaApi } from './shared/apis/media.ts';
+import { OrderDetailApi } from './shared/apis/order-detail.ts';
+import { orderDetailRead } from './src/api/order-detail.read.ts';
+import { ProductDetailApi } from './shared/apis/product-detail.ts';
+import { productDetailRead } from './src/api/product-detail.read.ts';
 import { mediaRead } from './src/api/media.read.ts';
 import { placeStorefrontOrderAction } from './src/actions/place-storefront-order.action.ts';
 import { proposeOrderChangesAction } from './src/actions/propose-order-changes.action.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
 import { recordStockMovementAction } from './src/actions/record-stock-movement.action.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { reviewOrderChangesAction } from './src/actions/review-order-changes.action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from './src/workers/refresh-search.worker.ts';
 // </generated-module-registration-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -49,34 +49,11 @@ const navigationContribution = (value: NavigationContributionInput) =>
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
 const moduleKey = 'demo.merchandise';
 const recordsPageKey = 'demo.merchandise.page.products';
 const ordersPageKey = 'demo.merchandise.page.orders';
 
 const productDetailPageKey = 'demo.merchandise.page.product-detail';
-
-const salesFamily = {
-  icon: 'icon-[mdi--handshake-outline]',
-  key: 'sales',
-  label: { cs: 'Obchod a CRM', en: 'Sales and CRM' },
-  order: 30,
-} as const;
-
-const productGroup = {
-  icon: 'icon-[mdi--package-variant-closed]',
-  key: 'product',
-  label: { cs: 'Produkty', en: 'Products' },
-  order: 70,
-} as const;
-const orderGroup = {
-  icon: 'icon-[mdi--cart-outline]',
-  key: 'order',
-  label: { cs: 'Objednávky', en: 'Orders' },
-  order: 90,
-} as const;
 
 export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -100,7 +77,6 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       placeStorefrontOrderAction,
       proposeOrderChangesAction,
       recordStockMovementAction,
-      requestSearchRebuildAction,
       reviewOrderChangesAction,
       // </generated-module-manifest-actions>
     ],
@@ -110,7 +86,9 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       'demo-catalog-revision': DemoCatalogRevisionApi,
       'demo-order-export': DemoOrderExportApi,
       media: MediaApi,
+      'order-detail': OrderDetailApi,
       'owner-action-approvals': OwnerActionApprovalApi,
+      'product-detail': ProductDetailApi,
       records: RecordsApi,
       // </generated-module-manifest-apis>
     },
@@ -135,6 +113,16 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
         apiKey: 'demo-order-export',
         operationKey: 'demoOrderExport.execute',
         registration: demoOrderExportRead,
+      },
+      {
+        apiKey: 'order-detail',
+        operationKey: 'orderDetail.execute',
+        registration: orderDetailRead,
+      },
+      {
+        apiKey: 'product-detail',
+        operationKey: 'productDetail.execute',
+        registration: productDetailRead,
       },
       {
         apiKey: 'records',
@@ -280,75 +268,6 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'demo.merchandise.search-orders.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: 'merchandise', level: 'basic' },
-            risk: 'routine',
-            selectors: [],
-          },
-          contributionKey: 'demo.merchandise.search.orders',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'demo.merchandise.search.orders',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: salesFamily,
-            group: orderGroup,
-            record: {
-              pageKey: 'demo.merchandise.page.orders',
-              selector: {
-                idEncoding: 'selected_company_dot_prefix',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'orderId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'demo.merchandise.orders',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'demo.merchandise.search-products.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: 'merchandise', level: 'basic' },
-            risk: 'routine',
-            selectors: [],
-          },
-          contributionKey: 'demo.merchandise.search.products',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'demo.merchandise.search.products',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: salesFamily,
-            group: productGroup,
-            record: {
-              pageKey: productDetailPageKey,
-              selector: {
-                idEncoding: 'selected_company_dot_prefix',
-                idFormat: 'opaque',
-                kind: 'path',
-                parameterName: 'id',
-              },
-            },
-            refinement: { kind: 'matched_variant', parameterName: 'variantId' },
-            scope: 'company',
-          },
-          searchKey: 'demo.merchandise.products',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -361,8 +280,6 @@ export const merchandiseRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   manifest: merchandiseRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    rebuildSearchWorker,
-    refreshSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
@@ -371,6 +288,8 @@ export const merchandiseRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     demoCatalogRevisionRead,
     demoOrderExportRead,
     mediaRead,
+    orderDetailRead,
+    productDetailRead,
     recordsRead,
     // </generated-module-registration-reads>
   ],

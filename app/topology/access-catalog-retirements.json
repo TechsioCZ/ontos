@@ -18,6 +18,42 @@
       "moduleKey": "commerce.customer-context",
       "reason": "The Saved Address owner rule is decided by Core's staff page statement as an owner SQL conjunct; no governed read decides staff search visibility any more.",
       "retiredIn": "feat/search-everything-1599 db601cee3d"
+    },
+    {
+      "key": "demo.merchandise.request-search-rebuild.write",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "demo.merchandise.search-orders.read",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "demo.merchandise.search-products.read",
+      "moduleKey": "demo.merchandise",
+      "reason": "Merchandise orders and products are found through OntOS staff search under their detail reads `demo.merchandise.order.read` and `demo.merchandise.product.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.request-search-rebuild.write",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.search-documents.read",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
+    },
+    {
+      "key": "finance.billing.search-invoices.read",
+      "moduleKey": "finance.billing",
+      "reason": "Finance invoices and documents are found through OntOS staff search under their detail reads `finance.billing.invoice.read` and `finance.billing.document.read`; the owner search providers and their rebuild Action are gone.",
+      "retiredIn": "demo/sales-crm sd/merch-demo-index"
     }
   ]
 }

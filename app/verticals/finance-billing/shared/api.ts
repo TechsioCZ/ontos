@@ -10,11 +10,10 @@ import type { MicroVerticalBuildMarker, MicroVerticalOperationContext } from '@m
 
 // <generated-governed-http-api-imports>
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { DocumentsSearchApi } from './apis/documents-search.ts';
-import { InvoicesSearchApi } from './apis/invoices-search.ts';
+import { DocumentDetailApi } from './apis/document-detail.ts';
+import { InvoiceDetailApi } from './apis/invoice-detail.ts';
 import { LeaseInvoicesApi } from './apis/lease-invoices.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
 import { VatChoicesApi } from './apis/vat-choices.ts';
 // </generated-governed-http-api-imports>
 
@@ -46,11 +45,10 @@ export const financeBillingApi = HttpApi.make('FinanceBillingApi')
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(DocumentsSearchApi)
-  .addHttpApi(InvoicesSearchApi)
+  .addHttpApi(DocumentDetailApi)
+  .addHttpApi(InvoiceDetailApi)
   .addHttpApi(LeaseInvoicesApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
   .addHttpApi(VatChoicesApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

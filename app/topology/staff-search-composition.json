@@ -1600,6 +1600,297 @@
       ]
     },
     {
+      "moduleId": "demo.merchandise",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "contact",
+              "delivery-address"
+            ],
+            "identifiers": [
+              "order-number"
+            ],
+            "secondary": [
+              "customer",
+              "status",
+              "total"
+            ],
+            "title": "number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.merchandise.order.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "merchandise",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "number",
+                "gates": []
+              },
+              {
+                "field": "order-number",
+                "gates": []
+              },
+              {
+                "field": "customer",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "total",
+                "gates": []
+              },
+              {
+                "field": "contact",
+                "gates": []
+              },
+              {
+                "field": "delivery-address",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.merchandise.api.order-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "demo.merchandise",
+            "resourceType": "demo.merchandise.order",
+            "writerModuleKey": "demo.merchandise"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "sku"
+            ],
+            "secondary": [
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.merchandise.product.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "merchandise",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "sku",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.merchandise.api.product-detail"
+          },
+          "unit": {
+            "moduleId": "demo.merchandise",
+            "resourceType": "demo.merchandise.product",
+            "writerModuleKey": "demo.merchandise"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "finance.billing",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "invoice-number",
+              "order-number",
+              "company-id"
+            ],
+            "secondary": [
+              "counterparty",
+              "state",
+              "total"
+            ],
+            "title": "number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "finance.billing.invoice.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "finance-billing",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "number",
+                "gates": []
+              },
+              {
+                "field": "invoice-number",
+                "gates": []
+              },
+              {
+                "field": "order-number",
+                "gates": []
+              },
+              {
+                "field": "company-id",
+                "gates": []
+              },
+              {
+                "field": "counterparty",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "total",
+                "gates": []
+              }
+            ],
+            "readKey": "finance.billing.api.invoice-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "finance.billing",
+            "resourceType": "finance.billing.invoice",
+            "writerModuleKey": "finance.billing"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [
+              "invoice"
+            ],
+            "title": "file-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "finance.billing.document.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "finance-billing",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "file-name",
+                "gates": []
+              },
+              {
+                "field": "invoice",
+                "gates": []
+              }
+            ],
+            "readKey": "finance.billing.api.document-detail"
+          },
+          "unit": {
+            "moduleId": "finance.billing",
+            "resourceType": "finance.billing.document",
+            "writerModuleKey": "finance.billing"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "integration.symmy",
       "staffSearch": [
         {

@@ -12,8 +12,6 @@
     "./contracts/apply-command": "./shared/actions/apply-command.ts",
     "./contracts/records": "./shared/apis/records.ts",
     "./outbox-worker-host": "./src/worker-host/entry.ts",
-    "./outbox/finance-billing-search-changed-v1": "./shared/outbox/finance-billing-search-changed-v1.ts",
-    "./outbox/finance-billing-search-rebuild-requested-v1": "./shared/outbox/finance-billing-search-rebuild-requested-v1.ts",
     "./resources/document": "./shared/resources/document.ts",
     "./resources/financial-plan-entry": "./shared/resources/financial-plan-entry.ts",
     "./resources/invoice": "./shared/resources/invoice.ts",

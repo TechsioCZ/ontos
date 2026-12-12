@@ -3,7 +3,7 @@ import { OntosMcpHidden, defineOntosMcpContribution } from '@app/core-runtime';
 import { PRODUCT_DETAIL_PAGE_LIMIT } from '../apis/records.ts';
 
 export const merchandiseMcpContribution = defineOntosMcpContribution({
-  actions: { 'bootstrap-playground-catalog': 'hidden', 'request-search-rebuild': 'hidden' },
+  actions: { 'bootstrap-playground-catalog': 'hidden' },
   approvalReview: { read: 'agent-review' },
   approvals: true,
   approvalsPage: { label: { cs: 'Otevřít v Prodeji', en: 'Open in Sales' }, path: '/prodej/schvalovani-ai' },
@@ -126,6 +126,8 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     'demo-catalog-revision': OntosMcpHidden,
     'demo-order-export': OntosMcpHidden,
     media: OntosMcpHidden,
+    'order-detail': OntosMcpHidden,
+    'product-detail': OntosMcpHidden,
     records: {
       description: {
         cs: `Produkty, sklad a objednávky. Bez view.summary nese produkt varianty a stránka má nejvýš ${PRODUCT_DETAIL_PAGE_LIMIT} produkty bez ohledu na view.limit; seznamy čtěte s view.summary: true, view.offset posouvejte o počet vrácených. view.markets: true vrátí trhy (režim, měna, kurz, počty výjimek); view.marketExceptions { marketId } výjimky produktů trhu; view.productId přidá productMarkets s nabídkou a cenou v trzích.`,

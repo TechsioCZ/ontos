@@ -35,7 +35,6 @@ const recovered = Object.values(recoveredRecordActions).flat();
 const recoveredSet = new Set<string>(recovered);
 const maintenance = new Set([
   'demo.workforce.request-search-rebuild.write',
-  'demo.merchandise.request-search-rebuild.write',
   'demo.merchandise.bootstrap-playground-catalog.write',
 ]);
 const release = Effect.gen(function* sourceCatalog() {

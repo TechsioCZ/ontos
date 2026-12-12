@@ -21,13 +21,12 @@ import { ImportSourceCatalogActionApi } from './apis/import-source-catalog-actio
 import { ManageCatalogActionApi } from './apis/manage-catalog-action.ts';
 import { ManageMarketsActionApi } from './apis/manage-markets-action.ts';
 import { MediaApi } from './apis/media.ts';
-import { OrdersSearchApi } from './apis/orders-search.ts';
+import { OrderDetailApi } from './apis/order-detail.ts';
 import { PlaceStorefrontOrderActionApi } from './apis/place-storefront-order-action.ts';
-import { ProductsSearchApi } from './apis/products-search.ts';
+import { ProductDetailApi } from './apis/product-detail.ts';
 import { ProposeOrderChangesActionApi } from './apis/propose-order-changes-action.ts';
 import { RecordsApi } from './apis/records.ts';
 import { RecordStockMovementActionApi } from './apis/record-stock-movement-action.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
 import { ReviewOrderChangesActionApi } from './apis/review-order-changes-action.ts';
 // </generated-governed-http-api-imports>
 
@@ -66,13 +65,12 @@ export const merchandiseApi = HttpApi.make('MerchandiseApi')
   .addHttpApi(ManageCatalogActionApi)
   .addHttpApi(ManageMarketsActionApi)
   .addHttpApi(MediaApi)
-  .addHttpApi(OrdersSearchApi)
+  .addHttpApi(OrderDetailApi)
   .addHttpApi(PlaceStorefrontOrderActionApi)
-  .addHttpApi(ProductsSearchApi)
+  .addHttpApi(ProductDetailApi)
   .addHttpApi(ProposeOrderChangesActionApi)
   .addHttpApi(RecordsApi)
   .addHttpApi(RecordStockMovementActionApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
   .addHttpApi(ReviewOrderChangesActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

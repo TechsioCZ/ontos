@@ -12,6 +12,8 @@ type Transaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>
 type EncodedState = typeof FinanceStateSchema.Encoded;
 export interface StateRow {
   readonly revision: number;
+  /** The revision whose invoices and documents OntOS Search holds (behind `revision` after a worker save). */
+  readonly staffIndexedRevision: number;
   readonly state: EncodedState;
 }
 interface RevisionRow {
@@ -103,6 +105,7 @@ export const decodeFinanceState = Effect.fn('Finance.decodeState')(function* dec
   if (row === undefined) {
     return {
       revision: 0,
+      staffIndexedRevision: 0,
       state: {
         financialPlanEntries: [],
         invoices: [],
@@ -113,7 +116,7 @@ export const decodeFinanceState = Effect.fn('Finance.decodeState')(function* dec
     Effect.tapError((error) => (scope === undefined ? Effect.void : warnUndecodableState(scope, error))),
     Effect.mapError(unavailable),
   );
-  return { revision: row.revision, state };
+  return { revision: row.revision, staffIndexedRevision: row.staffIndexedRevision, state };
 });
 
 export const financeStateRepository = (persistence: StatePersistence) => ({
@@ -158,7 +161,11 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
   const scopeWhere = and(eq(financeStates.tenantId, scope.tenantId), eq(financeStates.legalEntityId, legalEntityId));
   /** The stored row, still encoded: a read decodes it after its transaction commits. */
   const loadStateRow = transaction
-    .select({ revision: financeStates.revision, state: financeStates.state })
+    .select({
+      revision: financeStates.revision,
+      staffIndexedRevision: financeStates.staffIndexedRevision,
+      state: financeStates.state,
+    })
     .from(financeStates)
     .where(scopeWhere)
     .limit(1)
@@ -166,29 +173,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
       Effect.mapError(unavailable),
       Effect.map(([row]): StateRow | undefined => row),
     );
-  const loadSearchStateRow = () =>
-    transaction
-      .select({
-        legalEntityId: financeStates.legalEntityId,
-        revision: financeStates.revision,
-        state: financeStates.state,
-        tenantId: financeStates.tenantId,
-      })
-      .from(financeStates)
-      .where(scopeWhere)
-      .limit(1)
-      .pipe(
-        Effect.mapError(unavailable),
-        Effect.flatMap(([row]) => {
-          if (row === undefined) {
-            return Effect.succeed<StateRow | undefined>(row);
-          }
-          if (row.tenantId !== scope.tenantId || row.legalEntityId !== legalEntityId) {
-            return Effect.fail(unavailable());
-          }
-          return Effect.succeed<StateRow>({ revision: row.revision, state: row.state });
-        }),
-      );
   const documents = {
     loadDocument: (documentId: string) =>
       transaction
@@ -215,7 +199,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
   };
   return Effect.succeed({
     ...documents,
-    loadSearchStateRow,
     loadStateRow: () => loadStateRow,
     ...financeStateRepository({
       insert: (state) =>
@@ -226,6 +209,8 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
               .values({
                 legalEntityId,
                 revision: 1,
+                // The saving Action writes the ledger's staff search entries in the same transaction.
+                staffIndexedRevision: 1,
                 state,
                 tenantId: scope.tenantId,
                 updatedAt: DateTime.toDateUtc(now),
@@ -241,7 +226,12 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
           Effect.flatMap((now) =>
             transaction
               .update(financeStates)
-              .set({ revision: revision + 1, state, updatedAt: DateTime.toDateUtc(now) })
+              .set({
+                revision: revision + 1,
+                staffIndexedRevision: revision + 1,
+                state,
+                updatedAt: DateTime.toDateUtc(now),
+              })
               .where(and(scopeWhere, eq(financeStates.revision, revision)))
               .returning({ revision: financeStates.revision })
               .pipe(Effect.mapError(unavailable)),

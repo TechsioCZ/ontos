@@ -12,33 +12,32 @@ import {
   financeBillingRuntimeDeclaration as declaration,
 } from '../../vertical.runtime-declaration.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
-import { requestSearchRebuildAction } from '../../src/actions/request-search-rebuild.action.ts';
+import { documentDetailRead } from '../../src/api/document-detail.read.ts';
+import { invoiceDetailRead } from '../../src/api/invoice-detail.read.ts';
 import { leaseInvoicesRead } from '../../src/api/lease-invoices.read.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { vatChoicesRead } from '../../src/api/vat-choices.read.ts';
 import { documentResourceDescriptor } from '../../shared/resources/document.ts';
 import { financialPlanEntryResourceDescriptor } from '../../shared/resources/financial-plan-entry.ts';
 import { invoiceResourceDescriptor } from '../../shared/resources/invoice.ts';
-import { rebuildSearchWorker } from '../../src/workers/rebuild-search.worker.ts';
 import { draftInvoiceFromWonOpportunityWorker } from '../../src/workers/draft-invoice-from-won-opportunity.worker.ts';
-import { projectSearchWorker } from '../../src/workers/project-search.worker.ts';
 import { financeBillingMcpContribution } from '../../shared/mcp/contribution.ts';
 
 describe('finance.billing backend and full publication boundary', () => {
   it('shares genuine Action, Read and Worker registrations across both views', () => {
-    const expectedActions = [applyCommandAction, requestSearchRebuildAction];
+    const expectedActions = [applyCommandAction];
     expect(getVerticalRuntimeActions(backendRegistration)).toEqual(expectedActions);
     expect(getVerticalRuntimeActions(registration)).toEqual(expectedActions);
     for (const [index, action] of getVerticalRuntimeActions(backendRegistration).entries()) {
       expect(action).toBe(getVerticalRuntimeActions(registration)[index]);
       expect(action).toBe(manifest.publicSurface.actions[index]);
     }
-    const expectedReads = [leaseInvoicesRead, recordsRead, vatChoicesRead];
+    const expectedReads = [documentDetailRead, invoiceDetailRead, leaseInvoicesRead, recordsRead, vatChoicesRead];
     expect(declaration.reads).toEqual(expectedReads);
     for (const [index, read] of expectedReads.entries()) {
       expect(declaration.reads?.[index]).toBe(read);
     }
-    const expectedWorkers = [draftInvoiceFromWonOpportunityWorker, projectSearchWorker, rebuildSearchWorker];
+    const expectedWorkers = [draftInvoiceFromWonOpportunityWorker];
     expect(getVerticalRuntimeOutboxWorkers(backendRegistration)).toEqual(expectedWorkers);
     expect(getVerticalRuntimeOutboxWorkers(registration)).toEqual(expectedWorkers);
     for (const [index, worker] of getVerticalRuntimeOutboxWorkers(backendRegistration).entries()) {
@@ -75,6 +74,7 @@ describe('finance.billing backend and full publication boundary', () => {
         'resourceTypes',
         'search',
         'shellContributions',
+        'staffSearch',
       ]),
     );
     expect(manifest.publicSurface.resourceTypes).toEqual([

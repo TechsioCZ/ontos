@@ -8,8 +8,6 @@ import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals
 import { merchandiseBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -40,6 +38,9 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { merchandiseApi, merchandiseOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { MerchandiseStaffFirstBuildLive } from '../src/services/merchandise-staff-index.service.ts';
+import { merchandiseStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 
 // <generated-governed-http-handler-support-imports>
 import {
@@ -63,15 +64,14 @@ import { demoOrderExportReadApiLive } from './demo-order-export-read-server.ts';
 import { manageCatalogActionApiLive } from './manage-catalog-action-server.ts';
 import { manageMarketsActionApiLive } from './manage-markets-action-server.ts';
 import { mediaReadApiLive } from './media-read-server.ts';
-import { ordersReadApiLive } from './orders-search-server.ts';
+import { orderDetailReadApiLive } from './order-detail-read-server.ts';
 import { placeStorefrontOrderActionApiLive } from './place-storefront-order-action-server.ts';
-import { productsReadApiLive } from './products-search-server.ts';
+import { productDetailReadApiLive } from './product-detail-read-server.ts';
 import { proposeOrderChangesActionApiLive } from './propose-order-changes-action-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
 import { importSourceCatalogActionApiLive } from './import-source-catalog-action-server.ts';
 import { demoCatalogRevisionReadApiLive } from './demo-catalog-revision-read-server.ts';
 import { recordStockMovementActionApiLive } from './record-stock-movement-action-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 import { reviewOrderChangesActionApiLive } from './review-order-changes-action-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -157,6 +157,21 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
   ),
 );
 
+/**
+ * Merchandise's OntOS Search staff writers: every command writes the entries of the orders and products it changed in
+ * its own transaction, and the first builds fill the units Core provisioned, each as Merchandise's own writer only.
+ */
+const merchandiseStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: merchandiseStaffSearchDeployment,
+  writerModuleKey: 'demo.merchandise',
+});
+
+/** The first builds of the Order and Product staff units for every Tenant Core provisioned them in. */
+const merchandiseStaffFirstBuildLive = MerchandiseStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, merchandiseStaffWritersLive)),
+  GovernedReadLayer.provide(GovernedDatabaseConfigLive),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(merchandiseApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -179,23 +194,12 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   manageCatalogActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageMarketsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   mediaReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  ordersReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
+  orderDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   placeStorefrontOrderActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  productsReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
+  productDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   proposeOrderChangesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordStockMovementActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   reviewOrderChangesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
@@ -208,6 +212,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // </generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
+  GovernedReadLayer.provide(merchandiseStaffWritersLive),
+  GovernedReadLayer.provide(merchandiseStaffFirstBuildLive),
 );
 
 const operationAttributes = (operationContext: OperationContext) => ({
