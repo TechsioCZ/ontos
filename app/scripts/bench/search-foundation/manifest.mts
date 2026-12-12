@@ -52,7 +52,10 @@ const CapacityProductIdSchema = uuid.pipe(Schema.brand('CapacityProductId'));
 const CapacityCategoryIdSchema = uuid.pipe(Schema.brand('CapacityCategoryId'));
 const CapacityLegalEntityIdSchema = uuid.pipe(Schema.brand('CapacityLegalEntityId'));
 const CapacityTenantIdSchema = uuid.pipe(Schema.brand('CapacityTenantId'));
-const CapacityStorefrontAppIdSchema = uuid.pipe(Schema.brand('CapacityStorefrontAppId'));
+/** The Storefront Registry application key a token states (`akros-storefront`, `ontos-demo-search`, or a run's own). */
+const CapacityStorefrontAppIdSchema = Schema.String.check(Schema.isPattern(/^[\w.-]{1,120}$/u)).pipe(
+  Schema.brand('CapacityStorefrontAppId'),
+);
 const CapacityRunAssignmentIdSchema = uuid.pipe(Schema.brand('CapacityRunAssignmentId'));
 const CapacityFixtureIdSchema = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,79}$/u)).pipe(
   Schema.brand('CapacityFixtureId'),
@@ -63,6 +66,13 @@ const listedOnce = Schema.makeFilter((ids: readonly string[]) =>
 );
 const productIds = Schema.Array(CapacityProductIdSchema).check(listedOnce);
 const categoryIds = Schema.Array(CapacityCategoryIdSchema).check(listedOnce);
+/** Content units are named by the Content owner's identifier, which the storefront answers verbatim. */
+const CapacityContentIdSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
+  Schema.brand('CapacityContentId'),
+);
+const contentIds = Schema.Array(CapacityContentIdSchema).check(listedOnce);
+/** The optional groups of Full Search and suggestions: a question that names one requires it served, never disabled. */
+const OptionalGroupSchema = Schema.Literals(['categories', 'content']);
 
 /** An exact count, or a lower bound where the population grows between seedings. */
 const TotalExpectationSchema = Schema.Union([Schema.Struct({ exact: count }), Schema.Struct({ atLeast: count })]);
@@ -95,6 +105,9 @@ const FullExpectationSchema = Schema.Union([
   Schema.Struct({
     products: ProductPageExpectationSchema,
     requiredCategoryIds: Schema.optionalKey(categoryIds),
+    requiredContentIds: Schema.optionalKey(contentIds),
+    /** Groups that must be answered `ready`: a disabled group would make a fast answer that measured nothing. */
+    servedGroups: Schema.optionalKey(Schema.Array(OptionalGroupSchema)),
     state: Schema.Literal('results'),
   }),
 ]);
@@ -105,6 +118,7 @@ const SuggestionsExpectationSchema = Schema.Union([
   Schema.Struct({ state: Schema.Literal('disabled') }),
   Schema.Struct({
     requiredCategoryIds: Schema.optionalKey(categoryIds),
+    requiredContentIds: Schema.optionalKey(contentIds),
     requiredProductIds: Schema.optionalKey(productIds),
     state: Schema.Literal('suggestions'),
   }),
@@ -219,6 +233,9 @@ const CapacityQuestionSchema = Schema.Union([
   OperatorQuestionSchema,
 ]);
 export type CapacityQuestion = typeof CapacityQuestionSchema.Type;
+/** One question as a manifest writes it. */
+export type CapacityQuestionJson = typeof CapacityQuestionSchema.Encoded;
+export const decodeCapacityQuestion = Schema.decodeUnknownEffect(CapacityQuestionSchema);
 
 /** One staff caller: the account by email, and the company it selects when its units list per company. */
 const StaffAccountSchema = Schema.Struct({
@@ -251,6 +268,7 @@ const PopulationSchema = Schema.Struct({
  * without it, and the report names it next to the verdict instead of claiming it.
  */
 const UnmeasuredGateSchema = Schema.Struct({ gate: text, reason: text });
+export type UnmeasuredGate = typeof UnmeasuredGateSchema.Type;
 
 const everyAccountDeclared = (manifest: {
   readonly questions: readonly CapacityQuestion[];

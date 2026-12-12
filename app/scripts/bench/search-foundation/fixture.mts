@@ -119,6 +119,10 @@ const RESTRICTED_COHORT = 'restricted-staff-units';
 const RESULTS = 'results';
 const SUGGESTED = 'suggestions';
 const PRODUCT = 'product';
+const CATEGORY = 'category';
+const CONTENT = 'content';
+/** Both optional groups must be served: the storefront configuration of the seeding turns them on. */
+const SERVED_GROUPS = ['categories', 'content'] as const;
 
 const required = (productId: string) => ({ requiredProductIds: [productId] });
 
@@ -127,6 +131,40 @@ const refOf = ({ moduleId, resourceId, resourceType }: SeededRecord): StaffRef =
   resourceId,
   resourceType,
 });
+
+/**
+ * The Category and Content groups of Full Search and suggestions: each seeded Category and published Content unit is
+ * asked by its marker, and the answer must serve both groups and name the record in its own group.
+ */
+const groupQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
+  const locale = facts.languageTag;
+  return facts.records.flatMap((record): Question[] => {
+    if (record.kind !== CATEGORY && record.kind !== CONTENT) {
+      return [];
+    }
+    const named =
+      record.kind === CATEGORY
+        ? { requiredCategoryIds: [record.resourceId] }
+        : { requiredContentIds: [record.resourceId] };
+    const suffix = `${record.kind}-${String(record.ordinal)}`;
+    return [
+      {
+        class: FULL,
+        cohort: ORDINARY,
+        expect: { ...named, products: {}, servedGroups: [...SERVED_GROUPS], state: RESULTS },
+        id: `sf.full.ordinary.${suffix}`,
+        request: { locale, query: record.marker },
+      },
+      {
+        class: SUGGESTIONS,
+        cohort: ORDINARY,
+        expect: { ...named, state: SUGGESTED },
+        id: `sf.suggestions.ordinary.${suffix}`,
+        request: { locale, query: record.marker },
+      },
+    ];
+  });
+};
 
 const storefrontQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
   const locale = facts.languageTag;
@@ -254,6 +292,19 @@ const storefrontQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
       id: 'sf.suggestions.deep.prefix',
       request: { locale, query: facts.deep.product.marker.slice(0, -1) },
     },
+    {
+      class: FULL,
+      cohort: DEEP,
+      expect: {
+        products: {},
+        requiredCategoryIds: [facts.deep.leaf.resourceId],
+        servedGroups: [...SERVED_GROUPS],
+        state: RESULTS,
+      },
+      id: 'sf.full.deep.leaf-category',
+      request: { locale, query: facts.deep.leaf.marker },
+    },
+    ...groupQuestions(facts),
   ];
 };
 
@@ -398,26 +449,18 @@ const operatorQuestions = (facts: CapacitySeedFacts): readonly Question[] => {
 };
 
 /**
- * The owner's worst-case gates this seeding cannot populate, named in the report instead of measured: the 4,000 codes
- * of one Product (only its ACTIVE Variant carries codes), and the Category and Content groups of Full Search and
- * suggestions, which the deployment cannot serve (no `catalog.category-public`, `content.publication` or
- * `storefront.route` adapter is installed, so a storefront configuration enabling them never validates).
+ * The owner's worst-case gate this seeding cannot populate, named in the report instead of measured: the 4,000 codes
+ * of one Product (only its ACTIVE Variant carries codes).
  */
-const unmeasuredGates = (facts: CapacitySeedFacts) => [
-  ...(facts.worstCase.members * CODES_PER_VARIANT > WORST_CASE_CODES
+const unmeasuredGates = (facts: CapacitySeedFacts) =>
+  facts.worstCase.members * CODES_PER_VARIANT > WORST_CASE_CODES
     ? [
         {
           gate: `${String(facts.worstCase.members * CODES_PER_VARIANT)} searchable codes on one Product`,
           reason: `Catalog assigns codes only to ACTIVE Variants; the worst-case Product has ${String(facts.worstCase.members)} Variants and ${String(WORST_CASE_CODES)} searchable codes on its one ACTIVE Variant.`,
         },
       ]
-    : []),
-  {
-    gate: 'Category and Content groups of storefront Full Search and suggestions',
-    reason:
-      'No catalog.category-public, content.publication or storefront.route adapter is installed, so the capacity storefront keeps both groups off.',
-  },
-];
+    : [];
 
 /** The manifest of one seeding; its digest covers everything a run measures, so equal digests ask equal questions. */
 export const buildCapacityManifest = Effect.fn('SearchCapacity.buildManifest')(function* buildCapacityManifest(
