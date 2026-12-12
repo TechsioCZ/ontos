@@ -9,11 +9,12 @@ import {
   AdmitSymmySyncResultSchema,
   AdmitSymmySyncRejected,
 } from '../../shared/actions/admit-symmy-sync.ts';
-import { symmyAdmissionOperationFactory } from '../auth/symmy-admission-operation-factory.ts';
+import { symmyAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
+import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import type { AdmitSymmySyncPayload } from '../../shared/actions/admit-symmy-sync.ts';
 
-type Services = Effect.Success<ReturnType<typeof symmyAdmissionOperationFactory>>;
+type Services = SymmyAdmissionOperationServices;
 const domainEvents = {};
 const rejected = (code: typeof AdmitSymmySyncRejected.fields.code.Type, cause?: unknown) => {
   const error = new AdmitSymmySyncRejected({
@@ -86,7 +87,7 @@ export const admitSymmySyncAction = defineAction(
     schemaVersion: '1',
   },
   handleAdmitSymmySync,
-  symmyAdmissionOperationFactory,
+  symmyAdmissionServices,
 );
 
 // <generated-outbox-message-exports>

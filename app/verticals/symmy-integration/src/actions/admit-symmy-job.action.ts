@@ -11,7 +11,7 @@ import {
   AdmitSymmyJobResultSchema,
 } from '../../shared/domain/symmy-job-admission.ts';
 import type { AdmitSymmyJobPayload } from '../../shared/domain/symmy-job-admission.ts';
-import { symmyJobAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
+import { symmyAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
 import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
 import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '../../shared/domain/symmy-product-batch.ts';
 import { requireSymmyCustomerIntakePrivacy } from '../services/symmy-customer-intake-privacy.ts';
@@ -137,7 +137,7 @@ export const admitSymmyJobAction = defineAction(
     schemaVersion: '1',
   },
   handleAdmitSymmyJob,
-  symmyJobAdmissionServices,
+  symmyAdmissionServices,
 );
 
 // <generated-outbox-message-exports>
