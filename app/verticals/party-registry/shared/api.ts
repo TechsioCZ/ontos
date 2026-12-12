@@ -13,6 +13,7 @@ import { AresLookupApi } from './apis/ares-lookup.ts';
 import { ContactPointCounterpartyLinkApi } from './apis/contact-point-counterparty-link.ts';
 import { ContactPointOriginalEmailApi } from './apis/contact-point-original-email.ts';
 import { CounterpartiesSearchApi } from './apis/counterparties-search.ts';
+import { CounterpartyCurrentApi } from './apis/counterparty-current.ts';
 import { CounterpartyMigrationCorrelationApi } from './apis/counterparty-migration-correlation.ts';
 import { CounterpartyOrganizationIcoFactsApi } from './apis/counterparty-organization-ico-facts.ts';
 import { CounterpartyReadApi } from './apis/counterparty-read.ts';
@@ -119,6 +120,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(ContactPointCounterpartyLinkApi)
   .addHttpApi(ContactPointOriginalEmailApi)
   .addHttpApi(CounterpartiesSearchApi)
+  .addHttpApi(CounterpartyCurrentApi)
   .addHttpApi(CounterpartyMigrationCorrelationApi)
   .addHttpApi(CounterpartyOrganizationIcoFactsApi)
   .addHttpApi(CounterpartyReadApi)
