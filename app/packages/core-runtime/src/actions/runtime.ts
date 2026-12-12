@@ -98,7 +98,6 @@ import {
 import type { ActiveApplicationCompositionServiceContract } from '../modules/active-application-composition.ts';
 import {
   ApplicationCompositionAuthorityError,
-  lockApplicationCompositionAuthority,
   openGovernedTransaction,
 } from '../modules/application-composition-authority.ts';
 import type { OntosDeploymentIdentitySchema } from '../modules/manifest.ts';
@@ -1427,7 +1426,6 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
   const resolveServicePreflight = options.resolveServicePreflight ?? getActionServicePreflight;
   const installScope = options.installScope ?? installOperationalScope;
   const openOwnerTransaction = options.openGovernedTransaction ?? openGovernedTransaction;
-  const lockCompositionAuthority = lockApplicationCompositionAuthority;
   const lockAccessExecutionFence = options.lockAccessExecutionFence ?? lockActionAccessFence;
   /**
    * Invocation evidence is recorded only after the invocation's trusted database scope is
@@ -3201,16 +3199,21 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         return database.executor
           .transaction((transaction) =>
             Effect.gen(function* prepareOwnerSnapshot() {
-              const scoped = yield* installScope(transaction, scope, options.databaseIdentities);
-              yield* lockCompositionAuthority(transaction, admittedCompositionRevision, 'write').pipe(
+              // The owner's write transaction opener: fence, post-lock authority, then the scope install.
+              const { executor: scoped } = yield* openOwnerTransaction(transaction, scope, options.databaseIdentities, {
+                expectedRevision: admittedCompositionRevision,
+                kind: 'write',
+              }).pipe(
                 Effect.mapError((cause) =>
-                  createActionTransactionErrorWithCause(
-                    {
-                      code: 'action_transaction_failed',
-                      reason: 'The approved Application Composition no longer admits this Action',
-                    },
-                    cause,
-                  ),
+                  Schema.is(ApplicationCompositionAuthorityError)(cause)
+                    ? createActionTransactionErrorWithCause(
+                        {
+                          code: 'action_transaction_failed',
+                          reason: 'The approved Application Composition no longer admits this Action',
+                        },
+                        cause,
+                      )
+                    : cause,
                 ),
               );
               const { entrypoint } = input.registration.descriptor;
