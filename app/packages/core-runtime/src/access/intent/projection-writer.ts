@@ -27,6 +27,7 @@ import {
   openOperationJournal,
   releaseScopeFence,
   runAccessWrite,
+  unchangedProjectionToken,
   validateAccessChange,
 } from '../lifecycle/fence.ts';
 import type { AccessFailureBeforeEngineWrite, AccessWriteJournalPortService } from '../lifecycle/fence.ts';
@@ -145,13 +146,6 @@ const tenantScopeOf = (intent: TenantProjectionIntent): Option.Option<AccessScop
 /** The identity of a reconcile: its plan, and nothing else about the caller. */
 const planDigest = (plan: ProjectionPlan): CommandDigest =>
   CommandDigestSchema.make(Hex.encode(sha256(utf8ToBytes(plan.lines.join('\n')))));
-
-/**
- * The token a reconcile commits when the graph already equals intent: which intent was verified, so the
- * journal distinguishes "projected these tuples" from "found them already there" without pretending an
- * engine write happened that did not.
- */
-const unchangedProjectionToken = (digest: CommandDigest): string => `intent:${digest}`;
 
 /**
  * L46 types a write's projection step in the lifecycle's own vocabulary, which has no code for a refused

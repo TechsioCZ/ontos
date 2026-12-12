@@ -21,7 +21,8 @@ import { ACCESS_DECISION_REQUEST_GRANTS } from '../../src/db/database-identity-m
  *   access/intent/tenant-intent-loader.ts  the ten `core.access_*` read tables below, each with the
  *                                          columns its scope, membership, cell, connection and team
  *                                          queries name (`loadScope`, `loadAuthorityCells`,
- *                                          `loadConnection`, `loadTeamIds`)
+ *                                          `loadConnection`, `loadTeamIds`), and
+ *                                          `core.access_projection_tokens` (`loadProjectionToken`)
  *
  * The projection writer's catalog reads (`access_catalog_*`) and the approval store's proposal,
  * mandate and journal writes are worker and admin paths, never the request path, so the constant
@@ -50,6 +51,7 @@ const EXPECTED: readonly ExpectedGrant[] = [
     privilege: 'select',
     table: 'core.access_scopes',
   },
+  { columns: ['projection_token', 'tenant_id'], privilege: 'select', table: 'core.access_projection_tokens' },
   {
     columns: [
       'agent_id',

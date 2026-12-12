@@ -3,7 +3,7 @@ import { Effect, Predicate } from 'effect';
 
 import { objectTypeOf } from '../compiler/object-id.ts';
 import { PROJECTION_SUBJECT_TYPES } from '../compiler/relationship.ts';
-import { fullyConsistent } from '../../permissions/client.ts';
+import { atLeastAsFreshAs, fullyConsistent } from '../../permissions/client.ts';
 import type { SpiceDbRpc, SpiceDbRpcError } from '../../permissions/spicedb-rpc.ts';
 import { accessDecisionUnavailable } from './errors.ts';
 import type { AccessDecisionUnavailable } from './errors.ts';
@@ -73,20 +73,18 @@ const permissionshipOf = (response: v1.CheckBulkPermissionsPair['response']): Ac
 };
 
 /**
- * One `CheckBulkPermissions` request: fully consistent, or at exactly the snapshot `at` another request of the same
- * batch was answered at, so every item of one batch sees the same snapshot.
+ * One `CheckBulkPermissions` request; every item sees the snapshot `consistency` names (fully consistent unless the
+ * caller names another).
  */
 export const toCheckBulkRequest = (
   items: readonly AccessCheckItem[],
-  at?: v1.ZedToken,
+  consistency: v1.Consistency = fullyConsistent,
 ): v1.CheckBulkPermissionsRequest =>
-  v1.CheckBulkPermissionsRequest.create({
-    consistency:
-      at === undefined
-        ? fullyConsistent
-        : v1.Consistency.create({ requirement: { atExactSnapshot: at, oneofKind: 'atExactSnapshot' } }),
-    items: items.map(toCheckItem),
-  });
+  v1.CheckBulkPermissionsRequest.create({ consistency, items: items.map(toCheckItem) });
+
+/** Exactly the snapshot another request of the same batch was answered at. */
+const atExactSnapshot = (at: v1.ZedToken): v1.Consistency =>
+  v1.Consistency.create({ requirement: { atExactSnapshot: at, oneofKind: 'atExactSnapshot' } });
 
 /**
  * Items per `CheckBulkPermissions` request. SpiceDB refuses more than 10,000 checks in one request (a fixed server
@@ -104,18 +102,20 @@ const resultsOf = (response: v1.CheckBulkPermissionsResponse): readonly AccessCh
 
 /**
  * Every item's answer, in item order, from as many requests as the server's item limit needs. The first request is
- * fully consistent and the others are pinned to the snapshot it was answered at, so the batch is one snapshot. Any
+ * at least as fresh as the tenant's projection token `atLeastAsFresh` (every committed access write is in it, and the
+ * engine may answer from its caches), or fully consistent without one; the others are pinned to the snapshot it was answered at, so the batch is one snapshot. Any
  * failed request, or one answering a different number of items, fails the whole batch: never a partial answer.
  */
 export const checkBulkInRequests = (
   items: readonly AccessCheckItem[],
   send: (request: v1.CheckBulkPermissionsRequest) => Effect.Effect<v1.CheckBulkPermissionsResponse, SpiceDbRpcError>,
+  atLeastAsFresh?: string,
 ): Effect.Effect<readonly AccessCheckResult[], AccessDecisionUnavailable> => {
   const chunks = Array.from({ length: Math.ceil(items.length / CHECK_BULK_ITEMS_PER_REQUEST) }, (_, index) =>
     items.slice(index * CHECK_BULK_ITEMS_PER_REQUEST, (index + 1) * CHECK_BULK_ITEMS_PER_REQUEST),
   );
-  const answer = (chunk: readonly AccessCheckItem[], at?: v1.ZedToken) =>
-    send(toCheckBulkRequest(chunk, at)).pipe(
+  const answer = (chunk: readonly AccessCheckItem[], consistency: v1.Consistency) =>
+    send(toCheckBulkRequest(chunk, consistency)).pipe(
       Effect.mapError(engineUnavailable),
       Effect.filterOrFail(
         (response) => response.pairs.length === chunk.length,
@@ -123,7 +123,7 @@ export const checkBulkInRequests = (
       ),
     );
   const [first = [], ...rest] = chunks;
-  return answer(first).pipe(
+  return answer(first, atLeastAsFresh === undefined ? fullyConsistent : atLeastAsFreshAs(atLeastAsFresh)).pipe(
     Effect.flatMap((answered) => {
       const at = answered.checkedAt;
       if (rest.length === 0) {
@@ -132,7 +132,7 @@ export const checkBulkInRequests = (
       if (at === undefined) {
         return Effect.fail(engineUnavailable('The authorization engine named no snapshot to answer the rest at'));
       }
-      return Effect.forEach(rest, (chunk) => answer(chunk, at), { concurrency: 1 }).pipe(
+      return Effect.forEach(rest, (chunk) => answer(chunk, atExactSnapshot(at)), { concurrency: 1 }).pipe(
         Effect.map((others) => [answered, ...others].flatMap(resultsOf)),
       );
     }),
@@ -146,5 +146,5 @@ export const checkBulkInRequests = (
  * and the engine decides that per side (O46, O48b).
  */
 export const makeSpiceDbDecisionCheckPort = (rpc: SpiceDbRpc): DecisionCheckPort => ({
-  checkBulk: (items) => checkBulkInRequests(items, rpc.checkBulkPermissions),
+  checkBulk: (items, atLeastAsFresh) => checkBulkInRequests(items, rpc.checkBulkPermissions, atLeastAsFresh),
 });
