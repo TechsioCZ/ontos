@@ -206,6 +206,12 @@ describe('measureTsQuery', () => {
     expect(countTsQueryOperands(and(lexeme('a'), and(lexeme('b')), or(FALSE, lexeme('a'))))).toBe(3);
   });
 
+  it('counts operand bytes as UTF-8 stores them', () => {
+    const texts = ['t:triko', 't:čepice', 't:👕', 't:\uD800x'];
+    const bytes = texts.reduce((total, text) => total + new TextEncoder().encode(text).length + 1, 0);
+    expect(measureTsQuery(and(...texts.map((text) => lexeme(text)))).storageBytes).toBe(bytes);
+  });
+
   it('agrees with the rendered text on a graph with shared suffixes', () => {
     // Each slot doubles the suffix and adds two operands: 1, 4, 10, 22, 46, 94.
     const query = sharedSuffixQuery(5);
