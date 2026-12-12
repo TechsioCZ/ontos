@@ -1455,6 +1455,8 @@ const akrosCheckout: StorefrontCheckout['place'] = (origin, customer) =>
 const STOREFRONT_CHECKOUTS: readonly StorefrontCheckout[] = [
   { origin: 'https://ontos-akros.web-revolution.cz', place: akrosCheckout, slug: 'akros' },
 ];
+/** Every storefront tenant with proof staff; N1 has no DEV runtime to check out in, but its staff still witness. */
+const STOREFRONT_TENANTS = ['akros', 'n1'] as const;
 
 /** One signed-in witness of a storefront order search and whether it must find the order. */
 interface Witness {
@@ -1525,7 +1527,7 @@ const storefrontOrdersProof = Effect.gen(function* storefrontOrders() {
   const named = yield* required(
     yield* loadNamedAccounts(
       accountsPath,
-      storefronts.flatMap(({ slug }) => [
+      STOREFRONT_TENANTS.flatMap((slug) => [
         { email: `${slug}-reader@${domain}`, state: 'authenticated' as const },
         { email: `${slug}-norole@${domain}`, state: 'access_blocked' as const },
       ]),
@@ -1551,16 +1553,14 @@ const storefrontOrdersProof = Effect.gen(function* storefrontOrders() {
       continue;
     }
     const witnesses: Witness[] = [
-      ...storefronts
-        .flatMap(({ slug }) => [
-          {
-            label: `${slug}-reader`,
-            staff: staffOf.get(`${slug}-reader@${domain}`),
-            visible: slug === storefront.slug,
-          },
-          { label: `${slug}-norole`, staff: staffOf.get(`${slug}-norole@${domain}`), visible: false },
-        ])
-        .flatMap(({ label, staff, visible }) => (staff === undefined ? [] : [{ label, staff, visible }])),
+      ...STOREFRONT_TENANTS.flatMap((slug) => [
+        {
+          label: `${slug}-reader`,
+          staff: staffOf.get(`${slug}-reader@${domain}`),
+          visible: slug === storefront.slug,
+        },
+        { label: `${slug}-norole`, staff: staffOf.get(`${slug}-norole@${domain}`), visible: false },
+      ]).flatMap(({ label, staff, visible }) => (staff === undefined ? [] : [{ label, staff, visible }])),
       { label: 'demo-owner', staff: demoOwner, visible: false },
     ];
     const isOrder: HitMatch = (title) => title.startsWith(`Objednávka ${number.value}`);
