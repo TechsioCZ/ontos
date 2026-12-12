@@ -166,6 +166,7 @@
       "lanes": 2,
       "tasks": [
         "whole:preproposal-approval",
+        "root:scripts/integration/order-chain-native.test.mts",
         "root:scripts/integration/symmy-c14-customer-assignment.test.mts",
         "./verticals/catalog#1/4",
         "./verticals/commerce-customer-context#52/56",
