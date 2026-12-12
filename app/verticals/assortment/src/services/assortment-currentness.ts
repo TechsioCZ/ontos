@@ -21,7 +21,7 @@ import type {
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { assortmentConfigurationReadSourceForScope } from './governed-configuration-read.service.ts';
 import { AssortmentProposedOwnerCurrentness } from './assortment-proposed-owner-currentness.ts';
-import type { CounterpartyNotCurrentReason } from '@app/party-registry-contracts/counterparty-current';
+import type { CounterpartyNotCurrentReason } from '@app/party-registry-currentness-contracts/counterparty-current';
 import type { ProposedProductCurrentness } from './assortment-proposed-owner-currentness.ts';
 import { importSymmyRuleActionKey } from './symmy-rule-fixture-enrollment.ts';
 
