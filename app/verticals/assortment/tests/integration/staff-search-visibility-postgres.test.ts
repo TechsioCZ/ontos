@@ -18,8 +18,7 @@ const ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 /*
  * The Assortment owner visibility functions on real PostgreSQL, asked as the shared runtime role in a session scope as
  * Core's staff page statement asks them: they name exactly the Bindings and Boundaries of the session's Tenant and
- * company whose effective start has come and whose end has not, never another company's, and nothing without a
- * selected company.
+ * company, scheduled, current or ended alike, never another company's, and nothing without a selected company.
  */
 
 const tenantId = randomUUID();
@@ -96,7 +95,7 @@ const scope = (company: string | null): OperationalScope => {
   return company === null ? tenantScope : { ...tenantScope, legalEntityId: company };
 };
 
-it.live('names the started and unended Bindings and Boundaries of the session company only', () =>
+it.live('names every Binding and Boundary of the session company, whatever its dates, and no other company', () =>
   Effect.scoped(
     Effect.gen(function* staffSearchVisibility() {
       const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
@@ -151,10 +150,13 @@ it.live('names the started and unended Bindings and Boundaries of the session co
           ),
         );
 
+      // Scheduled, current and ended records alike: dates are shown, never a visibility rule.
       expect(yield* visible('staff_search_visible_applicability_bindings', legalEntityId)).toEqual(
-        sorted([ids.bindingStarted, ids.bindingEndsLater]),
+        sorted([ids.bindingStarted, ids.bindingEndsLater, ids.bindingFuture, ids.bindingEnded]),
       );
-      expect(yield* visible('staff_search_visible_closed_boundaries', legalEntityId)).toEqual([ids.boundaryStarted]);
+      expect(yield* visible('staff_search_visible_closed_boundaries', legalEntityId)).toEqual(
+        sorted([ids.boundaryStarted, ids.boundaryFuture, ids.boundaryEnded]),
+      );
       expect(yield* visible('staff_search_visible_applicability_bindings', otherLegalEntityId)).toEqual([
         ids.bindingOther,
       ]);

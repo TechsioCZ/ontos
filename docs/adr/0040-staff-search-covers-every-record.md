@@ -44,9 +44,9 @@ staff member could open such a record but never find it.
   under a new tenant detail read); Content revisions (preview read, variant as record key); committed Commerce Orders
   (under the new staff read `commerce.order.order.read` in the selling Legal Entity: number as title and code, state,
   total and storefront, postal addresses; the commit writes the entry, the approval consumption updates its state);
-  Assortment Rules and Rule Revisions (Tenant records, `unrecorded-legal-entity`; a Rule's entry expires when its
-  retirement takes effect) and Applicability Bindings and Closed Assortment Boundaries (owner-checked by
-  `assortment.staff_search_visible_*`, current from their effective start until their end), each under a new staff
+  Assortment Rules and Rule Revisions (Tenant records, `unrecorded-legal-entity`; a retired Rule stays findable) and
+  Applicability Bindings and Closed Assortment Boundaries (owner-checked by `assortment.staff_search_visible_*`,
+  scheduled, current or ended alike: dates are shown, never a visibility rule), each under a new staff
   detail read `commerce.assortment.<record>.read`, with a Tenant-wide rebuild Action for records written before; Symmy
   jobs and synchronous admissions (new staff detail reads `integration.symmy.import-job.read` and
   `integration.symmy.sync-admission.read`; every execution transition and retention purge rewrites the entry).

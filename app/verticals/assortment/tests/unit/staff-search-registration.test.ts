@@ -32,6 +32,7 @@ import { applicabilityBindingDetailRead } from '../../src/api/applicability-bind
 import { closedAssortmentBoundaryDetailRead } from '../../src/api/closed-assortment-boundary-detail.read.ts';
 import { ruleRevisionDetailRead } from '../../src/api/rule-revision-detail.read.ts';
 import { stableRuleDetailRead } from '../../src/api/stable-rule-detail.read.ts';
+import { StableRuleDetailRequestSchema, StableRuleDetailResponseSchema } from '../../shared/apis/stable-rule-detail.ts';
 import {
   applicabilityBindingStaffIndexUnit,
   upsertApplicabilityBindingStaffIndexEntry,
@@ -52,7 +53,7 @@ import {
   stableRuleStaffIndexEntry,
 } from '../../src/services/assortment-staff-index.service.ts';
 import type { AssortmentStaffChanges } from '../../src/services/assortment-staff-index.service.ts';
-import { assortmentStaffRecordCurrent } from '../../src/services/assortment-staff-record-read.ts';
+import { readAssortmentStaffRecord } from '../../src/services/assortment-staff-record-read.ts';
 import { assortmentStaffSearchedBoundaryAdministration } from '../../src/services/boundary-administration.service.ts';
 import { assortmentStaffSearchedPolicyPersistence } from '../../src/services/policy-administration.service.ts';
 import { assortmentManifest } from '../../vertical.manifest.ts';
@@ -124,27 +125,6 @@ describe('Assortment staff search registrations', () => {
       ['commerce.assortment.applicability-binding.read', 'detail', 'required'],
       ['commerce.assortment.closed-assortment-boundary.read', 'detail', 'required'],
     ]);
-  });
-
-  it('opens a Rule until its retirement and a Binding from its start until its end', () => {
-    const at = DateTime.makeUnsafe('2026-12-01T10:00:00.000Z');
-    const earlier = DateTime.makeUnsafe('2026-11-01T10:00:00.000Z');
-    const later = DateTime.makeUnsafe('2027-01-01T10:00:00.000Z');
-    const live = {
-      createdAt: earlier,
-      stableCode: STABLE_CODE,
-      stableRuleRef: {
-        moduleId: 'commerce.assortment',
-        resourceId: RULE_ID,
-        resourceType: stableRuleStaffIndexUnit.resourceType,
-        tenantId: TENANT_ID,
-      },
-    } as const;
-    const rule = (retiredAt?: DateTime.Utc) =>
-      ({ kind: 'RULE', value: retiredAt === undefined ? live : { ...live, retiredAt } }) as const;
-    expect(assortmentStaffRecordCurrent(rule(), at)).toBe(true);
-    expect(assortmentStaffRecordCurrent(rule(later), at)).toBe(true);
-    expect(assortmentStaffRecordCurrent(rule(earlier), at)).toBe(false);
   });
 });
 
@@ -267,11 +247,47 @@ const boundaryFacts = {
 };
 
 describe('Assortment staff search', () => {
+  it.effect('opens a retired Rule and an ended Binding: their dates are shown, never a visibility rule', () =>
+    Effect.gen(function* opensEveryPeriod() {
+      const earlier = DateTime.makeUnsafe('2026-01-01T10:00:00.000Z');
+      const retired = {
+        configuration: {
+          kind: 'RULE',
+          value: {
+            createdAt: earlier,
+            retiredAt: earlier,
+            stableCode: STABLE_CODE,
+            stableRuleRef: {
+              moduleId: 'commerce.assortment',
+              resourceId: RULE_ID,
+              resourceType: stableRuleStaffIndexUnit.resourceType,
+              tenantId: TENANT_ID,
+            },
+          },
+        },
+      } as const;
+      const ruleRequest = Schema.decodeUnknownSync(StableRuleDetailRequestSchema)({
+        ref: retired.configuration.value.stableRuleRef,
+      });
+      const opened = yield* readAssortmentStaffRecord(ruleRequest.ref, {
+        readKey: stableRuleDetailRead.descriptor.readKey,
+        scope,
+        services: {
+          resolve: () =>
+            Schema.decodeUnknownEffect(StableRuleDetailResponseSchema)(
+              Schema.encodeUnknownSync(StableRuleDetailResponseSchema)(retired),
+            ).pipe(Effect.orDie),
+        },
+      });
+      expect(opened.result.configuration).toMatchObject({ kind: 'RULE', value: { stableCode: STABLE_CODE } });
+      expect(opened.result.configuration.kind === 'RULE' && opened.result.configuration.value.retiredAt).toBeTruthy();
+    }),
+  );
   it.effect('finds every record type by text and prefix with the read, nothing and no count without it', () =>
     Effect.gen(function* assortmentSearch() {
-      /** The owner functions as they answer now: the Binding has started, the Boundary has not. */
+      /** The owner functions name the company's Binding and Boundary, whatever their dates. */
       const ownerVisible = (sqlFunction: string): ReadonlySet<string> =>
-        new Set(sqlFunction === BINDING_FUNCTION ? [BINDING_ID] : []);
+        new Set(sqlFunction === BINDING_FUNCTION ? [BINDING_ID] : [BOUNDARY_ID]);
       const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
         binding,
         corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
@@ -318,13 +334,13 @@ describe('Assortment staff search', () => {
       const search = (text: string, prefix: boolean, authorization: CoreSearchStaffAuthorization) =>
         corpus.queryPage(request(text, prefix), authorization, scope).pipe(Effect.map(found));
 
-      // The Rule, its Revision and the started Binding carry the code; the Boundary has not started.
+      // The Rule, its Revision and the Binding carry the code; the Boundary is found by its subject.
       const codeHits = { ids: [RULE_ID, REVISION_ID, BINDING_ID].toSorted((left, right) => left.localeCompare(right)) };
       expect(yield* search(STABLE_CODE, false, granted)).toEqual({ ...codeHits, total: 3 });
       expect(yield* search('sezonni-vy', true, granted)).toEqual({ ...codeHits, total: 3 });
       expect(yield* search('CATEGORY', false, granted)).toEqual({ ids: [REVISION_ID], total: 1 });
       expect(yield* search('market-c', true, granted)).toEqual({ ids: [BINDING_ID], total: 1 });
-      expect(yield* search('velkoodberatel', false, granted)).toEqual({ ids: [], total: 0 });
+      expect(yield* search('velkoodberatel', false, granted)).toEqual({ ids: [BOUNDARY_ID], total: 1 });
       for (const [text, prefix] of [
         [STABLE_CODE, false],
         ['sezonni-vy', true],
@@ -334,7 +350,7 @@ describe('Assortment staff search', () => {
         expect(yield* search(text, prefix, ungranted)).toEqual({ ids: [], total: 0 });
       }
 
-      // A retirement that has taken effect expires the Rule's entry in the same write.
+      // A retirement that has taken effect leaves the Rule findable, by its code and by its retired status.
       yield* TestClock.setTime(Date.parse('2026-12-01T10:00:00.000Z'));
       yield* write(
         upsertStableRuleStaffIndexEntry(
@@ -346,10 +362,8 @@ describe('Assortment staff search', () => {
           scope,
         ),
       );
-      expect(yield* search('sezonni-vy', true, granted)).toEqual({
-        ids: [REVISION_ID, BINDING_ID].toSorted((left, right) => left.localeCompare(right)),
-        total: 2,
-      });
+      expect(yield* search('sezonni-vy', true, granted)).toEqual({ ...codeHits, total: 3 });
+      expect(yield* search('retired', false, granted)).toEqual({ ids: [RULE_ID], total: 1 });
     }),
   );
 
