@@ -55,7 +55,7 @@ const businessBuyerOrderChain = Effect.gen(function* businessBuyerOrderChain() {
   expect(approval.approved.request.status).toBe('APPROVED');
   yield* serveStaffUnits(world);
   // The deployed Commerce Order worker delivers the preparation, proof and consumption work of the chain.
-  yield* world.startOwnerProcess('verticals/commerce-order', 'order-worker-host.fixture.ts', 'commerce-order');
+  yield* world.startOrderWorker();
 
   const { committed } = yield* commitApprovedOrder(world, {
     cartRef: fixture.cart.revised.cart.cartRef,
