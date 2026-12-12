@@ -29,6 +29,10 @@ export const makeSourceSyncProcessingFixture = (
     if (sql.includes('demo_source_processing_policies')) {
       return Effect.succeed([{ record: policy }]);
     }
+    // A request the sync policy does not answer falls back to the route's standing authorizations: none are recorded.
+    if (sql.startsWith('select ') && sql.includes('"source_processing_authorizations"')) {
+      return Effect.succeed([]);
+    }
     if (sql.startsWith('select ') && sql.includes('anti_resurrection_protections')) {
       return Effect.succeed([]);
     }
