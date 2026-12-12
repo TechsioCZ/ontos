@@ -129,29 +129,26 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
   groups: readonly AccessFieldGroup[],
 ) {
   const keys = groups.map(({ key }) => key);
-  const rows = yield* Effect.gen(function* readRelease() {
-    const [newest] = yield* executor
-      .select({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId })
-      .from(accessCatalogSnapshots)
-      .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
-      .limit(1);
-    if (newest === undefined) {
-      return [];
-    }
-    return yield* executor
-      .select({ entryJson: accessCatalogEntries.entryJson })
-      .from(accessCatalogEntries)
-      .where(
-        // The release is one snapshot: the entries of an older one never join the answer.
-        and(
-          eq(accessCatalogEntries.catalogSnapshotId, newest.catalogSnapshotId),
-          or(
-            inArray(accessCatalogEntries.capabilityKey, keys),
-            sql`${accessCatalogEntries.entryJson}->>'parentKey' = ${parentKey}`,
-          ),
+  // One statement: every declared Action and Read asks this. The release is one snapshot, so the entries of
+  // an older one never join the answer, and before the first publication the subquery matches nothing.
+  const newest = executor
+    .select({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId })
+    .from(accessCatalogSnapshots)
+    .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+    .limit(1);
+  const rows = yield* executor
+    .select({ entryJson: accessCatalogEntries.entryJson })
+    .from(accessCatalogEntries)
+    .where(
+      and(
+        eq(accessCatalogEntries.catalogSnapshotId, newest),
+        or(
+          inArray(accessCatalogEntries.capabilityKey, keys),
+          sql`${accessCatalogEntries.entryJson}->>'parentKey' = ${parentKey}`,
         ),
-      );
-  }).pipe(Effect.mapError((cause) => readUnavailable(cause)));
+      ),
+    )
+    .pipe(Effect.mapError((cause) => readUnavailable(cause)));
   return governedFieldGroups(
     parentKey,
     groups,
