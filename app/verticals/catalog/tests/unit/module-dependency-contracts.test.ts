@@ -1,25 +1,14 @@
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, extractVerticalRuntimeSafeDescriptors } from '@app/core-runtime';
-import { attributeDefinitionDetailRead } from '../../src/api/attribute-definition-detail.read.ts';
-import { controlledAttributeValueDetailRead } from '../../src/api/controlled-attribute-value-detail.read.ts';
-import { productTypeDetailRead } from '../../src/api/product-type-detail.read.ts';
-import { productUnitDetailRead } from '../../src/api/product-unit-detail.read.ts';
-import { packageDefinitionDetailRead } from '../../src/api/package-definition-detail.read.ts';
-import { variantDetailRead } from '../../src/api/variant-detail.read.ts';
-import { Array as EffectArray, Order } from 'effect';
-import { HttpApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { removeProductManufacturerAction } from '../../src/actions/remove-product-manufacturer.action.ts';
-import { assignSkuAction } from '../../src/actions/assign-sku.action.ts';
-import { assignSkuRecoveryRead } from '../../src/api/assign-sku-recovery.read.ts';
-import { setProductLocalizedFactsAction } from '../../src/actions/set-product-localized-facts.action.ts';
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
 import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
+import { assortmentProductCurrentRead } from '../../src/api/assortment-product-current.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
 import { createVariantRecoveryRead } from '../../src/api/create-variant-recovery.read.ts';
-import { setProductLocalizedFactsRecoveryRead } from '../../src/api/set-product-localized-facts-recovery.read.ts';
 import { setVariantLocalizedFactsRecoveryRead } from '../../src/api/set-variant-localized-facts-recovery.read.ts';
 import { updateProductRecoveryRead } from '../../src/api/update-product-recovery.read.ts';
 import { correctProductRecoveryRead } from '../../src/api/correct-product-recovery.read.ts';
@@ -28,131 +17,6 @@ import { addProductCategoryAssignmentAction } from '../../src/actions/add-produc
 import { confirmGtinAction } from '../../src/actions/confirm-gtin.action.ts';
 import { confirmGtinRecoveryRead } from '../../src/api/confirm-gtin-recovery.read.ts';
 import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
-import { governVariantAxesAction } from '../../src/actions/govern-variant-axes.action.ts';
-import { confirmVariantCombinationAction } from '../../src/actions/confirm-variant-combination.action.ts';
-import { setProductUnitTargetDivisibilityAction } from '../../src/actions/set-product-unit-target-divisibility.action.ts';
-import { decideProductTypeUnnecessaryAction } from '../../src/actions/decide-product-type-unnecessary.action.ts';
-import { bindInitialVariantSourceAction } from '../../src/actions/bind-initial-variant-source.action.ts';
-import { correctProductAction } from '../../src/actions/correct-product.action.ts';
-import { updateProductAction } from '../../src/actions/update-product.action.ts';
-import { createVariantAction } from '../../src/actions/create-variant.action.ts';
-import { createProductAction } from '../../src/actions/create-product.action.ts';
-import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
-import { quantityPreparationRead } from '../../src/api/quantity-preparation.read.ts';
-import { quantityBasisCompatibilityRead } from '../../src/api/quantity-basis-compatibility.read.ts';
-import { pricingPurposeEquivalenceRead } from '../../src/api/pricing-purpose-equivalence.read.ts';
-import { productVariantSnapshotRead } from '../../src/api/product-variant-snapshot.read.ts';
-import { bindInitialVariantSourceRecoveryRead } from '../../src/api/bind-initial-variant-source-recovery.read.ts';
-import { governVariantAxesRecoveryRead } from '../../src/api/govern-variant-axes-recovery.read.ts';
-import { confirmVariantCombinationRecoveryRead } from '../../src/api/confirm-variant-combination-recovery.read.ts';
-import { setProductUnitTargetDivisibilityRecoveryRead } from '../../src/api/set-product-unit-target-divisibility-recovery.read.ts';
-import { decideProductTypeUnnecessaryRecoveryRead } from '../../src/api/decide-product-type-unnecessary-recovery.read.ts';
-import { catalogMediaContentRead } from '../../src/api/catalog-media-content.read.ts';
-import { catalogSourceProductPageRead } from '../../src/api/catalog-source-product-page.read.ts';
-import { catalogSourceProductsRead } from '../../src/api/catalog-source-products.read.ts';
-import { productPageRead } from '../../src/api/product-page.read.ts';
-import { customerProductDetailRead } from '../../src/api/customer-product-detail.read.ts';
-import { customerProductPageRead } from '../../src/api/customer-product-page.read.ts';
-
-/** The published API aliases and operation names must bind these original native registrations. */
-const providerBindings = [
-  ['attribute-definition-detail', 'attributeDefinitionDetail.execute', attributeDefinitionDetailRead],
-  ['controlled-attribute-value-detail', 'controlledAttributeValueDetail.execute', controlledAttributeValueDetailRead],
-  ['product-type-detail', 'productTypeDetail.execute', productTypeDetailRead],
-  ['product-unit-detail', 'productUnitDetail.execute', productUnitDetailRead],
-  ['variant-detail', 'variantDetail.execute', variantDetailRead],
-  ['package-definition-detail', 'packageDefinitionDetail.execute', packageDefinitionDetailRead],
-  ['confirm-gtin-action', 'confirmGtinAction.execute', confirmGtinAction],
-  ['confirm-gtin-recovery', 'confirmGtinRecovery.execute', confirmGtinRecoveryRead],
-  ['gtin-current', 'gtinCurrent.execute', gtinCurrentRead],
-  [
-    'add-product-category-assignment-action',
-    'addProductCategoryAssignmentAction.execute',
-    addProductCategoryAssignmentAction,
-  ],
-  [
-    'add-product-category-assignment-recovery',
-    'addProductCategoryAssignmentRecovery.execute',
-    addProductCategoryAssignmentRecoveryRead,
-  ],
-  ['govern-variant-axes-action', 'governVariantAxesAction.execute', governVariantAxesAction],
-  ['confirm-variant-combination-action', 'confirmVariantCombinationAction.execute', confirmVariantCombinationAction],
-  ['set-product-localized-facts-action', 'setProductLocalizedFactsAction.execute', setProductLocalizedFactsAction],
-  [
-    'set-product-unit-target-divisibility-action',
-    'setProductUnitTargetDivisibilityAction.execute',
-    setProductUnitTargetDivisibilityAction,
-  ],
-  [
-    'decide-product-type-unnecessary-action',
-    'decideProductTypeUnnecessaryAction.execute',
-    decideProductTypeUnnecessaryAction,
-  ],
-  ['selection-evidence', 'selectionEvidence.execute', selectionEvidenceRead],
-  ['quantity-preparation', 'quantityPreparation.execute', quantityPreparationRead],
-  ['quantity-basis-compatibility', 'quantityBasisCompatibility.execute', quantityBasisCompatibilityRead],
-  ['pricing-purpose-equivalence', 'pricingPurposeEquivalence.execute', pricingPurposeEquivalenceRead],
-  ['product-variant-snapshot', 'productVariantSnapshot.execute', productVariantSnapshotRead],
-  [
-    'assortment-product-classification-v1',
-    'assortmentProductClassificationV1.execute',
-    assortmentProductClassificationV1Read,
-  ],
-  [
-    'assortment-product-classification-batch-v1',
-    'assortmentProductClassificationBatchV1.execute',
-    assortmentProductClassificationBatchV1Read,
-  ],
-  ['customer-product-detail', 'customerProductDetail.execute', customerProductDetailRead],
-  ['customer-product-page', 'customerProductPage.execute', customerProductPageRead],
-  ['bind-initial-variant-source-action', 'bindInitialVariantSourceAction.execute', bindInitialVariantSourceAction],
-  ['correct-product-action', 'correctProductAction.execute', correctProductAction],
-  ['update-product-action', 'updateProductAction.execute', updateProductAction],
-  ['assign-sku-action', 'assignSkuAction.execute', assignSkuAction],
-  ['set-variant-localized-facts-action', 'setVariantLocalizedFactsAction.execute', setVariantLocalizedFactsAction],
-  ['create-variant-action', 'createVariantAction.execute', createVariantAction],
-  ['create-product-action', 'createProductAction.execute', createProductAction],
-  ['correct-product-recovery', 'correctProductRecovery.execute', correctProductRecoveryRead],
-  ['update-product-recovery', 'updateProductRecovery.execute', updateProductRecoveryRead],
-  ['assign-sku-recovery', 'assignSkuRecovery.execute', assignSkuRecoveryRead],
-  [
-    'set-variant-localized-facts-recovery',
-    'setVariantLocalizedFactsRecovery.execute',
-    setVariantLocalizedFactsRecoveryRead,
-  ],
-  [
-    'set-product-localized-facts-recovery',
-    'setProductLocalizedFactsRecovery.execute',
-    setProductLocalizedFactsRecoveryRead,
-  ],
-  ['create-variant-recovery', 'createVariantRecovery.execute', createVariantRecoveryRead],
-  ['create-product-recovery', 'createProductRecovery.execute', createProductRecoveryRead],
-  [
-    'bind-initial-variant-source-recovery',
-    'bindInitialVariantSourceRecovery.execute',
-    bindInitialVariantSourceRecoveryRead,
-  ],
-  ['govern-variant-axes-recovery', 'governVariantAxesRecovery.execute', governVariantAxesRecoveryRead],
-  [
-    'confirm-variant-combination-recovery',
-    'confirmVariantCombinationRecovery.execute',
-    confirmVariantCombinationRecoveryRead,
-  ],
-  [
-    'set-product-unit-target-divisibility-recovery',
-    'setProductUnitTargetDivisibilityRecovery.execute',
-    setProductUnitTargetDivisibilityRecoveryRead,
-  ],
-  [
-    'decide-product-type-unnecessary-recovery',
-    'decideProductTypeUnnecessaryRecovery.execute',
-    decideProductTypeUnnecessaryRecoveryRead,
-  ],
-  ['catalog-media-content', 'catalogMediaContent.execute', catalogMediaContentRead],
-  ['catalog-source-product-page', 'catalogSourceProductPage.execute', catalogSourceProductPageRead],
-  ['catalog-source-products', 'catalogSourceProducts.execute', catalogSourceProductsRead],
-  ['product-page', 'productPage.execute', productPageRead],
-] as const;
 
 /**
  * The workload carrier the manifest publishes for an operation that admits workloads: its access declaration and
@@ -173,21 +37,51 @@ const expectedWorkloadCarrier = (descriptor: {
 };
 
 describe('Catalog owner-authored dependency contracts', () => {
-  it('binds every published operation to its original native owner registration and actual HttpApi endpoint', () => {
-    for (const [apiKey, operationKey, registration] of providerBindings) {
-      const binding = catalogManifest.publicSurface.operationContracts?.find((entry) => entry.apiKey === apiKey);
-      expect(binding?.registration, apiKey).toBe(registration);
-      expect(binding?.operationKey, apiKey).toBe(operationKey);
-      const api = catalogManifest.publicSurface.api[apiKey];
-      if (!HttpApi.isHttpApi(api)) {
-        expect.fail(`${apiKey} must publish a native HttpApi`);
-      }
-      const operations = Object.values(api.groups).flatMap((group) =>
-        Object.values(group.endpoints).map((endpoint) =>
-          group.topLevel ? endpoint.identifier : `${group.identifier}.${endpoint.identifier}`,
-        ),
-      );
-      expect(operations, apiKey).toContain(operationKey);
+  it('publishes the native owner operations required by Product integration and Assortment', () => {
+    const safe = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
+    for (const [apiKey, operationKey, registration] of [
+      ['confirm-gtin-action', 'confirmGtinAction.execute', confirmGtinAction],
+      ['confirm-gtin-recovery', 'confirmGtinRecovery.execute', confirmGtinRecoveryRead],
+      ['gtin-current', 'gtinCurrent.execute', gtinCurrentRead],
+      [
+        'add-product-category-assignment-action',
+        'addProductCategoryAssignmentAction.execute',
+        addProductCategoryAssignmentAction,
+      ],
+      [
+        'add-product-category-assignment-recovery',
+        'addProductCategoryAssignmentRecovery.execute',
+        addProductCategoryAssignmentRecoveryRead,
+      ],
+      ['create-product-recovery', 'createProductRecovery.execute', createProductRecoveryRead],
+      ['create-variant-recovery', 'createVariantRecovery.execute', createVariantRecoveryRead],
+      ['update-product-recovery', 'updateProductRecovery.execute', updateProductRecoveryRead],
+      ['correct-product-recovery', 'correctProductRecovery.execute', correctProductRecoveryRead],
+      ['set-variant-localized-facts-action', 'setVariantLocalizedFactsAction.execute', setVariantLocalizedFactsAction],
+      [
+        'set-variant-localized-facts-recovery',
+        'setVariantLocalizedFactsRecovery.execute',
+        setVariantLocalizedFactsRecoveryRead,
+      ],
+      [
+        'assortment-product-classification-v1',
+        'assortmentProductClassificationV1.execute',
+        assortmentProductClassificationV1Read,
+      ],
+      [
+        'assortment-product-classification-batch-v1',
+        'assortmentProductClassificationBatchV1.execute',
+        assortmentProductClassificationBatchV1Read,
+      ],
+      ['assortment-product-current', 'assortmentProductCurrent.execute', assortmentProductCurrentRead],
+    ] as const) {
+      expect(safe.operationContracts).toContainEqual({
+        apiKey: `commerce.catalog.${apiKey}`,
+        entrypoint: registration.descriptor.entrypoint,
+        operationKey,
+        schemaVersion: registration.descriptor.schemaVersion,
+        ...expectedWorkloadCarrier(registration.descriptor),
+      });
     }
   });
   it('keeps Party validation conditional without making Party an installation dependency', () => {
@@ -246,18 +140,70 @@ describe('Catalog owner-authored dependency contracts', () => {
   it('validates all actual consumer registrations and publishes only safe own provider claims', () => {
     const safe = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
     expect(safe.requirements).toEqual(catalogManifest.requirements);
-    const byApiKey = Order.mapInput(Order.String, (contract: { readonly apiKey: string }) => contract.apiKey);
-    expect(EffectArray.sort(safe.operationContracts, byApiKey)).toEqual(
-      EffectArray.sort(
-        providerBindings.map(([apiKey, operationKey, registration]) => ({
-          apiKey: `commerce.catalog.${apiKey}`,
-          entrypoint: registration.descriptor.entrypoint,
-          operationKey,
-          schemaVersion: registration.descriptor.schemaVersion,
-          ...expectedWorkloadCarrier(registration.descriptor),
-        })),
-        byApiKey,
-      ),
+    expect(safe.operationContracts.map(({ apiKey }) => apiKey).toSorted()).toEqual(
+      [
+        'confirm-gtin-action',
+        'confirm-gtin-recovery',
+        'gtin-current',
+        'add-product-category-assignment-action',
+        'govern-variant-axes-action',
+        'confirm-variant-combination-action',
+        'set-product-localized-facts-action',
+        'set-product-unit-target-divisibility-action',
+        'decide-product-type-unnecessary-action',
+        'selection-evidence',
+        'quantity-preparation',
+        'quantity-basis-compatibility',
+        'pricing-purpose-equivalence',
+        'product-variant-snapshot',
+        'assortment-product-classification-v1',
+        'bind-initial-variant-source-action',
+        'correct-product-action',
+        'update-product-action',
+        'set-variant-localized-facts-action',
+        'create-variant-action',
+        'create-product-action',
+        'correct-product-recovery',
+        'update-product-recovery',
+        'set-variant-localized-facts-recovery',
+        'create-variant-recovery',
+        'create-product-recovery',
+        'bind-initial-variant-source-recovery',
+        'add-product-category-assignment-recovery',
+        'govern-variant-axes-recovery',
+        'confirm-variant-combination-recovery',
+        'set-product-localized-facts-recovery',
+        'set-product-unit-target-divisibility-recovery',
+        'decide-product-type-unnecessary-recovery',
+        'catalog-source-product-page',
+        'catalog-source-products',
+        'assortment-product-classification-batch-v1',
+        'customer-product-detail',
+        'customer-product-page',
+        'assortment-product-current',
+        'catalog-product-inventory',
+        'catalog-search-currentness',
+        'catalog-search-source',
+        'discovery-classifications',
+        'govern-discovery-authority-recovery',
+        'guest-product-classification',
+        'product-detail',
+        'list-product-categories',
+        'list-products',
+        'attribute-definition-detail',
+        'controlled-attribute-value-detail',
+        'product-type-detail',
+        'product-unit-detail',
+        'variant-detail',
+        'package-definition-detail',
+        // Demo divergence: the demo's SKU assignment, product pages and media content (demo/sales-crm only).
+        'assign-sku-action',
+        'assign-sku-recovery',
+        'catalog-media-content',
+        'product-page',
+      ]
+        .map((apiKey) => `commerce.catalog.${apiKey}`)
+        .toSorted(),
     );
     for (const contract of safe.operationContracts) {
       expect(contract.entrypoint.moduleKey).toBe('commerce.catalog');

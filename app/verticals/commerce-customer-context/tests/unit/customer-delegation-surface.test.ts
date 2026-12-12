@@ -48,7 +48,8 @@ const admittedFor = (caller: 'pricing' | 'privacy') =>
  */
 it('admits delegated Pricing calls to exactly the reviewed operations', () => {
   expect(admittedFor('pricing')).toStrictEqual([
-    'identity commerce.customer-context.api.customer-price-group-resolution',
+    // Demo divergence: a signed-in shop customer's page prices are read for its Storefront client (e9c362b390).
+    'identity commerce.customer-context.api.customer-price-group-resolution commerce.storefront-client',
     'identity commerce.customer-context.api.pricing-purchase-context-verification commerce.storefront-client',
     'identity commerce.customer-context.complete-purchase-proposal-basis',
   ]);
