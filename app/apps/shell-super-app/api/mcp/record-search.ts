@@ -1,36 +1,28 @@
-/** Actual record search, not MCP capability-description search and never a records-read snapshot. */
-import {
-  TenantModuleStateService,
-  TenantModuleStateRecordSchema,
-  TrustedPrincipalContextSchema,
-} from '@app/core-runtime';
+/**
+ * Actual record search, not MCP capability-description search and never a records-read snapshot: the one staff search
+ * (`core.shell.search`, POST `/shell/search`) asked as the connection's verified principal. Which record types it
+ * covers, and which records, is the staff search's own admission: the registered staff-search units, the principal's
+ * read permissions in its company and the connection's granted modules. Nothing here keeps a second list of types.
+ */
+import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { ConnectionDescription } from '@app/shared-contracts/oauth-connections';
 import { Context, Data, Effect, Option, Predicate, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 
-import { ShellSearchPayloadSchema } from '../../shared/browser-api.ts';
+import { OntosSearchRequestSchema } from '../../shared/browser-api.ts';
 import { AgentReadRequestIdentity } from '../auth/agent-request-identity.ts';
-import { capturedShellCatalog } from '../modules/captured-shell-catalog.ts';
 import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
 import { ShellGovernedReads } from '../modules/shell-governed-reads.ts';
-import { searchProviderModuleIds } from '../modules/shell-resources.ts';
-
 import { describeLiveGrant } from '../oauth-connections/connection-service.ts';
-import { mcpRecordSearchResourceTypes } from './catalog.ts';
 import { authenticateMcpRequest, connectionPrincipalContext } from './connection.ts';
 import { ModuleUnavailable } from './module-unavailable.ts';
 import { problemOf } from './module-problem.ts';
 
-/** Same query normalization/200-character contract and filters as the existing Shell search. No scope input. */
-export const RecordSearchInput = Schema.Struct({
-  includeArchived: ShellSearchPayloadSchema.fields.includeArchived,
-  query: ShellSearchPayloadSchema.fields.query,
-  resourceTypes: ShellSearchPayloadSchema.fields.resourceTypes,
-  role: ShellSearchPayloadSchema.fields.role,
-});
+/** The staff search request: query text, Party filters and the continuation `next` of the previous page. */
+export const RecordSearchInput = OntosSearchRequestSchema;
 
 const RecordSearchRefusedError = Data.TaggedError('RecordSearchRefused')<{
-  readonly code: 'record_search_forbidden' | 'record_search_reload_required';
+  readonly code: 'record_search_reload_required' | 'record_search_restart' | 'record_search_unsupported';
   readonly message: string;
 }>;
 export type RecordSearchRefused = InstanceType<typeof RecordSearchRefusedError>;
@@ -41,16 +33,22 @@ const unavailable = (cause?: unknown) => {
     ? new ModuleUnavailable({ ...failure, cause })
     : new ModuleUnavailable(failure);
 };
-const forbidden = () =>
-  new RecordSearchRefusedError({
-    code: 'record_search_forbidden',
-    message: 'Požadované typy záznamů nejsou tomuto připojení povoleny.',
-  });
 const reloadRequired = () =>
   new RecordSearchRefusedError({
     code: 'record_search_reload_required',
     message: 'Kontext připojení nebo složení aplikace se změnilo. Načtěte nástroje znovu.',
   });
+/** The staff search refused the request as asked: a stale continuation restarts, anything else is unsupported. */
+const rejected = (code: 'cursor' | 'filter' | 'terms' | 'text') =>
+  code === 'cursor'
+    ? new RecordSearchRefusedError({
+        code: 'record_search_restart',
+        message: 'Pokračování hledání už neplatí. Hledejte znovu od první stránky (bez cursor).',
+      })
+    : new RecordSearchRefusedError({
+        code: 'record_search_unsupported',
+        message: 'Takové hledání není podporováno. Upravte text dotazu nebo vynechte filtry.',
+      });
 
 const sameConnectionContext = (current: ConnectionDescription, listed: ConnectionDescription): boolean =>
   current.grantId === listed.grantId &&
@@ -108,61 +106,29 @@ export const searchMcpRecords = Effect.fn('Mcp.searchRecords')(function* searchR
   if (installed.composition.revision !== current.compositionRevision) {
     return yield* reloadRequired();
   }
-  const moduleIds = searchProviderModuleIds(installed);
-  const captured = yield* capturedShellCatalog.pipe(Effect.mapError(unavailable));
-  if (captured.composition.revision !== installed.composition.revision) {
-    return yield* reloadRequired();
-  }
-  // The fresh connection description already intersects its retained grant with the acting principal's
-  // canonical gate answers. Do not ask the retired module-tuple engine for a second source of rights.
-  const states = yield* (yield* TenantModuleStateService)
-    .getTenantModuleStates(principal.tenantId, moduleIds)
-    .pipe(Effect.mapError(unavailable));
-  const keys = states.map(({ moduleKey }) => moduleKey);
-  if (
-    !Schema.is(Schema.Array(TenantModuleStateRecordSchema))(states) ||
-    new Set(keys).size !== keys.length ||
-    keys.some((key) => !moduleIds.includes(key))
-  ) {
-    return yield* unavailable();
-  }
-  const allowed = mcpRecordSearchResourceTypes(installed, current, states);
-  const allowedSet = new Set(allowed);
-  const selected = input.resourceTypes === undefined ? allowed : [...new Set(input.resourceTypes)];
-  if (selected.some((type) => !allowedSet.has(type))) {
-    return yield* forbidden();
-  }
-  if (selected.length === 0) {
-    return { partial: false, results: [] };
-  }
-  // OntOS Search answers the acting principal's own record-level access; the connection's grant narrows that
-  // answer to the resource types it admits. Relevance and order stay OntOS Search's.
-  const selectedSet = new Set(selected);
-  const { resourceTypes: _granted, ...query } = input;
-  const searchRequest = {
-    ...query,
-    compositionRevision: installed.composition.revision,
-    correlationId: identity.correlationId,
-    // The MCP connection's principal is already decided: the cold path has nothing more to decide.
-    decide: Effect.succeed(principal),
-    principal,
-  };
-  return yield* (yield* ShellGovernedReads).search(searchRequest).pipe(
-    // A request without `purpose` is a discovery read, so the answer is a discovery page.
-    Effect.map((response) =>
-      'results' in response
-        ? {
-            partial: response.partial,
-            results: response.results.filter(({ ref }) => selectedSet.has(ref.resourceType)),
-          }
-        : { partial: false, results: [] },
-    ),
-    Effect.mapError((cause) =>
-      Predicate.isTagged(cause, 'ReadPermissionDenied')
-        ? problemOf(403, { code: 'read_permission_denied' })
-        : unavailable(cause),
-    ),
-  );
+  // The staff search answers the acting principal's own access, narrowed to the connection's granted modules.
+  // Relevance, order, paging and the total stay the staff search's.
+  return yield* (yield* ShellGovernedReads)
+    .search({
+      ...input,
+      compositionRevision: installed.composition.revision,
+      correlationId: identity.correlationId,
+      // The MCP connection's principal is already decided: the cold path has nothing more to decide.
+      decide: Effect.succeed(principal),
+      principal,
+    })
+    .pipe(
+      // A request without `purpose` is a discovery read, so the answer is a discovery page.
+      Effect.flatMap((response) => ('results' in response ? Effect.succeed(response) : Effect.fail(unavailable()))),
+      Effect.mapError((cause) => {
+        if (Predicate.isTagged(cause, 'OntosSearchRequestRejected')) {
+          return rejected(cause.code);
+        }
+        return Predicate.isTagged(cause, 'ReadPermissionDenied')
+          ? problemOf(403, { code: 'read_permission_denied' })
+          : unavailable(cause);
+      }),
+    );
 });
 
 /**
