@@ -1,3 +1,4 @@
+import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers';
 import {
   ActiveApplicationCompositionService,
   OperationContextUnavailable,
@@ -130,6 +131,7 @@ const nativeActivityCommands = Effect.scoped(
           return yield* Effect.fail('fixture-rollback' as const);
         }),
       )
+      .pipe(withFixtureStaffWriters)
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
   }),

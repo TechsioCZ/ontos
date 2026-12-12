@@ -1,3 +1,4 @@
+import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers';
 // The governed CRM Activities records read through Core's real Read runtime on PostgreSQL: the registered owner
 // entrypoint, the access gate, the scoped runtime-role transaction and the owner factory. One company holds its state
 // row; the other never had one, and its first write through the owner creates it.
@@ -110,16 +111,18 @@ it.live(
           relationshipsRelations,
         );
         const scope = { ...empty.principal, correlationId: '70000000-0000-4000-8000-000000000001' };
-        const written = yield* runtimeDb.transaction((tx) =>
-          Effect.gen(function* firstWrite() {
-            const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
-            const services = yield* persistenceService(scoped, {
-              prepared: { actionInvocationId: scope.correlationId, partyRef, payload },
-              scope,
-            });
-            return yield* services.apply(payload.command, payload.expectedRevision, scope.correlationId);
-          }),
-        );
+        const written = yield* runtimeDb
+          .transaction((tx) =>
+            Effect.gen(function* firstWrite() {
+              const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
+              const services = yield* persistenceService(scoped, {
+                prepared: { actionInvocationId: scope.correlationId, partyRef, payload },
+                scope,
+              });
+              return yield* services.apply(payload.command, payload.expectedRevision, scope.correlationId);
+            }),
+          )
+          .pipe(withFixtureStaffWriters);
         expect(written.revision).toBe(1);
         const afterWrite = yield* readRecords(empty);
         expect({ items: afterWrite.items.length, revision: afterWrite.revision }).toEqual({ items: 1, revision: 1 });

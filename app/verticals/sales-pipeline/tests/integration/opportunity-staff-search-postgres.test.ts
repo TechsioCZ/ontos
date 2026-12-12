@@ -32,7 +32,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -97,7 +97,9 @@ const servingCorpus = Effect.fn('OpportunityStaffSearchPostgres.corpus')(functio
     units: registrations,
   });
   const writer = corpus.writer(opportunityStaffIndexUnit.writerModuleKey);
-  const opened = yield* writer.changeEpoch({ kind: 'begin-first', unit: opportunityStaffIndexUnit }, scope);
+  // A staff epoch changes tenant-wide, never in a company's scope.
+  const tenantWide = Struct.omit(scope, ['legalEntityId']);
+  const opened = yield* writer.changeEpoch({ kind: 'begin-first', unit: opportunityStaffIndexUnit }, tenantWide);
   yield* writer.changeEpoch(
     {
       expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
@@ -105,7 +107,7 @@ const servingCorpus = Effect.fn('OpportunityStaffSearchPostgres.corpus')(functio
       nextEpoch: opened.buildingEpoch ?? '',
       unit: opportunityStaffIndexUnit,
     },
-    scope,
+    tenantWide,
   );
   return corpus;
 });
