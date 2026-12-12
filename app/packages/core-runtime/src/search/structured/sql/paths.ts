@@ -671,10 +671,13 @@ const rangeDecisionSql = (plan: StructuredSqlPlan, keys: SummaryKeys, filter: Ra
 /** Code columns of an entry from the `code` relation: product-level, any and member-level probes. */
 const docCodesSql = (plan: StructuredSqlPlan): { readonly columns: SQL; readonly join: SQL } =>
   plan.compiled.codes === undefined
-    ? { columns: sql`false as pc, false as ph, false as ac, false as ah, false as mc`, join: sql.empty() }
+    ? {
+        columns: sql`false as pc, false as ph, false as pp, false as ac, false as ah, false as ap, false as mc`,
+        join: sql.empty(),
+      }
     : {
-        columns: sql`coalesce(k.pc, false) as pc, coalesce(k.ph, false) as ph, coalesce(k.ac, false) as ac, coalesce(k.ah, false) as ah, coalesce(k.mc, false) as mc`,
-        join: sql` left join lateral (select bool_or(c.cur) filter (where c.member_ordinal is null) as pc, bool_or(c.hist) filter (where c.member_ordinal is null) as ph, bool_or(c.cur) as ac, bool_or(c.hist) as ah, bool_or(c.member_ordinal is not null) as mc from code c where c.entry_id = ${structuredSqlColumn(POPULATION, 'entry_id')}) k on true`,
+        columns: sql`coalesce(k.pc, false) as pc, coalesce(k.ph, false) as ph, coalesce(k.pp, false) as pp, coalesce(k.ac, false) as ac, coalesce(k.ah, false) as ah, coalesce(k.ap, false) as ap, coalesce(k.mc, false) as mc`,
+        join: sql` left join lateral (select bool_or(c.cur) filter (where c.member_ordinal is null) as pc, bool_or(c.hist) filter (where c.member_ordinal is null) as ph, bool_or(c.pre) filter (where c.member_ordinal is null) as pp, bool_or(c.cur) as ac, bool_or(c.hist) as ah, bool_or(c.pre) as ap, bool_or(c.member_ordinal is not null) as mc from code c where c.entry_id = ${structuredSqlColumn(POPULATION, 'entry_id')}) k on true`,
       };
 
 /**
@@ -701,7 +704,8 @@ const relatedLeavesSql = (scope: StructuredSqlScope, count: number, decided: SQL
  * product_value_ids, product_num_ids, product_num_values, virtual_metrics, pc, ph, ac, ah, mc,
  * qt<i>, qn<i>, qm<n>, l<i>, t<j>, r<j>, v<n>, needs_members`. The title columns are empty where
  * the caller's grants hide the title; `pc`, `ph` are the probed current and historical
- * product-level codes, `ac`, `ah` any probed codes, `mc` a probed member-level code.
+ * product-level codes and `pp` a product-level code a probe starts, `ac`, `ah`, `ap` the same of
+ * any code, `mc` a probed or prefix-matched member-level code.
  */
 export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entryIds?: readonly string[]): SQL => {
   const { compiled, scope } = plan;
@@ -755,28 +759,33 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
 
 const pathBit = (index: number): SQL => indexedColumn('b', 'b', index);
 
+/** Per code state of the `code` relation: the `doc` columns of any code and of a product-level code. */
+const CODE_STATES = {
+  cur: { any: sql`d.ac`, product: sql`d.pc` },
+  hist: { any: sql`d.ah`, product: sql`d.ph` },
+  pre: { any: sql`d.ap`, product: sql`d.pp` },
+} as const;
+type CodeState = keyof typeof CODE_STATES;
+
 /** The code state of a path: product-level probes and, under strict compatibility, the member's own. */
-const memberCodeSql = (plan: StructuredSqlPlan, state: 'cur' | 'hist'): SQL => {
+const memberCodeSql = (plan: StructuredSqlPlan, state: CodeState): SQL => {
   const { codes } = plan.compiled;
-  if (codes === undefined) {
+  if (codes === undefined || (state === 'pre' && codes.prefixes.length === 0)) {
     return SQL_FALSE;
   }
   if (codes.compatibility !== STRICT) {
-    return state === 'cur' ? sql`d.ac` : sql`d.ah`;
+    return CODE_STATES[state].any;
   }
   return sql`exists (select 1 from code c where c.entry_id = m.entry_id and c.${sql.raw(state)} and (c.member_ordinal is null or c.member_ordinal = m.ordinal))`;
 };
 
 /** The code state of a virtual path: an entry with one is never under strict member-level codes. */
-const virtualCodeSql = (plan: StructuredSqlPlan, state: 'cur' | 'hist'): SQL => {
+const virtualCodeSql = (plan: StructuredSqlPlan, state: CodeState): SQL => {
   const { codes } = plan.compiled;
-  if (codes === undefined) {
+  if (codes === undefined || (state === 'pre' && codes.prefixes.length === 0)) {
     return SQL_FALSE;
   }
-  if (codes.compatibility === STRICT) {
-    return state === 'cur' ? sql`d.pc` : sql`d.ph`;
-  }
-  return state === 'cur' ? sql`d.ac` : sql`d.ah`;
+  return codes.compatibility === STRICT ? CODE_STATES[state].product : CODE_STATES[state].any;
 };
 
 const failBit = (index: number, fails: SQL): SQL =>
@@ -827,7 +836,7 @@ const virtualRowsSql = (plan: StructuredSqlPlan): SQL => {
   const { compiled } = plan;
   const columns = structuredSqlList([
     sql`d.entry_id, null::integer as ordinal, null::text as member_key, false as own_segmented, ${EMPTY_INTEGERS} as own_ids, ${EMPTY_INTEGERS} as own_num_ids, ${EMPTY_NUMERICS} as own_num_values, d.virtual_metrics as metrics`,
-    sql`${structuredTierSql(compiled, docBit)} as text_tier, ${virtualCodeSql(plan, 'cur')} as code_current, ${virtualCodeSql(plan, 'hist')} as code_historical, ${virtualFailsSql(compiled)} as fails`,
+    sql`${structuredTierSql(compiled, docBit)} as text_tier, ${virtualCodeSql(plan, 'cur')} as code_current, ${virtualCodeSql(plan, 'hist')} as code_historical, ${virtualCodeSql(plan, 'pre')} as code_prefix, ${virtualFailsSql(compiled)} as fails`,
     ...virtualSelectorsSql(plan),
   ]);
   return sql`select ${columns} from doc d where not d.needs_members`;
@@ -848,7 +857,7 @@ const memberRowsSql = (plan: StructuredSqlPlan, mode: StructuredPathsMode): SQL 
       : sql`array[${structuredSqlList(compiled.leaves.map((_, index) => pathBit(index)))}]::boolean[]`;
   const columns = structuredSqlList([
     sql`m.entry_id, m.ordinal, m.member_key, m.values_segmented as own_segmented, m.value_ids as own_ids, m.num_ids as own_num_ids, m.num_values as own_num_values, m.metrics`,
-    sql`${structuredTierSql(compiled, pathBit)} as text_tier, ${memberCodeSql(plan, 'cur')} as code_current, ${memberCodeSql(plan, 'hist')} as code_historical, ${memberFailsSql(plan)} as fails`,
+    sql`${structuredTierSql(compiled, pathBit)} as text_tier, ${memberCodeSql(plan, 'cur')} as code_current, ${memberCodeSql(plan, 'hist')} as code_historical, ${memberCodeSql(plan, 'pre')} as code_prefix, ${memberFailsSql(plan)} as fails`,
     ...memberSelectorsSql(plan),
     ...(mode.details ? [sql`${bitArray} as bits`] : []),
   ]);
@@ -859,7 +868,8 @@ const memberRowsSql = (plan: StructuredSqlPlan, mode: StructuredPathsMode): SQL 
 
 /**
  * Columns: `entry_id, ordinal (null for a virtual path), member_key, own_segmented, own_ids,
- * own_num_ids, own_num_values, metrics, text_tier, code_current, code_historical, fails, s<n>, live`
+ * own_num_ids, own_num_values, metrics, text_tier, code_current, code_historical, code_prefix, fails, s<n>,
+ * live`
  * (and `bits` in details mode). The `own_*` columns are the member's stored own value columns
  * (`structuredPathValues`; none on a virtual path); the values of a member path are its entry's
  * product values and its own, those of a virtual path its entry's common summary values
@@ -870,7 +880,7 @@ export const structuredPathsSql = (plan: StructuredSqlPlan, mode: StructuredPath
   const rows = mode.details ? members : sql`${virtualRowsSql(plan)} union all ${members}`;
   const live = structuredIsBrowse(plan.compiled)
     ? SQL_TRUE
-    : sql`(q.text_tier is not null or q.code_current or q.code_historical)`;
+    : sql`(q.text_tier is not null or q.code_current or q.code_historical or q.code_prefix)`;
   return sql`select q.*, ${live} as live from (${rows}) q`;
 };
 

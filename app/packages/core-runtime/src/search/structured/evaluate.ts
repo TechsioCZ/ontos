@@ -7,6 +7,7 @@ import {
   decideCoreSearchOccurrences,
 } from '../foundation/contracts.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
+import { structuredCodeHasPrefix } from './code-prefix.ts';
 import {
   compareCoreSearchDecimal,
   compareCoreSearchText,
@@ -151,6 +152,8 @@ interface PathState {
   readonly member: StructuredIndexMember;
   /** Per filter index; a metric-range filter never fails a path. */
   readonly passes: readonly boolean[];
+  /** A code of the path starts with a probe (`code-prefix.ts`). */
+  readonly prefixCode: boolean;
   /** Best lexical level of this path; null = no text match. */
   readonly textLevel: number | null;
   /** Own and inherited term value keys. */
@@ -161,6 +164,8 @@ interface EntryState {
   readonly codes: readonly StructuredIndexCode[];
   readonly document: StructuredIndexDocument;
   readonly paths: readonly PathState[];
+  /** The codes of the document a probe starts; empty without prefix lookup. */
+  readonly prefixCodes: readonly StructuredIndexCode[];
 }
 interface ResultEntry {
   readonly entry: EntryState;
@@ -276,7 +281,11 @@ const pathStates = (
 ): EntryState => {
   const probes = new Set(compiled.codes?.probes);
   const codes = document.codes.filter((code) => probes.has(code.value));
+  const prefixes = compiled.codes?.prefixes ?? [];
+  const prefixCodes = document.codes.filter(({ value }) => structuredCodeHasPrefix(prefixes, value));
   const broad = compiled.codes?.compatibility === BROAD;
+  const incident = (member: StructuredIndexMember) => (code: StructuredIndexCode) =>
+    broad || code.ordinal === null || code.ordinal === member.ordinal;
   const browse = isBrowse(compiled);
   const paths = document.members.map((member): PathState => {
     const { lexemes } = member;
@@ -285,22 +294,24 @@ const pathStates = (
     );
     const level = compiled.tierFormulas.findIndex(({ formula }) => evaluateFormula(formula, leafBits));
     const textLevel = level === -1 ? null : level;
-    const own = codes.filter((code) => broad || code.ordinal === null || code.ordinal === member.ordinal);
+    const own = codes.filter(incident(member));
     const currentCode = own.some((code) => code.state === CURRENT);
     const historicalCode = own.some((code) => code.state === HISTORICAL);
+    const prefixCode = prefixCodes.some(incident(member));
     const values = new Set(member.valueKeys);
     return {
       currentCode,
       historicalCode,
       leafBits,
-      live: browse || textLevel !== null || currentCode || historicalCode,
+      live: browse || textLevel !== null || currentCode || historicalCode || prefixCode,
       member,
       passes: compiled.filters.map((filter) => memberPasses(member, values, filter)),
+      prefixCode,
       textLevel,
       values,
     };
   });
-  return { codes, document, paths };
+  return { codes, document, paths, prefixCodes };
 };
 
 /** Minimum over the members; unknown (null) when the set is empty or any member is unknown. */
@@ -996,11 +1007,33 @@ const slotEvidence = (
   return evidence;
 };
 
-/** The probed codes of the hit: product-level ones, those of matched members, all under broad compatibility. */
-const hitCodes = (compiled: CompiledStructuredQuery, ranked: RankedEntry): readonly StructuredIndexCode[] => {
+const compareCodes = (left: StructuredIndexCode, right: StructuredIndexCode): number =>
+  compareCoreSearchText(left.kind, right.kind) ||
+  compareCoreSearchText(left.value, right.value) ||
+  compareCoreSearchText(left.state, right.state) ||
+  compareCoreSearchText(left.target, right.target);
+
+/**
+ * The probed codes of the hit: product-level ones, those of matched members, all under broad
+ * compatibility. A hit with none of them lists instead the least code a probe starts, in
+ * (kind, value, state, target) order (`prefix`): one code, so its occurrence evidence can be
+ * unique however many codes the prefix starts.
+ */
+interface HitCodes {
+  readonly codes: readonly StructuredIndexCode[];
+  /** The codes are the codes a probe starts: the hit has no exact one. */
+  readonly prefix: boolean;
+}
+const hitCodes = (compiled: CompiledStructuredQuery, ranked: RankedEntry): HitCodes => {
   const broad = compiled.codes?.compatibility === BROAD;
   const matchedOrdinals = new Set(ranked.matched.map(({ member }) => member.ordinal));
-  return ranked.entry.codes.filter(({ ordinal }) => ordinal === null || broad || matchedOrdinals.has(ordinal));
+  const incident = ({ ordinal }: StructuredIndexCode) => ordinal === null || broad || matchedOrdinals.has(ordinal);
+  const exact = ranked.entry.codes.filter(incident);
+  if (exact.length > 0) {
+    return { codes: exact, prefix: false };
+  }
+  const [least] = ranked.entry.prefixCodes.filter(incident).toSorted(compareCodes);
+  return least === undefined ? { codes: [], prefix: false } : { codes: [least], prefix: true };
 };
 
 /** Code occurrence evidence over the occurrences of the hit's probed codes. */
@@ -1021,12 +1054,6 @@ const codeOccurrence = (
         ),
     ),
   );
-
-const compareCodes = (left: StructuredIndexCode, right: StructuredIndexCode): number =>
-  compareCoreSearchText(left.kind, right.kind) ||
-  compareCoreSearchText(left.value, right.value) ||
-  compareCoreSearchText(left.state, right.state) ||
-  compareCoreSearchText(left.target, right.target);
 
 /**
  * Probed codes of the hit in (kind, value, state, target) order: product-level ones and those of
@@ -1062,7 +1089,7 @@ const hitOf = (
   request: StructuredPageWindow,
   ranked: RankedEntry,
 ): CoreSearchStructuredHit => {
-  const codes = hitCodes(compiled, ranked);
+  const { codes, prefix } = hitCodes(compiled, ranked);
   const { occurrences } = ranked.entry.document;
   const hit: MutableHit = {
     codeMatches: codeMatches(codes, ranked),
@@ -1074,6 +1101,9 @@ const hitOf = (
     pinned: ranked.pinned,
     protected: ranked.protectedTier,
   };
+  if (prefix) {
+    hit.codePrefix = true;
+  }
   if (occurrences !== undefined && codes.length > 0) {
     hit.codeOccurrence = codeOccurrence(occurrences, codes);
   }

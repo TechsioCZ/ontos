@@ -242,7 +242,8 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
 
 /**
  * The page request of one discovery: every term a mandatory slot, and the whole query as the one
- * independent exact identifier alternative. A query without words but with a code value is a
+ * independent identifier alternative, found exactly or as the start of an identifier while it is
+ * typed (`KVX20` finds `KVX2025-0001`). A query without words but with a code value is a
  * code-only request.
  */
 const pageRequest = (
@@ -278,7 +279,7 @@ const pageRequest = (
         };
   const coded: CoreSearchStructuredPageRequestInput = Option.match(admitted.code, {
     onNone: () => lexical,
-    onSome: (code) => ({ ...lexical, codes: { compatibility: 'strict', probes: [code] } }),
+    onSome: (code) => ({ ...lexical, codes: { compatibility: 'strict', prefix: true, probes: [code] } }),
   });
   return Option.match(admitted.after, { onNone: () => coded, onSome: (after) => ({ ...coded, after }) });
 };

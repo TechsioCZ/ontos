@@ -120,6 +120,7 @@ const staffHit = (index: number) => ({
 });
 const staffDetails = (index: number) => ({
   codeOccurrences: false,
+  codePrefix: false,
   codes: [],
   document: [],
   documentSpans: [],

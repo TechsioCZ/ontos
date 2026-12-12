@@ -1,5 +1,6 @@
 import { readRetrievalAuthority } from '@app/core-runtime/search/retrieval/authority';
 import {
+  CODE_PREFIX,
   CURRENT_EXACT_CODE,
   defaultOrdinaryPriority,
   EXACT_PUBLIC_TITLE,
@@ -80,19 +81,29 @@ interface StructuredRetrievalBatch extends RetrievalBatch {
   readonly structured: readonly StructuredRankRow[];
 }
 
-const rankCodeKind = ({ protected: protectedHit, tier }: CoreSearchStructuredHit) => {
+const rankCodeKind = ({ codePrefix, protected: protectedHit, tier }: CoreSearchStructuredHit) => {
   if (protectedHit) {
     return CURRENT_EXACT_CODE;
   }
-  return tier === 'historical_code' ? HISTORICAL_CODE : undefined;
+  if (tier === 'historical_code') {
+    return HISTORICAL_CODE;
+  }
+  return codePrefix === true ? CODE_PREFIX : undefined;
+};
+
+/** The code matches a hit's rank rests on: the protected current or the historical codes, or its one prefix code. */
+const rankCodes = (hit: CoreSearchStructuredHit, codeKind: ReturnType<typeof rankCodeKind>) => {
+  if (codeKind === undefined) {
+    return [];
+  }
+  return codeKind === CODE_PREFIX
+    ? hit.codeMatches
+    : hit.codeMatches.filter(({ state }) => state === (hit.protected ? 'current' : 'historical'));
 };
 
 const rankWitnesses = (hit: CoreSearchStructuredHit, witnesses: readonly BoundWitness[]) => {
   const codeKind = rankCodeKind(hit);
-  const codes =
-    codeKind === undefined
-      ? []
-      : hit.codeMatches.filter(({ state }) => state === (hit.protected ? 'current' : 'historical'));
+  const codes = rankCodes(hit, codeKind);
   const slots =
     hit.slots?.flatMap(({ roles }, slot) =>
       roles.map((role) =>
@@ -120,7 +131,7 @@ const rankWitnesses = (hit: CoreSearchStructuredHit, witnesses: readonly BoundWi
 const provesMembership = (evidence: readonly RetrievalEvidence[], requiredSlots: readonly string[]) => {
   const slots = new Set(evidence.flatMap((entry) => (entry.kind === lexical ? entry.slots : [])));
   return (
-    evidence.some(({ kind }) => kind === CURRENT_EXACT_CODE || kind === HISTORICAL_CODE) ||
+    evidence.some(({ kind }) => kind === CURRENT_EXACT_CODE || kind === HISTORICAL_CODE || kind === CODE_PREFIX) ||
     (slots.size > 0 && requiredSlots.every((slot) => slots.has(slot)))
   );
 };
@@ -268,11 +279,15 @@ const pathVerifiesWitness = (
 const verifiedWitness = (hit: DiscoveryEvidenceHit, witness: Pick<BoundWitness, 'coherentSubject' | 'evidence'>) =>
   hit.paths.some((path) => pathVerifiesWitness(path, witness));
 
-const ordinaryReason = (tier: CoreSearchStructuredHit['tier']) => {
+const ordinaryReason = ({ codePrefix, tier }: CoreSearchStructuredHit) => {
   if (tier === 'exact_title') {
     return EXACT_PUBLIC_TITLE;
   }
-  return tier === 'historical_code' ? HISTORICAL_CODE : tier;
+  if (tier === 'historical_code') {
+    return HISTORICAL_CODE;
+  }
+  // A hit found only by a code prefix has no tier; its reason is the prefix.
+  return tier === undefined && codePrefix === true ? CODE_PREFIX : tier;
 };
 
 type DiscoveryGroup = Extract<DiscoveryOutcome, { kind: 'ready' }>['groups'][number];
@@ -315,7 +330,7 @@ const insertSemantic = (
     if (rank.hit.protected || rank.hit.pinned) {
       return true;
     }
-    const reason = ordinaryReason(rank.hit.tier);
+    const reason = ordinaryReason(rank.hit);
     const index = reason === undefined ? -1 : priority.indexOf(reason);
     return index < 0 ? undefined : index < semanticIndex;
   });

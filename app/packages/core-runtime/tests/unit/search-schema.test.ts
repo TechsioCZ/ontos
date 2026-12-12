@@ -1,3 +1,7 @@
+import { fileURLToPath } from 'node:url';
+
+import { NodeFileSystem } from '@effect/platform-node';
+import { Effect, FileSystem } from 'effect';
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
@@ -5,6 +9,7 @@ import { expect, it } from 'effect-rstest';
 import { coreIdentityPolicyDescriptors } from '../../src/db/identity-policies.ts';
 import { searchIndexEntries, searchProjectionGenerations, searchProjectionRebuilds } from '../../src/db/schema.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
+import { STRUCTURED_CODE_FOLD_SQL } from '../../src/search/structured/code-prefix.ts';
 
 const config = getTableConfig(searchIndexEntries);
 const identityPolicies = coreIdentityPolicyDescriptors(FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
@@ -150,5 +155,20 @@ it('Core Search projection declares complete tenant RLS and bounded document che
   expect(checks.find(({ name }) => name === 'core_search_index_entries_document_ck')?.sql ?? '').toMatch(/body_text/u);
   expect(checks.find(({ name }) => name === 'core_search_index_entries_version_ck')?.sql ?? '').toMatch(
     /projection_version/u,
+  );
+});
+
+const codePrefixPath = fileURLToPath(
+  new URL('../../drizzle/20261212160000_search-structured-code-prefix/migration.sql', import.meta.url),
+);
+
+it.layer(NodeFileSystem.layer)('code prefix migration', (suite) => {
+  suite.effect('creates the prefix index on exactly the expression the code prefix probe compares', () =>
+    Effect.gen(function* codePrefixIndex() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const migration = yield* fileSystem.readFileString(codePrefixPath);
+      // PostgreSQL uses an expression index only for the same expression, literals and collation included.
+      expect(migration).toContain(`("tenant_id","scope_id",${STRUCTURED_CODE_FOLD_SQL('"code_value"')})`);
+    }),
   );
 });
