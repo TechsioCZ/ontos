@@ -1,22 +1,8 @@
 // Seed of the visits area (C02 visits, C06 manual plan) — owned by the crm-visits lane.
-// reset-demo.mts calls seedVisits(); every date is relative to the reset time so the demo always shows
-// "last 3 months of visits" and "a plan for the next 2 weeks". Ids are deterministic demoId()s.
-import { DateTime, Schema } from 'effect';
-import type { PlanItemSchema, VisitSchema, VisitCorrectionSchema, VisitKind } from '../../shared/domain/visits.ts';
-import { demoId } from '../../../../scripts/demo/fixture-ids.mts';
-
-interface Rep {
-  readonly id: string;
-  readonly principalId: string;
-}
-
-export interface VisitsSeedInput {
-  /** Principal of the sales lead (Vedoucí obchodu). */
-  readonly leadPrincipalId: string;
-  readonly now: DateTime.Utc;
-  readonly repA: Rep;
-  readonly repB: Rep;
-}
+// scripts/demo/seed-crm-demo.mts records them through the CRM's own Actions; every date is relative to the seed
+// time so the demo always shows "last 3 months of visits" and "a plan for the next 2 weeks".
+import { Schema } from 'effect';
+import type { VisitKind } from '../../shared/domain/visits.ts';
 
 const bakeryClientKey = 'pekarna-mala';
 const gooseRestaurantClientKey = 'zlata-husa';
@@ -32,13 +18,13 @@ const hodoninMinimarketClientKey = 'minimarket-hodonin';
 
 type Kind = VisitKind;
 const SeedAuthorSchema = Schema.Literals(['a', 'b', 'lead']);
-type SeedAuthor = typeof SeedAuthorSchema.Type;
+export type SeedAuthor = typeof SeedAuthorSchema.Type;
 
-interface VisitSeed {
+export interface VisitSeed {
   readonly client: string;
   readonly corrections?: readonly {
     readonly by: SeedAuthor;
-    readonly field: string;
+    readonly field: 'Poznámka' | 'Výsledek';
     readonly hoursAfter: number;
     readonly next?: string;
     readonly previous?: string;
@@ -58,7 +44,7 @@ interface VisitSeed {
   readonly result: string;
 }
 
-const VISITS: readonly VisitSeed[] = [
+export const VISITS: readonly VisitSeed[] = [
   // Jan Novák (A)
   {
     client: bakeryClientKey,
@@ -338,7 +324,7 @@ const VISITS: readonly VisitSeed[] = [
   },
 ];
 
-interface PlanSeed {
+export interface PlanSeed {
   readonly client: string;
   readonly createdDaysAgo: number;
   readonly done?: {
@@ -354,7 +340,7 @@ interface PlanSeed {
   readonly sourceVisit?: string;
 }
 
-const PLAN: readonly PlanSeed[] = [
+export const PLAN: readonly PlanSeed[] = [
   // A — open
   {
     client: cornerCafeClientKey,
@@ -480,118 +466,3 @@ const PLAN: readonly PlanSeed[] = [
     rep: 'b',
   },
 ];
-
-const clientId = (key: string) => demoId('crm.client', key);
-const visitId = (key: string) => demoId('crm.visit', key);
-
-/** Encoded visits slice (VisitsSlice) for the reset time `now`. */
-export const seedVisits = ({ leadPrincipalId, now, repA, repB }: VisitsSeedInput) => {
-  const today = DateTime.startOf(now, 'day');
-  // Prague is UTC+1/UTC+2; one hour offset keeps every seeded time inside working hours either way.
-  const localAt = (daysAgo: number, hour: number) =>
-    DateTime.formatIso(
-      DateTime.add(DateTime.subtract(today, { days: daysAgo }), { minutes: Math.round((hour - 1) * 60) }),
-    );
-  const day = (inDays: number) => DateTime.formatIso(DateTime.add(today, { days: inDays })).slice(0, 10);
-  const principal = (who: SeedAuthor) => {
-    if (who === 'a') {
-      return repA.principalId;
-    }
-    return who === 'b' ? repB.principalId : leadPrincipalId;
-  };
-  const salesperson = (who: SeedAuthor) => {
-    if (who === 'a') {
-      return repA.id;
-    }
-    return who === 'b' ? repB.id : undefined;
-  };
-  const plannedBy = new Map(
-    PLAN.flatMap((item) =>
-      item.done?.visit === undefined ? [] : [[item.done.visit, demoId('crm.plan', item.key)] as const],
-    ),
-  );
-
-  const items = VISITS.map((seed) => {
-    const occurredAt = localAt(seed.daysAgo, seed.hour);
-    const createdAt = localAt(seed.daysAgo, seed.hour + 1.5);
-    const corrections: (typeof VisitCorrectionSchema.Encoded)[] = (seed.corrections ?? []).map((correction) => {
-      const result: typeof VisitCorrectionSchema.Encoded = {
-        at: localAt(seed.daysAgo, seed.hour + correction.hoursAfter),
-        by: principal(correction.by),
-        field: correction.field,
-      };
-      if (correction.next !== undefined) {
-        Object.assign(result, { next: correction.next });
-      }
-      if (correction.previous !== undefined) {
-        Object.assign(result, { previous: correction.previous });
-      }
-      if (correction.reason !== undefined) {
-        Object.assign(result, { reason: correction.reason });
-      }
-      return result;
-    });
-    const salespersonId = salesperson(seed.rep);
-    const planItemId = plannedBy.get(seed.key);
-    const visit: typeof VisitSchema.Encoded = {
-      authorPrincipalId: principal(seed.rep),
-      clientId: clientId(seed.client),
-      corrections,
-      createdAt,
-      id: visitId(seed.key),
-      kind: seed.kind,
-      occurredAt,
-      result: seed.result,
-      updatedAt: corrections.at(-1)?.at ?? createdAt,
-    };
-    if (seed.nextStep !== undefined) {
-      Object.assign(visit, { nextStep: seed.nextStep });
-    }
-    if (seed.nextStepInDays !== undefined) {
-      Object.assign(visit, { nextStepDate: day(seed.nextStepInDays) });
-    }
-    if (seed.note !== undefined) {
-      Object.assign(visit, { note: seed.note });
-    }
-    if (planItemId !== undefined) {
-      Object.assign(visit, { planItemId });
-    }
-    if (salespersonId !== undefined) {
-      Object.assign(visit, { salespersonId });
-    }
-    return visit;
-  });
-
-  const plan = PLAN.map((seed) => {
-    const createdAt = localAt(seed.createdDaysAgo, 17);
-    const doneAt = seed.done === undefined ? undefined : localAt(seed.done.daysAgo, 17);
-    const item: typeof PlanItemSchema.Encoded = {
-      clientId: clientId(seed.client),
-      createdAt,
-      createdBy: principal(seed.rep),
-      dueDate: day(seed.dueInDays),
-      id: demoId('crm.plan', seed.key),
-      salespersonId: seed.rep === 'a' ? repA.id : repB.id,
-      status: seed.done === undefined ? 'open' : 'done',
-      updatedAt: doneAt ?? createdAt,
-    };
-    if (seed.note !== undefined) {
-      Object.assign(item, { note: seed.note });
-    }
-    if (seed.sourceVisit !== undefined) {
-      Object.assign(item, { sourceVisitId: visitId(seed.sourceVisit) });
-    }
-    if (seed.done !== undefined) {
-      Object.assign(item, { doneAt, doneBy: principal(seed.rep) });
-      if (seed.done.note !== undefined) {
-        Object.assign(item, { doneNote: seed.done.note });
-      }
-      if (seed.done.visit !== undefined) {
-        Object.assign(item, { doneVisitId: visitId(seed.done.visit) });
-      }
-    }
-    return item;
-  });
-
-  return { items, plan };
-};

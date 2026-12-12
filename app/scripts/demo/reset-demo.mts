@@ -31,8 +31,6 @@ const SALES_DEMO_OWNERS = [
   'workforce',
   'merchandise',
   'tagging',
-  'crm',
-  'sales-pipeline',
   'finance-billing',
   'work-tasks',
   'facility-operations',

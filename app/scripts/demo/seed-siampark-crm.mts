@@ -1,43 +1,18 @@
-#!/usr/bin/env node
 /**
- * LOCAL ONLY. Nájempark (0021) CRM state for S00 "Externí obchodník smí číst jen svěřené kontakty a případy".
+ * Nájempark (0021) CRM data for S00 "Externí obchodník smí číst jen svěřené kontakty a případy".
  *
- *   node --env-file=.env scripts/demo/seed-siampark-crm.mts          # writes only when Nájempark has no CRM state
- *   node --env-file=.env scripts/demo/seed-siampark-crm.mts --reset  # replaces the Nájempark CRM state
- *
- * Six prospective tenants (none has a lease yet). Vedení entrusted three of them to the external salesperson
+ * Six prospective tenants (none has a lease yet). Vedení entrusts three of them to the external salesperson
  * (external@najempark.demo); the other three stay with Vedení or unassigned. external@ holds only
  * `demo.crm.read_assigned` (scripts/demo/permissions.mts), so the crm owner returns just the three entrusted
- * clients with their contacts, calls/meetings and planned contacts. The Hanák CRM row (0022) is never touched.
+ * clients with their contacts, calls/meetings and planned contacts. scripts/demo/seed-crm-demo.mts creates them
+ * through the CRM's own Actions as Vedení.
  */
-import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
-import { Config, Console, DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect } from 'effect';
 
-import { Command, Flag } from 'effect/cli';
-import { Reactivity } from 'effect/reactivity';
-import { CrmStateSchema } from '@app/crm/contracts/records';
-import { demoId, demoTenantId, rentalDemoLegalEntityId } from './fixture-ids.mts';
+import { definedOnly } from '../../verticals/crm/shared/commands/context.ts';
+import type { CrmSeedPlan } from './crm-seed.mts';
 import { siamparkRentalPersonas } from './permissions.mts';
-
-class CrmSeedFailure extends Schema.TaggedError<CrmSeedFailure>()('CrmSeedFailure', { message: Schema.String }) {}
-const principalOf = (email: string) =>
-  Effect.gen(function* fixturePrincipal() {
-    const persona = siamparkRentalPersonas.find((entry) => entry.email === email);
-    if (persona === undefined) {
-      return yield* new CrmSeedFailure({ message: `Nájempark persona ${email} is missing` });
-    }
-    return persona.principalId;
-  });
-const optionalFields = (fields: Readonly<Record<string, string | boolean | undefined>>) => {
-  const present: Record<string, string | boolean> = {};
-  for (const [key, value] of Object.entries(fields)) {
-    if (value !== undefined) {
-      present[key] = value;
-    }
-  }
-  return present;
-};
+import { DemoSeedError } from './seed-client.mts';
 
 interface ContactSeed {
   readonly email?: string;
@@ -241,214 +216,77 @@ const clients: readonly ClientSeed[] = [
   },
 ];
 
-const salespersonNamespace = 'crm.salesperson';
-const managementEmail = 'management@najempark.demo';
-const clientId = (seed: ClientSeed) => demoId('crm.client', seed.key);
-const seedState = (now: DateTime.Utc, managementPrincipal: string, externalPrincipal: string) => {
-  const salespeople = [
-    {
-      active: true,
-      email: managementEmail,
-      id: demoId(salespersonNamespace, 'siampark-vedeni'),
-      name: 'Vedení Nájempark',
-      phone: '+420 515 900 100',
-      principalId: managementPrincipal,
-    },
-    {
-      active: true,
-      email: 'external@najempark.demo',
-      id: demoId(salespersonNamespace, 'siampark-externi'),
-      name: 'Martin Krejčí',
-      phone: '+420 724 518 330',
-      principalId: externalPrincipal,
-    },
-  ] as const;
-  const [vedeni, externi] = salespeople;
-  const ownerOf = (seed: ClientSeed) => {
-    if (seed.owner === 'externi') {
-      return Option.some(externi.id);
-    }
-    if (seed.owner === 'vedeni') {
-      return Option.some(vedeni.id);
-    }
-    return Option.none();
-  };
-  const authorOf = (seed: ClientSeed) => (seed.owner === 'externi' ? externalPrincipal : managementPrincipal);
+const [management] = siamparkRentalPersonas;
+const externalEmail = 'external@najempark.demo';
+const assignReasons = {
+  externi: 'Svěřeno externímu obchodníkovi: zájemce přišel z jeho sítě, vede jednání o pronájmu.',
+  vedeni: 'Jednání vede přímo Vedení.',
+} as const;
+const salespersonOf = (seed: ClientSeed) => (seed.owner === 'externi' ? 'externi' : 'vedeni');
 
+/** The Nájempark CRM plan at `now`: dates are relative to the seed day. */
+export const najemparkCrmPlan = Effect.fn('NajemparkCrm.plan')(function* najemparkCrmPlan(now: DateTime.Utc) {
+  const external = siamparkRentalPersonas.find(({ email }) => email === externalEmail);
+  if (external === undefined) {
+    return yield* new DemoSeedError({ reason: `Nájempark persona ${externalEmail} is missing.` });
+  }
   const today = DateTime.startOf(now, 'day');
   // Prague is UTC+1/UTC+2; one hour offset keeps every seeded time inside working hours.
-  const at = (daysAgo: number, hour = 9) =>
+  const at = (daysAgo: number, hour: number) =>
     DateTime.formatIso(DateTime.add(DateTime.subtract(today, { days: daysAgo }), { minutes: (hour - 1) * 60 }));
   const day = (inDays: number) => DateTime.formatIso(DateTime.add(today, { days: inDays })).slice(0, 10);
-  const created = at(21, 9);
-  const entrusted = at(14, 10);
-  const items = clients.map((seed) => {
-    const owner = Option.getOrUndefined(ownerOf(seed));
-    return {
-      ...optionalFields({ address: seed.address }),
-      createdAt: created,
-      createdBy: managementPrincipal,
-      ...optionalFields({ email: seed.email }),
-      id: clientId(seed),
-      kind: seed.kind ?? 'organization',
-      name: seed.name,
-      note: seed.note,
-      ...optionalFields({ ownerSalespersonId: owner }),
-      ...optionalFields({ phone: seed.phone }),
-      ...optionalFields({ regNo: seed.regNo }),
-      ...optionalFields({ segment: seed.segment }),
-      status: 'active' as const,
-      updatedAt: owner === undefined ? created : entrusted,
-    };
-  });
-  const contacts = clients.flatMap((seed) =>
-    seed.contacts.map((contact, index) => ({
-      clientId: clientId(seed),
-      createdAt: created,
-      createdBy: managementPrincipal,
-      ...optionalFields({ email: contact.email }),
-      id: demoId('crm.contact', `${seed.key}-${index + 1}`),
-      name: contact.name,
-      ...optionalFields({ note: contact.note }),
-      ...optionalFields({ phone: contact.phone }),
-      ...optionalFields({ primary: contact.primary }),
-      ...optionalFields({ role: contact.role }),
-      status: 'active' as const,
-      updatedAt: created,
+  const plan: CrmSeedPlan = {
+    clients: clients.map(({ key, kind, owner, plan: _plan, visits: _visits, ...create }) => ({
+      assignReason: owner === undefined ? undefined : assignReasons[owner],
+      create: { ...create, kind: kind ?? 'organization' },
+      key,
+      owner,
     })),
-  );
-  const assignmentHistory = clients.flatMap((seed) => {
-    const owner = Option.getOrUndefined(ownerOf(seed));
-    return owner === undefined
-      ? []
-      : [
-          {
-            at: entrusted,
-            by: managementPrincipal,
-            clientId: clientId(seed),
-            id: demoId('crm.assignment', seed.key),
-            ...(seed.owner === 'externi'
-              ? { reason: 'Svěřeno externímu obchodníkovi: zájemce přišel z jeho sítě, vede jednání o pronájmu.' }
-              : { reason: 'Jednání vede přímo Vedení.' }),
-            toSalespersonId: owner,
-          },
-        ];
-  });
-  const events = clients.flatMap((seed) => [
-    {
-      at: created,
-      by: managementPrincipal,
-      clientId: clientId(seed),
-      id: demoId('crm.event', `${seed.key}-created`),
-      kind: 'client_created' as const,
-    },
-    ...seed.contacts.map((contact, index) => ({
-      at: created,
-      by: managementPrincipal,
-      clientId: clientId(seed),
-      id: demoId('crm.event', `${seed.key}-contact-${index + 1}`),
-      kind: 'contact_added' as const,
-      subject: contact.name,
-    })),
-    ...(seed.owner === undefined
-      ? []
-      : [
-          {
-            at: entrusted,
-            by: managementPrincipal,
-            clientId: clientId(seed),
-            id: demoId('crm.event', `${seed.key}-assigned`),
-            kind: 'assigned' as const,
-            subject: seed.owner === 'externi' ? externi.name : vedeni.name,
-          },
-        ]),
-  ]);
-  const visits = clients.flatMap((seed) =>
-    seed.visits.map((visit) => ({
-      authorPrincipalId: authorOf(seed),
-      clientId: clientId(seed),
-      corrections: [],
-      createdAt: at(visit.daysAgo, visit.hour + 1),
-      id: demoId('crm.visit', visit.key),
-      kind: visit.kind,
-      ...optionalFields({ nextStep: visit.nextStep }),
-      ...optionalFields({ nextStepDate: visit.nextStepInDays === undefined ? undefined : day(visit.nextStepInDays) }),
-      ...optionalFields({ note: visit.note }),
-      occurredAt: at(visit.daysAgo, visit.hour),
-      result: visit.result,
-      ...optionalFields({ salespersonId: Option.getOrUndefined(ownerOf(seed)) }),
-      updatedAt: at(visit.daysAgo, visit.hour + 1),
-    })),
-  );
-  const plan = clients.flatMap((seed) =>
-    seed.plan === undefined
-      ? []
-      : [
-          {
-            clientId: clientId(seed),
-            createdAt: at(2, 15),
-            createdBy: authorOf(seed),
-            dueDate: day(seed.plan.dueInDays),
-            id: demoId('crm.plan', seed.plan.key),
-            note: seed.plan.note,
-            ...optionalFields({ salespersonId: Option.getOrUndefined(ownerOf(seed)) }),
-            status: 'open' as const,
-          },
-        ],
-  );
-  return {
-    clients: { assignmentHistory, contacts, events, items },
-    imports: { batches: [], customerLinks: [], orders: [], pairingHistory: [] },
-    salespeople,
-    visits: { items: visits, plan },
+    imports: [],
+    label: 'Nájempark CRM',
+    links: [],
+    plan: clients.flatMap((seed) =>
+      seed.plan === undefined
+        ? []
+        : [
+            {
+              client: seed.key,
+              plan: { dueDate: day(seed.plan.dueInDays), note: seed.plan.note },
+              salesperson: salespersonOf(seed),
+            },
+          ],
+    ),
+    salespeople: [
+      {
+        key: 'vedeni',
+        register: {
+          email: management.email,
+          name: 'Vedení Nájempark',
+          phone: '+420 515 900 100',
+          principalId: management.principalId,
+        },
+      },
+      {
+        key: 'externi',
+        register: {
+          email: external.email,
+          name: 'Martin Krejčí',
+          phone: '+420 724 518 330',
+          principalId: external.principalId,
+        },
+      },
+    ],
+    visits: clients.flatMap((seed) =>
+      seed.visits.map(({ daysAgo, hour, key: _key, nextStepInDays, ...record }) => ({
+        client: seed.key,
+        record: {
+          ...record,
+          ...definedOnly({ nextStepDate: nextStepInDays === undefined ? undefined : day(nextStepInDays) }),
+          occurredAt: at(daysAgo, hour),
+        },
+        salesperson: salespersonOf(seed),
+      })),
+    ),
   };
-};
-
-const program = (reset: boolean) =>
-  Effect.gen(function* seedNajemparkCrm() {
-    const managementPrincipal = yield* principalOf(managementEmail);
-    const externalPrincipal = yield* principalOf('external@najempark.demo');
-    const now = yield* DateTime.now;
-    const decoded = yield* Schema.decodeUnknownEffect(CrmStateSchema)(
-      seedState(now, managementPrincipal, externalPrincipal),
-    );
-    const encoded = yield* Schema.encodeEffect(CrmStateSchema)(decoded);
-    const sql = yield* PgClient.PgClient;
-    const json = yield* Schema.encodeEffect(Schema.fromJsonString(CrmStateSchema))(decoded);
-    const rows = reset
-      ? yield* sql`
-        insert into demo_crm.crm_states (tenant_id, legal_entity_id, revision, state, updated_at)
-        values (${demoTenantId}, ${rentalDemoLegalEntityId}, 1, ${json}::jsonb, now())
-        on conflict (tenant_id, legal_entity_id)
-        do update set state = excluded.state, revision = demo_crm.crm_states.revision + 1, updated_at = now()
-        returning revision`
-      : yield* sql`
-        insert into demo_crm.crm_states (tenant_id, legal_entity_id, revision, state, updated_at)
-        values (${demoTenantId}, ${rentalDemoLegalEntityId}, 1, ${json}::jsonb, now())
-        on conflict (tenant_id, legal_entity_id) do nothing
-        returning revision`;
-    const entrustedCount = encoded.clients.items.filter(
-      (client) => client.ownerSalespersonId === demoId(salespersonNamespace, 'siampark-externi'),
-    ).length;
-    yield* Console.log(
-      rows.length === 0
-        ? 'Nájempark CRM state already exists; nothing changed (use --reset to replace it).'
-        : `Nájempark CRM state written: ${encoded.clients.items.length} clients, ${entrustedCount} entrusted to external@najempark.demo, ${encoded.visits.items.length} visits, ${encoded.visits.plan.length} planned contacts.`,
-    );
-  });
-
-const pgLive = PgClient.layerConfig({ url: Config.Redacted('DATABASE_ADMIN_URL') });
-
-const command = Command.make(
-  'seed-siampark-crm',
-  { reset: Flag.Boolean('reset').pipe(Flag.withDefault(false)) },
-  ({ reset }) => program(reset),
-);
-NodeRuntime.runMain(
-  Command.run(command, { version: '1.0.0' }).pipe(
-    Effect.provide(pgLive),
-    Effect.provide(Reactivity.layer),
-    Effect.provide(NodeServices.layer),
-    Effect.scoped,
-  ),
-);
+  return plan;
+});
