@@ -174,7 +174,13 @@ const refusalCheck = (step: string, refused: HarnessStepError, reason: string) =
   record(
     check(SEED, step, refusedWith(refused, reason) ? 'PASS' : 'FAIL', {
       expected: `a refusal naming ${reason}`,
-      fields: { outcome: refused.outcome._tag },
+      fields: {
+        outcome: refused.outcome._tag,
+        reason: Match.value(refused.outcome).pipe(
+          Match.tag('OwnerRefused', (refusal) => refusal.reason),
+          Match.orElse(() => null),
+        ),
+      },
     }),
   );
 
@@ -284,7 +290,7 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     const product = yield* required(seeded.product, 'the run Product');
     const productRef = tenantRef(session, CATALOG_MODULE, 'commerce.catalog.product', product.productId);
     const ruleWord = word('regel');
-    const rule = yield* withOwnerApiKey(session, `search-everything-${ruleWord}`, (apiKey) =>
+    const rule = yield* withOwnerApiKey(session, `se-${ruleWord}`, (apiKey) =>
       Effect.gen(function* rules() {
         // The run Product is not active yet: a Rule for it is refused at once, with its reason.
         const inactive = yield* Effect.flip(createRule(session, apiKey, word('ruhend'), product.productId));
