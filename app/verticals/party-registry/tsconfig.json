@@ -43,6 +43,9 @@
       "path": "../../packages/party-registry-contracts"
     },
     {
+      "path": "../../packages/party-registry-currentness-contracts"
+    },
+    {
       "path": "../../tsconfig.federation-shared.json"
     },
     {
