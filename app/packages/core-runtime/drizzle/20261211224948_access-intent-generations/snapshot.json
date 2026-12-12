@@ -14215,7 +14215,7 @@
         "tenant_id"
       ],
       "onUpdate": "NO ACTION",
-      "onDelete": "RESTRICT",
+      "onDelete": "CASCADE",
       "name": "access_intent_generations_tenant_id_tenants_tenant_id_fkey",
       "entityType": "fks",
       "schema": "core",

@@ -11,7 +11,7 @@ CREATE TABLE "core"."access_intent_generations" (
 );
 --> statement-breakpoint
 ALTER TABLE "core"."access_intent_generations" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
-ALTER TABLE "core"."access_intent_generations" ADD CONSTRAINT "access_intent_generations_tenant_id_tenants_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "core"."tenants"("tenant_id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "core"."access_intent_generations" ADD CONSTRAINT "access_intent_generations_tenant_id_tenants_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "core"."tenants"("tenant_id") ON DELETE CASCADE;--> statement-breakpoint
 CREATE POLICY "core_access_intent_generations_shared_runtime_all" ON "core"."access_intent_generations" AS PERMISSIVE FOR ALL TO "ontos_runtime" USING (true) WITH CHECK (true);--> statement-breakpoint
 CREATE FUNCTION core.advance_access_intent_generation() RETURNS trigger
 LANGUAGE plpgsql
