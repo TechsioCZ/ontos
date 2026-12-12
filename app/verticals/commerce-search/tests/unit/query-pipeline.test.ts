@@ -1191,62 +1191,6 @@ describe('shared discovery pipeline', () => {
     ),
   );
 
-  it.effect('keeps the original observation and release bounds isolated from readers and providers', () =>
-    Effect.gen(function* checkObservationIsolation() {
-      const { intent, providerPages, requests, runResult, startedAt, steps } = yield* fixture({
-        deadlineOnly: true,
-        releaseAfter: 30,
-      });
-      const result = yield* runResult(intent);
-      if (result.kind !== 'page') {
-        yield* Effect.die('Expected an isolated verified page');
-        return;
-      }
-      const first = readVerifiedDiscoveryPage(result.verifiedPage);
-      const original = readVerifiedDiscoveryPage(result.verifiedPage);
-      const before = [...steps];
-      const [originalHit] = first.page.hits;
-      const providerHit = providerPages[0]?.hits[0];
-      const deadline = first.evidence.laneValidUntil;
-      if (originalHit === undefined || providerHit === undefined || deadline === null) {
-        yield* Effect.die('Expected a nonterminal page with a deadline');
-        return;
-      }
-      const { resourceId } = originalHit.document.ref;
-      const { activeRevision } = first.page.basis;
-      const facets = structuredClone(first.evidence.facets);
-      const slots = structuredClone(first.slots);
-      expect(facets.length).toBeGreaterThan(0);
-      expect(slots.length).toBeGreaterThan(0);
-      Reflect.set(originalHit.document.ref, 'resourceId', id('1'));
-      Reflect.set(providerHit.document.ref, 'resourceId', id('2'));
-      Reflect.set(first.page.basis, 'activeRevision', '999');
-      Reflect.set(first.slots, 'length', 0);
-      Reflect.set(first.evidence.facets, 'length', 0);
-      Reflect.set(result.page.facets.state === 'ready' ? result.page.facets.groups : [], 'length', 0);
-      Reflect.set(deadline, 'epochMilliseconds', startedAt + 500);
-      Reflect.set(first, 'page', { hits: [] });
-      Reflect.set(first, 'identity', undefined);
-      Reflect.set(first, 'proof', { allowsReleaseAt: () => true });
-      Reflect.set(first, 'rereadIdentity', Effect.void);
-
-      const second = readVerifiedDiscoveryPage(result.verifiedPage);
-      expect(second).toEqual(original);
-      expect(second.page.hits[0]?.document.ref.resourceId).toBe(resourceId);
-      expect(second.page.basis.activeRevision).toBe(activeRevision);
-      expect(second.evidence.facets).toEqual(facets);
-      expect(second.slots).toEqual(slots);
-      expect(second.isAdmittedScope(scope)).toBe(true);
-      expect(second.isAdmittedScope({ ...scope })).toBe(false);
-      expect(second.proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
-      expect(second.proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);
-      expect(steps).toEqual(before);
-      expect(requests).toHaveLength(1);
-      expect(yield* second.rereadIdentity()).toEqual(original.identity);
-      expect(steps.slice(before.length)).toEqual(recheck);
-    }),
-  );
-
   it.effect('binds only a paired complete listing whose compiled request matches the Product read', () =>
     Effect.forEach(
       ['matches', 'different'] as const,

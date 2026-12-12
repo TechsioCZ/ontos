@@ -10,6 +10,7 @@ import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Ref, Result, 
 
 import type { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
+import { copyConfiguration, copyObservation } from './discovery-pipeline.ts';
 import type {
   EffectiveConfigurationCache,
   EffectiveSearchConfiguration,
@@ -358,8 +359,9 @@ const readServedLane = Effect.fnUntraced(function* readServedLane(
   scope: FastContext['scope'],
   operationAt: DateTime.Utc,
 ) {
-  const discovery = yield* readDiscoveryContext(admitted, services.directory, scope, operationAt);
-  const configuration = yield* readEffectiveConfiguration(discovery, services.configuration, scope);
+  // Copied once here, as every request of the slice reads them: the pipeline then hands the shared copies on as they are.
+  const discovery = copyObservation(yield* readDiscoveryContext(admitted, services.directory, scope, operationAt));
+  const configuration = copyConfiguration(yield* readEffectiveConfiguration(discovery, services.configuration, scope));
   return { configuration, discovery } satisfies LaneMemo;
 });
 
