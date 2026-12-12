@@ -303,15 +303,18 @@ const migrations = Effect.gen(function* migrationsEffect() {
 const OWNER_VERIFIER_CONCURRENCY = 6;
 
 /**
- * The old gate order, serial: every owner's schema is verified, and only then does the access catalog release
- * activation start. A schema that fails its check stops the boot before the activation can publish a catalog,
- * extend "Plný přístup" or reconcile SpiceDB.
+ * The old gate order, serial: every owner's schema is verified, the staff search release step provisions every
+ * Tenant's staff units, and only then does the access catalog release activation start. A schema that fails its check
+ * stops the boot before the activation can publish a catalog, extend "Plný přístup" or reconcile SpiceDB.
  */
 const verificationAndActivation = Effect.gen(function* verificationAndActivationEffect() {
   yield* runAppScript('scripts/verify-application-db-schema.mts', [
     '--concurrency',
     String(OWNER_VERIFIER_CONCURRENCY),
   ]).pipe(timedBootStage('migrator.schema-verification'));
+  // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its owners
+  // take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled.
+  yield* runAppScript('scripts/release-staff-search.mts').pipe(timedBootStage('migrator.release-staff-search'));
   return yield* activateAccessRelease;
 });
 

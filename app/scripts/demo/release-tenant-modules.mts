@@ -92,11 +92,6 @@ export const reportLines = (report: ReleaseTenantModulesReport): readonly string
       ? `${LOG_PREFIX} tenant ${tenantId}: reconciled, SpiceDB +${String(touches)}/-${String(deletions)}`
       : `${LOG_PREFIX} tenant ${tenantId}: RECONCILE FAILED (${reconcileFailure}); the module's rights stay denied until the next reconcile of the Tenant: this step reconciles it again on the next deploy, and the fence sweep heals it within minutes if the failed write kept the Tenant closed`,
   ),
-  ...report.staffSearch.map(({ failure: staffFailure, tenantId, unbuilt }) =>
-    staffFailure === undefined
-      ? `${LOG_PREFIX} tenant ${tenantId}: staff search units provisioned, ${String(unbuilt)} left to their first build`
-      : `${LOG_PREFIX} tenant ${tenantId}: STAFF SEARCH PROVISIONING FAILED (${staffFailure}); writes to its new units are refused until the next release`,
-  ),
 ];
 
 /** What makes the step fail loudly: a module it could not decide or install, or a Tenant it could not project. */
@@ -106,9 +101,6 @@ export const reportProblems = (report: ReleaseTenantModulesReport): readonly str
   ),
   ...report.reconciles.flatMap(({ failure: reconcileFailure, tenantId }) =>
     reconcileFailure === undefined ? [] : [`${tenantId} reconcile`],
-  ),
-  ...report.staffSearch.flatMap(({ failure: staffFailure, tenantId }) =>
-    staffFailure === undefined ? [] : [`${tenantId} staff search`],
   ),
 ];
 

@@ -651,6 +651,20 @@ export const deriveOntosModuleRelease = (input: DeriveOntosModuleContractInput) 
     Effect.flatMap(({ owner, vertical, workspaceRoot }) => deriveContract(workspaceRoot, vertical, owner)),
   );
 
+/**
+ * The staff search registrations one module's contract publishes, derived from the same owner values as the contract
+ * (`deriveOntosModuleRelease`), without a release identity: the input of the release step that provisions them.
+ */
+export const deriveOntosModuleStaffSearch = (input: DeriveOntosModuleContractInput) =>
+  loadVerticalOwner(input).pipe(
+    Effect.map(({ owner }) => ({
+      manifest: {
+        module: { id: owner.manifest.module.id },
+        publicSurface: { staffSearch: projectOntosStaffSearchRegistrations(owner.manifest) },
+      },
+    })),
+  );
+
 export const deriveOntosModuleDeploymentContract = (input: DeriveOntosModuleContractInput) =>
   deriveOntosModuleRelease(input).pipe(Effect.map(({ contract }) => contract));
 

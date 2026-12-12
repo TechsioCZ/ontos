@@ -11,8 +11,6 @@ import { SystemPrincipalContextResolverFromCoreDatabase } from '../auth/system-p
 import { registerSystemWorkload } from '../auth/system-workload-registration.ts';
 import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import { auditEvents, tenantModuleStateChanges, tenantModuleStates, tenants } from '../db/schema.ts';
@@ -20,7 +18,6 @@ import type { InstalledModuleCatalog } from '../modules/catalog.ts';
 import { OntosModuleIdSchema } from '../modules/manifest.ts';
 import { tenantModuleInstallsWithClosure } from '../modules/module-dependency-contracts.ts';
 import {
-  reconcileTenantStaffSearch,
   tenantModuleIntrinsicDependencyClosure,
   validateTenantModuleIntrinsicDependencyStates,
   validateTenantModuleStateTransition,
@@ -103,18 +100,9 @@ export interface ReleaseTenantReconcile {
   readonly touches: number;
 }
 
-/** One Tenant's OntOS Search staff corpus reconciled with the released composition. */
-export interface ReleaseTenantStaffSearch {
-  readonly failure?: string;
-  readonly tenantId: string;
-  /** Admitted units left without a serving epoch; each owner's first build fills them within its next pass. */
-  readonly unbuilt: number;
-}
-
 export interface ReleaseTenantModulesReport {
   readonly modules: readonly ReleaseModuleReport[];
   readonly reconciles: readonly ReleaseTenantReconcile[];
-  readonly staffSearch: readonly ReleaseTenantStaffSearch[];
 }
 
 export class ReleaseTenantModuleError extends Schema.TaggedError<ReleaseTenantModuleError>()(
@@ -492,59 +480,6 @@ const reconcileInstalledTenant = Effect.fn('ReleaseTenantModules.reconcileTenant
 );
 
 /**
- * Every active Tenant that serves people and has a module state: the Tenants whose staff search corpus a release
- * reconciles.
- */
-const releaseStaffSearchTenants = (executor: CoreDatabaseExecutor) =>
-  executor
-    .selectDistinct({ tenantId: tenantModuleStates.tenantId })
-    .from(tenantModuleStates)
-    .innerJoin(tenants, eq(tenants.tenantId, tenantModuleStates.tenantId))
-    .where(eq(tenants.status, 'active'))
-    .orderBy(asc(tenantModuleStates.tenantId))
-    .pipe(
-      Effect.mapError((cause) => refusal('the Tenants could not be read', cause)),
-      Effect.map((rows) => rows.flatMap(({ tenantId }) => (tenantServesPeople(tenantId) ? [tenantId] : []))),
-    );
-
-/**
- * Provisions one Tenant's OntOS Search staff units for the released composition, under its release actor, in one
- * transaction: a unit the release adds or changes is provisioned before its owner's writes need it, so a deploy alone
- * is enough; unchanged units keep their epochs and entries.
- */
-const reconcileReleaseStaffSearch = Effect.fn('ReleaseTenantModules.reconcileStaffSearch')(
-  function* reconcileReleaseStaffSearchEffect(
-    executor: CoreDatabaseExecutor,
-    catalog: InstalledModuleCatalog,
-    tenantId: string,
-    runReference: string,
-  ) {
-    const scope = yield* releaseScopeOf(tenantId, runReference);
-    const enrollment = yield* DatabaseIdentityEnrollmentContext;
-    const rebuild = yield* executor
-      .transaction((transaction) =>
-        installOperationalScope(transaction, scope, enrollment).pipe(
-          Effect.flatMap((scoped) => reconcileTenantStaffSearch(scoped, { composition: catalog, tenantId })),
-        ),
-      )
-      .pipe(
-        Effect.mapError((cause) =>
-          Schema.is(ReleaseTenantModuleError)(cause)
-            ? cause
-            : refusal('the staff search units could not be provisioned', cause),
-        ),
-      );
-    return { tenantId, unbuilt: rebuild.length } satisfies ReleaseTenantStaffSearch;
-  },
-  (effect, _executor, _catalog, tenantId) =>
-    effect.pipe(
-      Effect.catchTag('ReleaseTenantModuleError', (problem) =>
-        Effect.succeed({ failure: problem.reason, tenantId, unbuilt: 0 } satisfies ReleaseTenantStaffSearch),
-      ),
-    ),
-);
-
-/**
  * The modules each rule requires, one per Tenant it applies to: every active Tenant that serves people (never the
  * platform's own tenant) and has one of the rule's modules active, in Tenant order. A Tenant that already has the
  * module active is kept: its install is a no-op reported `already_active`, and its reconcile repairs an earlier one
@@ -624,20 +559,6 @@ export const installReleaseTenantModules = Effect.fn('ReleaseTenantModules.insta
         ),
       { concurrency: 1 },
     );
-    // Every Tenant's staff search units follow the released composition (and the modules just installed) before the
-    // access projections, which may wait on their fences.
-    const staffSearch = yield* releaseStaffSearchTenants(executor).pipe(
-      Effect.flatMap((tenantIds) =>
-        Effect.forEach(
-          tenantIds,
-          (tenantId) => reconcileReleaseStaffSearch(executor, input.catalog, tenantId, input.runReference),
-          { concurrency: 1 },
-        ),
-      ),
-      Effect.catchTag('ReleaseTenantModuleError', (problem) =>
-        Effect.succeed([{ failure: problem.reason, tenantId: 'every Tenant', unbuilt: 0 }]),
-      ),
-    );
     const changedTenants = new Set<string>();
     for (const { outcome, tenantId } of modules) {
       if (outcome === 'installed' || outcome === 'already_active') {
@@ -666,7 +587,7 @@ export const installReleaseTenantModules = Effect.fn('ReleaseTenantModules.insta
         ),
       { concurrency: 1 },
     );
-    const result: ReleaseTenantModulesReport = { modules, reconciles, staffSearch };
+    const result: ReleaseTenantModulesReport = { modules, reconciles };
     return result;
   },
 );
