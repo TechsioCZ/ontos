@@ -212,7 +212,11 @@ export const upsertUnitStaffIndexEntry = Effect.fn('UnitStaffIndex.upsert')(func
   return yield* writer.write(upsert, scope);
 });
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneUnitStaffIndexEntry = Effect.fn('UnitStaffIndex.tombstone')(
   function* tombstoneUnitStaffIndexEntry(
     resourceId: string,
@@ -228,7 +232,11 @@ export const tombstoneUnitStaffIndexEntry = Effect.fn('UnitStaffIndex.tombstone'
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginUnitStaffIndexRebuild = Effect.fn('UnitStaffIndex.beginRebuild')(function* beginUnitStaffIndexRebuild(
   scope: OperationalScope,
 ) {
@@ -247,7 +255,11 @@ export const backfillUnitStaffIndexEntry = Effect.fn('UnitStaffIndex.backfill')(
   return yield* writer.write({ ...upsert, rebuildEpoch }, scope);
 });
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipUnitStaffIndexRebuild = Effect.fn('UnitStaffIndex.flipRebuild')(function* flipUnitStaffIndexRebuild(
   expectedEpoch: string,
   nextEpoch: string,
