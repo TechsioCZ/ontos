@@ -92,6 +92,8 @@ const searchHarness = (tenantId: string) => {
   } as const;
   const textQuery = (text: string): CoreSearchStructuredPageRequestInput => ({
     binding: 'property-staff-search-postgres',
+    // Identifiers are looked up by prefix as they are typed, as OntOS Search asks (e6afe193a2).
+    codes: { compatibility: 'strict', prefix: true, probes: [text] },
     counts: [],
     filters: [],
     include: { matchedMembers: 0, total: true },

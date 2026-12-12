@@ -160,7 +160,7 @@ const makeWorkDatabase = Effect.fn('TaskStaffSearchPostgres.database')(function*
   const request = (text: string, kind: 'code' | 'prefix' | 'word'): CoreSearchStructuredPageRequestInput => {
     const lexical = lexicalRequest(text, kind === 'prefix');
     return kind === 'code'
-      ? { ...Struct.omit(lexical, ['lexical']), codes: { compatibility: 'strict', probes: [text] } }
+      ? { ...Struct.omit(lexical, ['lexical']), codes: { compatibility: 'strict', prefix: false, probes: [text] } }
       : lexical;
   };
   /** The Task ids a staff member finds for `text` and the total they are told. */
