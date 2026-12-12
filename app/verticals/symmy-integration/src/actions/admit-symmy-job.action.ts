@@ -2,9 +2,7 @@
 // @ontos-action-owner integration.symmy
 // @ontos-action-slug admit-symmy-job
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { SecureRandom } from 'effect/crypto';
+import type { ActionHandlerContext } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 
 import {
@@ -13,7 +11,8 @@ import {
   AdmitSymmyJobResultSchema,
 } from '../../shared/domain/symmy-job-admission.ts';
 import type { AdmitSymmyJobPayload } from '../../shared/domain/symmy-job-admission.ts';
-import { symmyAdmissionOperationFactory } from '../auth/symmy-job-operation-factory.ts';
+import { symmyJobAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
+import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
 import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '../../shared/domain/symmy-product-batch.ts';
 import { requireSymmyCustomerIntakePrivacy } from '../services/symmy-customer-intake-privacy.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/integration-symmy-job-admitted-v1.ts';
@@ -21,10 +20,7 @@ import { createAdmitSymmyJobIntegrationSymmyJobAdmittedV1OutboxMessage } from '.
 
 const moduleKey = 'integration.symmy' as const;
 const domainEvents = { 'integration.symmy.job-admitted.v1': OutboxPayloadSchema };
-type Services = Effect.Success<ReturnType<typeof symmyAdmissionOperationFactory>>;
-/** The admission services, which also require the staff writers the Action runtime provides. */
-const admissionServices: ActionServiceFactory<Services, SecureRandom.SecureRandom | CoreSearchStaffWriters> =
-  symmyAdmissionOperationFactory;
+type Services = SymmyAdmissionOperationServices;
 
 const routeDenied = {
   code: 'symmy_job_route_denied',
@@ -141,7 +137,7 @@ export const admitSymmyJobAction = defineAction(
     schemaVersion: '1',
   },
   handleAdmitSymmyJob,
-  admissionServices,
+  symmyJobAdmissionServices,
 );
 
 // <generated-outbox-message-exports>

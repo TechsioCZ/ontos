@@ -9,7 +9,7 @@ import {
   AdmitSymmySyncResultSchema,
   AdmitSymmySyncRejected,
 } from '../../shared/actions/admit-symmy-sync.ts';
-import { symmyAdmissionOperationFactory } from '../auth/symmy-job-operation-factory.ts';
+import { symmyAdmissionOperationFactory } from '../auth/symmy-admission-operation-factory.ts';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import type { AdmitSymmySyncPayload } from '../../shared/actions/admit-symmy-sync.ts';
 
