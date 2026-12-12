@@ -19,7 +19,6 @@ import type {
   OntosSearchSuggestionsReadInput,
 } from '../../shared/browser-api.ts';
 import { ONTOS_SEARCH_EVIDENCE_POLICY, ontosSearchReadResult, ontosSearchSuggestionsReadResult } from './contracts.ts';
-import type { OntosSearchRequestRejected } from './contracts.ts';
 import { admitOntosSearchRequest, ontosSearchSuggestions } from './discovery.ts';
 import type { OntosSearchCallerAdmission } from './discovery.ts';
 import type { OntosSearchAdmissionSink } from './module.ts';
@@ -53,6 +52,8 @@ interface MemoEntry {
 interface PendingAdmission {
   readonly fence: StaffAccessFence;
   readonly key: string;
+  /** The company the memo key names; an admission decided in another one is not kept under it. */
+  readonly legalEntityId: string | undefined;
 }
 
 /** One search request of the Shell as the governed reads service receives it. */
@@ -61,9 +62,11 @@ export type OntosSearchFastRequest = (OntosSearchReadInput | OntosSearchSuggesti
   readonly principal: TrustedPrincipalContext;
 };
 
-type ColdRead = (
-  request: OntosSearchFastRequest,
-) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
+/**
+ * The cold path of one request: the governed read, after deciding whatever the warm path takes from the memo (the
+ * caller's company selection). Its failures are the request's own.
+ */
+type ColdRead<E> = (request: OntosSearchFastRequest) => Effect.Effect<OntosSearchGovernedResult, E>;
 
 /** The caller a memo entry belongs to: the session's whole trusted principal context and the composition. */
 const memoKey = (principal: TrustedPrincipalContext, compositionRevision: string): string =>
@@ -107,10 +110,10 @@ const evidenceRow = (scope: OperationalScope, resultCount: number): StaffSearchE
 
 export interface OntosSearchFastPath {
   /** One search or typeahead request: warm when the caller's admission is kept and current, else `cold`. */
-  readonly search: (
+  readonly search: <E>(
     request: OntosSearchFastRequest,
-    cold: ColdRead,
-  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
+    cold: ColdRead<E>,
+  ) => Effect.Effect<OntosSearchGovernedResult, E>;
   /** Where the governed read reports each caller admission it decided. */
   readonly sink: OntosSearchAdmissionSink;
 }
@@ -154,7 +157,8 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
       Effect.sync(() => {
         const admission = pending.get(scope.correlationId);
         pending.delete(scope.correlationId);
-        if (admission?.fence.ready === true) {
+        // Kept only when decided in the company its key names, with every scope fence Ready.
+        if (admission?.fence.ready === true && admission.legalEntityId === scope.legalEntityId) {
           remember(admission.key, {
             basis: { digest: admission.fence.digest, endsAt: endOf(admission.fence) },
             caller,
@@ -168,15 +172,19 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
    * The cold path, with the fence observed BEFORE its admission is decided, so the admission can be kept; one at a
    * time per caller, so concurrent first searches of one caller wait for its admission instead of each asking.
    */
-  const cold = Effect.fn('OntosSearchFastPath.cold')(function* coldEffect(
+  const cold = Effect.fn('OntosSearchFastPath.cold')(function* coldEffect<E>(
     request: OntosSearchFastRequest,
     key: string,
-    governedRead: ColdRead,
+    governedRead: ColdRead<E>,
   ) {
     const latch = yield* Deferred.make<boolean>();
     inFlight.set(key, latch);
     return yield* accessFence.read({ ...request.principal, correlationId: request.correlationId }).pipe(
-      Effect.tap((fence) => Effect.sync(() => pending.set(request.correlationId, { fence, key }))),
+      Effect.tap((fence) =>
+        Effect.sync(() =>
+          pending.set(request.correlationId, { fence, key, legalEntityId: request.principal.legalEntityId }),
+        ),
+      ),
       Effect.ignore,
       Effect.andThen(governedRead(request)),
       Effect.ensuring(
@@ -223,9 +231,9 @@ export const ontosSearchFastPathOver = (...[accessFence, pages]: FastPathArgumen
    * admission it then uses) cold. A warm answer that cannot be released as decided (a moved fence, a refusal or an
    * outage) released and wrote nothing: the memo is dropped and the search runs cold, once.
    */
-  const search = Effect.fn('OntosSearchFastPath.search')(function* searchEffect(
+  const search = Effect.fn('OntosSearchFastPath.search')(function* searchEffect<E>(
     request: OntosSearchFastRequest,
-    governedRead: ColdRead,
+    governedRead: ColdRead<E>,
   ) {
     const key = memoKey(request.principal, request.compositionRevision);
     const running = inFlight.get(key);
