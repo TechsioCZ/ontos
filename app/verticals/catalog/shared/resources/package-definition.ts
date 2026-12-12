@@ -19,4 +19,5 @@ export const packageDefinitionResourceDescriptor = {
   key: 'commerce.catalog.package-definition',
   label: 'Package Definition',
   owningModuleId: 'commerce.catalog',
+  recordPage: { none: 'Catalog has no Shell page for a package definition yet.' },
 } as const satisfies OntosResourceType;
