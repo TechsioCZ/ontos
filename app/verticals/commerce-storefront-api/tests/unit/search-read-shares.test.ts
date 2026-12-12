@@ -148,3 +148,20 @@ it.effect('shares an admitting module state check for five seconds and never a r
     expect(checked).toBe(3);
   }),
 );
+
+it.effect('keeps the held storefront search read when its refresh meets an outage, and none past its end', () =>
+  Effect.gen(function* refreshFailure() {
+    const shares = makeSearchReadShares();
+    const shell = issuer(5);
+    const at = <Failure>(
+      nowMillis: number,
+      issue: Effect.Effect<Effect.Success<ReturnType<typeof shell.issue>>, Failure>,
+    ) => shares.searchDelegation('client-a/seller-1', nowMillis, issue);
+    const first = yield* at(10_000, shell.issue('client-a/seller-1', 10_000));
+    const unavailable = Effect.fail({ code: 'SHELL_UNAVAILABLE', status: 503 } as const);
+    // In its last second the refresh meets an outage: the request keeps the held read, which still stands.
+    expect(yield* at(12_000, unavailable)).toBe(first);
+    // Past its end nothing is held, so the failure is the answer.
+    expect((yield* Effect.flip(at(13_000, unavailable))).code).toBe('SHELL_UNAVAILABLE');
+  }),
+);
