@@ -740,6 +740,7 @@ const staffCorpus = Effect.fn('staffCorpus')(function* staffCorpus(
   const writer = corpus.writer(moduleId);
   const received: CoreSearchStaffEntryWriteInput[] = [];
   const port: CoreSearchStaffWriterService = {
+    alias: writer.alias,
     changeEpoch: writer.changeEpoch,
     write: (input, writeScope) =>
       Effect.suspend(() => {
@@ -1473,31 +1474,28 @@ describe('staff index scaffold command', () => {
 
 const STAFF_WRITER_SUFFIX = '.staff-index.ts';
 const isListAccessColumn = Schema.is(Schema.Literals(STAFF_INDEX_LIST_ACCESS_COLUMNS));
-/** The owner visibility read of an owner-checked unit, as its registration slot entry names it. */
-const ownerVisibilityOf = (
-  slotEntry: string | undefined,
-  registrations: string,
-): IndexContributionScaffoldConfig['ownerVisibility'] => {
-  const owned =
+/** The owner visibility function of an owner-checked unit, as its registration slot entry names it. */
+const ownerVisibilityOf = (slotEntry: string | undefined): IndexContributionScaffoldConfig['ownerVisibility'] => {
+  const sqlFunction =
     slotEntry === undefined
       ? undefined
-      : /\bownerVisibility: \{\s*path: '(?<path>[^']+)',\s*read: (?<read>[\w$]+)\s*\}/u.exec(
+      : /\bownerVisibility: \{\s*sqlFunction: '(?<sqlFunction>[^']+)'\s*\}/u.exec(
           normalizeGeneratedSlotEntry(slotEntry),
-        )?.groups;
-  const read = owned?.['read'];
-  const readPath = owned?.['path'];
-  const specifier =
-    read === undefined
-      ? undefined
-      : new RegExp(`^import \\{ ${read} \\} from '(?<module>[^']+)';$`, 'mu').exec(registrations)?.groups?.['module'];
-  return read === undefined || readPath === undefined || specifier === undefined
-    ? undefined
-    : {
-        module: `./${path.posix.join(path.posix.dirname(STAFF_SEARCH_REGISTRATIONS_FILE), specifier)}`,
-        path: readPath,
-        read,
-      };
+        )?.groups?.['sqlFunction'];
+  return sqlFunction === undefined ? undefined : { sqlFunction };
 };
+
+/** The related units of a writer, by relation name, as its generated `<name>StaffIndexRelated` constant names them. */
+const relationsOf = (writer: string): IndexContributionScaffoldConfig['relations'] =>
+  [
+    ...writer.matchAll(
+      /^ {2}(?<name>\w+): \{ moduleId: '(?<moduleId>[^']+)', resourceType: '(?<resourceType>[^']+)', writerModuleKey: '[^']+' \},$/gmu,
+    ),
+  ].map(({ groups }) => ({
+    moduleId: groups?.['moduleId'] ?? '',
+    name: (groups?.['name'] ?? '').replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`),
+    resourceType: groups?.['resourceType'] ?? '',
+  }));
 
 const DERIVED_DIMENSIONS: ReadonlySet<string> = new Set([
   LEGAL_ENTITY_DIMENSION,
@@ -1580,6 +1578,7 @@ const ownerConfig = (owner: string, name: string) =>
       listAccess: registered.dimensions.filter(isListAccessColumn),
       name,
       otherDimensions: registered.dimensions.filter((dimension) => !DERIVED_DIMENSIONS.has(dimension)),
+      relations: relationsOf(writer),
       repeated,
       // A resource slug has no dot: the unit's resource type ends with it.
       resource: resourceType.slice(resourceType.lastIndexOf('.') + 1),
@@ -1594,7 +1593,7 @@ const ownerConfig = (owner: string, name: string) =>
       ...resolved,
       listRead: { fieldGates: listRead.fieldGates, module, read },
     };
-    const ownerVisibility = ownerVisibilityOf(slotEntry, registrations);
+    const ownerVisibility = ownerVisibilityOf(slotEntry);
     return ownerVisibility === undefined ? bound : { ...bound, ownerVisibility };
   });
 

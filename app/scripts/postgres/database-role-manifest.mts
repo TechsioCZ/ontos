@@ -4,10 +4,14 @@ import { Result, Schema } from 'effect';
 import { APP_DATABASE_IDENTITY_ENROLLMENT, TRUST_ROUTINES } from '../../database/identity-enrollment.ts';
 import type { DatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 
-import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../verticals/assortment/src/db/database-grants.ts';
+import {
+  ASSORTMENT_REQUEST_DATABASE_GRANTS,
+  ASSORTMENT_WORKER_DATABASE_GRANTS,
+} from '../../verticals/assortment/src/db/database-grants.ts';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
-  BEARER_ASSERTION_ROLE_SETTINGS,
+  ASSORTMENT_WORKER_IDENTITY,
+  databaseRoleSettings,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
 } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -80,8 +84,11 @@ const validateExplicitGrants = (
   Result.gen(function* validateGrantSchemas() {
     const { grants, identity } = entry;
     const owner = enrollment.owners.find(({ moduleKey }) => moduleKey === identity.ownerModuleKey);
-    // Core enrolls Assortment's request login with every application; its schema is Assortment's own.
-    const coreEnrolledOwnerSchemas = identity.id === ASSORTMENT_REQUEST_IDENTITY.id ? ['assortment'] : undefined;
+    // Core enrolls Assortment's request and worker logins with every application; their schema is Assortment's own.
+    const coreEnrolledOwnerSchemas =
+      identity.id === ASSORTMENT_REQUEST_IDENTITY.id || identity.id === ASSORTMENT_WORKER_IDENTITY.id
+        ? ['assortment']
+        : undefined;
     if (identity.ownerModuleKey !== null && owner === undefined && coreEnrolledOwnerSchemas === undefined) {
       return yield* invalidGrantManifest(`Grant identity ${identity.id} has no enrolled schema owner`);
     }
@@ -143,7 +150,7 @@ export const defineDatabaseRoleGrantManifest = (
       }
       seenIdentities.add(identity.id);
       if (
-        !sameStrings(entry.roleSettings, identity.handlesBearerAssertions ? BEARER_ASSERTION_ROLE_SETTINGS : []) ||
+        !sameStrings(entry.roleSettings, databaseRoleSettings(identity)) ||
         (entry.kind === 'legacy_shared') !== (identity.id === SHARED_RUNTIME_IDENTITY.id)
       ) {
         return yield* invalidGrantManifest(`Grant identity ${identity.id} has inconsistent role authority settings`);
@@ -185,7 +192,7 @@ export const DATABASE_ROLE_GRANT_MANIFEST = defineDatabaseRoleGrantManifest(APP_
     kind: 'legacy_shared',
     ownerReadFunctions: SHARED_RUNTIME_OWNER_READ_FUNCTIONS,
     revokedSchemas: APP_DATABASE_IDENTITY_ENROLLMENT.owners.flatMap(({ schemas }) => schemas),
-    roleSettings: [],
+    roleSettings: databaseRoleSettings(SHARED_RUNTIME_IDENTITY),
     tableGrantExceptions: SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS,
   },
   {
@@ -199,28 +206,35 @@ export const DATABASE_ROLE_GRANT_MANIFEST = defineDatabaseRoleGrantManifest(APP_
     },
     identity: SHELL_GATEWAY_ISSUER_IDENTITY,
     kind: 'explicit',
-    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+    roleSettings: databaseRoleSettings(SHELL_GATEWAY_ISSUER_IDENTITY),
   },
   {
     databaseTemporary: false,
     grants: ASSORTMENT_REQUEST_DATABASE_GRANTS,
     identity: ASSORTMENT_REQUEST_IDENTITY,
     kind: 'explicit',
-    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+    roleSettings: databaseRoleSettings(ASSORTMENT_REQUEST_IDENTITY),
   },
   {
     databaseTemporary: false,
     grants: PARTY_REGISTRY_REQUEST_DATABASE_GRANTS,
     identity: PARTY_REGISTRY_DATABASE_IDENTITY_DESCRIPTOR.request,
     kind: 'explicit',
-    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+    roleSettings: databaseRoleSettings(PARTY_REGISTRY_DATABASE_IDENTITY_DESCRIPTOR.request),
   },
   {
     databaseTemporary: false,
     grants: PARTY_REGISTRY_WORKER_DATABASE_GRANTS,
     identity: PARTY_REGISTRY_DATABASE_IDENTITY_DESCRIPTOR.worker,
     kind: 'explicit',
-    roleSettings: [],
+    roleSettings: databaseRoleSettings(PARTY_REGISTRY_DATABASE_IDENTITY_DESCRIPTOR.worker),
+  },
+  {
+    databaseTemporary: false,
+    grants: ASSORTMENT_WORKER_DATABASE_GRANTS,
+    identity: ASSORTMENT_WORKER_IDENTITY,
+    kind: 'explicit',
+    roleSettings: databaseRoleSettings(ASSORTMENT_WORKER_IDENTITY),
   },
 ]);
 

@@ -15,7 +15,7 @@ const fixture = () => {
 };
 
 test('measured policy: dedicated app cores, one runtime replica, db18 memory within one max_connections step', () => {
-  assert.equal(DEV_SCALING.app.verticalAutoscaling.minResource.memoryGBytes, 4);
+  assert.equal(DEV_SCALING.app.verticalAutoscaling.minResource.memoryGBytes, 8);
   assert.equal(DEV_SCALING.app.verticalAutoscaling.cpuMode, 'DEDICATED');
   assert.equal(DEV_SCALING.app.verticalAutoscaling.minResource.cpuCoreCount, 4);
   assert.equal(DEV_SCALING.storefront.verticalAutoscaling.cpuMode, 'SHARED');

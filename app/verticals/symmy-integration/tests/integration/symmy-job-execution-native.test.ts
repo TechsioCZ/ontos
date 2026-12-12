@@ -48,6 +48,7 @@ import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-e
 import { SymmyJobNotificationPolicySchema } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobNotificationPolicy } from '../../shared/domain/symmy-job-notification.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { admitSymmyJobAction } from '../../src/actions/admit-symmy-job.action.ts';
 import { symmyJobStatusRead } from '../../src/api/symmy-job-status.read.ts';
 import {
@@ -304,7 +305,7 @@ it.live(
               registration: admitSymmyJobAction,
               transport: { correlationId: randomUUID(), idempotencyKey: randomUUID() },
             });
-          }).pipe(Effect.provide(runtimeLayer), Effect.scoped);
+          }).pipe(Effect.provide(runtimeLayer), Effect.provide(UnrecordedStaffWritersLive), Effect.scoped);
         const poll = (jobId: string) =>
           Effect.gen(function* pollJob() {
             const runtime = yield* ReadRuntime;
@@ -434,7 +435,7 @@ it.live(
                 Effect.provideService(CoreDatabase, database),
               );
               const workerLayer = SymmyJobWorkerLive.pipe(
-                Layer.provideMerge(SymmyJobExecutionPersistenceLive),
+                Layer.provideMerge(SymmyJobExecutionPersistenceLive.pipe(Layer.provide(UnrecordedStaffWritersLive))),
                 Layer.provideMerge(Layer.succeed(SymmyEffectAdapters, adapters(loseResponse, governed))),
                 Layer.provideMerge(Layer.succeed(SymmyWorkerIdentity, identity)),
                 Layer.provideMerge(

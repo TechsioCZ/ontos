@@ -11,7 +11,7 @@
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Context, DateTime, Duration, Effect, Layer } from 'effect';
+import { Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Option } from 'effect';
 
 /** The longest a search route serves on a shared answer; the owner-approved revocation lag. */
 const SEARCH_READ_SHARE_MILLIS = 5000;
@@ -22,34 +22,77 @@ const SEARCH_READ_SHARE_MILLIS = 5000;
 const SEARCH_READ_ASSERTION_MARGIN_MILLIS = 2000;
 /** How many shared answers one process keeps before it drops the expired ones. */
 const SWEEP_SIZE = 1024;
+/**
+ * How long before a shared answer ends one request starts asking again. Only that request waits for the new answer;
+ * every other one keeps the held answer until it ends, so no burst of searches asks Shell or an owner at once.
+ */
+const REFRESH_AHEAD_MILLIS = 1000;
 
 type CurrentApplication = Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>;
 
 interface Held<Value> {
-  readonly expiresAtMillis: number;
+  readonly endsAtMillis: number;
+  readonly refreshAtMillis: number;
   readonly value: Value;
 }
 
+/**
+ * Shared answers by key. An answer is asked once at a time per key: while no answer is held, concurrent requests
+ * wait for the one being asked (and ask themselves only when it failed); while one is held, the first request in its
+ * last `REFRESH_AHEAD_MILLIS` asks again and the others keep the held answer. A failure is never kept.
+ */
 const makeShelf = <Value>() => {
   const held = new Map<string, Held<Value>>();
-  return {
-    drop: (key: string) => {
-      held.delete(key);
-    },
-    get: (key: string, nowMillis: number): Value | undefined => {
-      const entry = held.get(key);
-      return entry === undefined || entry.expiresAtMillis <= nowMillis ? undefined : entry.value;
-    },
-    set: (key: string, value: Value, expiresAtMillis: number, nowMillis: number) => {
-      if (held.size >= SWEEP_SIZE) {
-        for (const [candidate, entry] of held) {
-          if (entry.expiresAtMillis <= nowMillis) {
-            held.delete(candidate);
-          }
+  const asking = new Map<string, Deferred.Deferred<Option.Option<Value>>>();
+  const keep = (key: string, value: Value, endsAtMillis: number, nowMillis: number) => {
+    if (held.size >= SWEEP_SIZE) {
+      for (const [candidate, entry] of held) {
+        if (entry.endsAtMillis <= nowMillis) {
+          held.delete(candidate);
         }
       }
-      held.set(key, { expiresAtMillis, value });
-    },
+    }
+    held.set(key, {
+      endsAtMillis,
+      refreshAtMillis: Math.max(nowMillis, endsAtMillis - REFRESH_AHEAD_MILLIS),
+      value,
+    });
+  };
+  /** Asks for `key` as the one request doing so, keeping a success until `endOf` says it ends. */
+  const askAlone = <Failure, Requirements>(
+    key: string,
+    nowMillis: number,
+    ask: Effect.Effect<Value, Failure, Requirements>,
+    endOf: (value: Value) => number,
+  ) => {
+    const answered = Deferred.makeUnsafe<Option.Option<Value>>();
+    asking.set(key, answered);
+    return ask.pipe(
+      Effect.tap((value) => Effect.sync(() => keep(key, value, endOf(value), nowMillis))),
+      Effect.onExit((exit) =>
+        Effect.sync(() => asking.delete(key)).pipe(
+          Effect.andThen(Deferred.succeed(answered, Exit.isSuccess(exit) ? Option.some(exit.value) : Option.none())),
+        ),
+      ),
+    );
+  };
+  return {
+    share: Effect.fnUntraced(function* share<Failure, Requirements>(
+      key: string,
+      nowMillis: number,
+      ask: Effect.Effect<Value, Failure, Requirements>,
+      endOf: (value: Value) => number,
+    ) {
+      const entry = held.get(key);
+      if (entry !== undefined && nowMillis < entry.endsAtMillis) {
+        return nowMillis < entry.refreshAtMillis || asking.has(key)
+          ? entry.value
+          : yield* askAlone(key, nowMillis, ask, endOf);
+      }
+      const pending = asking.get(key);
+      const shared = pending === undefined ? Option.none<Value>() : yield* Deferred.await(pending);
+      return Option.isSome(shared) ? shared.value : yield* askAlone(key, nowMillis, ask, endOf);
+    }),
   };
 };
 
@@ -69,7 +112,10 @@ const applicableUntilMillis = (answer: CurrentApplication): number =>
 export const makeSearchReadShares = () => {
   const moduleStates = makeShelf<true>();
   const applications = makeShelf<CurrentApplication>();
-  const delegations = makeShelf<StorefrontOwnerDelegation>();
+  const delegations = makeShelf<{
+    readonly delegation: StorefrontOwnerDelegation;
+    readonly expiresAtEpochSeconds: number;
+  }>();
   return {
     /** The Tenant's module state check, shared after it admitted the route. */
     moduleState: <Failure, Requirements>(
@@ -77,41 +123,32 @@ export const makeSearchReadShares = () => {
       entrypointKey: string,
       nowMillis: number,
       check: Effect.Effect<void, Failure, Requirements>,
-    ) => {
-      const key = `${tenantId}\u0000${entrypointKey}`;
-      return moduleStates.get(key, nowMillis) === undefined
-        ? check.pipe(
-            Effect.tap(() =>
-              Effect.sync(() => moduleStates.set(key, true, nowMillis + SEARCH_READ_SHARE_MILLIS, nowMillis)),
-            ),
-          )
-        : Effect.void;
-    },
+    ) =>
+      moduleStates
+        .share(
+          `${tenantId}\u0000${entrypointKey}`,
+          nowMillis,
+          Effect.as(check, true as const),
+          () => nowMillis + SEARCH_READ_SHARE_MILLIS,
+        )
+        .pipe(Effect.asVoid),
     /** The Current application, shared until it stops being applicable on its own, five seconds at most. */
-    currentApplication: Effect.fnUntraced(function* currentApplication<Failure, Requirements>(
+    currentApplication: <Failure, Requirements>(
       scope: { readonly channel: string; readonly storefrontAppId: string; readonly tenantId: string },
       nowMillis: number,
       ask: Effect.Effect<CurrentApplication, Failure, Requirements>,
-    ) {
-      const key = applicationKey(scope.tenantId, scope.storefrontAppId, scope.channel);
-      const held = applications.get(key, nowMillis);
-      if (held !== undefined) {
-        return held;
-      }
-      const answer = yield* ask;
-      applications.set(
-        key,
-        answer,
-        Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
+    ) =>
+      applications.share(
+        applicationKey(scope.tenantId, scope.storefrontAppId, scope.channel),
         nowMillis,
-      );
-      return answer;
-    }),
+        ask,
+        (answer) => Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
+      ),
     /**
      * The storefront search read assertion of one Storefront Client for one selling company and Storefront, shared
      * until `SEARCH_READ_ASSERTION_MARGIN_MILLIS` before it expires. Shell mints it at most that often per process.
      */
-    searchDelegation: Effect.fnUntraced(function* searchDelegation<Failure, Requirements>(
+    searchDelegation: <Failure, Requirements>(
       key: string,
       nowMillis: number,
       issue: Effect.Effect<
@@ -119,21 +156,18 @@ export const makeSearchReadShares = () => {
         Failure,
         Requirements
       >,
-    ) {
-      const held = delegations.get(key, nowMillis);
-      if (held !== undefined) {
-        return held;
-      }
-      const { delegation, expiresAtEpochSeconds } = yield* issue;
-      const life = Math.min(
-        SEARCH_READ_SHARE_MILLIS,
-        Duration.toMillis(Duration.seconds(expiresAtEpochSeconds)) - nowMillis,
-      );
-      if (life > SEARCH_READ_ASSERTION_MARGIN_MILLIS) {
-        delegations.set(key, delegation, nowMillis + life - SEARCH_READ_ASSERTION_MARGIN_MILLIS, nowMillis);
-      }
-      return delegation;
-    }),
+    ) =>
+      delegations
+        .share(
+          key,
+          nowMillis,
+          issue,
+          ({ expiresAtEpochSeconds }) =>
+            nowMillis +
+            Math.min(SEARCH_READ_SHARE_MILLIS, Duration.toMillis(Duration.seconds(expiresAtEpochSeconds)) - nowMillis) -
+            SEARCH_READ_ASSERTION_MARGIN_MILLIS,
+        )
+        .pipe(Effect.map(({ delegation }) => delegation)),
   };
 };
 

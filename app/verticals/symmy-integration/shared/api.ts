@@ -12,6 +12,7 @@ import { AdmitSymmyJobActionApi } from './apis/admit-symmy-job-action.ts';
 import { AdmitSymmySyncActionApi } from './apis/admit-symmy-sync-action.ts';
 import { ExecuteSymmyRetentionActionApi } from './apis/execute-symmy-retention-action.ts';
 import { ManageSymmyRoutesActionApi } from './apis/manage-symmy-routes-action.ts';
+import { SymmyJobDetailApi } from './apis/symmy-job-detail.ts';
 import { SymmyJobPrivacyExecutionApi } from './apis/symmy-job-privacy-execution.ts';
 import { SymmyJobStatusApi } from './apis/symmy-job-status.ts';
 import { SymmyRouteContextApi } from './apis/symmy-route-context.ts';
@@ -19,6 +20,7 @@ import { SymmySourceOrganizationFactsApi } from './apis/symmy-source-organizatio
 import { SymmySyncAdmissionApi } from './apis/symmy-sync-admission.ts';
 import { SymmyCompanyRoutesApi } from './apis/symmy-company-routes.ts';
 import { SymmyCompanyStockSourceApi } from './apis/symmy-company-stock-source.ts';
+import { SymmySyncAdmissionDetailApi } from './apis/symmy-sync-admission-detail.ts';
 // </generated-governed-http-api-imports>
 
 export const symmyIntegrationMarkerSchema = Schema.Struct({
@@ -47,6 +49,7 @@ export const symmyIntegrationApi = HttpApi.make('SymmyIntegrationApi')
   .addHttpApi(AdmitSymmySyncActionApi)
   .addHttpApi(ExecuteSymmyRetentionActionApi)
   .addHttpApi(ManageSymmyRoutesActionApi)
+  .addHttpApi(SymmyJobDetailApi)
   .addHttpApi(SymmyJobPrivacyExecutionApi)
   .addHttpApi(SymmyJobStatusApi)
   .addHttpApi(SymmyRouteContextApi)
@@ -54,6 +57,7 @@ export const symmyIntegrationApi = HttpApi.make('SymmyIntegrationApi')
   .addHttpApi(SymmySyncAdmissionApi)
   .addHttpApi(SymmyCompanyRoutesApi)
   .addHttpApi(SymmyCompanyStockSourceApi)
+  .addHttpApi(SymmySyncAdmissionDetailApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

@@ -3,8 +3,12 @@
 // app (2026-12-11): the Shell, the owners and the host on two shared cores ran at about a third of a core each under
 // heavy host steal (host load ~90) while the Shell's event loop read 55 % busy; 50 storefront searches in flight all
 // hit the 10 s deadline. Four dedicated cores, eight under load; since the storefront fast path the host serves the
-// owners from three processes and the Shell from one (app/scripts/zerops/http-processes.mts). Memory: one process each
-// summed to about 3 GiB of RSS, three owners and one Shell take about 7.1 GiB; the 8 GiB ceiling stays.
+// owners from two processes and the Shell from one (app/scripts/zerops/http-processes.mts). Memory: one process each
+// summed to about 3 GiB of RSS, two owners and one Shell about 5.1 GiB; three owners (about 7.1 GiB) were OOM-killed
+// at 5.9 GiB granted, so a third needs a memory floor near the 8 GiB ceiling. For current testing (owner approval
+// 2026-12-12; revert when the capacity work ends) the floor is that 8 GiB ceiling: three owner processes and two Shell
+// processes (about 7.2 GiB of RSS measured one process at a time) run without waiting for autoscaling to grant memory.
+// Zerops allows swap only while memory can scale, so at a fixed 8 GiB the app runs without swap.
 // storefront (2026-12-05): 943 unique runtime samples, RSS 122–139 MiB, observed CPU below 0.05 core.
 // db18 (2026-12-11): Zerops derives max_connections from the memory step, 50 per GiB (docs.zerops.io/postgresql/how-to/
 // connect), and restarts PostgreSQL whenever autoscaling crosses a step (1, 2, 4, then every 8 GiB): at a 1 GiB floor it
@@ -21,8 +25,8 @@ const fixed = (value) => Object.freeze(value);
 export const DEV_SCALING = fixed({
   app: fixed({
     verticalAutoscaling: {
-      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: true,
-      minResource: { cpuCoreCount: 4, memoryGBytes: 4, diskGBytes: 10 },
+      cpuMode: 'DEDICATED', startCpuCoreCount: 4, swapEnabled: false,
+      minResource: { cpuCoreCount: 4, memoryGBytes: 8, diskGBytes: 10 },
       maxResource: { cpuCoreCount: 8, memoryGBytes: 8, diskGBytes: 20 },
       minFreeResource: { cpuCoreCount: 0.1, cpuCorePercent: 0, memoryGBytes: 0.5, memoryPercent: 0 },
     }, horizontalAutoscaling: { minContainerCount: 1, maxContainerCount: 1 },

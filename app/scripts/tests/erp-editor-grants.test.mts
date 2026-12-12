@@ -82,7 +82,7 @@ const admit = (memberships: readonly ReturnType<typeof member>[], directory?: Di
 
 const deploymentCatalog = Effect.gen(function* deploymentCatalog() {
   const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
-  return yield* Effect.fromResult(buildDeploymentCatalogRelease({ modules, publishedAt: BEFORE }));
+  return yield* Effect.fromResult(buildDeploymentCatalogRelease({ modules, publishedAt: BEFORE, retired: [] }));
 }).pipe(Effect.provide(NodeServices.layer));
 
 it.effect('every cell the step grants is a run capability this release publishes, so no boot fails on one', () =>

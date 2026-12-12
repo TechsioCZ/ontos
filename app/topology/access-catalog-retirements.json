@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "retired": [
+    {
+      "key": "commerce.catalog.public-category-search.read",
+      "moduleKey": "commerce.catalog",
+      "reason": "The storefront fast path reads published Categories through Catalog's owner SQL read functions; no governed read serves public Category search any more.",
+      "retiredIn": "demo/sales-crm a72f08d6f4"
+    },
+    {
+      "key": "commerce.content.published-content-search.read",
+      "moduleKey": "commerce.content",
+      "reason": "The storefront fast path reads published Content through Content's owner SQL read functions; no governed read serves published Content search any more.",
+      "retiredIn": "demo/sales-crm a72f08d6f4"
+    },
+    {
+      "key": "commerce.customer-context.staff-search-visibility.read",
+      "moduleKey": "commerce.customer-context",
+      "reason": "The Saved Address owner rule is decided by Core's staff page statement as an owner SQL conjunct; no governed read decides staff search visibility any more.",
+      "retiredIn": "feat/search-everything-1599 db601cee3d"
+    }
+  ]
+}

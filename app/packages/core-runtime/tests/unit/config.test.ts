@@ -24,6 +24,7 @@ const missingEnvPath = '/nonexistent/ontos-config-test/.env';
 
 const identityEnvironment = {
   ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment@localhost:5433/ontos',
+  ASSORTMENT_WORKER_DATABASE_URL: 'postgresql://assortment_worker:worker@localhost:5433/ontos',
   DATABASE_ADMIN_URL: 'postgresql://ontos_admin:admin@localhost:5433/ontos',
   DATABASE_URL: 'postgresql://ontos_runtime:runtime@localhost:5433/ontos',
   PARTY_REGISTRY_DATABASE_URL: 'postgresql://party_registry_runtime:party@localhost:5433/ontos',
@@ -319,6 +320,7 @@ it.effect('loads every checked-in identity against the admin database', () =>
     expect(connections.admin.user).toBe('ontos_admin');
     expect(Object.fromEntries(Object.entries(connections.runtime).map(([id, { user }]) => [id, user]))).toEqual({
       assortment_request: 'assortment_runtime',
+      assortment_worker: 'assortment_worker',
       party_registry_request: 'party_registry_runtime',
       party_registry_worker: 'party_registry_worker',
       shared_runtime: 'ontos_runtime',

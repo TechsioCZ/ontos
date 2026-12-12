@@ -7,6 +7,7 @@ import { orderResourceDescriptor } from '../../shared/resources/order.ts';
 import { proofRequestResourceDescriptor } from '../../shared/resources/proof-request.ts';
 import { committedOrderApprovalEvidenceRead } from '../../src/api/committed-order-approval-evidence.read.ts';
 import { orderCommitmentStateRead } from '../../src/api/order-commitment-state.read.ts';
+import { orderDetailRead } from '../../src/api/order-detail.read.ts';
 import { orderFinalizationWorkRead } from '../../src/api/order-finalization-work.read.ts';
 import { preparedOrderApprovalBindingRead } from '../../src/api/prepared-order-approval-binding.read.ts';
 import { preparedOrderPricingBindingRead } from '../../src/api/prepared-order-pricing-binding.read.ts';
@@ -14,7 +15,6 @@ import { verifyOrderCommitmentBindingRead } from '../../src/api/verify-order-com
 import { commerceOrderManifest } from '../../vertical.manifest.ts';
 
 const registrations = commerceOrderManifest.publicSurface.staffSearch ?? [];
-const blockedReason = 'Core Access does not evaluate the visibility dimension buyer-subject';
 
 const adoptionOf = (resourceType: string) => {
   const registration = registrations.find(({ unit }) => unit.resourceType === resourceType);
@@ -22,10 +22,9 @@ const adoptionOf = (resourceType: string) => {
 };
 
 /*
- * F-3/F-4/F-8: the staff-facing Order commitment state read answers only for the Order's buyer
- * principal and reports every other Order as not found; Core Access cannot evaluate that buyer-subject
- * rule, so the Order is blocked and has no staff index writer. The other resource types are parts of
- * one Order's work with no text of their own. Every Order read is scoped to the selling Legal Entity.
+ * F-3/F-4/F-8: the Order is indexed under its staff detail read `commerce.order.order.read`, decided in its selling
+ * Legal Entity. The other resource types are parts of one Order's work with no text of their own. Every Order read is
+ * scoped to the selling Legal Entity.
  */
 describe('Commerce Order staff search registration', () => {
   it('registers every resource type of the module once, written by the module, in the required company scope', () => {
@@ -46,8 +45,11 @@ describe('Commerce Order staff search registration', () => {
     );
   });
 
-  it('blocks the Order on the buyer-subject dimension and has nothing to search in its work parts', () => {
-    expect(adoptionOf(orderResourceDescriptor.key)).toEqual({ kind: 'blocked', reason: blockedReason });
+  it('indexes the Order under its staff detail read and has nothing to search in its work parts', () => {
+    expect(adoptionOf(orderResourceDescriptor.key)).toEqual({ kind: 'indexed' });
+    const order = registrations.find(({ unit }) => unit.resourceType === orderResourceDescriptor.key);
+    expect(order?.listRead?.read).toBe(orderDetailRead);
+    expect(orderDetailRead.descriptor.accessDeclaration?.key).toBe('commerce.order.order.read');
     for (const part of [
       acceptanceBundleResourceDescriptor,
       commitmentAttemptResourceDescriptor,
@@ -63,12 +65,13 @@ describe('Commerce Order staff search registration', () => {
       [
         committedOrderApprovalEvidenceRead,
         orderCommitmentStateRead,
+        orderDetailRead,
         orderFinalizationWorkRead,
         preparedOrderApprovalBindingRead,
         preparedOrderPricingBindingRead,
         verifyOrderCommitmentBindingRead,
       ].map(({ descriptor }) => [descriptor.accessKind, descriptor.legalEntityScope]),
-    ).toEqual(Array.from({ length: 6 }, () => ['detail', 'required']));
+    ).toEqual(Array.from({ length: 7 }, () => ['detail', 'required']));
   });
 
   it('keeps the Order reads that skip the buyer check limited to their calling modules', () => {

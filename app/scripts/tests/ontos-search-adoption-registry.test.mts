@@ -162,7 +162,6 @@ const exactLookupOnly = (dimension: string): CoreSearchStaffAdoption => ({
   kind: 'exact-lookup-only',
   reason: notEvaluated(dimension),
 });
-const blocked = (dimension: string): CoreSearchStaffAdoption => ({ kind: 'blocked', reason: notEvaluated(dimension) });
 
 /** The verticals Core does not index, with the adoption of every resource type they own. */
 const notIndexed = {
@@ -195,10 +194,6 @@ const notIndexed = {
   promotion: {
     'commerce.promotion.promotion': nothingToSearch,
     'commerce.promotion.voucher': nothingToSearch,
-  },
-  'symmy-integration': {
-    'integration.symmy.import-job': blocked('integration-principal'),
-    'integration.symmy.sync-admission': blocked('integration-principal'),
   },
 } satisfies Readonly<Record<string, Readonly<Record<string, CoreSearchStaffAdoption>>>>;
 

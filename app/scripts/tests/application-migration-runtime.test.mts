@@ -394,7 +394,7 @@ it.effect(
         {
           journalName: '__drizzle_migrations_assortment',
           ownerId: 'assortment',
-          runtimeIdentityIds: ['shared_runtime', 'assortment_request'],
+          runtimeIdentityIds: ['shared_runtime', 'assortment_request', 'assortment_worker'],
           schemas: ['assortment'],
           verifierPaths: ['verticals/assortment/scripts/verify-db-schema.mts'],
         },
@@ -512,11 +512,17 @@ it.effect(
       const coreStreams = inventory.filter((owner) => owner.ownerId === coreOwner);
       expect(coreStreams).toHaveLength(1);
       for (const core of coreStreams) {
-        expect(core.runtimeIdentityIds).toEqual(['shared_runtime', 'shell_gateway_issuer', 'assortment_request']);
+        expect(core.runtimeIdentityIds).toEqual([
+          'shared_runtime',
+          'shell_gateway_issuer',
+          'assortment_request',
+          'assortment_worker',
+        ]);
         expect(pendingMigrationRuntimeIdentityIds(core, core.migrations)).toEqual([
           'shared_runtime',
           'shell_gateway_issuer',
           'assortment_request',
+          'assortment_worker',
           'party_registry_request',
           'party_registry_worker',
         ]);

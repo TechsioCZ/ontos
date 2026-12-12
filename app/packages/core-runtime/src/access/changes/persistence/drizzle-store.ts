@@ -427,17 +427,36 @@ const derivedProvenance = (source: {
       : { provenance: 'manual' as const, templateKey: null },
   );
 
-/** A release follow extends an untouched template revision by additions only, or it is refused. */
+/** The removed cells of an edit that are not cells of a retired capability. */
+const unretiredRemovals = (edit: RoleCellEdit, retiredKeys: ReadonlySet<string>) =>
+  edit.removedCells.filter(({ capabilityKey }) => !retiredKeys.has(capabilityKey));
+
+/**
+ * A release follow extends an untouched template revision by additions only, dropping nothing but the cells of
+ * capabilities the release retires, or it is refused.
+ */
 const templateFollowIssue = (
   current: { readonly provenance: string; readonly roleRevisionId: string; readonly templateKey: string | null },
   edit: RoleCellEdit,
+  retiredKeys: ReadonlySet<string>,
 ): string | null => {
   if (current.provenance !== 'template' || current.templateKey === null) {
     return `role revision ${current.roleRevisionId} is no longer an untouched template, so a release does not extend it`;
   }
-  return edit.removedCells.length === 0
+  const removed = unretiredRemovals(edit, retiredKeys);
+  return removed.length === 0
     ? null
-    : `a release follow of role ${edit.roleId} only adds cells, and this one removes ${String(edit.removedCells.length)}`;
+    : `a release follow of role ${edit.roleId} only adds cells, and this one removes ${String(removed.length)}`;
+};
+
+/** A retirement successor removes only cells of retired capabilities, at least one, and adds nothing. */
+const retirementIssue = (edit: RoleCellEdit, retiredKeys: ReadonlySet<string>): string | null => {
+  if (edit.addedCells.length > 0 || edit.removedCells.length === 0) {
+    return `a retirement successor of role ${edit.roleId} removes retired cells only`;
+  }
+  return unretiredRemovals(edit, retiredKeys).length === 0
+    ? null
+    : `a retirement successor of role ${edit.roleId} removes a capability the release does not retire`;
 };
 
 /* ------------------------------------------------------------------------------------------------
@@ -554,6 +573,16 @@ interface RoleRevisionWrite {
    */
   readonly followTemplate?: true;
   readonly grantorCover?: readonly { readonly incarnationId: string; readonly roleRevisionId: string }[];
+  /**
+   * The capabilities the newest release retires, for the release actor's writes: a follow may drop their cells, and
+   * a retirement successor (`retireOnly`) drops nothing else.
+   */
+  readonly retiredKeys?: ReadonlySet<string>;
+  /**
+   * The release actor's successor of any role that drops only the cells of retired capabilities: it keeps the role's
+   * provenance and template, so retiring a capability neither customizes a preset nor adopts anything for it.
+   */
+  readonly retireOnly?: true;
   readonly tenantId: string;
 }
 
@@ -714,13 +743,22 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
     return yield* storeConflict('access_changes_record_conflict', successorIssue);
   }
   yield* requireAgentHoldersKeepTheRole(transaction, write);
-  const followIssue = write.followTemplate === true ? templateFollowIssue(current, edit) : null;
-  if (followIssue !== null) {
-    return yield* storeConflict('access_changes_record_conflict', followIssue);
+  const retiredKeys = write.retiredKeys ?? new Set<string>();
+  let releaseIssue: string | null = null;
+  if (write.followTemplate === true) {
+    releaseIssue = templateFollowIssue(current, edit, retiredKeys);
+  } else if (write.retireOnly === true) {
+    releaseIssue = retirementIssue(edit, retiredKeys);
+  }
+  if (releaseIssue !== null) {
+    return yield* storeConflict('access_changes_record_conflict', releaseIssue);
   }
   const derived =
-    write.followTemplate === true
-      ? Option.some({ provenance: 'template' as const, templateKey: current.templateKey })
+    write.followTemplate === true || write.retireOnly === true
+      ? Option.map(decodeProvenance(current.provenance), (provenance) => ({
+          provenance: write.followTemplate === true ? ('template' as const) : provenance,
+          templateKey: current.templateKey,
+        }))
       : derivedProvenance(current);
   if (Option.isNone(derived)) {
     return yield* storeConflict(
@@ -976,7 +1014,12 @@ interface ReleaseRow {
   readonly catalogSnapshotId: string;
   readonly digest: string;
   readonly publishedAt: Date | string;
+  readonly retiredJson: unknown;
 }
+
+/** A release's retirements as stored: none is an empty array, and the snapshot omits them. */
+const retiredOf = (row: ReleaseRow) =>
+  Array.isArray(row.retiredJson) && row.retiredJson.length > 0 ? { retired: row.retiredJson } : {};
 
 /** One published release with the entries it carries, decoded exactly as it was published. */
 const readRelease = Effect.fn('AccessChangesStore.readRelease')(function* readReleaseEffect(
@@ -995,6 +1038,7 @@ const readRelease = Effect.fn('AccessChangesStore.readRelease')(function* readRe
       entries,
       id: snapshot.catalogSnapshotId,
       publishedAt: asDate(snapshot.publishedAt),
+      ...retiredOf(snapshot),
     }),
     `catalog snapshot ${snapshot.catalogSnapshotId}`,
   );
@@ -1007,6 +1051,7 @@ const readReleaseHistory = (executor: CoreDbExecutor) =>
       catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
       digest: accessCatalogSnapshots.digest,
       publishedAt: accessCatalogSnapshots.publishedAt,
+      retiredJson: accessCatalogSnapshots.retiredJson,
     })
     .from(accessCatalogSnapshots)
     .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId));
@@ -1019,6 +1064,7 @@ const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog'
       catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
       digest: accessCatalogSnapshots.digest,
       publishedAt: accessCatalogSnapshots.publishedAt,
+      retiredJson: accessCatalogSnapshots.retiredJson,
     })
     .from(accessCatalogSnapshots)
     .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
@@ -1041,7 +1087,12 @@ const publishRelease = Effect.fn('AccessChangesStore.publishRelease')(function* 
 ) {
   const insertedRows = yield* transaction
     .insert(accessCatalogSnapshots)
-    .values({ catalogSnapshotId: snapshot.id, digest: snapshot.digest, publishedAt: snapshot.publishedAt })
+    .values({
+      catalogSnapshotId: snapshot.id,
+      digest: snapshot.digest,
+      publishedAt: snapshot.publishedAt,
+      retiredJson: snapshot.retired ?? [],
+    })
     .onConflictDoNothing()
     .returning({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId });
   const inserted = insertedRows.at(0);
@@ -1567,6 +1618,13 @@ const writeReleaseFollow = Effect.fn('AccessReleaseStore.writeReleaseFollow')(fu
     );
   }
   yield* Effect.forEach(input.items, (item) => writeChangeItem(transaction, item), { concurrency: 1, discard: true });
+  const retiredKeys = new Set(
+    yield* transaction
+      .select({ retiredJson: accessCatalogSnapshots.retiredJson })
+      .from(accessCatalogSnapshots)
+      .where(eq(accessCatalogSnapshots.catalogSnapshotId, input.catalogSnapshotId))
+      .pipe(Effect.map(([row]) => (row?.retiredJson ?? []).map(({ key }) => key))),
+  );
   if (input.presetEdit !== undefined) {
     yield* recordRevision(transaction, {
       catalogSnapshotId: input.catalogSnapshotId,
@@ -1574,9 +1632,24 @@ const writeReleaseFollow = Effect.fn('AccessReleaseStore.writeReleaseFollow')(fu
       decidedBy: input.scope.principalId,
       edit: input.presetEdit,
       followTemplate: true,
+      retiredKeys,
       tenantId: input.scope.tenantId,
     });
   }
+  yield* Effect.forEach(
+    input.retirementEdits,
+    ({ catalogSnapshotId, edit }) =>
+      recordRevision(transaction, {
+        catalogSnapshotId,
+        decidedAt: input.decidedAt,
+        decidedBy: input.scope.principalId,
+        edit,
+        retiredKeys,
+        retireOnly: true,
+        tenantId: input.scope.tenantId,
+      }),
+    { concurrency: 1, discard: true },
+  );
   return yield* Effect.void;
 });
 

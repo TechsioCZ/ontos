@@ -28,6 +28,7 @@ import {
   CapabilityKeySchema,
   CatalogSnapshotIdSchema,
   LegalEntityIdSchema,
+  ModuleKeySchema,
   PrincipalIdSchema,
   RoleIdSchema,
   RoleRevisionIdSchema,
@@ -343,7 +344,7 @@ const decodeHeldCells = Schema.decodeUnknownSync(
 );
 
 const activate = (modules: readonly AccessCatalogModule[], tenantId: TenantId) =>
-  activateCatalogRelease({ modules }).pipe(
+  activateCatalogRelease({ modules, retired: [] }).pipe(
     Effect.orDie,
     Effect.map((report) => ({
       report,
@@ -365,7 +366,7 @@ it.layer(nativeServices)('access catalog release activation', (suite) => {
         expect(yield* decide(readCarrier, clerkInTenant)).toBe('ALLOWED');
 
         // The dry run shows the same decision and plan, and writes nothing: the activation after it still publishes.
-        const preview = yield* planCatalogRelease({ modules: newerDeployment }).pipe(Effect.orDie);
+        const preview = yield* planCatalogRelease({ modules: newerDeployment, retired: [] }).pipe(Effect.orDie);
         expect(preview.ordering).toEqual(PublishOrdering.make({}));
         expect(preview.tenants.find((entry) => entry.tenantId === tenantId)).toMatchObject({
           items: 1,
@@ -448,7 +449,7 @@ it.layer(nativeServices)('access catalog release activation', (suite) => {
             )
             .pipe(Effect.orDie);
 
-          const preview = yield* planCatalogRelease({ modules: newerDeployment }).pipe(Effect.orDie);
+          const preview = yield* planCatalogRelease({ modules: newerDeployment, retired: [] }).pipe(Effect.orDie);
           expect(preview.tenants.find((entry) => entry.tenantId === PLATFORM_TENANT.tenantId)).toMatchObject({
             outcome: 'skipped',
             reason: 'no access scope; nothing to follow',
@@ -470,6 +471,87 @@ it.layer(nativeServices)('access catalog release activation', (suite) => {
           expect(actors).toEqual([{ actors: 0 }]);
         }),
       ),
+  );
+
+  suite.effect('retires a declared capability: it is removed from the preset and every other role, once', () =>
+    withTenant((tenantId, admin) =>
+      Effect.gen(function* retiresCapability() {
+        const bootstrapped = yield* tenantOnOlderRelease(tenantId, admin);
+        yield* activate(newerDeployment, tenantId);
+        const clerkInTenant = yield* scopeFor(tenantId, clerk);
+        expect(yield* decide(readCarrier, clerkInTenant)).toBe('ALLOWED');
+        const retiringDeployment: readonly AccessCatalogModule[] = [
+          { descriptors: [{ accessDeclaration: approve, entrypoint: approveEntrypoint }], moduleId: MODULE },
+        ];
+        const retired = [
+          {
+            key: CapabilityKeySchema.make(READ),
+            moduleKey: ModuleKeySchema.make(MODULE),
+            reason: 'Invoices are read through their approval now',
+            retiredIn: 'test',
+          },
+        ];
+        // Without the declaration the deployment is no successor, exactly as before.
+        const undeclared = yield* activateCatalogRelease({ modules: retiringDeployment, retired: [] }).pipe(
+          Effect.orDie,
+        );
+        expect(undeclared.ordering).toEqual(
+          NotASuccessorOrdering.make({ uncoveredKeys: [CapabilityKeySchema.make(READ)] }),
+        );
+
+        const report = yield* activateCatalogRelease({ modules: retiringDeployment, retired }).pipe(Effect.orDie);
+        expect(report.ordering).toEqual(PublishOrdering.make({}));
+        expect(report.tenants.find((entry) => entry.tenantId === tenantId)).toMatchObject({
+          outcome: 'followed',
+          retiredRoles: 1,
+        });
+        const stored = yield* admin
+          .unsafe(
+            `select retired_json as retired from core.access_catalog_snapshots where catalog_snapshot_id = '${report.releaseId}'`,
+          )
+          .pipe(Effect.orDie);
+        expect(stored).toEqual([{ retired }]);
+
+        const changes = yield* AccessChangesStore;
+        const state = yield* changes.loadTenantChanges(yield* scopeFor(tenantId, owner)).pipe(Effect.orDie);
+        const preset = state.roles.find(({ role }) => role.id === bootstrapped.roleId);
+        expect(preset?.revision).toMatchObject({ catalogSnapshotId: report.releaseId, provenance: 'template' });
+        expect(preset?.revision.cells.some(({ capabilityKey }) => capabilityKey === READ)).toBe(false);
+        // The custom role keeps its release and its provenance, and loses only the retired cell.
+        const custom = state.roles.find(({ role }) => role.id === customRole);
+        expect(custom?.revision).toMatchObject({
+          catalogSnapshotId: bootstrapped.catalogSnapshotId,
+          createdBy: releaseActorId(tenantId),
+          provenance: 'manual',
+          revision: 2,
+        });
+        expect(custom?.revision.cells).toEqual([]);
+        expect(state.items.some(({ capabilityKey }) => capabilityKey === READ)).toBe(false);
+        expect(yield* decide(readCarrier, clerkInTenant)).toBe('DENIED');
+
+        // A repeated activation is current and removes nothing twice.
+        const again = yield* activateCatalogRelease({ modules: retiringDeployment, retired }).pipe(Effect.orDie);
+        expect(again.ordering).toEqual(CurrentOrdering.make({}));
+        expect(again.tenants.find((entry) => entry.tenantId === tenantId)).toMatchObject({
+          outcome: 'unchanged',
+          retiredRoles: 0,
+        });
+
+        // The release actor may drop only retired cells: a successor that drops anything else is refused.
+        expect(
+          yield* refusedBy(
+            admin,
+            `insert into core.access_role_revisions
+               (role_revision_id, tenant_id, role_id, revision, catalog_snapshot_id, provenance, template_key, cells_json, created_by, created_at)
+             select '${uid(99)}', tenant_id, role_id, revision + 1, catalog_snapshot_id, provenance, template_key, '[]'::jsonb,
+                    '${releaseActorId(tenantId)}', now()
+               from core.access_role_revisions
+              where tenant_id = '${tenantId}' and role_id = '${bootstrapped.roleId}'
+              order by revision desc limit 1`,
+          ),
+        ).toBe(true);
+      }),
+    ),
   );
 
   suite.effect('writes nothing on a repeated activation, and an older deployment changes nothing', () =>
@@ -609,6 +691,7 @@ it.layer(nativeServices)('access catalog release activation', (suite) => {
             catalogSnapshotId: CatalogSnapshotIdSchema.make(second.report.releaseId),
             decidedAt: decisionAt,
             items: [],
+            retirementEdits: [],
             scope: yield* scopeFor(tenantId, owner),
           }),
         );

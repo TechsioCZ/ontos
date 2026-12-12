@@ -16,6 +16,7 @@ import type { CounterpartyAccessPortService } from '../../shared/domain/access-p
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
 import {
   accessGrantEventFields,
+  accessGrantorOf,
   accessGrantEventSubject,
   accessManagementOwnerFacts,
   auditEvidence,
@@ -46,10 +47,10 @@ const handle = Effect.fn('GrantCounterpartyCommerceAccess.handle')(function* han
   const legalEntityId = yield* requireAccessLegalEntity(context.scope);
   yield* requireAccessScope({
     counterpartyRef: payload.counterpartyRef,
+    grantor: accessGrantorOf(context.scope),
     permission: payload.permission,
     principalRefs: [actor, payload.recipient],
     reason: payload.reason,
-    requireCustomerDelegable: true,
     scope: payload.scope,
     tenantId: context.scope.tenantId,
   });

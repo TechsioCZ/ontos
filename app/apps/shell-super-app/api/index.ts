@@ -59,6 +59,7 @@ import type {
 } from '@app/core-runtime';
 
 import {
+  ReadCoreErrorSchema,
   makeActionRuntimeLive,
   ActionTransportMetadataSchema,
   AgentLifecycleAuthorityLive,
@@ -274,7 +275,6 @@ import { EmailRequestDatabaseLive } from './email/request-database.ts';
 import { EmailDeliveryRequests, ShellEmailReceiptHandlersLive } from './email/transport.ts';
 import type { EmailDeliveryQuery } from './email/transport.ts';
 import { DocumentHomeCorrelationId, resolveDocumentHome } from './modules/shell-document-home.ts';
-import { OntosSearchOwnerGatewayLive } from './modules/owner-visibility-gateway.ts';
 import {
   admitSymmyCaller,
   SymmyHostMount,
@@ -1678,6 +1678,45 @@ const requireShellSession = Effect.fn('ShellApi.requireShellSession')(function* 
   return session;
 });
 
+/**
+ * The session of a staff search, without deciding its company selection: the caller in the company the session saved
+ * (the fast path's memo key) and the deferred decision the cold path runs. A session without a saved company decides
+ * it now. Either way the decision's cookie updates are forwarded once.
+ */
+const readSearchSession = Effect.fn('ShellApi.readSearchSession')(function* readSearchSession(headers: RequestHeaders) {
+  const authentication = yield* AuthenticationService;
+  const read = yield* authentication
+    .readShellSession(requestHeaders(headers))
+    .pipe(Effect.catch((error) => pipe(error, shellProblemFromAuthenticationError, failShellProblem)));
+  yield* forwardSetCookieHeaders(read.setCookieHeaders);
+  if (read.state === 'anonymous') {
+    return yield* failShellProblem(shellAuthenticationRequiredProblem());
+  }
+  const forwarded = read.setCookieHeaders.length;
+  // The decision runs later, inside the search, under this request's own services.
+  const services = yield* Effect.context<
+    AccessDecisionGate | HttpServerRequest.HttpServerRequest | LegalEntityContext
+  >();
+  const decide = yield* Effect.cached(
+    read.complete.pipe(
+      Effect.catch((error) => pipe(error, shellProblemFromAuthenticationError, failShellProblem)),
+      Effect.tap((context) => forwardSetCookieHeaders(context.setCookieHeaders.slice(forwarded))),
+      // Search runs in a selected company or a verified tenant context, never while a selection is required.
+      Effect.flatMap((context) =>
+        context.state === 'authenticated' || context.state === 'tenant_authenticated'
+          ? Effect.succeed(context.principal)
+          : failShellProblem(shellSelectionRequiredProblem()),
+      ),
+      Effect.provideContext(services),
+    ),
+  );
+  const principal = Option.isSome(read.savedPrincipal) ? read.savedPrincipal.value : yield* decide;
+  return { decide, principal };
+});
+
+/** A failure of the search read itself, as opposed to a refusal of the caller's session. */
+const isSearchReadFailure = Schema.is(Schema.Union([OntosSearchRequestRejected, ReadCoreErrorSchema]));
+
 const requireAuthenticatedShellContext = Effect.fn('ShellApi.requireAuthenticatedShellContext')(
   function* requireAuthenticatedShellContext(headers: RequestHeaders) {
     const session = yield* requireShellSession(headers);
@@ -2181,15 +2220,16 @@ const unavailableResourceGateways: ShellResourceGateways = {
 /** The discovery endpoint's own handler, shared by the mounted API and its HTTP contract proofs. */
 export const searchResourcesHandler = (request: RequestWithHeaders, payload: OntosSearchReadInput) =>
   Effect.gen(function* searchHandler() {
-    const session = yield* requireShellSession(request.headers);
-    if (session.state !== 'authenticated' && session.state !== 'tenant_authenticated') {
-      return yield* failShellProblem(shellSelectionRequiredProblem());
-    }
-    const catalog = yield* captureShellRelease(payload.compositionRevision);
+    // The session first: a caller without one is refused before the release is read.
+    const [session, catalog] = yield* Effect.all(
+      [readSearchSession(request.headers), captureShellRelease(payload.compositionRevision)],
+      { concurrency: 1 },
+    );
     const governedReads = yield* ShellGovernedReads;
     const response = yield* governedReads
       .search({
         correlationId: correlationFromRequest(request),
+        decide: session.decide,
         principal: session.principal,
         ...payload,
       })
@@ -2198,7 +2238,7 @@ export const searchResourcesHandler = (request: RequestWithHeaders, payload: Ont
         Effect.provideService(HttpClient.TracerPropagationEnabled, false),
         // A request the module cannot answer as asked is never retried as is: 422, not 503. A stale
         // continuation is its own 422 the client answers by restarting from the first page.
-        Effect.catch((error) =>
+        Effect.catchIf(isSearchReadFailure, (error) =>
           failShellProblem(
             isOntosSearchRequestRejected(error) ? ontosSearchRefusalProblem(error) : shellListReadProblem(error),
           ),
@@ -2214,15 +2254,16 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
     .handle('search', ({ payload, request }) => searchResourcesHandler(request, payload))
     .handle('suggestions', ({ payload, request }) =>
       Effect.gen(function* suggestionsHandler() {
-        const session = yield* requireShellSession(request.headers);
-        if (session.state !== 'authenticated' && session.state !== 'tenant_authenticated') {
-          return yield* failShellProblem(shellSelectionRequiredProblem());
-        }
-        const catalog = yield* captureShellRelease(payload.compositionRevision);
+        // The session first: a caller without one is refused before the release is read.
+        const [session, catalog] = yield* Effect.all(
+          [readSearchSession(request.headers), captureShellRelease(payload.compositionRevision)],
+          { concurrency: 1 },
+        );
         const governedReads = yield* ShellGovernedReads;
         const response = yield* governedReads
           .suggestions({
             correlationId: correlationFromRequest(request),
+            decide: session.decide,
             principal: session.principal,
             ...payload,
           })
@@ -2230,7 +2271,7 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
             Effect.provideService(CapturedShellCompositionCatalog, catalog),
             Effect.provideService(HttpClient.TracerPropagationEnabled, false),
             // A typeahead request has no continuation: every refusal is a policy refusal, never retried as is.
-            Effect.catch((error) =>
+            Effect.catchIf(isSearchReadFailure, (error) =>
               failShellProblem(
                 isOntosSearchRequestRejected(error) ? shellPolicyUnprocessableProblem() : shellListReadProblem(error),
               ),
@@ -5487,13 +5528,11 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   );
-  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; it asks an owner
-  // only the batched visibility of its owner-checked candidates, as the caller.
+  // OntOS Search reads the tenant's staff corpus in-process over the Shell's Core pool; an owner-checked
+  // unit's owner visibility function runs inside Core's page statement, so no owner is called.
   const ontosSearchFactoryLayer = OntosSearchFactoryLive.pipe(
-    Layer.provide(
-      OntosSearchCorpusLive.pipe(Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, databaseIdentitiesLive))),
-    ),
-    Layer.provide(OntosSearchOwnerGatewayLive.pipe(Layer.provide(shellReadAuthorityLayer))),
+    Layer.provide(OntosSearchCorpusLive),
+    Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, databaseIdentitiesLive)),
   );
   const shellGovernedReadsLayer = Layer.unwrap(
     GatewayIssuer.pipe(

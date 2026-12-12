@@ -74,7 +74,7 @@ const base = ({ id, record }: CatalogStaffRecordRow) => ({
   version: String(record.revision),
 });
 
-export const brandStaffIndexEntry = (row: CatalogStaffRecordRow): BrandStaffIndexEntry => ({
+const brandStaffIndexEntry = (row: CatalogStaffRecordRow): BrandStaffIndexEntry => ({
   ...base(row),
   fields: {
     lifecycleState: row.record.lifecycleState === undefined ? undefined : shown(row.record.lifecycleState),
@@ -82,7 +82,7 @@ export const brandStaffIndexEntry = (row: CatalogStaffRecordRow): BrandStaffInde
   },
 });
 
-export const productUnitStaffIndexEntry = (row: CatalogStaffRecordRow): ProductUnitStaffIndexEntry => ({
+const productUnitStaffIndexEntry = (row: CatalogStaffRecordRow): ProductUnitStaffIndexEntry => ({
   ...base(row),
   fields: {
     label: shown(row.record.name),
@@ -90,7 +90,7 @@ export const productUnitStaffIndexEntry = (row: CatalogStaffRecordRow): ProductU
   },
 });
 
-export const attributeDefinitionStaffIndexEntry = (row: CatalogStaffRecordRow): AttributeDefinitionStaffIndexEntry => ({
+const attributeDefinitionStaffIndexEntry = (row: CatalogStaffRecordRow): AttributeDefinitionStaffIndexEntry => ({
   ...base(row),
   fields: {
     meaning: row.record.meaning === undefined ? undefined : shown(row.record.meaning),
@@ -99,11 +99,10 @@ export const attributeDefinitionStaffIndexEntry = (row: CatalogStaffRecordRow): 
 });
 
 /** A Controlled Attribute Value is indexed like an Attribute Definition: its name and meaning. */
-export const controlledAttributeValueStaffIndexEntry: (
-  row: CatalogStaffRecordRow,
-) => ControlledAttributeValueStaffIndexEntry = attributeDefinitionStaffIndexEntry;
+const controlledAttributeValueStaffIndexEntry: (row: CatalogStaffRecordRow) => ControlledAttributeValueStaffIndexEntry =
+  attributeDefinitionStaffIndexEntry;
 
-export const productTypeStaffIndexEntry = (row: CatalogStaffRecordRow): ProductTypeStaffIndexEntry => ({
+const productTypeStaffIndexEntry = (row: CatalogStaffRecordRow): ProductTypeStaffIndexEntry => ({
   ...base(row),
   fields: { name: shown(row.record.name) },
 });

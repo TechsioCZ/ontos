@@ -59,6 +59,25 @@ export const ASSORTMENT_REQUEST_IDENTITY: DatabaseIdentity = freezeIdentity({
 });
 
 /**
+ * Assortment's release identity: the first build of Assortment's OntOS Search staff units, run by the migrator's
+ * release step under a session-set Tenant scope (the Assortment request identity takes its scope only from a gateway
+ * grant). It reads Assortment records only through Assortment's staff search routines and writes only Assortment's
+ * staff units.
+ */
+export const ASSORTMENT_WORKER_IDENTITY: DatabaseIdentity = freezeIdentity({
+  cloudflareHyperdrive: null,
+  gatewayScopeAudiences: [],
+  handlesBearerAssertions: false,
+  id: 'assortment_worker',
+  ownerModuleKey: 'commerce.assortment',
+  registersGatewayScopeGrants: false,
+  role: 'assortment_worker',
+  runsActions: false,
+  scopeAuthority: 'session_setting',
+  urlKey: 'ASSORTMENT_WORKER_DATABASE_URL',
+});
+
+/**
  * The Core routines through which the owner identities write their own structured staff search units
  * (migration search-foundation-storage). Executable by the shared runtime, the Party request identity,
  * the Party worker (the first build of the Party unit, migration search-staff-first-build) and the
@@ -71,6 +90,7 @@ export const STRUCTURED_SEARCH_STAFF_ROUTINES: readonly string[] = Object.freeze
   'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
   'core.search_structured_staff_write(uuid,bigint,text,text,text,text,bigint,text,bigint,uuid,jsonb)',
   'core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)',
+  'core.search_structured_staff_alias(uuid,bigint,text,text,text,text,text[],text[],text,text,boolean)',
 ]);
 
 export const BEARER_ASSERTION_ROLE_SETTINGS = Object.freeze([

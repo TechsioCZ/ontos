@@ -3,6 +3,10 @@ import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer
 import type { OperationalScope } from '@app/core-runtime';
 import { Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { applicabilityBindingDetailRead } from '../../src/api/applicability-binding-detail.read.ts';
+import { closedAssortmentBoundaryDetailRead } from '../../src/api/closed-assortment-boundary-detail.read.ts';
+import { ruleRevisionDetailRead } from '../../src/api/rule-revision-detail.read.ts';
+import { stableRuleDetailRead } from '../../src/api/stable-rule-detail.read.ts';
 import {
   AssortmentDecisionEvidenceSchema,
   AssortmentVisibilityRequestSchema,
@@ -151,12 +155,16 @@ it.effect('requires one exact owner resource and trusted tenant for configuratio
 
 it('publishes exactly the governed Assortment reads, each seller-scoped', () => {
   const reads = [
+    applicabilityBindingDetailRead,
+    closedAssortmentBoundaryDetailRead,
     configurationRead,
     decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
     purchaseRead,
+    ruleRevisionDetailRead,
     sealGuestDiscoveryCoverageRead,
+    stableRuleDetailRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
     verifyGuestDiscoveryCoverageRead,
@@ -166,12 +174,16 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
   expect(getVerticalRuntimeReads(assortmentRegistration)).toStrictEqual(reads);
   expect(reads.map(({ descriptor }) => [descriptor.readKey, descriptor.legalEntityScope])).toStrictEqual(
     [
+      'commerce.assortment.api.applicability-binding-detail',
+      'commerce.assortment.api.closed-assortment-boundary-detail',
       'commerce.assortment.api.configuration',
       'commerce.assortment.api.decide-guest-discovery-now',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
       'commerce.assortment.api.purchase',
+      'commerce.assortment.api.rule-revision-detail',
       'commerce.assortment.api.seal-guest-discovery-coverage',
+      'commerce.assortment.api.stable-rule-detail',
       'commerce.assortment.api.storefront-product-listing',
       'commerce.assortment.api.storefront-product-visibility',
       'commerce.assortment.api.verify-guest-discovery-coverage',
@@ -180,6 +192,8 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
   );
   const { api, operationContracts } = assortmentManifest.publicSurface;
   expect(Object.keys(api)).toStrictEqual([
+    'applicability-binding-detail',
+    'closed-assortment-boundary-detail',
     'configuration',
     'decide-guest-discovery-now',
     'decision-explanation',
@@ -187,17 +201,23 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'import-symmy-rule-action',
     'owner-action-approvals',
     'purchase',
+    'rule-revision-detail',
     'seal-guest-discovery-coverage',
+    'stable-rule-detail',
     'storefront-product-listing',
     'storefront-product-visibility',
     'verify-guest-discovery-coverage',
     'visibility',
   ]);
   expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
+    ['applicability-binding-detail', applicabilityBindingDetailRead],
+    ['closed-assortment-boundary-detail', closedAssortmentBoundaryDetailRead],
     ['decide-guest-discovery-now', decideGuestDiscoveryNowRead],
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
+    ['rule-revision-detail', ruleRevisionDetailRead],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
+    ['stable-rule-detail', stableRuleDetailRead],
     ['storefront-product-listing', storefrontProductListingRead],
     ['storefront-product-visibility', storefrontProductVisibilityRead],
     ['verify-guest-discovery-coverage', verifyGuestDiscoveryCoverageRead],

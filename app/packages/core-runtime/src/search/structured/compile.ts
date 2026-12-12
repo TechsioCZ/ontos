@@ -15,7 +15,7 @@ import {
   structuredEqualityProbe,
   structuredFacetMarkerLexeme,
   structuredMemberProbe,
-  structuredPrefixProbe,
+  structuredPrefixProbes,
   structuredTitleKey,
 } from './build.ts';
 import {
@@ -387,14 +387,13 @@ const lexemeNode = (text: string): TsQueryLexemeNode => ({ kind: KIND_LEXEME, pr
 
 const tokenProbes = (token: LexicalToken, original: boolean, context: ProbeContext): TokenProbes => {
   const equality = structuredEqualityProbe(token.normalized);
-  const prefixed =
-    original && context.prefix && token.expandable && codePointLength(token.normalized) >= MIN_PREFIX_CODE_POINTS;
+  const prefixed = original && context.prefix && codePointLength(token.normalized) >= MIN_PREFIX_CODE_POINTS;
   const lexemeIds =
     context.lexicon !== undefined && token.expandable ? [...new Set(context.lexicon.lookup(token.normalized))] : [];
   return {
     direct: [
       ...(equality.kind === KIND_OR ? equality.items : [equality]),
-      ...(prefixed ? [structuredPrefixProbe(token.normalized)] : []),
+      ...(prefixed ? structuredPrefixProbes(token) : []),
     ],
     morphology: lexemeIds.map((id) => lexemeNode(`${STRUCTURED_LEXEME_MORPHOLOGY}${structuredId36(id)}`)),
     // Typo terms are keyed by folded text; an exact-only token that folds to the same text has none.

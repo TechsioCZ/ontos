@@ -3,6 +3,7 @@ import { expect, it } from 'effect-rstest';
 
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   BEARER_ASSERTION_ROLE_SETTINGS,
   DatabaseIdentityEnrollmentError,
   defineDatabaseIdentityEnrollment,
@@ -34,6 +35,7 @@ it('declares unique roles, URL keys, and Hyperdrive bindings', () => {
     'ontos_runtime',
     'shell_gateway_issuer',
     'assortment_runtime',
+    'assortment_worker',
     'party_registry_runtime',
     'party_registry_worker',
   ]);
@@ -134,6 +136,7 @@ it('enrolls unrelated owners and derives their audience and trust-routine author
     SHARED_RUNTIME_IDENTITY,
     SHELL_GATEWAY_ISSUER_IDENTITY,
     ASSORTMENT_REQUEST_IDENTITY,
+    ASSORTMENT_WORKER_IDENTITY,
     ledger.request,
     ledger.worker,
     warehouse.request,
@@ -167,6 +170,7 @@ it('enrolls unrelated owners and derives their audience and trust-routine author
     SHARED_RUNTIME_IDENTITY,
     SHELL_GATEWAY_ISSUER_IDENTITY,
     ASSORTMENT_REQUEST_IDENTITY,
+    ASSORTMENT_WORKER_IDENTITY,
   ]);
   expect(platformOnly.owners).toEqual([]);
   expect(platformOnly.dedicatedModuleKeys).toEqual([]);

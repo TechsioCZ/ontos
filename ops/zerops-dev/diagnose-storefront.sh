@@ -63,6 +63,94 @@ SQL
   grep -v '^\s*$' | sed 's/^/  /'
 fi
 
+# What the storefront fast path's one fence statement costs, part by part, on the Tenant with the most Products: each
+# owner function 50 times, then the plans of Catalog's next source boundary (twelve "next edge" reads) and of its Guest
+# search fence for 24 of the Tenant's Products. Admin rights, read-only, in a transaction that is rolled back.
+echo '### Storefront fence statement parts (Tenant with the most Products; 50 calls each)'
+fence_tenant="$(psqlq -c "select tenant_id from catalog.products group by 1 order by count(*) desc limit 1")" || true
+if [[ "$fence_tenant" =~ ^[0-9a-f-]{36}$ ]]; then
+  PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" --no-psqlrc -At -v t="$fence_tenant" <<'SQL' 2>&1 |
+begin;
+select 'scope ' || (set_config('ontos.tenant_id', :'t', true) <> '');
+select 'products ' || count(*) from catalog.products where tenant_id = :'t'::uuid;
+select 'source epoch ' || (select epoch from catalog.search_source_basis());
+\echo -- catalog.search_source_next_boundary x50
+explain (analyze, timing off, summary, costs off) select catalog.search_source_next_boundary(:'t'::uuid, clock_timestamp()) from generate_series(1, 50);
+\echo -- catalog.guest_search_fence (24 Products, 5 epochs back) x50
+explain (analyze, timing off, summary, costs off) select catalog.guest_search_fence((select epoch - 5 from catalog.search_source_basis()), (select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p)) from generate_series(1, 50);
+\echo -- catalog.search_source_basis x50
+explain (analyze, timing off, summary, costs off) select catalog.search_source_basis() from generate_series(1, 50);
+\echo -- assortment.decision_set_generation x50
+explain (analyze, timing off, summary, costs off) select assortment.decision_set_generation() from generate_series(1, 50);
+\echo -- commerce_customer_context.guest_admission_generation x50
+explain (analyze, timing off, summary, costs off) select commerce_customer_context.guest_admission_generation() from generate_series(1, 50);
+\echo -- commerce_market_catalog.completeness_generation x50
+explain (analyze, timing off, summary, costs off) select commerce_market_catalog.completeness_generation() from generate_series(1, 50);
+\echo -- storefront_registry.registry_generation x50
+explain (analyze, timing off, summary, costs off) select storefront_registry.registry_generation() from generate_series(1, 50);
+\echo -- the next source boundary as its function reads it
+explain (analyze, buffers, summary, costs off)
+select min(edges.edge) from (
+  select min(effective_at) as edge from catalog.attribute_definition_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.commercial_gtin_assignment_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.commercial_sku_assignment_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_from) from catalog.configuration_unit_revisions where tenant_id = :'t'::uuid and effective_from > clock_timestamp()
+  union all select min(effective_to) from catalog.configuration_unit_revisions where tenant_id = :'t'::uuid and effective_to > clock_timestamp()
+  union all select min(effective_at) from catalog.controlled_attribute_value_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_from) from catalog.discovery_field_grant_revisions where tenant_id = :'t'::uuid and effective_from > clock_timestamp()
+  union all select min(effective_to) from catalog.discovery_field_grant_revisions where tenant_id = :'t'::uuid and effective_to > clock_timestamp()
+  union all select min(effective_at) from catalog.package_content_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.package_option_role_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(effective_at) from catalog.product_type_revisions where tenant_id = :'t'::uuid and effective_at > clock_timestamp()
+  union all select min(retired_effective_at) from catalog.products where tenant_id = :'t'::uuid and retired_effective_at > clock_timestamp()
+) edges;
+\echo -- catalog.guest_search_fence at the current source epoch and 1 epoch back x50
+explain (analyze, timing off, summary, costs off) select catalog.guest_search_fence((select epoch from catalog.search_source_basis()), (select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p)) from generate_series(1, 50);
+explain (analyze, timing off, summary, costs off) select catalog.guest_search_fence((select epoch - 1 from catalog.search_source_basis()), (select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p)) from generate_series(1, 50);
+\echo -- the Guest search fence's impact suffix as its function reads it (5 epochs back)
+select (select epoch - 5 from catalog.search_source_basis()) as e \gset
+explain (analyze, buffers, summary, costs off)
+WITH RECURSIVE i AS (
+  SELECT impact."epoch", impact."product_id", impact."shared_kind", impact."shared_id", impact."recorded_at"
+  FROM "catalog"."search_source_impacts" AS impact
+  WHERE impact."tenant_id" = :'t'::uuid AND impact."epoch" > :e
+  ORDER BY impact."epoch", impact."impact_seq" LIMIT 1001
+), subtree("category_id") AS (
+  SELECT i."shared_id" FROM i WHERE i."shared_kind" = 'CATEGORY'
+  UNION
+  SELECT category."category_id" FROM "catalog"."product_categories" AS category
+  JOIN subtree ON category."tenant_id" = :'t'::uuid AND category."parent_category_id" = subtree."category_id"
+), presented("product_id") AS (
+  SELECT DISTINCT unnest((select array_agg(product_id) from (select product_id from catalog.products where tenant_id = :'t'::uuid order by product_id limit 24) p))
+)
+SELECT count(*), count(DISTINCT i."epoch"), bool_and(i."product_id" IS NOT NULL OR i."shared_kind" IS NOT NULL),
+  (SELECT coalesce(jsonb_agg(p."product_id"), '[]'::jsonb) FROM presented AS p
+   WHERE EXISTS (SELECT 1 FROM i WHERE i."product_id" = p."product_id")
+     OR EXISTS (SELECT 1 FROM "catalog"."product_category_assignments" AS a WHERE a."tenant_id" = :'t'::uuid AND a."product_id" = p."product_id" AND a."category_id" IN (SELECT subtree."category_id" FROM subtree))
+     OR EXISTS (SELECT 1 FROM "catalog"."product_brand_assignments" AS b WHERE b."tenant_id" = :'t'::uuid AND b."product_id" = p."product_id" AND b."brand_id" IN (SELECT i."shared_id" FROM i WHERE i."shared_kind" = 'BRAND'))
+     OR EXISTS (SELECT 1 FROM "catalog"."attribute_value_sets" AS v WHERE v."tenant_id" = :'t'::uuid AND v."product_id" = p."product_id" AND v."attribute_definition_id" IN (SELECT i."shared_id" FROM i WHERE i."shared_kind" = 'ATTRIBUTE')))
+FROM i;
+\echo -- the fence statement's spread on DEV so far (pg_stat_statements: calls, mean, max ms)
+select 'fence ' || calls || ' calls, mean ' || round(mean_exec_time::numeric, 2) || ' ms, max ' || round(max_exec_time::numeric, 1) || ' ms, stddev ' || round(stddev_exec_time::numeric, 1)
+  from pg_stat_statements where query like '%guest_search_fence%' and query like '%fence_instant%' order by calls desc limit 3;
+\echo -- rows per Tenant of the next-boundary tables
+select 'rows ' || string_agg(t || '=' || n, ' ') from (
+  select 'attribute_definition_revisions' t, count(*) n from catalog.attribute_definition_revisions where tenant_id = :'t'::uuid
+  union all select 'commercial_gtin_assignment_revisions', count(*) from catalog.commercial_gtin_assignment_revisions where tenant_id = :'t'::uuid
+  union all select 'commercial_sku_assignment_revisions', count(*) from catalog.commercial_sku_assignment_revisions where tenant_id = :'t'::uuid
+  union all select 'configuration_unit_revisions', count(*) from catalog.configuration_unit_revisions where tenant_id = :'t'::uuid
+  union all select 'controlled_attribute_value_revisions', count(*) from catalog.controlled_attribute_value_revisions where tenant_id = :'t'::uuid
+  union all select 'discovery_field_grant_revisions', count(*) from catalog.discovery_field_grant_revisions where tenant_id = :'t'::uuid
+  union all select 'package_content_revisions', count(*) from catalog.package_content_revisions where tenant_id = :'t'::uuid
+  union all select 'package_option_role_revisions', count(*) from catalog.package_option_role_revisions where tenant_id = :'t'::uuid
+  union all select 'product_type_revisions', count(*) from catalog.product_type_revisions where tenant_id = :'t'::uuid
+  union all select 'search_source_impacts', count(*) from catalog.search_source_impacts where tenant_id = :'t'::uuid
+) c;
+rollback;
+SQL
+    grep -v '^\s*$' | sed 's/^/  /'
+fi
+
 echo '### Module credential enrolment read (every delegated mint reads it)'
 psqlq <<'SQL' 2>&1 | sed 's/^/  /'
 select b.status, (b.revoked_at is null) as unrevoked, count(*) from core.principal_auth_bindings b
@@ -102,6 +190,13 @@ snapshot() {
     regexp_replace(left(s.query, 300), '\s+', ' ', 'g') from pg_stat_statements s join pg_roles r on r.oid = s.userid
     where s.dbid = (select oid from pg_database where datname = current_database())" >"$OUT/statements-$1.tsv"
 }
+# JIT work per statement (pg_stat_statements 1.10+): calls, functions compiled and milliseconds spent compiling.
+jit_snapshot() {
+  psqlq -c "select s.queryid || '/' || s.userid, s.calls, s.jit_functions,
+    s.jit_generation_time + s.jit_inlining_time + s.jit_optimization_time + s.jit_emission_time,
+    regexp_replace(left(s.query, 120), '\s+', ' ', 'g') from pg_stat_statements s
+    where s.dbid = (select oid from pg_database where datname = current_database())" >"$OUT/jit-$1.tsv" 2>/dev/null || true
+}
 # Busy connections per login about every 300 ms, and every backend each login used (pid and start) in the window.
 while :; do
   psqlq -c "select extract(epoch from now()), usename, coalesce(state, '-'),
@@ -119,6 +214,7 @@ sessions_before="$(psqlq -c "select sessions from pg_stat_database where datname
 window_start="$(date +%s.%N)"
 cpu_before="$(cpu_stat)"
 snapshot start
+jit_snapshot start
 
 # The host serves the Shell and the owners from several processes each (app/scripts/zerops/http-processes.mts); the
 # traces and profiles below follow the first Shell process and the busiest other one, the CPU per role counts them all.
@@ -138,11 +234,15 @@ for p in /proc/[0-9]*; do
     *) continue ;;
   esac
   set -- $(cut -d' ' -f14,15 "$p/stat" 2>/dev/null)
-  echo "$role $(( ${1:-0} + ${2:-0} ))"
-done | awk '{n[$1]++; t[$1] += $2} END {for (r in n) print r, n[r], t[r]}' | sort
+  echo "$role $(( ${1:-0} + ${2:-0} )) ${p#/proc/}"
+done | sort
 SH
 }
-roles_before="$(role_ticks)"
+# Per role (role, processes, ticks) and per process (pid role ticks) from one reading of role_ticks.
+per_role() { awk '{n[$1]++; t[$1] += $2} END {for (r in n) print r, n[r], t[r]}' | sort; }
+per_process() { awk '{print $3, $1, $2}' | sort; }
+ticks_before="$(role_ticks)"
+roles_before="$(printf '%s\n' "$ticks_before" | per_role)"
 roles_before_at="$(date +%s.%N)"
 # Node processes of the app container by cumulative CPU ticks: pid, ticks, RSS MB, the program's own name only.
 procs() {
@@ -196,12 +296,23 @@ sed -n '/^statements /,$p' "$OUT/trace.txt" | head -n 120 || true
 fi
 
 window_end="$(date +%s.%N)"
-roles_after="$(role_ticks)"
+ticks_after="$(role_ticks)"
+roles_after="$(printf '%s\n' "$ticks_after" | per_role)"
 roles_after_at="$(date +%s.%N)"
 echo "### CPU per role in the window (epoch $roles_before_at to $roles_after_at; divide by the requests driven then)"
 join <(printf '%s\n' "$roles_before" | sort) <(printf '%s\n' "$roles_after" | sort) |
   awk '{printf "  %-7s %d processes  %8.1f s CPU\n", $1, $4, ($5 - $3) / 100}'
+# How evenly the owner processes shared the load: each process's CPU and its share of its role's window.
+echo "### CPU per process in the window (pid, role, s CPU, % of one core)"
+join <(printf '%s\n' "$ticks_before" | per_process) <(printf '%s\n' "$ticks_after" | per_process) |
+  awk -v s="$(awk -v a="$roles_before_at" -v b="$roles_after_at" 'BEGIN {print b - a}')" \
+    '$2 == $4 {printf "  %-6s %-7s %8.1f s CPU  %5.1f%%\n", $1, $2, ($5 - $3) / 100, ($5 - $3) / s}'
 snapshot window
+jit_snapshot window
+echo "### JIT in the window (statements that compiled; jit=$(psqlq -c 'show jit'), jit_above_cost=$(psqlq -c 'show jit_above_cost'))"
+join -t $'\t' <(sort "$OUT/jit-start.tsv") <(sort "$OUT/jit-window.tsv") |
+  awk -F '\t' '{c = $6 - $2; f = $7 - $3; t = $8 - $4; if (f > 0) printf "  %6d calls %6d compiled %9.1f ms JIT  %s\n", c, f, t, $9; tc += c; tf += f; tt += t}
+    END {printf "  all statements: %d calls, %d functions JIT-compiled, %.1f ms JIT\n", tc, tf, tt}' | sort -k5 -nr | head -n 12
 cpu_after="$(cpu_stat)"
 sessions_after="$(psqlq -c "select sessions from pg_stat_database where datname = current_database()")"
 kill "$sampler" 2>/dev/null || true

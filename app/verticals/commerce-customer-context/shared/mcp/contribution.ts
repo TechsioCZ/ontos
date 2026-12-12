@@ -749,7 +749,6 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'saved-address-source-receipt': OntosMcpHidden,
     // The batched OntOS Search staff visibility read the Shell asks; never a general agent tool.
-    'staff-search-visibility': OntosMcpHidden,
     'verify-effective-customer-group-membership-set-v1': 'hidden',
     'verify-retail-purchasing-subject-current-v1': 'hidden',
   },

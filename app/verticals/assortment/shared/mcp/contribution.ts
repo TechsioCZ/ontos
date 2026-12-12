@@ -75,6 +75,18 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
     en: 'Assortment and sales rules',
   },
   reads: {
+    'applicability-binding-detail': {
+      title: {
+        cs: 'Detail přiřazení pravidla sortimentu',
+        en: 'Assortment rule binding details',
+      },
+    },
+    'closed-assortment-boundary-detail': {
+      title: {
+        cs: 'Detail uzavřeného vymezení sortimentu',
+        en: 'Closed assortment boundary details',
+      },
+    },
     configuration: {
       title: {
         cs: 'Nastavení sortimentu',
@@ -94,8 +106,20 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Assortment purchase assessment',
       },
     },
+    'rule-revision-detail': {
+      title: {
+        cs: 'Detail revize pravidla sortimentu',
+        en: 'Assortment rule revision details',
+      },
+    },
     // System-workload build read of Search's discovery projection worker; never an agent tool.
     'seal-guest-discovery-coverage': OntosMcpHidden,
+    'stable-rule-detail': {
+      title: {
+        cs: 'Detail pravidla sortimentu',
+        en: 'Assortment rule details',
+      },
+    },
     // Owner-to-owner reads of the storefront channel; they answer only a verified storefront, never an agent.
     'storefront-product-listing': OntosMcpHidden,
     'storefront-product-visibility': OntosMcpHidden,

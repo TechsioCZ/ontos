@@ -4,6 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { hostApplication } from '../zerops/app-host.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
+import { balanceProcesses } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
 import {
   STAGE_CIMD_FIXTURE_PATH,
@@ -139,6 +140,7 @@ describe('task-owned stage CIMD fixture', () => {
           Effect.succeed(Option.none()),
           makeHostRefusalLog(),
           makeSupersedeDrain(),
+          { owners: balanceProcesses(1), shell: balanceProcesses(1) },
         ).pipe(
           Effect.provideService(
             HttpServerRequest.HttpServerRequest,

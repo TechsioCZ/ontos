@@ -106,6 +106,15 @@ export const makeGovernedOntosSearchTest = Effect.fn('test.makeGovernedOntosSear
       listActiveTenantModules: unexpected,
       listTenantModuleStates: unexpected,
     };
+    const searchFactoryLive = Layer.succeed(OntosSearchFactory, {
+      admission: (dependencies) => ({
+        prepare: (operation, request) =>
+          prepareOntosSearch({ ...dependencies, release: ontosSearchRelease }, operation, request),
+      }),
+      // These admission tests run the governed cold path on every call, so revocation is never cached.
+      fastPath: { search: (request, cold) => cold(request), sink: { admitted: () => Effect.void } },
+      pages: { page: input.page, suggest: unexpected },
+    });
     const definitions = createShellGovernedReadDefinitionsLayer(
       { resource: { detail: unexpected, timeline: unexpected }, search: { search: unexpected } },
       { issueAssertion: unexpected },
@@ -123,13 +132,7 @@ export const makeGovernedOntosSearchTest = Effect.fn('test.makeGovernedOntosSear
           Layer.succeed(TenantModuleStateService, states),
           ShellCompositionFactoryLive,
           ShellResourceServicesFactoryLive,
-          Layer.succeed(OntosSearchFactory, {
-            admission: (dependencies) => ({
-              prepare: (operation, request) =>
-                prepareOntosSearch({ ...dependencies, release: ontosSearchRelease }, operation, request),
-            }),
-            pages: () => ({ page: input.page, suggest: unexpected }),
-          }),
+          searchFactoryLive,
         ),
       ),
     );
@@ -147,12 +150,14 @@ export const makeGovernedOntosSearchTest = Effect.fn('test.makeGovernedOntosSear
     }).pipe(Effect.provide(SecureRandom.layerWebCrypto));
     const reads = yield* ShellGovernedReads.pipe(
       Effect.provide(
-        createShellGovernedReadsLayer(registrations).pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime))),
+        createShellGovernedReadsLayer(registrations).pipe(
+          Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), searchFactoryLive)),
+        ),
       ),
     );
-    const run: ShellGovernedReadsService['search'] = (request) =>
+    const run = (request: Omit<Parameters<ShellGovernedReadsService['search']>[0], 'decide'>) =>
       reads
-        .search(request)
+        .search({ ...request, decide: Effect.succeed(request.principal) })
         .pipe(
           Effect.provideService(CapturedShellCompositionCatalog, catalog),
           Effect.provide(

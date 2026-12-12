@@ -143,6 +143,8 @@ export const searchMcpRecords = Effect.fn('Mcp.searchRecords')(function* searchR
     ...query,
     compositionRevision: installed.composition.revision,
     correlationId: identity.correlationId,
+    // The MCP connection's principal is already decided: the cold path has nothing more to decide.
+    decide: Effect.succeed(principal),
     principal,
   };
   return yield* (yield* ShellGovernedReads).search(searchRequest).pipe(

@@ -68,10 +68,10 @@ const handle = Effect.fn('BootstrapCounterpartyAccessAdministrator.handle')(func
   const scope = { kind: 'counterparty' as const };
   yield* requireAccessScope({
     counterpartyRef: payload.counterpartyRef,
+    grantor: 'seller_staff',
     permission: accessManagementPermission,
     principalRefs: [actor, payload.recipient],
     reason: payload.reason,
-    requireCustomerDelegable: false,
     scope,
     tenantId: context.scope.tenantId,
   });

@@ -37,10 +37,37 @@ staff member could open such a record but never find it.
 
 ## Consequences
 
-- Inventory Reservations, Stock Locations and Source Conflicts, and Customer Context Saved Addresses are indexed. The
-  Customer Context profiles and Customer Groups, and units outside `staff-search.registrations.ts` (Assortment,
-  Commerce Order, Symmy, Tax finalization, Content revisions, the remaining Catalog units), follow the same rule as
-  their owners add a governed read, a writer and, where needed, a visibility read.
+- Indexed, each written in the transaction of its business write and filled by a first build: Inventory Reservations
+  (the reservation create worker writes the entry in the finalizer's transaction), Stock Locations and Source
+  Conflicts; Customer Context Saved Addresses (owner-checked) and Customer Groups; Catalog Brands (current-state read,
+  `unrecorded-legal-entity`), Product Units, Attribute Definitions, Controlled Attribute Values and Product Types (each
+  under a new tenant detail read); Content revisions (preview read, variant as record key); committed Commerce Orders
+  (under the new staff read `commerce.order.order.read` in the selling Legal Entity: number as title and code, state,
+  total and storefront, postal addresses; the commit writes the entry, the approval consumption updates its state);
+  Assortment Rules and Rule Revisions (Tenant records, `unrecorded-legal-entity`; a retired Rule stays findable) and
+  Applicability Bindings and Closed Assortment Boundaries (owner-checked by `assortment.staff_search_visible_*`,
+  scheduled, current or ended alike: dates are shown, never a visibility rule), each under a new staff
+  detail read `commerce.assortment.<record>.read`; records written before are filled by the first build the migrator's
+  release step runs as the `assortment_worker` login, as Assortment has no worker process of its own; Symmy
+  jobs and synchronous admissions (new staff detail reads `integration.symmy.import-job.read` and
+  `integration.symmy.sync-admission.read`; every execution transition and retention purge rewrites the entry).
+- Every deploy provisions the staff units of the release it deploys: the migrator's release step
+  (`app/scripts/release-staff-search.mts`, after every migration) reconciles every active Tenant's staff corpus with the
+  staff search composition that release ships (`app/topology/staff-search-composition.json`, generated from the owners'
+  manifests by `pnpm staff-search:composition` and checked in CI), then runs the first build of an owner that has no worker process of its own
+  (Assortment, as `assortment_worker`). It is idempotent, prints one line per Tenant and fails the deploy on a Tenant
+  it could not reconcile or build; no per-Tenant step is left to an operator.
+- Tax finalization is found through its Order: its only searchable fact, the tax total, is in the Order's entry, and
+  its own read stays the Order's actor read.
+- An entry may name related entries of other owners' units its registration declares (`relations`): it also matches
+  what an admitted related entry matches, decided in the same page statement under the related unit's own grants and
+  field gates, so nothing is found or counted through text the caller could not find on the related entry. A related
+  entry may be named by an alias key its owner writes (`core.search_structured_staff_alias`): an Order names its
+  buyer's Counterparty, which Party Registry writes as an alias of the Counterparty's Party when the Counterparty is
+  created (and moves on a merge, and fills once per unit incarnation). Staff with the Order read and the Party name
+  find the Order by the buyer's name, and a rename is searched in the Party's own commit; the name is never copied.
+- Not yet indexed, with the reason: the Customer Context profiles (no text of their own; their name is the Party's,
+  which is indexed).
 - An owner visibility read is a governed read with its own declaration; roles that search owner-checked units need
   its grant.
 - Latency of a page with owner-checked hits includes one owner round trip per owning module per Core page.

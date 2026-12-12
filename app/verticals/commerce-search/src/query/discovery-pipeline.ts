@@ -327,23 +327,36 @@ export interface DiscoveryQueryBinding {
 }
 
 // These observations contain value records and UTC instants, plus the original callbacks.
-// Copy both at ingress and on read; in particular DateTime can lazily cache its calendar parts.
+// Copy both at ingress and on read. A copy this function made is frozen all the way down, so it is never copied
+// again: the memoized lane, configuration and verified page are copied once, not on every request and every read. An
+// instant is copied as a frozen UTC instant too; effect keeps the calendar parts a frozen instant computes lazily
+// beside it (its `sealedCaches`), so freezing one changes nothing it answers.
+const sharedCopy = Symbol('frozen observation copy');
+const isSharedCopy = <A>(member: A): boolean => !Predicate.isObject(member) || Object.hasOwn(member, sharedCopy);
+const frozenCopy = <A extends object, Member>(copy: A, members: readonly Member[]): A => {
+  if (members.every(isSharedCopy)) {
+    Object.defineProperty(copy, sharedCopy, { value: true });
+  }
+  return Object.freeze(copy);
+};
 const copyObservation = <A>(value: A): A => {
+  if (Predicate.isObject(value) && Object.hasOwn(value, sharedCopy)) {
+    return value;
+  }
   if (Array.isArray(value)) {
-    const copy = Object.assign([], value, value.map(copyObservation));
-    Object.freeze(copy);
-    return copy;
+    const members = value.map(copyObservation);
+    return frozenCopy(Object.assign([], value, members), members);
   }
   if (Predicate.isObject(value)) {
-    const copy = {
-      ...value,
-      ...Object.fromEntries(Object.entries(value).map(([key, member]) => [key, copyObservation(member)])),
-    };
+    const entries = Object.entries(value).map(([key, member]) => [key, copyObservation(member)] as const);
+    const copy = { ...value, ...Object.fromEntries(entries) };
     if (DateTime.isDateTime(value)) {
-      return Object.assign(DateTime.toUtc(value), copy);
+      return frozenCopy(Object.assign(DateTime.toUtc(value), copy), []);
     }
-    Object.freeze(copy);
-    return copy;
+    return frozenCopy(
+      copy,
+      entries.map(([, member]) => member),
+    );
   }
   return value;
 };
@@ -813,7 +826,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     terms.analyzer,
   ).pipe(Effect.catchTags({ QueryUnsupported: unavailable }));
   const configGeneration = String(configuration.generation);
-  const lexiconRevision = coreSearchStableDigest(configuration.lexicon);
+  const { lexiconRevision } = configuration;
   const sealDigest = coreSearchStableDigest({ seal: seal.digest, sealRevision: String(lane.sealRevision) });
   const plan: BuildCoreQueryInput = {
     ...terms,

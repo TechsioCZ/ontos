@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import {
   ActionTransactionError,
   defineDatabaseIdentityEnrollment,
+  DatabaseIdentityEnrollmentContext,
   ActiveApplicationCompositionUnavailableError,
   ContextAccess,
   GatewayAssertionRedemptionService,
@@ -117,7 +118,6 @@ import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
 import { OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
 import { OntosSearchCorpus } from '../../api/ontos-search/corpus.ts';
-import { OntosSearchOwnerGateway } from '../../api/ontos-search/owner-gateway.ts';
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
 import { GENERATED_OWNER, createGeneratedOwnerFixture } from './generated-owner-fixture.ts';
 
@@ -1182,6 +1182,15 @@ it.live(
     expect(directSearchB.results.map(({ ref, title }) => ({ ref, title }))).toEqual([
       { ref: { ...resourceRef, tenantId: tenantB }, title: 'B1 searchable' },
     ]);
+    const searchFactoryLayer = OntosSearchFactoryLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(OntosSearchCorpus, {
+            forTenant: () => Effect.die('An owner without a staff index must not query a staff corpus'),
+          }),
+        ),
+      ),
+    );
     const shellDefinitionsLayer = createShellGovernedReadDefinitionsLayer(
       gateway,
       {
@@ -1199,22 +1208,7 @@ it.live(
         ),
       },
       (transaction) => makeTenantModuleStateService({ executor: transaction }),
-    ).pipe(
-      Layer.provide(
-        OntosSearchFactoryLive.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              Layer.succeed(OntosSearchCorpus, {
-                forTenant: () => Effect.die('An owner without a staff index must not query a staff corpus'),
-              }),
-              Layer.succeed(OntosSearchOwnerGateway, {
-                visible: () => Effect.die('An owner without a staff index must not ask owner visibility'),
-              }),
-            ),
-          ),
-        ),
-      ),
-    );
+    ).pipe(Layer.provide(searchFactoryLayer));
     const shellLayer = Layer.unwrap(
       Effect.gen(function* makeFixtureShellReads() {
         const definitions = yield* ShellGovernedReadDefinitions;
@@ -1246,9 +1240,11 @@ it.live(
       }),
     ).pipe(
       Layer.provide(shellDefinitionsLayer),
+      Layer.provide(searchFactoryLayer),
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(CoreDatabase, runtimeDatabase),
+          Layer.succeed(DatabaseIdentityEnrollmentContext, GENERATED_OWNER_DATABASE_IDENTITIES),
           Layer.succeed(AccessDecisionGate, accessGate),
           Layer.succeed(ContextAccess, contextAccess),
           Layer.succeed(TenantModuleStateService, moduleStates),
@@ -1266,6 +1262,7 @@ it.live(
       .search({
         compositionRevision: catalog.composition.revision,
         correlationId: randomUUID(),
+        decide: Effect.succeed(principalA1),
         principal: principalA1,
         query: 'searchable',
       })
@@ -1281,6 +1278,7 @@ it.live(
       .search({
         compositionRevision: catalog.composition.revision,
         correlationId: randomUUID(),
+        decide: Effect.succeed(principalB1),
         principal: principalB1,
         query: 'searchable',
       })

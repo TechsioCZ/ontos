@@ -2,8 +2,14 @@
 // @ontos-action-owner integration.symmy
 // @ontos-action-slug execute-symmy-retention
 import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
-import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import type {
+  ActionHandlerContext,
+  ActionServiceFactory,
+  OperationalScope,
+  ScopedTransactionExecutor,
+} from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { Context, Effect, Schema } from 'effect';
 import {
   ExecuteSymmyRetentionPayloadSchema,
   ExecuteSymmyRetentionRejected,
@@ -16,6 +22,7 @@ import { syncAdmissionResourceDescriptor } from '../../shared/resources/sync-adm
 import { symmyJobPrivacyExecutionService } from '../services/symmy-job-privacy-execution.service.ts';
 import { SymmyJobPrivacyExecutionError } from '../services/symmy-job-privacy-execution-error.ts';
 import { SymmyJobRetentionError } from '../services/symmy-job-retention-error.ts';
+import { writeSymmyJobStaffEntry, writeSymmySyncAdmissionStaffEntry } from '../services/symmy-staff-index.service.ts';
 
 const domainEvents = {};
 const moduleKey = 'integration.symmy';
@@ -35,7 +42,14 @@ const servicesForScope = Effect.fn('ExecuteSymmyRetentionAction.servicesForScope
       ),
     ),
   );
-  return { execute: retention.execute };
+  const writers = Context.make(CoreSearchStaffWriters, yield* CoreSearchStaffWriters);
+  /** Rewrites the staff entry of the record the retention changed, in this transaction. */
+  const index = (target: { readonly id: string; readonly kind: 'JOB' | 'SYNC' }) =>
+    (target.kind === 'JOB'
+      ? writeSymmyJobStaffEntry(transaction, scope, target.id)
+      : writeSymmySyncAdmissionStaffEntry(transaction, scope, target.id)
+    ).pipe(Effect.asVoid, Effect.provideContext(writers));
+  return { execute: retention.execute, index };
 });
 type Services = Effect.Success<ReturnType<typeof servicesForScope>>;
 const retentionFailureCode = (
@@ -70,6 +84,21 @@ const handleExecuteSymmyRetention = Effect.fn('SymmyJobRetentionAction.handle')(
     ),
   );
   const target = symmyRetentionTargetForPrivacyHandoff(payload.handoff);
+  if (target !== undefined && result.status === 'PURGED') {
+    // A purged record stays findable with its new status from the commit that purges it.
+    yield* context.services.index(target).pipe(
+      Effect.mapError((cause) =>
+        Object.defineProperty(
+          new ExecuteSymmyRetentionRejected({
+            code: 'retention_unavailable',
+            reason: 'The requested operational payload disposition could not be completed',
+          }),
+          'cause',
+          { enumerable: false, value: cause },
+        ),
+      ),
+    );
+  }
   if (target !== undefined) {
     yield* context.recordDataAccess({
       accessKind: 'read',
@@ -83,6 +112,12 @@ const handleExecuteSymmyRetention = Effect.fn('SymmyJobRetentionAction.handle')(
   }
   return { outcome: result.outcome, status: result.status };
 });
+
+/** The retention services, which also require the staff writers the Action runtime provides. */
+const retentionServices: ActionServiceFactory<
+  Services,
+  Effect.Services<ReturnType<typeof handleExecuteSymmyRetention>> | CoreSearchStaffWriters
+> = servicesForScope;
 
 export const executeSymmyRetentionAction = defineAction(
   {
@@ -124,7 +159,7 @@ export const executeSymmyRetentionAction = defineAction(
     schemaVersion: '1',
   },
   handleExecuteSymmyRetention,
-  servicesForScope,
+  retentionServices,
 );
 
 // <generated-outbox-message-exports>

@@ -234,7 +234,9 @@ const runResource = Effect.fn('ResourcePresentationTest.run')(
     });
     const reads = yield* ShellGovernedReads.pipe(
       Effect.provide(
-        createShellGovernedReadsLayer(registrations).pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime))),
+        createShellGovernedReadsLayer(registrations).pipe(
+          Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
+        ),
       ),
     );
     const result = yield* reads

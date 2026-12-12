@@ -344,6 +344,7 @@ export {
   defineDatabaseIdentityEnrollment,
   DatabaseIdentityEnrollmentError,
   trustRoutinesForIdentities,
+  ASSORTMENT_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
   STRUCTURED_SEARCH_STAFF_ROUTINES,

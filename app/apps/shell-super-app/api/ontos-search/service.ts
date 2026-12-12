@@ -2,7 +2,7 @@ import { CoreDatabase } from '@app/core-runtime/db/client';
 import { DatabaseIdentityEnrollmentContext } from '@app/core-runtime';
 import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
 import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/live';
-import { Context, Effect, Layer, Option, Redacted, Ref } from 'effect';
+import { Context, Effect, Layer, Option, Ref } from 'effect';
 
 import type {
   OntosSearchRequest,
@@ -11,18 +11,17 @@ import type {
 } from '../../shared/browser-api.ts';
 import type { OntosSearchRequestRejected } from './contracts.ts';
 import { OntosSearchCorpus } from './corpus.ts';
-import { OntosSearchOwnerGateway } from './owner-gateway.ts';
+import { ontosSearchAccessFenceOver, ontosSearchFastPathOver } from './fast-path.ts';
+import type { OntosSearchFastPath } from './fast-path.ts';
 import type { OntosSearchCorpusService } from './corpus.ts';
 import { ontosSearchRelease, pageOntosSearch, prepareOntosSearch, suggestOntosSearch } from './discovery.ts';
 import type {
   OntosSearchAdmission,
   OntosSearchAdmissionDependencies,
   OntosSearchOperation,
-  OntosSearchOwnerVisibility,
   OntosSearchPageAdmission,
   OntosSearchRelease,
 } from './discovery.ts';
-import type { ShellProviderAssertionIssuer } from '../modules/shell-resources.ts';
 import { ShellProviderUnavailableError } from './provider-contracts.ts';
 
 /*
@@ -58,11 +57,11 @@ export const makeOntosSearchAdmission = (...[dependencies]: AdmissionArguments):
   prepare: (operation, request) => prepareOntosSearch(dependencies, operation, request),
 });
 
-type PagesArguments = readonly [corpus: OntosSearchCorpusService, owners: OntosSearchOwnerVisibility];
+type PagesArguments = readonly [corpus: OntosSearchCorpusService];
 
-export const makeOntosSearchPages = (...[corpus, owners]: PagesArguments): OntosSearchPages => ({
-  page: (admission) => pageOntosSearch(corpus, owners, admission),
-  suggest: (admission) => suggestOntosSearch(corpus, owners, admission),
+export const makeOntosSearchPages = (...[corpus]: PagesArguments): OntosSearchPages => ({
+  page: (admission) => pageOntosSearch(corpus, admission),
+  suggest: (admission) => suggestOntosSearch(corpus, admission),
 });
 
 /** The corpus of each tenant over the Core database; a tenant outside the Core domains has none. */
@@ -88,8 +87,10 @@ export class OntosSearchFactory extends Context.Service<
   OntosSearchFactory,
   {
     readonly admission: (...[dependencies]: FactoryAdmissionArguments) => OntosSearchAdmissionService;
-    /** The pages over the live corpus, asking owners as the caller through the Shell's assertion issuer. */
-    readonly pages: (issuer: ShellProviderAssertionIssuer) => OntosSearchPages;
+    /** The staff search fast path over the same pages: caller admissions kept per process, fenced per search. */
+    readonly fastPath: OntosSearchFastPath;
+    /** The pages over the live corpus. */
+    readonly pages: OntosSearchPages;
   }
 >()('@app/shell-super-app/api/ontos-search/service/OntosSearchFactory') {}
 
@@ -123,29 +124,15 @@ export const OntosSearchFactoryLive = Layer.effect(
   OntosSearchFactory,
   Effect.gen(function* makeOntosSearchFactory() {
     const corpus = yield* OntosSearchCorpus;
-    const gateway = yield* OntosSearchOwnerGateway;
+    const database = yield* CoreDatabase;
+    const enrollment = yield* DatabaseIdentityEnrollmentContext;
     const release = yield* makeOntosSearchReleases;
+    const pages = makeOntosSearchPages(corpus);
     return {
       admission: (...[dependencies]: FactoryAdmissionArguments) =>
         makeOntosSearchAdmission({ ...dependencies, release }),
-      // The owners' visibility reads as the searching caller: the caller's assertion for the owner
-      // deployment at the admitted release, then the relayed question.
-      pages: (issuer: ShellProviderAssertionIssuer) =>
-        makeOntosSearchPages(corpus, {
-          visible: ({ appId, compositionRevision, path, refs, scope }) =>
-            issuer.issueAssertion({ appId, compositionRevision, context: scope }).pipe(
-              Effect.flatMap((authorization) =>
-                gateway.visible({
-                  appId,
-                  authorization: Redacted.make(authorization),
-                  compositionRevision,
-                  path,
-                  refs,
-                  scope,
-                }),
-              ),
-            ),
-        }),
+      fastPath: ontosSearchFastPathOver(ontosSearchAccessFenceOver(database.executor, enrollment), pages),
+      pages,
     };
   }),
 );

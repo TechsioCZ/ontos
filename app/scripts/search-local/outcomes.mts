@@ -99,14 +99,20 @@ const OwnerFailureSchema = Schema.Struct({
   detail: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
+  reasons: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 /** A readable reason of a failure an owner client produced, parsed rather than assumed. */
 export const describeFailure = <Failure,>(failure: Failure): string =>
   Option.match(Schema.decodeUnknownOption(OwnerFailureSchema)(failure), {
     onNone: () => 'Failure',
-    onSome: ({ _tag: tag = 'Failure', detail, message, reason }) => {
-      const explanation = detail ?? reason ?? message ?? '';
+    onSome: ({ _tag: tag = 'Failure', detail, message, reason, reasons = [] }) => {
+      const explanation = [
+        detail ?? reason ?? message ?? '',
+        ...(reasons.length === 0 ? [] : [`(${reasons.join(', ')})`]),
+      ]
+        .filter((part) => part.length > 0)
+        .join(' ');
       return explanation.length === 0 ? tag : `${tag}: ${explanation}`;
     },
   });

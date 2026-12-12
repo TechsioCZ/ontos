@@ -58,6 +58,7 @@ describe('Customer Group staff entry', () => {
       expect(entry).toMatchObject({ legalEntityId, title: 'Velkoobchod Morava', version: '1' });
       yield* upsertCustomerGroupStaffIndexEntry(entry, scope).pipe(
         Effect.provideService(CoreSearchStaffWriter, {
+          alias: () => Effect.die('no staff alias is written here'),
           changeEpoch: () => Effect.die('the entry test changes no epoch'),
           write: (write: CoreSearchStaffEntryWriteInput) =>
             Effect.sync(() => {

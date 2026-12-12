@@ -59,6 +59,7 @@ import {
   Clock,
   Context,
   DateTime,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -1168,15 +1169,41 @@ const STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE = 1024;
  */
 const makeStorefrontSearchReadAdmissions = () => {
   const held = new Map<string, { readonly admitted: AdmittedRunForm; readonly expiresAtMillis: number }>();
+  const admitting = new Map<string, Deferred.Deferred<Option.Option<AdmittedRunForm>>>();
+  const keptAt = (key: string, nowMillis: number): Option.Option<AdmittedRunForm> => {
+    const entry = held.get(key);
+    return entry === undefined || entry.expiresAtMillis <= nowMillis ? Option.none() : Option.some(entry.admitted);
+  };
   return {
-    get: (key: string, nowMillis: number): AdmittedRunForm | undefined => {
-      const entry = held.get(key);
-      if (entry === undefined || entry.expiresAtMillis <= nowMillis) {
-        return undefined;
+    /** The admission kept for `key`, or the one under way for it in this process once it ends. */
+    held: (key: string | undefined, nowMillis: number): Effect.Effect<Option.Option<AdmittedRunForm>> => {
+      if (key === undefined) {
+        return Effect.succeedNone;
       }
-      return entry.admitted;
+      const kept = keptAt(key, nowMillis);
+      const pending = admitting.get(key);
+      return Option.isSome(kept) || pending === undefined ? Effect.succeed(kept) : Deferred.await(pending);
     },
     key: (read: VerifiedStorefrontSearchRead, readKey: string) => `${read.jti}\u0000${readKey}`,
+    /**
+     * Runs the admission of `key` as the one under way: reads arriving with the same assertion meanwhile wait for it
+     * and reuse what it kept, or are admitted themselves when it kept nothing.
+     */
+    lead: <A, E, R>(key: string | undefined, admitAndRun: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
+      if (key === undefined) {
+        return admitAndRun;
+      }
+      const answered = Deferred.makeUnsafe<Option.Option<AdmittedRunForm>>();
+      admitting.set(key, answered);
+      return admitAndRun.pipe(
+        Effect.onExit(() =>
+          Effect.suspend(() => {
+            admitting.delete(key);
+            return Deferred.succeed(answered, Option.none());
+          }),
+        ),
+      );
+    },
     set: (key: string, read: VerifiedStorefrontSearchRead, admitted: AdmittedRunForm, nowMillis: number) => {
       if (held.size >= STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE) {
         for (const [candidate, entry] of held) {
@@ -1189,6 +1216,11 @@ const makeStorefrontSearchReadAdmissions = () => {
         admitted,
         expiresAtMillis: Duration.toMillis(Duration.seconds(read.expiresAtEpochSeconds)),
       });
+      // The reads waiting for this admission run on it now, before its own module code starts.
+      const pending = admitting.get(key);
+      if (pending !== undefined) {
+        Deferred.doneUnsafe(pending, Effect.succeed(Option.some(admitted)));
+      }
     },
   };
 };
@@ -2082,11 +2114,7 @@ const readRuntimeFromDependencies = <
               storefrontSearchReadAdmissions.set(admissionKey, storefrontSearchRead, admitted, nowMillis),
             ),
           );
-    const heldAdmission = yield* Clock.currentTimeMillis.pipe(
-      Effect.map((nowMillis) =>
-        admissionKey === undefined ? undefined : storefrontSearchReadAdmissions.get(admissionKey, nowMillis),
-      ),
-    );
+    const heldAdmission = yield* storefrontSearchReadAdmissions.held(admissionKey, yield* Clock.currentTimeMillis);
 
     const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
       executor: CoreDbExecutor,
@@ -2600,10 +2628,13 @@ const readRuntimeFromDependencies = <
       );
       return yield* Effect.failCause(Exit.isFailure(evidenceExit) ? Cause.combine(evidenceExit.cause, cause) : cause);
     });
-    if (heldAdmission !== undefined) {
-      return yield* executeRunForm(heldAdmission);
+    if (Option.isSome(heldAdmission)) {
+      return yield* executeRunForm(heldAdmission.value);
     }
-    if (compositionRevision !== undefined) {
+    const governedFence = Effect.gen(function* governedFence() {
+      if (compositionRevision === undefined) {
+        return;
+      }
       // Verified admission must settle before any owner prepare or authorization network work.
       // Each later SQL phase reacquires the fence, including evidence after remote finish.
       const governedSettlement = makeReadSettlementRecovery();
@@ -2640,9 +2671,12 @@ const readRuntimeFromDependencies = <
             ),
           ),
         );
-    }
+    });
     // The admission asks each Core identity question once (`withAdmissionReads`).
-    return yield* withAdmissionReads(executeTrustedRead(database.executor));
+    return yield* storefrontSearchReadAdmissions.lead(
+      admissionKey,
+      governedFence.pipe(Effect.andThen(withAdmissionReads(executeTrustedRead(database.executor)))),
+    );
   }, withoutModuleOperationExecution);
 
   return Object.freeze({ runRead });

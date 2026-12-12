@@ -303,7 +303,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
     shellSystemReads: registrations,
   });
   const layer = createShellGovernedReadsLayer(registrations).pipe(
-    Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)),
+    Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
   );
   const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
   // The real Core scope resolver revalidates the staff namespace, exactly as the deployed runtime does.
@@ -433,7 +433,7 @@ describe('tenant-only module target admission', () => {
           shellSystemReads: registrations,
         });
         const layer = createShellGovernedReadsLayer(registrations).pipe(
-          Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)),
+          Layer.provide(Layer.mergeAll(Layer.succeed(ReadRuntime, harness.runtime), unusedOntosSearchFactoryLive)),
         );
         const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
         const exit = yield* reads

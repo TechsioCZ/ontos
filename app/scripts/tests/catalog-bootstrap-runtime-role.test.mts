@@ -191,8 +191,8 @@ const makeCatalog = () => {
           settings: ['assortment_runtime', 'shell_gateway_issuer', 'party_registry_runtime'].some(
             (role) => role === values[0],
           )
-            ? 'log_parameter_max_length=0,log_parameter_max_length_on_error=0'
-            : '',
+            ? 'jit=off,log_parameter_max_length=0,log_parameter_max_length_on_error=0'
+            : 'jit=off',
         },
       ];
     }

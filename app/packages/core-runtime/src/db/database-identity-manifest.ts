@@ -2,6 +2,8 @@ import { Option, Result, Schema } from 'effect';
 
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
+  BEARER_ASSERTION_ROLE_SETTINGS,
   freezeIdentity,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -9,6 +11,7 @@ import {
 
 export {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   BEARER_ASSERTION_ROLE_SETTINGS,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
@@ -72,6 +75,22 @@ export interface DatabaseOwnerIdentityDescriptor {
   readonly schemas: readonly string[];
   readonly worker: DatabaseIdentity;
 }
+
+/**
+ * Every application login runs without JIT compilation. Its statements are short OLTP reads and
+ * writes; a large plan's estimated cost still crosses the JIT thresholds, and compiling then costs
+ * far more than executing (a Core Search page: 0.1 s executing, 1 s compiling, 12.5 s once the
+ * cost crossed `jit_optimize_above_cost`).
+ */
+export const APPLICATION_ROLE_SETTINGS = Object.freeze(['jit=off'] as const);
+
+/** The exact role settings of an application login: no JIT, and no bearer assertion in a log line where it handles them. */
+export const databaseRoleSettings = ({
+  handlesBearerAssertions,
+}: Pick<DatabaseIdentity, 'handlesBearerAssertions'>): readonly string[] => [
+  ...APPLICATION_ROLE_SETTINGS,
+  ...(handlesBearerAssertions ? BEARER_ASSERTION_ROLE_SETTINGS : []),
+];
 
 /**
  * What one access decision reads and writes in `core`, as the least-privilege request identity sees it.
@@ -470,6 +489,7 @@ export const defineDatabaseIdentityEnrollment = (
     SHARED_RUNTIME_IDENTITY,
     SHELL_GATEWAY_ISSUER_IDENTITY,
     ASSORTMENT_REQUEST_IDENTITY,
+    ASSORTMENT_WORKER_IDENTITY,
     ...owners.flatMap(({ request, worker }) => [request, worker]),
   ]);
   assertUnique(

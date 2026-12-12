@@ -1,5 +1,7 @@
 import { AccessDeclarationSchema, AccessFieldGroupSchema, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { StaffAccessFenceRefused } from '@app/core-runtime/search/foundation/staff-access-fence';
+import type { StaffSearchEvidenceRow } from '@app/core-runtime/search/foundation/staff-access-fence';
 import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
@@ -15,7 +17,7 @@ import { compareCoreSearchText } from '@app/core-runtime/search/structured/contr
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { InMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { TransactionAborted, TransactionFacts } from '@app/core-runtime/sdk';
-import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Schema } from 'effect';
+import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -25,15 +27,12 @@ import {
   ontosSearchReadResult,
   ontosSearchSuggestionsReadResult,
 } from '../../api/ontos-search/contracts.ts';
-import { coreSearchStaffVisibilityKey } from '@app/core-runtime/search/foundation/staff-visibility';
 import { NARROWER_FIELD_REASON, ontosSearchRelease } from '../../api/ontos-search/discovery.ts';
-import type {
-  OntosSearchAdmissionDependencies,
-  OntosSearchOperation,
-  OntosSearchOwnerVisibility,
-} from '../../api/ontos-search/discovery.ts';
+import type { OntosSearchAdmissionDependencies, OntosSearchOperation } from '../../api/ontos-search/discovery.ts';
 import { runOntosSearch } from '../../api/ontos-search/module.ts';
 import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-contracts.ts';
+import { ontosSearchFastPathOver } from '../../api/ontos-search/fast-path.ts';
+import type { OntosSearchAccessFence, OntosSearchFastRequest } from '../../api/ontos-search/fast-path.ts';
 import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
@@ -350,10 +349,14 @@ const corpusOf = (
   served: readonly CoreSearchStaffUnitInput[],
   written: readonly EntrySpec[],
   extra: readonly { readonly write: CoreSearchStaffEntryWriteInput; readonly writer: string }[] = [],
+  ownerVisible?: (sqlFunction: string, principalId: string) => ReadonlySet<string>,
 ) =>
   Effect.gen(function* makeStaffCorpus() {
     const { binding, corpus } = yield* ontosSearchCorpusDeployment(tenantId);
-    const store = yield* makeInMemoryCoreSearchStaffCorpus({ binding, corpus, units: [...slots.values()].flat() });
+    const units = [...slots.values()].flat();
+    const store = yield* makeInMemoryCoreSearchStaffCorpus(
+      ownerVisible === undefined ? { binding, corpus, units } : { binding, corpus, ownerVisible, units },
+    );
     // Each unit's rebuild epoch is the next token of Core's one epoch sequence; the flip serves it.
     yield* Effect.forEach(
       served,
@@ -420,8 +423,6 @@ interface WorldOptions {
   readonly access?: Pick<AccessDecisionService, 'listMany'>;
   readonly catalog?: OntosSearchAdmissionDependencies['catalog'];
   readonly moduleStates?: ModuleStates;
-  /** The owners' batched visibility reads; absent: no owner-checked unit is installed, so no owner is asked. */
-  readonly owners?: OntosSearchOwnerVisibility;
   readonly queryPage?: CoreSearchStaffCorpusService['queryPage'];
 }
 
@@ -465,10 +466,7 @@ const recordingWorld = (
     },
     release: ontosSearchRelease,
   });
-  const pages = makeOntosSearchPages(
-    { forTenant: () => Effect.succeed(corpus) },
-    options.owners ?? { visible: () => Effect.die('no owner-checked unit is installed') },
-  );
+  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(corpus) });
   const search = {
     search: (operation: OntosSearchOperation, request: OntosSearchRequest) =>
       admission
@@ -1130,6 +1128,8 @@ it.effect('a hidden addition changes no page, total, coverage or continuation of
 /* ------------------------------------------------------------------------------------------------ */
 
 const ADMITTED_REVISION = 'a'.repeat(64);
+/** No caller admission is kept: the governed read alone. */
+const NO_SINK = { admitted: () => Effect.void };
 
 /** A run context whose one governed transaction records whether it is open; the page asserts it is not. */
 const runWorld = (store: InMemoryCoreSearchStaffCorpus, executionRevision: string | undefined) => {
@@ -1184,7 +1184,7 @@ it.effect('the governed read admits in one transaction and reads its one page on
     const catalog = yield* installedCatalog;
     const { revision } = catalog.composition;
     const { context, pages, state } = runWorld(store, revision);
-    const answer = yield* runOntosSearch(pages)({ compositionRevision: revision, query: QUERY }, context);
+    const answer = yield* runOntosSearch(pages, NO_SINK)({ compositionRevision: revision, query: QUERY }, context);
     expect(hitIds(resultsOf(answer.result))).toEqual(['party-mine', 'product-visible']);
     expect('total' in answer.result && answer.result.total).toBe(2);
     expect(answer.evidence).toEqual({ resultCount: 2 });
@@ -1196,7 +1196,7 @@ it.effect('an admission under another composition than the execution’s is unav
   Effect.gen(function* staleAdmission() {
     const store = yield* staffCorpus;
     const { context, pages, state } = runWorld(store, ADMITTED_REVISION);
-    const failure = yield* runOntosSearch(pages)(
+    const failure = yield* runOntosSearch(pages, NO_SINK)(
       { compositionRevision: ADMITTED_REVISION, query: QUERY },
       context,
     ).pipe(Effect.flip);
@@ -1211,7 +1211,7 @@ it.effect('a request under another composition than the admitted one is unavaila
     const { revision } = (yield* installedCatalog).composition;
     // The catalog and the execution agree; only the caller asked under another composition.
     const { context, pages, state } = runWorld(store, revision);
-    const read = runOntosSearch(pages);
+    const read = runOntosSearch(pages, NO_SINK);
     const stalePage = yield* read({ compositionRevision: ADMITTED_REVISION, query: QUERY }, context).pipe(Effect.flip);
     expect(Schema.is(ReadHandlerUnavailable)(stalePage)).toBe(true);
     const staleBlank = yield* read({ compositionRevision: ADMITTED_REVISION, query: '  ' }, context).pipe(Effect.flip);
@@ -1277,7 +1277,7 @@ it.effect('the governed typeahead read admits like discovery and answers a blank
     const store = yield* staffCorpus;
     const { revision } = (yield* installedCatalog).composition;
     const { context, pages, state } = runWorld(store, revision);
-    const read = runOntosSearch(pages);
+    const read = runOntosSearch(pages, NO_SINK);
     const answer = yield* read({ compositionRevision: revision, purpose: 'suggestions', query: 'kanc' }, context);
     expect(hitIds(resultsOf(answer.result))).toEqual(['party-mine', 'product-visible']);
     expect('total' in answer.result).toBe(false);
@@ -1290,19 +1290,20 @@ it.effect('the governed typeahead read admits like discovery and answers a blank
 );
 
 /*
- * An owner-checked unit (`ownerVisibility`): Core cannot evaluate the owner's own grants of the record, so
- * Core's page is a candidate set and the owner's batched visibility read admits each candidate before release.
+ * An owner-checked unit (`ownerVisibility`): Core cannot evaluate the owner's own grants of the record, so the
+ * owner's published visibility function is a conjunct of Core's page statement, asked for the caller.
  */
 const ADDRESS_MODULE = 'commerce.customer-context';
 const ADDRESS_TYPE = 'commerce.customer-context.saved-address';
 const ADDRESS_LIST = 'commerce.customer-context.saved-address.read';
+const ADDRESS_FUNCTION = 'commerce_customer_context.staff_search_visible_saved_addresses';
 const addressUnit = unitOf(ADDRESS_MODULE, ADDRESS_TYPE);
 const addressRegistration: CoreSearchStaffUnitRegistration = {
   ...registrationOf(addressUnit, ADDRESS_LIST, {
     ...INDEXED_DECLARATION,
     dimensions: ['legal-entity', 'owner-access-facts', 'record-key'],
   }),
-  ownerVisibility: { path: '/reads/staff-search-visibility', readKey: 'commerce.customer-context.api.visibility' },
+  ownerVisibility: { sqlFunction: ADDRESS_FUNCTION },
 };
 const addressSlots: Slots = new Map([...registrations, [ADDRESS_MODULE, [addressRegistration]]]);
 const addressCatalog = installedCatalogOf(
@@ -1314,68 +1315,225 @@ const addressEntries: readonly EntrySpec[] = [
   { resourceId: 'address-foreign', title: 'Kancelář Ostrava', unit: addressUnit },
 ];
 
-/** An owner that admits exactly `granted` and records every question it is asked. */
-const recordingOwner = (granted: ReadonlySet<string>) => {
-  const asked: { readonly appId: string; readonly path: string; readonly resourceIds: readonly string[] }[] = [];
-  const owners: OntosSearchOwnerVisibility = {
-    visible: ({ appId, path, refs }) =>
-      Effect.sync(() => {
-        asked.push({ appId, path, resourceIds: refs.map(({ resourceId }) => resourceId).toSorted() });
-        return new Set(refs.flatMap((ref) => (granted.has(ref.resourceId) ? [coreSearchStaffVisibilityKey(ref)] : [])));
-      }),
+/** An owner function naming exactly `granted` for the caller `me`, recording every principal it is asked for. */
+const recordingOwnerFunction = (granted: ReadonlySet<string>) => {
+  const asked: { readonly principalId: string; readonly sqlFunction: string }[] = [];
+  const ownerVisible = (sqlFunction: string, principalId: string): ReadonlySet<string> => {
+    asked.push({ principalId, sqlFunction });
+    return principalId === me ? granted : new Set();
   };
-  return { asked, owners };
+  return { asked, ownerVisible };
 };
 
-it.effect('an owner-checked unit releases only the candidates its owner admits, without a total', () =>
+it.effect('an owner-checked unit admits only the records its owner function names, with an exact total', () =>
   Effect.gen(function* ownerCheckedUnit() {
-    const store = yield* corpusOf(addressSlots, [partyUnit, productUnit, addressUnit], [...entries, ...addressEntries]);
-    const { asked, owners } = recordingOwner(new Set(['address-granted']));
+    const { asked, ownerVisible } = recordingOwnerFunction(new Set(['address-granted']));
+    const store = yield* corpusOf(
+      addressSlots,
+      [partyUnit, productUnit, addressUnit],
+      [...entries, ...addressEntries],
+      [],
+      ownerVisible,
+    );
     const world = recordingWorld(
       store,
       { ...allowedLists, [ADDRESS_LIST]: { outcome: 'ALLOWED' } },
-      { catalog: addressCatalog, owners },
+      {
+        catalog: addressCatalog,
+      },
     );
     const response = yield* discover(world, scope, QUERY);
 
     expect(hitIds(response.results)).toEqual(['address-granted', 'party-mine', 'product-visible']);
-    // Core counts the owner's candidates; only the owner knows how many the caller may see.
-    expect('total' in response).toBe(false);
-    // One question to the owner, naming only that owner's candidates of the page.
-    expect(asked).toEqual([
-      {
-        appId: 'commerce-customer-context',
-        path: '/reads/staff-search-visibility',
-        resourceIds: ['address-foreign', 'address-granted'],
-      },
-    ]);
+    // The function decides inside Core's page: the total counts only what the caller may see.
+    expect(response.total).toBe(3);
+    expect(asked.every(({ principalId, sqlFunction }) => principalId === me && sqlFunction === ADDRESS_FUNCTION)).toBe(
+      true,
+    );
+    expect(world.counts.pageStatements).toBe(1);
     const suggestions = yield* world.search.suggest({ now, scope }, 'kanc');
     expect(hitIds(suggestions.suggestions)).toEqual(['address-granted', 'party-mine', 'product-visible']);
 
-    // An owner that admits nothing leaves no trace of its candidates.
-    const denied = recordingWorld(
-      store,
-      { ...allowedLists, [ADDRESS_LIST]: { outcome: 'ALLOWED' } },
-      { catalog: addressCatalog, owners: recordingOwner(new Set()).owners },
+    // A function that names nothing leaves no trace of the unit's records, counts included.
+    const hiddenStore = yield* corpusOf(
+      addressSlots,
+      [addressUnit],
+      addressEntries,
+      [],
+      recordingOwnerFunction(new Set()).ownerVisible,
     );
+    const denied = recordingWorld(hiddenStore, { [ADDRESS_LIST]: { outcome: 'ALLOWED' } }, { catalog: addressCatalog });
     const hidden = yield* discover(denied, scope, 'Ostrava');
     expect(hidden.results).toEqual([]);
-    expect('total' in hidden).toBe(false);
+    expect(hidden.total).toBe(0);
   }),
 );
 
-it.effect('an owner that cannot answer makes the discovery unavailable, never a wider page', () =>
-  Effect.gen(function* ownerUnavailable() {
-    const store = yield* corpusOf(addressSlots, [addressUnit], addressEntries);
-    const world = recordingWorld(
-      store,
-      { [ADDRESS_LIST]: { outcome: 'ALLOWED' } },
-      {
-        catalog: addressCatalog,
-        owners: { visible: () => Effect.fail(new ShellProviderUnavailableError({ cause: { kind: 'owner' } })) },
+/* ------------------------------------------------------------------------------------------------ */
+/* The staff search fast path: a kept caller admission, fenced per search                           */
+/* ------------------------------------------------------------------------------------------------ */
+
+/**
+ * A world of the fast path over the in-memory corpus: the access gate's answers and the tenant's access intent
+ * generation can change between searches, as an access write changes both in one commit. The fence port observes the
+ * generation and refuses a warm settlement under any other; the governed read is the module's own `{ run }` read.
+ */
+/** What a fast path world records and lets a test change between searches. */
+interface FastWorldState {
+  answers: GateAnswers;
+  decisions: number;
+  readonly evidence: StaffSearchEvidenceRow[];
+  generation: number;
+}
+
+type GateAnswers = NonNullable<NonNullable<Parameters<typeof makeTestAccessDecision>[0]>['answers']>;
+
+/** The runtime's own answer to an aborted transaction is a retryable unavailable read. */
+const unavailableRead = () => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'aborted' });
+
+const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
+  const evidence: StaffSearchEvidenceRow[] = [];
+  const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1 };
+  const access: Pick<AccessDecisionService, 'listMany'> = {
+    listMany: (input) =>
+      Effect.suspend(() => {
+        state.decisions += 1;
+        return makeTestAccessDecision({ answers: state.answers }).listMany(input);
+      }),
+  };
+  const admission = makeOntosSearchAdmission({
+    access,
+    catalog: installedCatalog,
+    moduleStates: allActive,
+    release: ontosSearchRelease,
+  });
+  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(store) });
+  const fence: OntosSearchAccessFence = {
+    read: () =>
+      Effect.sync(() => ({
+        digest: String(state.generation),
+        nextEdge: Option.none(),
+        observedAt: DateTime.fromDateUnsafe(now),
+        ready: true,
+      })),
+    settle: ({ basis, row }) =>
+      basis.digest === String(state.generation)
+        ? Effect.sync(() => {
+            state.evidence.push(row);
+          })
+        : Effect.fail(new StaffAccessFenceRefused({ reason: 'stale' })),
+  };
+  const fast = ontosSearchFastPathOver(fence, pages);
+  const governed = (request: OntosSearchFastRequest, sink: Parameters<typeof runOntosSearch>[1]) => {
+    const { correlationId, principal: _principal, ...input } = request;
+    const context = {
+      execution: {
+        compositionRevision: revision,
+        identity: { _tag: 'Request', via: 'person' } as const,
+        operationKey: 'core.shell.search',
+        owningModuleKey: 'core.shell',
       },
+      scope: { ...scope, correlationId },
+      transaction: <A, E, R>(
+        body: (
+          services: { readonly admission: typeof admission; readonly now: Date },
+          facts: TransactionFacts,
+        ) => Effect.Effect<A, E, R>,
+      ): Effect.Effect<A, E | TransactionAborted, R> =>
+        body({ admission, now }, { operationAt: DateTime.fromDateUnsafe(now), sequence: 1 }),
+    };
+    return runOntosSearch(pages, sink)(input, context).pipe(
+      Effect.map(({ result }) => result),
+      Effect.catchTag('TransactionAborted', () => Effect.fail(unavailableRead())),
     );
-    const failure = yield* Effect.flip(discover(world, scope, QUERY));
-    expect(refusalCode(failure)).toBe('not-refused');
+  };
+  let sequence = 0;
+  const request = (
+    input: { readonly purpose?: 'suggestions'; readonly query: string },
+    principal: OperationalScope = scope,
+  ): OntosSearchFastRequest => {
+    sequence += 1;
+    const caller = { compositionRevision: revision, correlationId: `fast-path-${String(sequence)}`, principal };
+    return input.purpose === undefined
+      ? { ...caller, query: input.query }
+      : { ...caller, purpose: input.purpose, query: input.query };
+  };
+  return {
+    /** The answer the governed read alone gives now, keeping nothing. */
+    cold: (input: Parameters<typeof request>[0]) => governed(request(input), NO_SINK),
+    /** The answer through the fast path for a session that saved another company than the read decides in. */
+    searchSaving: (input: Parameters<typeof request>[0], saved: OperationalScope) =>
+      fast.search(request(input, saved), (cold) => governed(cold, fast.sink)),
+    /** The answer through the fast path. */
+    search: (input: Parameters<typeof request>[0]) => fast.search(request(input), (cold) => governed(cold, fast.sink)),
+    state,
+  };
+};
+
+it.effect('a warm search answers what the cold read answers, without asking the access engine', () =>
+  Effect.gen(function* warmEqualsCold() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+
+    const first = yield* world.search({ query: QUERY });
+    expect(world.state.decisions).toBe(1);
+    const warm = yield* world.search({ query: QUERY });
+    const warmSuggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
+    // Kept: the warm searches asked the engine nothing and wrote one evidence row each.
+    expect(world.state.decisions).toBe(1);
+    expect(world.state.evidence.map(({ resultCount }) => resultCount)).toEqual([
+      resultsOf(warm).length,
+      resultsOf(warmSuggestions).length,
+    ]);
+    expect(warm).toEqual(first);
+    expect(warm).toEqual(yield* world.cold({ query: QUERY }));
+    expect(warmSuggestions).toEqual(yield* world.cold({ purpose: 'suggestions', query: 'kanc' }));
+  }),
+);
+
+it.effect('an access write is honored by the very next search: a revoked or removed role finds nothing it lost', () =>
+  Effect.gen(function* revocationSeenNext() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const before = yield* world.search({ query: QUERY });
+    yield* world.search({ query: QUERY });
+    expect(hitIds(resultsOf(before))).toEqual(['party-mine', 'product-visible']);
+
+    // The Party list read is revoked: the write advances the generation in its own commit.
+    world.state.answers = { [CATALOG_LIST]: { outcome: 'ALLOWED' } };
+    world.state.generation += 1;
+    const evidenceBefore = world.state.evidence.length;
+    const revoked = yield* world.search({ query: QUERY });
+    expect(hitIds(resultsOf(revoked))).toEqual(['product-visible']);
+    expect('total' in revoked && revoked.total).toBe(1);
+    expect(revoked).toEqual(yield* world.cold({ query: QUERY }));
+    // The stale warm attempt released and wrote nothing; the cold read decided again.
+    expect(world.state.evidence).toHaveLength(evidenceBefore);
+    expect(world.state.decisions).toBe(3);
+
+    // The role is removed entirely: nothing is found, and nothing is counted.
+    world.state.answers = {};
+    world.state.generation += 1;
+    const removed = yield* world.search({ query: QUERY });
+    expect(resultsOf(removed)).toEqual([]);
+    expect('total' in removed && removed.total).toBe(0);
+    const suggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
+    expect(resultsOf(suggestions)).toEqual([]);
+  }),
+);
+
+it.effect('an admission decided in another company than the session saved is never kept for it', () =>
+  Effect.gen(function* anotherCompany() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    // The session saved a company the cold decision did not select: every search decides again.
+    const saved = { ...scope, legalEntityId: '30000000-0000-4000-8000-000000000099' };
+    yield* world.searchSaving({ query: QUERY }, saved);
+    yield* world.searchSaving({ query: QUERY }, saved);
+    expect(world.state.decisions).toBe(2);
+    expect(world.state.evidence).toEqual([]);
   }),
 );

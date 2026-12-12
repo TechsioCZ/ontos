@@ -50,6 +50,7 @@ import {
 import { ShellResourceServicesFactory } from './shell-resources.ts';
 import { compileShellSearchPresentation } from './shell-search-presentation.ts';
 import type { ShellProviderAssertionIssuer, ShellResourceGateways } from './shell-resources.ts';
+import type { OntosSearchFastRequest } from '../ontos-search/fast-path.ts';
 
 type MutableModuleTargetSelector = {
   -readonly [Key in keyof ShellModuleTargetSelector]: ShellModuleTargetSelector[Key];
@@ -63,6 +64,11 @@ interface ShellReadRequest {
 export type ShellScopedModuleStateFactory = (
   transaction: Parameters<typeof makeTenantModuleStateService>[0]['executor'],
 ) => TenantModuleStateServiceContract;
+
+/** A search request whose company selection is decided only when the fast path cannot answer from its memo. */
+type ShellSearchRequest<E> = ShellReadRequest & {
+  readonly decide: Effect.Effect<TrustedPrincipalContext, E>;
+};
 
 export interface ShellGovernedReadsService {
   readonly composition: (input: ShellReadRequest) => Effect.Effect<ShellComposition, ReadCoreError>;
@@ -78,13 +84,18 @@ export interface ShellGovernedReadsService {
   readonly resourceDetail: (
     input: ShellReadRequest & { readonly ref: ResourceRef },
   ) => Effect.Effect<ShellResourceResponse, ReadCoreError>;
-  readonly search: (
-    input: ShellReadRequest & OntosSearchReadInput,
-  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
-  /** The typeahead form of the same governed search read. */
-  readonly suggestions: (
-    input: ShellReadRequest & OntosSearchSuggestionsReadInput,
-  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
+  /**
+   * One staff search through the fast path: `principal` is the caller in the company its session saved (the memo
+   * key), and `decide` decides the session's company selection, which only the cold path runs before the governed
+   * read (`ontos-search/fast-path.ts`).
+   */
+  readonly search: <E>(
+    input: ShellSearchRequest<E> & OntosSearchReadInput,
+  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected | E>;
+  /** The typeahead form of the same search. */
+  readonly suggestions: <E>(
+    input: ShellSearchRequest<E> & OntosSearchSuggestionsReadInput,
+  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected | E>;
   readonly tenantModuleTarget: (
     input: ShellReadRequest & {
       readonly canonicalPath?: string;
@@ -321,7 +332,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
         }),
       ),
     );
-  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages(assertionIssuer));
+  const search = defineOntosSearchRead(searchServiceFactory, searchFactory.pages, searchFactory.fastPath.sink);
   // Catalog and SpiceDB decisions run before and after the governed-read transaction; it holds tenant data only. The
   // frame's search box is decided with the search read's own carrier, so it is offered exactly to who may search.
   const compositionAccess = compositionFactory.access({ ...dependencies, search: search.descriptor });
@@ -603,97 +614,108 @@ export const createShellGovernedReadDefinitionsLayer = (
   ]
 ) => Layer.effect(ShellGovernedReadDefinitions, makeRegistrations(gateways, assertionIssuer, scopedModuleStateFactory));
 
+/** The cold path of a staff search: decide the session's company selection, then run the governed read under it. */
+const decidedSearch =
+  <A, F, E>(
+    governed: (request: OntosSearchFastRequest) => Effect.Effect<A, F>,
+    decide: Effect.Effect<TrustedPrincipalContext, E>,
+  ) =>
+  (cold: OntosSearchFastRequest) =>
+    decide.pipe(Effect.flatMap((principal) => governed({ ...cold, principal })));
+
 export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRegistrationSet) =>
   Layer.effect(
     ShellGovernedReads,
-    ReadRuntime.pipe(
-      Effect.map((runtime) => ({
-        composition: (request) =>
-          runtime.runRead({
-            input: {},
-            principal: request.principal,
-            registration: registrations.composition,
-            transport: { correlationId: request.correlationId },
-          }),
-        moduleTarget: (request) => {
-          const input: MutableModuleTargetSelector = {};
-          if (request.compositionRevision !== undefined) {
-            input.compositionRevision = request.compositionRevision;
-          }
-          if (request.canonicalPath !== undefined) {
-            input.canonicalPath = request.canonicalPath;
-          }
-          if (request.entrypointKey !== undefined) {
-            input.entrypointKey = request.entrypointKey;
-          }
-          if (request.moduleId !== undefined) {
-            input.moduleId = request.moduleId;
-          }
-          const transport =
-            request.moduleId === undefined
-              ? { correlationId: request.correlationId }
-              : { correlationId: request.correlationId, targetModuleKey: request.moduleId };
-          return runtime.runRead({
-            input,
-            principal: request.principal,
-            registration: registrations.moduleTarget,
-            transport,
-          });
-        },
-        resourceDetail: (request) =>
-          runtime.runRead({
-            input: request.ref,
-            principal: request.principal,
-            registration: registrations.resourceDetail,
-            transport: {
-              correlationId: request.correlationId,
-              targetModuleKey: request.ref.moduleId,
-              targetResourceId: request.ref.resourceId,
-              targetResourceType: request.ref.resourceType,
-            },
-          }),
-        search: (request) =>
+    Effect.all([ReadRuntime, OntosSearchFactory], { concurrency: 1 }).pipe(
+      Effect.map(([runtime, searchFactory]) => {
+        // The governed search read: the staff fast path's cold path (`ontos-search/fast-path.ts`).
+        const governedSearch = (request: OntosSearchFastRequest) =>
           runtime.runRead({
             input: Struct.omit(request, ['correlationId', 'principal']),
             principal: request.principal,
             registration: registrations.search,
             transport: { correlationId: request.correlationId },
-          }),
-        suggestions: (request) =>
-          runtime.runRead({
-            input: Struct.omit(request, ['correlationId', 'principal']),
-            principal: request.principal,
-            registration: registrations.search,
-            transport: { correlationId: request.correlationId },
-          }),
-        // A verified tenant session without a selected company uses the tenant-only registration, which admits only
-        // an explicitly opted-in page and gates its module by a genuine tenant `module.access` permission.
-        tenantModuleTarget: (request) => {
-          const input: MutableModuleTargetSelector = {};
-          if (request.compositionRevision !== undefined) {
-            input.compositionRevision = request.compositionRevision;
-          }
-          if (request.canonicalPath !== undefined) {
-            input.canonicalPath = request.canonicalPath;
-          }
-          if (request.entrypointKey !== undefined) {
-            input.entrypointKey = request.entrypointKey;
-          }
-          if (request.moduleId !== undefined) {
-            input.moduleId = request.moduleId;
-          }
-          const transport =
-            request.moduleId === undefined
-              ? { correlationId: request.correlationId }
-              : { correlationId: request.correlationId, targetModuleKey: request.moduleId };
-          return runtime.runRead({
-            input,
-            principal: request.principal,
-            registration: registrations.tenantModuleTarget,
-            transport,
           });
-        },
-        tenantModuleTargetCarrier: registrations.tenantModuleTarget.descriptor,
-      })),
+        // A caller's next searches are answered from its kept admission; the cold path decides the company
+        // selection, then runs the governed read.
+        const fastSearch = <E>({ decide, ...request }: ShellSearchRequest<E> & OntosSearchFastRequest) =>
+          searchFactory.fastPath.search(request, decidedSearch(governedSearch, decide));
+        return {
+          composition: (request) =>
+            runtime.runRead({
+              input: {},
+              principal: request.principal,
+              registration: registrations.composition,
+              transport: { correlationId: request.correlationId },
+            }),
+          moduleTarget: (request) => {
+            const input: MutableModuleTargetSelector = {};
+            if (request.compositionRevision !== undefined) {
+              input.compositionRevision = request.compositionRevision;
+            }
+            if (request.canonicalPath !== undefined) {
+              input.canonicalPath = request.canonicalPath;
+            }
+            if (request.entrypointKey !== undefined) {
+              input.entrypointKey = request.entrypointKey;
+            }
+            if (request.moduleId !== undefined) {
+              input.moduleId = request.moduleId;
+            }
+            const transport =
+              request.moduleId === undefined
+                ? { correlationId: request.correlationId }
+                : { correlationId: request.correlationId, targetModuleKey: request.moduleId };
+            return runtime.runRead({
+              input,
+              principal: request.principal,
+              registration: registrations.moduleTarget,
+              transport,
+            });
+          },
+          resourceDetail: (request) =>
+            runtime.runRead({
+              input: request.ref,
+              principal: request.principal,
+              registration: registrations.resourceDetail,
+              transport: {
+                correlationId: request.correlationId,
+                targetModuleKey: request.ref.moduleId,
+                targetResourceId: request.ref.resourceId,
+                targetResourceType: request.ref.resourceType,
+              },
+            }),
+          search: fastSearch,
+          suggestions: fastSearch,
+          // A verified tenant session without a selected company uses the tenant-only registration, which admits only
+          // an explicitly opted-in page and gates its module by a genuine tenant `module.access` permission.
+          tenantModuleTarget: (request) => {
+            const input: MutableModuleTargetSelector = {};
+            if (request.compositionRevision !== undefined) {
+              input.compositionRevision = request.compositionRevision;
+            }
+            if (request.canonicalPath !== undefined) {
+              input.canonicalPath = request.canonicalPath;
+            }
+            if (request.entrypointKey !== undefined) {
+              input.entrypointKey = request.entrypointKey;
+            }
+            if (request.moduleId !== undefined) {
+              input.moduleId = request.moduleId;
+            }
+            const transport =
+              request.moduleId === undefined
+                ? { correlationId: request.correlationId }
+                : { correlationId: request.correlationId, targetModuleKey: request.moduleId };
+            return runtime.runRead({
+              input,
+              principal: request.principal,
+              registration: registrations.tenantModuleTarget,
+              transport,
+            });
+          },
+          tenantModuleTargetCarrier: registrations.tenantModuleTarget.descriptor,
+        };
+      }),
     ),
   );

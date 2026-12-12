@@ -24,6 +24,8 @@ import {
   SymmyJobExecutionStoreError,
   projectSymmyExecutionJob,
 } from '../../src/persistence/symmy-job-execution-store.ts';
+import { symmyStaffIndexedExecutionStore } from '../../src/services/symmy-job-execution-persistence.service.ts';
+import { symmyJobStaffIndexEntry } from '../../src/services/symmy-staff-index.service.ts';
 import {
   collectSymmyWorkerDefectFrames,
   makeSymmyJobWorker,
@@ -469,6 +471,8 @@ const harness = () => {
         return true;
       }),
   };
+  /** The staff entry writer of an indexed store; absent, the store indexes nothing. */
+  let staffEntries: ((saved: SymmyExecutionJob) => Effect.Effect<void>) | undefined;
   const tenantScope = {
     run: <Failure, Requirements>(
       _context: OutboxWorkerHandlerContext,
@@ -508,7 +512,9 @@ const harness = () => {
           Effect.flatMap((worker) => worker.execute(payload, workerContext)),
           Effect.provideService(SymmyEffectAdapters, { adapters }),
           Effect.provideService(SymmyWorkerIdentity, identity),
-          Effect.provideService(SymmyJobExecutionPersistence, { storeFor: () => store }),
+          Effect.provideService(SymmyJobExecutionPersistence, {
+            storeFor: () => (staffEntries === undefined ? store : symmyStaffIndexedExecutionStore(store, staffEntries)),
+          }),
           Effect.provideService(OutboxWorkerTenantScope, tenantScope),
           Effect.provideService(SymmyJobNotification, { deliver: deliverNotification }),
           Effect.provideService(SymmyJobNotificationStore, {
@@ -557,6 +563,9 @@ const harness = () => {
     },
     routeEligible: (value: boolean) => {
       routeEligible = value;
+    },
+    staffEntries: (value: (saved: SymmyExecutionJob) => Effect.Effect<void>) => {
+      staffEntries = value;
     },
     systemEligible: (value: boolean) => {
       systemEligible = value;
@@ -1223,6 +1232,39 @@ describe('Symmy durable execution and original-effect recovery', () => {
       yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
       expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId, effectId]);
       expect(fixture.job().effects.map(({ state }) => state)).toEqual(['indeterminate', 'settled']);
+    }),
+  );
+
+  it.effect('rewrites the job staff entry with the status every execution transition left, in that transition', () =>
+    Effect.gen(function* staffEntryFollowsTransitions() {
+      const fixture = harness();
+      fixture.replaceJob({
+        ...initialJob,
+        effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+      });
+      const statuses: string[] = [];
+      fixture.staffEntries((saved) =>
+        projectSymmyExecutionJob(saved).pipe(
+          Effect.tap((projection) =>
+            Effect.sync(() => {
+              const entry = symmyJobStaffIndexEntry({
+                jobId: saved.jobId,
+                legalEntityId: Option.none(),
+                partnerPrincipalId: saved.originalPrincipalId,
+                routeKey: saved.routeKey,
+                status: projection.phase,
+                version: 1,
+              });
+              statuses.push(entry.fields.status?.value ?? '');
+            }),
+          ),
+          Effect.asVoid,
+          Effect.orDie,
+        ),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      // Each claim and each settlement rewrote the entry from the job it left; the last one is the settled job.
+      expect(statuses).toEqual(['running', 'running', 'running', 'completed all']);
     }),
   );
 

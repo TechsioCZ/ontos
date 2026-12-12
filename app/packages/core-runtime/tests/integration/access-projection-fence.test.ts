@@ -953,7 +953,10 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
         yield* bootstrapTenant(tenantId);
         // A sweep is healing the tenant: its fence is held under a live lease while the deploy activates the catalog.
         yield* plantDeadHolder(admin, tenantId, { journalAge: '1 second', lease: '5 minutes' });
-        const activation = yield* activateCatalogRelease({ modules: deployment }).pipe(Effect.orDie, Effect.forkChild);
+        const activation = yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(
+          Effect.orDie,
+          Effect.forkChild,
+        );
         yield* Effect.sleep('3 seconds');
         yield* holderReleases(admin, tenantId);
         const activated = yield* Fiber.join(activation);
@@ -1054,6 +1057,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
           const activated = yield* activateCatalogRelease({
             busyFenceBudget: Duration.seconds(3),
             modules: deployment,
+            retired: [],
           }).pipe(Effect.orDie);
           const tenant = activated.tenants.find((entry) => entry.tenantId === tenantId);
           expect(tenant?.outcome).toBe('deferred');

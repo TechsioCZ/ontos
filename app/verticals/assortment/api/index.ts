@@ -59,6 +59,9 @@ import {
   assortmentOwnerAuthorizationOverlayLive,
 } from '../src/services/assortment-currentness.ts';
 import { AssortmentProposedOwnerCurrentness } from '../src/services/assortment-proposed-owner-currentness.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { stableRuleStaffIndexUnit } from '../src/search/stable-rule.staff-index.ts';
+import { assortmentStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 // <generated-governed-http-handler-support-imports>
 import {
   ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive,
@@ -72,6 +75,8 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { applicabilityBindingDetailReadApiLive } from './applicability-binding-detail-read-server.ts';
+import { closedAssortmentBoundaryDetailReadApiLive } from './closed-assortment-boundary-detail-read-server.ts';
 import { configurationReadApiLive } from './configuration-read-server.ts';
 import { createApplicabilityBindingActionApiLive } from './create-applicability-binding-action-server.ts';
 import { createClosedAssortmentBoundaryActionApiLive } from './create-closed-assortment-boundary-action-server.ts';
@@ -88,7 +93,9 @@ import { purchaseReadApiLive } from './purchase-read-server.ts';
 import { replaceApplicabilityBindingActionApiLive } from './replace-applicability-binding-action-server.ts';
 import { replaceClosedAssortmentBoundaryActionApiLive } from './replace-closed-assortment-boundary-action-server.ts';
 import { retireRuleActionApiLive } from './retire-rule-action-server.ts';
+import { ruleRevisionDetailReadApiLive } from './rule-revision-detail-read-server.ts';
 import { sealGuestDiscoveryCoverageReadApiLive } from './seal-guest-discovery-coverage-read-server.ts';
+import { stableRuleDetailReadApiLive } from './stable-rule-detail-read-server.ts';
 import { storefrontProductListingReadApiLive } from './storefront-product-listing-read-server.ts';
 import { storefrontProductVisibilityReadApiLive } from './storefront-product-visibility-read-server.ts';
 import { verifyGuestDiscoveryCoverageReadApiLive } from './verify-guest-discovery-coverage-read-server.ts';
@@ -137,6 +144,15 @@ const assortmentReadinessLayer = HttpApiBuilder.group(assortmentApi, 'foundation
 );
 
 const assortmentDatabaseConfigLive = makeDatabaseConfigLive(ASSORTMENT_REQUEST_IDENTITY);
+
+/**
+ * Assortment's OntOS Search staff writers: every Action that writes a Rule, Rule Revision, Binding or Boundary writes
+ * its entry in its own transaction, as Assortment's own writer only (the Assortment request identity).
+ */
+const assortmentStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: assortmentStaffSearchDeployment,
+  writerModuleKey: stableRuleStaffIndexUnit.writerModuleKey,
+});
 
 const compositionHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
@@ -297,6 +313,8 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
       GovernedReadLayer.provide(governedActionRuntimeLive),
     ),
     // <generated-governed-http-handler-layers>
+    applicabilityBindingDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    closedAssortmentBoundaryDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     configurationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     createApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -313,7 +331,9 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     replaceApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     replaceClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     retireRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    ruleRevisionDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sealGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    stableRuleDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductListingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -329,6 +349,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
         databaseIdentitiesLive,
         // Commitment confirmation issuance signs its confirmation with Crypto inside the handler's Action execution.
         nodeCryptoLayer,
+        assortmentStaffWritersLive,
       ),
     ),
     Layer.orDie,

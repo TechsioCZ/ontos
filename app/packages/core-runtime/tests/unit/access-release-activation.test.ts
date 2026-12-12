@@ -273,7 +273,7 @@ describe('the deployment release', () => {
   const modules = [moduleOf('alpha.ledger'), moduleOf('beta.ledger')];
 
   it('declares every module of the deployment, installed anywhere or not', () => {
-    const deployment = Result.getOrThrow(buildDeploymentCatalogRelease({ modules, publishedAt: at }));
+    const deployment = Result.getOrThrow(buildDeploymentCatalogRelease({ modules, publishedAt: at, retired: [] }));
     expect(deployment.entries.map(({ key }) => key)).toEqual(['alpha.ledger.record.read', 'beta.ledger.record.read']);
     // The initial release of one tenant still publishes only what that tenant installed.
     const installed = Result.getOrThrow(
@@ -395,5 +395,63 @@ describe('a tenant following the newest release', () => {
   it('names one release actor per tenant', () => {
     expect(releaseActorId(tenantId)).toBe(releaseActorId(tenantId));
     expect(releaseActorId(tenantId)).not.toBe(releaseActorId(uid(9)));
+  });
+});
+
+describe('declared retirement', () => {
+  const retirement = {
+    key: CapabilityKeySchema.make(APPROVE),
+    moduleKey: ModuleKeySchema.make(MODULE),
+    reason: 'Approval moved into the invoice workflow',
+    retiredIn: 'test',
+  };
+  const retiring = (() => {
+    const entries = second.entries.filter(({ key }) => key !== APPROVE);
+    const digest = catalogReleaseDigest(entries, [retirement]);
+    return {
+      digest,
+      entries,
+      id: catalogReleaseId(digest),
+      publishedAt: at,
+      retired: [retirement],
+    } satisfies CatalogSnapshot;
+  })();
+
+  it('succeeds the release that declared a capability it retires, and only that capability', () => {
+    const published = new Set([first.digest, second.digest]);
+    expect(
+      orderCatalogRelease({ candidate: retiring, newest: Option.some(second), publishedDigests: published }),
+    ).toEqual(PublishOrdering.make({}));
+    const undeclared = releaseOf([...second.entries.filter(({ key }) => key !== APPROVE), entry(VOID)]);
+    expect(
+      orderCatalogRelease({ candidate: undeclared, newest: Option.some(second), publishedDigests: published }),
+    ).toEqual(NotASuccessorOrdering.make({ uncoveredKeys: [CapabilityKeySchema.make(APPROVE)] }));
+  });
+
+  it('identifies a release by its retirements too, and keeps a release without one as it was', () => {
+    expect(retiring.digest).not.toBe(releaseOf(retiring.entries).digest);
+    expect(catalogReleaseDigest(second.entries, [])).toBe(second.digest);
+  });
+
+  it('removes the cells of a retired capability from the preset and from every other role, adding nothing else', () => {
+    const preset = presetRole(cellsOf(second), second, {
+      createdBy: PrincipalIdSchema.make(releaseActorId(tenantId)),
+      revision: 2,
+    });
+    const custom = role({ cells: cellsOf(second), id: 20, pinned: second, provenance: 'customer_changed' });
+    const untouched = role({ cells: cellsOf(first), id: 30, pinned: first, provenance: 'manual' });
+    const result = plan([preset, custom, untouched], retiring, [first, second]);
+    const presetEdit = Option.getOrThrow(result.presetEdit);
+    expect(presetEdit.addedCells).toEqual([]);
+    expect(presetEdit.removedCells.map(({ capabilityKey }) => capabilityKey)).toEqual([APPROVE, APPROVE]);
+    expect(result.retirementEdits.map(({ catalogSnapshotId, edit }) => [catalogSnapshotId, edit.roleId])).toEqual([
+      [second.id, custom.role.id],
+    ]);
+    const [retired] = result.retirementEdits;
+    expect(retired?.edit.addedCells).toEqual([]);
+    expect(retired?.edit.cells.some(({ capabilityKey }) => capabilityKey === APPROVE)).toBe(false);
+    expect(result.inertKeys).toEqual([]);
+    // The retirement is applied, never offered as Novinky to adopt.
+    expect(result.items.some(({ capabilityKey }) => capabilityKey === APPROVE)).toBe(false);
   });
 });

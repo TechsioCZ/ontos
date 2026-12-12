@@ -93,7 +93,7 @@ const deployedModules = Effect.gen(function* readDeployedCatalog() {
 });
 
 const releaseOf = (modules: readonly AccessCatalogModule[]): CatalogSnapshot =>
-  Result.getOrThrow(buildDeploymentCatalogRelease({ modules, publishedAt: EPOCH }));
+  Result.getOrThrow(buildDeploymentCatalogRelease({ modules, publishedAt: EPOCH, retired: [] }));
 
 /**
  * The older deployment, deterministically: whole descriptors leave the catalog from the last key backwards, each
@@ -298,7 +298,10 @@ it.layer(nativeServices, { excludeTestServices: true })('access catalog release 
           }
 
           // The real clock: this suite excludes the test services, so the wall time is the activation's own.
-          const [elapsed, report] = yield* activateCatalogRelease({ modules: full }).pipe(Effect.orDie, Effect.timed);
+          const [elapsed, report] = yield* activateCatalogRelease({ modules: full, retired: [] }).pipe(
+            Effect.orDie,
+            Effect.timed,
+          );
           const elapsedMillis = Duration.toMillis(elapsed);
 
           expect(report.ordering).toEqual(PublishOrdering.make({}));

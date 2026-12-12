@@ -61,7 +61,7 @@ import type { ShellInstalledCatalog } from '../../api/modules/installed-module-c
 import type { ShellGovernedReadsService } from '../../api/modules/shell-governed-reads.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeContextAccessDouble } from '../support/context-access-double.ts';
-import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import { makeAuthenticationServiceDouble, makeShellSessionRead } from '../support/impersonation-service-doubles.ts';
 import { tenantModuleTargetTestCarrier } from '../support/tenant-module-target-carrier.ts';
 
 const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -112,7 +112,10 @@ const failedSearch = Effect.fn('test.failedSearch')(function* failedSearch(failu
       Layer.mergeAll(
         Layer.succeed(
           AuthenticationService,
-          makeAuthenticationServiceDouble({ resolveShellContext: () => Effect.succeed(authenticated) }),
+          makeAuthenticationServiceDouble({
+            readShellSession: () => Effect.succeed(makeShellSessionRead(authenticated)),
+            resolveShellContext: () => Effect.succeed(authenticated),
+          }),
         ),
         Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
         Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
@@ -155,6 +158,7 @@ const searchHttpResponse = Effect.fn('test.searchHttpResponse')(function* search
     Layer.succeed(
       AuthenticationService,
       makeAuthenticationServiceDouble({
+        readShellSession: () => Effect.succeed(makeShellSessionRead(scenario?.authenticated ?? authenticated)),
         resolveShellContext: () => Effect.succeed(scenario?.authenticated ?? authenticated),
       }),
     ),

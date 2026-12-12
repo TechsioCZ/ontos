@@ -13,7 +13,10 @@ import {
   searchStructuredTypoTerms,
   searchStructuredUnits,
 } from '../../../db/schema.ts';
-import { isCoreSearchStaffCanonicalUuid } from '../../foundation/contracts.ts';
+import {
+  CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN,
+  isCoreSearchStaffCanonicalUuid,
+} from '../../foundation/contracts.ts';
 import type { CoreSearchStaffUnitInput } from '../../foundation/contracts.ts';
 import { STRUCTURED_MEMBER_LEXEME_NAMESPACES } from '../build.ts';
 import { isCoreSearchPostgresText } from '../contracts.ts';
@@ -118,6 +121,11 @@ export interface StructuredSqlAuthorizedUnit {
   readonly hiddenTitle: boolean;
   readonly hiddenWeightClasses: readonly CoreSearchWeightClass[];
   readonly legalEntityIds: readonly string[];
+  /**
+   * An owner-checked unit's visibility function and the principal it is asked for: an entry is
+   * admitted only when the function names its record (`CoreSearchStaffOwnerVisibility`).
+   */
+  readonly owner?: { readonly principalId: string; readonly sqlFunction: string };
   readonly predicate: ListAccessPredicate;
   /** The unit serves the decision only while it is registered under exactly this fingerprint. */
   readonly registrationFingerprint: string;
@@ -557,9 +565,23 @@ const coverageSql = (unit: StructuredSqlAuthorizedUnit): SQL => {
 };
 
 /**
+ * The owner's visibility of entry `e` of an owner-checked unit: its record is one the owner's function
+ * names for the principal, evaluated once per statement (an uncorrelated init plan) in the statement's
+ * snapshot. A name outside the function grammar admits nothing.
+ */
+const ownerVisibleSql = ({ principalId, sqlFunction }: NonNullable<StructuredSqlAuthorizedUnit['owner']>): SQL => {
+  if (!CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN.test(sqlFunction)) {
+    return SQL_FALSE;
+  }
+  const [schema = '', name = ''] = sqlFunction.split('.');
+  return sql`e.resource_id = any(array(select f.record_id from ${sql.identifier(schema)}.${sql.identifier(name)}(${principalId}::uuid) f(record_id)))`;
+};
+
+/**
  * Authorized unit `unit` admits entry `e` of unit `u`: the same identity registered under exactly
  * the registration the decision was taken under (`coreSearchStaffRegisteredAuthorization`), the
- * company coverage and the row predicate. A unit without company coverage admits nothing.
+ * company coverage, the row predicate and, for an owner-checked unit, the owner's visibility function.
+ * A unit without company coverage admits nothing.
  */
 const admitsSql = (unit: StructuredSqlAuthorizedUnit): SQL =>
   structuredSqlAll([
@@ -567,6 +589,7 @@ const admitsSql = (unit: StructuredSqlAuthorizedUnit): SQL =>
     sql`u.registration_fingerprint = ${unit.registrationFingerprint}::text`,
     coverageSql(unit),
     listAccessSql(unit.predicate),
+    ...(unit.owner === undefined ? [] : [ownerVisibleSql(unit.owner)]),
   ]);
 
 /** The hidden mask of one authorized unit. */

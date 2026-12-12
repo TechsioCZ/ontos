@@ -41,9 +41,10 @@ it.effect('observes an active Product and verifies the exact current revision', 
         read: () => Effect.succeed(Option.some({ lifecycle: 'ACTIVE', productRevision: 18 })),
       }),
     ).toEqual({ operation: 'VERIFY_CURRENT', status: 'STALE' });
+    // No ACTIVE Product of the Tenant is a decided answer, never a transient one.
     expect(yield* readAssortmentProductCurrent(observe, tenantId, { read: () => Effect.succeedNone })).toEqual({
       operation: 'OBSERVE',
-      status: 'UNAVAILABLE',
+      status: 'NOT_ACTIVE',
     });
   }),
 );

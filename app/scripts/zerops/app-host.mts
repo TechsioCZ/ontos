@@ -17,7 +17,15 @@ import {
   readContainerMemoryBytes,
 } from './heap-limits.mts';
 import { withKeepAlive } from './http-keep-alive.mts';
-import { httpProcessesFor, readContainerCores, replicasOf, sharedPoolCap } from './http-processes.mts';
+import {
+  httpProcessesFor,
+  balanceProcesses,
+  processPort,
+  readContainerCores,
+  replicasOf,
+  sharedPoolCap,
+} from './http-processes.mts';
+import type { ProcessBalancer } from './http-processes.mts';
 import { compositionSnapshotResponse } from './composition-source-response.mts';
 import {
   HOST_REFUSAL_LOG_WINDOW,
@@ -1983,6 +1991,7 @@ export const hostApplication = <Failure, Requirements>(
   loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
   refusals: HostRefusalLog,
   drain: SupersedeDrain,
+  processes: { readonly owners: ProcessBalancer; readonly shell: ProcessBalancer },
 ) => {
   const forwardDispatcher = new Agent({
     bodyTimeout: 0,
@@ -2025,7 +2034,7 @@ export const hostApplication = <Failure, Requirements>(
       yield* refusals.tally('unroutedModulePath');
       return HttpServerResponse.empty({ status: 404 });
     }
-    const { path: upstreamPath, port } = route.value;
+    const { path: upstreamPath, port: unitPort } = route.value;
     // While Core refuses this release (its authority drains, or a newer one just took the row), a request waits for the
     // authority to settle instead of reaching a unit that would answer 503: then it is relayed to the new release, or
     // served here when this one serves again.
@@ -2034,7 +2043,7 @@ export const hostApplication = <Failure, Requirements>(
       return yield* forwardDuringDrain(request, relayed.value, drain, refusals, forwardDispatcher);
     }
     const started = yield* Clock.currentTimeMillis;
-    const report = (problem: RelayFailure, status: number | 'cut') =>
+    const report = (port: number, problem: RelayFailure, status: number | 'cut') =>
       Clock.currentTimeMillis.pipe(
         Effect.flatMap((now) =>
           refusals.record({
@@ -2053,27 +2062,38 @@ export const hostApplication = <Failure, Requirements>(
           }),
         ),
       );
-    const serveHere = relay(
-      request,
-      { headersTimeout: RELAY_HEADERS_TIMEOUT, origin: loopbackOrigin(port), path: upstreamPath },
-      (problem) => report(problem, 'cut'),
-      // An event stream of this release ends once a newer one took over or the host stops, so its browser reconnects;
-      // every other response is cut when the host stops.
-      (eventStream) =>
-        eventStream
-          ? { end: Effect.raceFirst(Deferred.await(drain.superseded), Deferred.await(drain.closing)) }
-          : { cut: Deferred.await(drain.stopping) },
-      Deferred.await(drain.stopping),
-    ).pipe(
-      // Counted while its unit owes the answer: a container that took over reports ready once none waits long.
-      drain.waits.track,
-      Effect.catchTag('RelayFailure', (problem) =>
-        problem.code === 'HOST_STOPPING' || !CONNECT_FAILURES.has(problem.code)
-          ? report(problem, problem.code === 'UND_ERR_HEADERS_TIMEOUT' ? 504 : 502).pipe(
-              Effect.as(mayHaveReachedTarget(problem.code)),
-            )
-          : report(problem, 502).pipe(Effect.as(HttpServerResponse.text('Upstream unavailable\n', { status: 502 }))),
-      ),
+    // A request goes to the process of its unit's set with the fewest in flight, on that process's own port
+    // (http-processes.mts).
+    const relayTo = (port: number) =>
+      relay(
+        request,
+        { headersTimeout: RELAY_HEADERS_TIMEOUT, origin: loopbackOrigin(port), path: upstreamPath },
+        (problem) => report(port, problem, 'cut'),
+        // An event stream of this release ends once a newer one took over or the host stops, so its browser reconnects;
+        // every other response is cut when the host stops.
+        (eventStream) =>
+          eventStream
+            ? { end: Effect.raceFirst(Deferred.await(drain.superseded), Deferred.await(drain.closing)) }
+            : { cut: Deferred.await(drain.stopping) },
+        Deferred.await(drain.stopping),
+      ).pipe(
+        // Counted while its unit owes the answer: a container that took over reports ready once none waits long.
+        drain.waits.track,
+        Effect.catchTag('RelayFailure', (problem) =>
+          problem.code === 'HOST_STOPPING' || !CONNECT_FAILURES.has(problem.code)
+            ? report(port, problem, problem.code === 'UND_ERR_HEADERS_TIMEOUT' ? 504 : 502).pipe(
+                Effect.as(mayHaveReachedTarget(problem.code)),
+              )
+            : report(port, problem, 502).pipe(
+                Effect.as(HttpServerResponse.text('Upstream unavailable\n', { status: 502 })),
+              ),
+        ),
+      );
+    const set = unitPort === SHELL_PORT ? processes.shell : processes.owners;
+    const serveHere = Effect.acquireUseRelease(
+      Effect.sync(set.pick),
+      (replica) => relayTo(processPort(unitPort, replica)),
+      (replica) => Effect.sync(() => set.release(replica)),
     );
     const answer = yield* serveHere;
     // A unit can refuse before the authority watch saw the fence (its last reading is up to 100 ms old). A safe
@@ -2360,6 +2380,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const drain = yield* SupersedeDrains;
   yield* refusals.flush.pipe(Effect.repeat(Schedule.spaced(HOST_REFUSAL_LOG_WINDOW)), Effect.forkScoped);
   yield* HttpServer.serveEffect(hostControlApplication(ready, pointer.load, refusals));
+  // The owner and Shell processes for this container's cores (http-processes.mts); the public port balances the owners'.
+  const cores = yield* readContainerCores;
+  const httpProcesses = httpProcessesFor(cores);
+  const processBalancers = {
+    owners: balanceProcesses(httpProcesses.owners),
+    shell: balanceProcesses(httpProcesses.shell),
+  };
   const publicScope = yield* Scope.make();
   // Closing waits for in-flight requests (the server's graceful shutdown) and happens once, whoever asks first.
   // The public server is made here so the host can stop its listener alone (the drain's end) or close it whole (stop).
@@ -2372,7 +2399,9 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     port: publicPort,
   }).pipe(
     Effect.mapError(() => failure(`public port ${String(publicPort)} could not be opened`)),
-    Effect.flatMap((server) => server.serve(hostApplication(ports, ready, pointer.load, refusals, drain))),
+    Effect.flatMap((server) =>
+      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, processBalancers)),
+    ),
     Scope.provide(publicScope),
     Effect.andThen(Console.log(`[app-host] accepting application traffic on port ${String(publicPort)}`)),
   );
@@ -2398,14 +2427,16 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
 
   // Two sets of processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), and
   // every owner together, so their shared dependencies load once. The owners take every core but one, the Shell one
-  // (http-processes.mts); a set's processes share the units' loopback ports, and only the first runs background work.
+  // (http-processes.mts); a set's processes share the units' loopback ports, only the first runs background work, and
+  // each process also serves its units on its own ports, where the public port sends it its requests.
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
-  const cores = yield* readContainerCores;
-  const httpProcesses = httpProcessesFor(cores);
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
   const replicaEnvironment = (replica: number, processes: number): ChildEnvironment => ({
     ONTOS_BACKGROUND_WORK: replica === 0 ? 'true' : 'false',
     ONTOS_HTTP_PROCESSES: String(processes),
+    ONTOS_OWNER_PROCESSES: String(httpProcesses.owners),
+    ONTOS_PROCESS_REPLICA: String(replica),
+    ONTOS_SHELL_PROCESSES: String(httpProcesses.shell),
     ...Option.match(containerPoolCap, {
       onNone: () => ({}),
       onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, processes)) }),

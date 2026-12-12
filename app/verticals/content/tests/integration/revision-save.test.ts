@@ -6,6 +6,7 @@ import {
   principalId,
 } from '../support/persistence.fixture.ts';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { asc, eq } from 'drizzle-orm';
@@ -396,6 +397,8 @@ describe('save revision on native PostgreSQL', () => {
       expect(Schema.is(ContentUnavailable)(failure)).toBe(true);
       expect(logged).not.toEqual([]);
       expect(inspect([failure, logged], { depth: 20 })).not.toContain(sentinel);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    })
+      .pipe(Effect.scoped, Effect.provide(nativeServices))
+      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 });
