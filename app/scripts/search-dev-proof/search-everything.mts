@@ -6,6 +6,7 @@
  *   node scripts/search-dev-proof/search-everything.mts brand
  *   node scripts/search-dev-proof/search-everything.mts assortment
  *   node scripts/search-dev-proof/search-everything.mts work
+ *   node scripts/search-dev-proof/search-everything.mts commerce
  *   node scripts/search-dev-proof/search-everything.mts codes
  *   node scripts/search-dev-proof/search-everything.mts property
  *   node scripts/search-dev-proof/search-everything.mts existing <label> <query> <resourceId> <visible account keys>
@@ -44,6 +45,12 @@ import {
   CreateBrandPayloadSchema,
   RenameBrandPayloadSchema,
 } from '../../verticals/catalog/shared/actions/brand-mutations.ts';
+import { AssignSkuPayloadSchema } from '../../verticals/catalog/shared/actions/assign-sku.ts';
+import { executeAssignSkuWithAuthorization } from '../../verticals/catalog/src/api/assign-sku-action-client.ts';
+import { CreateProcessingPurposePayloadSchema } from '../../verticals/privacy/shared/actions/create-processing-purpose.ts';
+import { executeCreateProcessingPurposeWithAuthorization } from '../../verticals/privacy/src/api/create-processing-purpose-action-client.ts';
+import { CreatePromotionDraftPayloadSchema } from '../../verticals/promotion/shared/actions/create-promotion-draft.ts';
+import { executeCreatePromotionDraftWithAuthorization } from '../../verticals/promotion/src/api/create-promotion-draft-action-client.ts';
 import { executeCreateBrandWithAuthorization } from '../../verticals/catalog/src/api/create-brand-action-client.ts';
 import { executeRenameBrandWithAuthorization } from '../../verticals/catalog/src/api/rename-brand-action-client.ts';
 import { ApplyCommandPayloadSchema as AgreementsCommandSchema } from '../../verticals/legal-agreements/shared/actions/apply-command.ts';
@@ -915,6 +922,104 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
     }
   });
 
+/**
+ * A Variant by the typed start of its SKU, a Promotion by its name and a Privacy Processing Purpose by its business
+ * code, each created by demo-owner through its owner's Action in OntOS Demo's company. Who must find each is
+ * `SEARCH_EVERYTHING_CATALOG`, `SEARCH_EVERYTHING_PROMOTION` and `SEARCH_EVERYTHING_PRIVACY` (demo-owner by default);
+ * demo-norole and the other Tenant never find them.
+ */
+const commerceProof = ({ config, fallback, session, signed, word }: ProofRun) =>
+  Effect.gen(function* commerce() {
+    const catalog = yield* visibleFor('CATALOG');
+    const promotion = yield* visibleFor('PROMOTION');
+    const privacy = yield* visibleFor('PRIVACY');
+    const runId = yield* newId;
+    const seeded = yield* seedRun({ runId, session, token: word('zz') });
+    const product = yield* required(seeded.product, 'the run Product');
+    yield* activateProduct(
+      { runId, session },
+      {
+        productId: product.productId,
+        revision: yield* Ref.make(product.revision),
+        step: 'search everything commerce product',
+        variantId: product.variantId,
+      },
+    );
+    const millis = String(DateTime.toEpochMillis(yield* DateTime.now)).slice(-9);
+    const sku = `PRF-${millis}`;
+    const evidence = { evidenceRefs: [`search-everything:${sku}`], reason: `Search DEV proof ${sku}` };
+    yield* governedAction({
+      audience: 'catalog',
+      candidate: {
+        ...evidence,
+        code: sku,
+        expectedRevision: 0,
+        target: { kind: 'VARIANT' as const, tenantId: session.tenantId, variantId: product.variantId },
+      },
+      execute: executeAssignSkuWithAuthorization,
+      idempotencyKey: `search-everything-${sku}`,
+      phase: SEED,
+      schema: AssignSkuPayloadSchema,
+      session,
+      step: 'assign sku',
+    });
+    yield* record(check(SEED, `assign SKU "${sku}"`, 'PASS', { fields: { variantId: product.variantId } }));
+    // Typed as staff type it: lower case, up to and past the dash.
+    const skuStart = sku.toLowerCase().slice(0, 8);
+    yield* visibility(signed, fallback, 'Variant by SKU prefix', skuStart, byId(product.variantId), catalog, skuStart);
+
+    const promotionWord = word('akce');
+    const promotionId = yield* newId;
+    yield* governedAction({
+      audience: 'promotion',
+      candidate: {
+        meaning: {
+          activation: 'AUTOMATIC',
+          benefit: { kind: 'PERCENTAGE', percentage: '5' },
+          displayName: `Proof ${promotionWord}`,
+          effectivePeriod: { from: DateTime.formatIso(yield* DateTime.now) },
+          eligibility: {
+            commercialScopes: [
+              { channelId: 'B2C', marketId: 'cz', sellingLegalEntityId: config.demoTenant.legalEntityId },
+            ],
+          },
+          family: 'AUTOMATIC_CART',
+          target: 'MERCHANDISE_CART',
+        },
+        promotionId,
+        reason: `Search DEV proof ${promotionWord}`,
+      },
+      execute: executeCreatePromotionDraftWithAuthorization,
+      idempotencyKey: `search-everything-${promotionWord}`,
+      phase: SEED,
+      schema: CreatePromotionDraftPayloadSchema,
+      session,
+      step: 'create promotion draft',
+    });
+    yield* record(check(SEED, `create promotion "${promotionWord}"`, 'PASS', { fields: { promotionId } }));
+    yield* visibility(signed, fallback, 'Promotion', promotionWord, byId(promotionId), promotion);
+
+    const purposeWord = word('ucel');
+    const created = yield* governedAction({
+      audience: 'privacy',
+      candidate: {
+        businessCode: purposeWord.toUpperCase(),
+        effectiveFrom: DateTime.formatIso(yield* DateTime.now),
+        governanceOwnerId: session.principalId,
+        meaning: `Search DEV proof ${purposeWord}`,
+      },
+      execute: executeCreateProcessingPurposeWithAuthorization,
+      idempotencyKey: `search-everything-${purposeWord}`,
+      phase: SEED,
+      schema: CreateProcessingPurposePayloadSchema,
+      session,
+      step: 'create processing purpose',
+    });
+    const purposeId = created.purposeRef.resourceId;
+    yield* record(check(SEED, `create processing purpose "${purposeWord}"`, 'PASS', { fields: { purposeId } }));
+    yield* visibility(signed, fallback, 'Processing Purpose', purposeWord, byId(purposeId), privacy);
+  });
+
 export const proofRun = Effect.gen(function* prepare() {
   const home = yield* Config.String('HOME');
   const config = yield* required(
@@ -956,6 +1061,7 @@ const cli = Command.make('search-everything').pipe(
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
     Command.make('assortment', {}, () => proofRun.pipe(Effect.flatMap(assortmentProof))),
     Command.make('work', {}, () => proofRun.pipe(Effect.flatMap(workProof))),
+    Command.make('commerce', {}, () => proofRun.pipe(Effect.flatMap(commerceProof))),
     Command.make('codes', {}, () => proofRun.pipe(Effect.flatMap(codesProof))),
     Command.make('property', {}, () => proofRun.pipe(Effect.flatMap(propertyProof))),
     Command.make(
