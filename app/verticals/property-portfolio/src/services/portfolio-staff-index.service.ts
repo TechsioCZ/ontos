@@ -232,26 +232,60 @@ const PAGE_SIZE = 200;
 /** The system principal of the Portfolio first builds; it names no person. */
 const FIRST_BUILD_PRINCIPAL = '7c000000-0000-4000-8000-00000000c002';
 
-/** One page of a company's listed records of one kind, in resource id order, read in that company's session. */
-const companyPage = <Entry extends { readonly resourceId: string }>(
-  entriesOf: (state: PropertyState, legalEntityId: string) => ReadonlyMap<string, Entry>,
+/** A company's Portfolio staff entries and the revision they were read at, in that company's session. */
+const companyEntries = Effect.fn('PortfolioStaffIndex.companyEntries')(function* companyEntries(
+  transaction: ScopedTransactionExecutor,
+) {
+  const { legalEntityId, tenantId } = transaction.scope;
+  if (legalEntityId === undefined) {
+    return yield* unavailable('A company-scoped first build page needs its company');
+  }
+  const { revision, state } = yield* loadPropertyState(transaction, { legalEntityId, tenantId });
+  return { entries: portfolioStaffEntries(state, legalEntityId), revision };
+});
+
+/** One page of `entries` in resource id order, after `afterResourceId`, at most `limit`. */
+const pageOf = <Entry extends { readonly resourceId: string }>(
+  entries: ReadonlyMap<string, Entry>,
+  revision: Parameters<typeof staffVersion>[0],
+  afterResourceId: string | undefined,
+  limit: number,
 ) =>
-  Effect.fn('PortfolioStaffIndex.companyPage')(function* readCompanyPage(
-    transaction: ScopedTransactionExecutor,
-    afterResourceId: string | undefined,
-    limit: number,
-  ) {
-    const { legalEntityId, tenantId } = transaction.scope;
-    if (legalEntityId === undefined) {
-      return yield* unavailable('A company-scoped first build page needs its company');
-    }
-    const { revision, state } = yield* loadPropertyState(transaction, { legalEntityId, tenantId });
-    return [...entriesOf(state, legalEntityId).values()]
-      .filter(({ resourceId }) => afterResourceId === undefined || resourceId > afterResourceId)
-      .toSorted((left, right) => (left.resourceId < right.resourceId ? -1 : 1))
-      .slice(0, limit)
-      .map((entry) => ({ ...entry, version: staffVersion(revision) }));
-  });
+  [...entries.values()]
+    .filter(({ resourceId }) => afterResourceId === undefined || resourceId > afterResourceId)
+    .toSorted((left, right) => (left.resourceId < right.resourceId ? -1 : 1))
+    .slice(0, limit)
+    .map((entry) => ({ ...entry, version: staffVersion(revision) }));
+
+/** One page of the company's Properties, read in that company's session. */
+const propertyPage = Effect.fn('PortfolioStaffIndex.propertyPage')(function* propertyPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const { entries, revision } = yield* companyEntries(transaction);
+  return pageOf(entries.property, revision, afterResourceId, limit);
+});
+
+/** One page of the company's Units, read in that company's session. */
+const unitPage = Effect.fn('PortfolioStaffIndex.unitPage')(function* unitPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const { entries, revision } = yield* companyEntries(transaction);
+  return pageOf(entries.unit, revision, afterResourceId, limit);
+});
+
+/** One page of the company's Assets, read in that company's session. */
+const assetPage = Effect.fn('PortfolioStaffIndex.assetPage')(function* assetPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const { entries, revision } = yield* companyEntries(transaction);
+  return pageOf(entries.asset, revision, afterResourceId, limit);
+});
 
 /** The first builds of the Property, Unit and Asset units: every company's listed records, read in its session. */
 export const PortfolioStaffFirstBuildLive = [
@@ -261,7 +295,7 @@ export const PortfolioStaffFirstBuildLive = [
     companyScoped: true,
     pageSize: PAGE_SIZE,
     principalId: FIRST_BUILD_PRINCIPAL,
-    readPage: companyPage((state, legalEntityId) => portfolioStaffEntries(state, legalEntityId).property),
+    readPage: propertyPage,
     resourceId: (entry) => entry.resourceId,
     unit: propertyStaffIndexUnit,
   }),
@@ -271,7 +305,7 @@ export const PortfolioStaffFirstBuildLive = [
     companyScoped: true,
     pageSize: PAGE_SIZE,
     principalId: FIRST_BUILD_PRINCIPAL,
-    readPage: companyPage((state, legalEntityId) => portfolioStaffEntries(state, legalEntityId).unit),
+    readPage: unitPage,
     resourceId: (entry) => entry.resourceId,
     unit: unitStaffIndexUnit,
   }),
@@ -281,7 +315,7 @@ export const PortfolioStaffFirstBuildLive = [
     companyScoped: true,
     pageSize: PAGE_SIZE,
     principalId: FIRST_BUILD_PRINCIPAL,
-    readPage: companyPage((state, legalEntityId) => portfolioStaffEntries(state, legalEntityId).asset),
+    readPage: assetPage,
     resourceId: (entry) => entry.resourceId,
     unit: assetStaffIndexUnit,
   }),

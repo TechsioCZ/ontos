@@ -212,29 +212,50 @@ const PAGE_SIZE = 200;
 /** The system principal of the Agreements first builds; it names no person. */
 const FIRST_BUILD_PRINCIPAL = '7c000000-0000-4000-8000-00000000c002';
 
-/** One page of a company's records of one kind, in resource id order, read in that company's session. */
-const companyPage = <Entry extends { readonly resourceId: string }>(
-  entriesOf: (state: AgreementsState, legalEntityId: string) => ReadonlyMap<string, Entry>,
+/** A company's Agreements staff entries and the revision they were read at, in that company's session. */
+const companyEntries = Effect.fn('AgreementsStaffIndex.companyEntries')(function* companyEntries(
+  transaction: ScopedTransactionExecutor,
+) {
+  const { legalEntityId, tenantId } = transaction.scope;
+  if (legalEntityId === undefined) {
+    return yield* unavailable('A company-scoped first build page needs its company');
+  }
+  const { revision, snapshot } = yield* loadAgreementsState(transaction, { legalEntityId, tenantId });
+  return { entries: agreementsStaffEntries(snapshot, legalEntityId), revision };
+});
+
+/** One page of `entries` in resource id order, after `afterResourceId`, at most `limit`. */
+const pageOf = <Entry extends { readonly resourceId: string }>(
+  entries: ReadonlyMap<string, Entry>,
+  revision: Parameters<typeof staffVersion>[0],
+  afterResourceId: string | undefined,
+  limit: number,
 ) =>
-  Effect.fn('AgreementsStaffIndex.companyPage')(function* readCompanyPage(
-    transaction: ScopedTransactionExecutor,
-    afterResourceId: string | undefined,
-    limit: number,
-  ) {
-    const { legalEntityId } = transaction.scope;
-    if (legalEntityId === undefined) {
-      return yield* unavailable('A company-scoped first build page needs its company');
-    }
-    const { revision, snapshot } = yield* loadAgreementsState(transaction, {
-      legalEntityId,
-      tenantId: transaction.scope.tenantId,
-    });
-    return [...entriesOf(snapshot, legalEntityId).values()]
-      .filter(({ resourceId }) => afterResourceId === undefined || resourceId > afterResourceId)
-      .toSorted((left, right) => (left.resourceId < right.resourceId ? -1 : 1))
-      .slice(0, limit)
-      .map((entry) => ({ ...entry, version: staffVersion(revision) }));
-  });
+  [...entries.values()]
+    .filter(({ resourceId }) => afterResourceId === undefined || resourceId > afterResourceId)
+    .toSorted((left, right) => (left.resourceId < right.resourceId ? -1 : 1))
+    .slice(0, limit)
+    .map((entry) => ({ ...entry, version: staffVersion(revision) }));
+
+/** One page of the company's Contracts, read in that company's session. */
+const contractPage = Effect.fn('AgreementsStaffIndex.contractPage')(function* contractPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const { entries, revision } = yield* companyEntries(transaction);
+  return pageOf(entries.contract, revision, afterResourceId, limit);
+});
+
+/** One page of the company's documents, read in that company's session. */
+const documentPage = Effect.fn('AgreementsStaffIndex.documentPage')(function* documentPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const { entries, revision } = yield* companyEntries(transaction);
+  return pageOf(entries.document, revision, afterResourceId, limit);
+});
 
 /** The first builds of the Contract and Document units: every company's records, read in its session. */
 export const AgreementsStaffFirstBuildLive = [
@@ -244,7 +265,7 @@ export const AgreementsStaffFirstBuildLive = [
     companyScoped: true,
     pageSize: PAGE_SIZE,
     principalId: FIRST_BUILD_PRINCIPAL,
-    readPage: companyPage((state, legalEntityId) => agreementsStaffEntries(state, legalEntityId).contract),
+    readPage: contractPage,
     resourceId: (entry) => entry.resourceId,
     unit: contractStaffIndexUnit,
   }),
@@ -254,7 +275,7 @@ export const AgreementsStaffFirstBuildLive = [
     companyScoped: true,
     pageSize: PAGE_SIZE,
     principalId: FIRST_BUILD_PRINCIPAL,
-    readPage: companyPage((state, legalEntityId) => agreementsStaffEntries(state, legalEntityId).document),
+    readPage: documentPage,
     resourceId: (entry) => entry.resourceId,
     unit: documentStaffIndexUnit,
   }),

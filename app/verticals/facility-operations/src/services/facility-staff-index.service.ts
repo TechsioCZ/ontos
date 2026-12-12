@@ -47,7 +47,7 @@ import {
   loadCompanyFacilityRecords,
   meterAgenda,
 } from './facility-staff-records.ts';
-import type { FacilityRecordAgenda } from './facility-staff-records.ts';
+import type { CompanyFacilityRecords, FacilityRecordAgenda } from './facility-staff-records.ts';
 
 /*
  * The facility units of the OntOS Search staff corpus: assets (`facility.operations.asset`), security devices
@@ -356,29 +356,66 @@ const PAGE_SIZE = 200;
 /** The system principal every facility first build runs as; it names no person. */
 const FIRST_BUILD_PRINCIPAL = '7c000000-0000-4000-8000-00000000c002';
 
-/** The listed records of `unit` of the company `transaction` is scoped to, after `afterResourceId`. */
-const recordPage =
-  <State, Record extends { readonly id: string }>(unit: FacilityStaffUnit<State, Record>) =>
-  (transaction: ScopedTransactionExecutor, afterResourceId: string | undefined, limit: number) =>
-    loadCompanyFacilityRecords(transaction, unit.agenda).pipe(
-      Effect.map(
-        Option.match({
-          onNone: (): readonly FacilityStaffRow<Record>[] => [],
-          onSome: ({ legalEntityId, records, revision }) =>
-            records
-              .filter(
-                (record) =>
-                  unit.listed(record) &&
-                  (afterResourceId === undefined ||
-                    facilityStaffResourceId(legalEntityId, record.id) > afterResourceId),
-              )
-              .toSorted((left, right) => (left.id < right.id ? -1 : 1))
-              .slice(0, limit)
-              .map((record) => ({ legalEntityId, record, revision })),
-        }),
-      ),
-      Effect.mapError(unavailable),
-    );
+/** The listed records of `unit` in a company's loaded records, after `afterResourceId`, at most `limit`. */
+const listedPage = <State, Record extends { readonly id: string }>(
+  unit: FacilityStaffUnit<State, Record>,
+  loaded: Option.Option<CompanyFacilityRecords<Record>>,
+  afterResourceId: string | undefined,
+  limit: number,
+): readonly FacilityStaffRow<Record>[] =>
+  Option.match(loaded, {
+    onNone: () => [],
+    onSome: ({ legalEntityId, records, revision }) =>
+      records
+        .filter(
+          (record) =>
+            unit.listed(record) &&
+            (afterResourceId === undefined || facilityStaffResourceId(legalEntityId, record.id) > afterResourceId),
+        )
+        .toSorted((left, right) => (left.id < right.id ? -1 : 1))
+        .slice(0, limit)
+        .map((record) => ({ legalEntityId, record, revision })),
+  });
+
+/** One page of the listed Assets of the company `transaction` is scoped to. */
+const assetPage = Effect.fn('FacilityStaffIndex.assetPage')(function* assetPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const loaded = yield* loadCompanyFacilityRecords(transaction, assetUnit.agenda).pipe(Effect.mapError(unavailable));
+  return listedPage(assetUnit, loaded, afterResourceId, limit);
+});
+
+/** One page of the listed security devices of the company `transaction` is scoped to. */
+const devicePage = Effect.fn('FacilityStaffIndex.devicePage')(function* devicePage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const loaded = yield* loadCompanyFacilityRecords(transaction, deviceUnit.agenda).pipe(Effect.mapError(unavailable));
+  return listedPage(deviceUnit, loaded, afterResourceId, limit);
+});
+
+/** One page of the listed documents of the company `transaction` is scoped to. */
+const documentPage = Effect.fn('FacilityStaffIndex.documentPage')(function* documentPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const loaded = yield* loadCompanyFacilityRecords(transaction, documentUnit.agenda).pipe(Effect.mapError(unavailable));
+  return listedPage(documentUnit, loaded, afterResourceId, limit);
+});
+
+/** One page of the listed Meters of the company `transaction` is scoped to. */
+const meterPage = Effect.fn('FacilityStaffIndex.meterPage')(function* meterPage(
+  transaction: ScopedTransactionExecutor,
+  afterResourceId: string | undefined,
+  limit: number,
+) {
+  const loaded = yield* loadCompanyFacilityRecords(transaction, meterUnit.agenda).pipe(Effect.mapError(unavailable));
+  return listedPage(meterUnit, loaded, afterResourceId, limit);
+});
 
 const resourceIdOf = <Record extends { readonly id: string }>(row: FacilityStaffRow<Record>) =>
   facilityStaffResourceId(row.legalEntityId, row.record.id);
@@ -394,7 +431,7 @@ export const AssetStaffFirstBuildLive = staffOwnerFirstBuildSweep({
   companyScoped: true,
   pageSize: PAGE_SIZE,
   principalId: FIRST_BUILD_PRINCIPAL,
-  readPage: recordPage(assetUnit),
+  readPage: assetPage,
   resourceId: resourceIdOf,
   unit: assetStaffIndexUnit,
 });
@@ -408,7 +445,7 @@ export const DeviceStaffFirstBuildLive = staffOwnerFirstBuildSweep({
   companyScoped: true,
   pageSize: PAGE_SIZE,
   principalId: FIRST_BUILD_PRINCIPAL,
-  readPage: recordPage(deviceUnit),
+  readPage: devicePage,
   resourceId: resourceIdOf,
   unit: deviceStaffIndexUnit,
 });
@@ -422,7 +459,7 @@ export const DocumentStaffFirstBuildLive = staffOwnerFirstBuildSweep({
   companyScoped: true,
   pageSize: PAGE_SIZE,
   principalId: FIRST_BUILD_PRINCIPAL,
-  readPage: recordPage(documentUnit),
+  readPage: documentPage,
   resourceId: resourceIdOf,
   unit: documentStaffIndexUnit,
 });
@@ -436,7 +473,7 @@ export const MeterStaffFirstBuildLive = staffOwnerFirstBuildSweep({
   companyScoped: true,
   pageSize: PAGE_SIZE,
   principalId: FIRST_BUILD_PRINCIPAL,
-  readPage: recordPage(meterUnit),
+  readPage: meterPage,
   resourceId: resourceIdOf,
   unit: meterStaffIndexUnit,
 });
