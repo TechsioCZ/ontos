@@ -63,7 +63,7 @@ import type {
   TypoCandidateSource,
   WeightRestriction,
 } from './model.ts';
-import { measureTsQuery, TSQUERY_MAX_STORAGE_BYTES } from './tsquery.ts';
+import { measureTsQuery, simplifyTsQuery, TSQUERY_MAX_STORAGE_BYTES } from './tsquery.ts';
 import { expandTypoTokens } from './typo.ts';
 import type { TypoTokenExpansion } from './typo.ts';
 
@@ -769,7 +769,8 @@ const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooC
   }
   return Result.succeed({
     edges: graph.edges,
-    leaves: graph.leaves,
+    // In normal form once here: hit evidence evaluates each leaf for every hit, span and member.
+    leaves: graph.leaves.map(simplifyTsQuery),
     prefilter,
     queryKey: structuredTitleKey(input.query),
     scoreQueries: scores,
