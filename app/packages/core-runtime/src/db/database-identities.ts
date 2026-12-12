@@ -3,8 +3,10 @@ import { Option } from 'effect';
 import { DATABASE_IDENTITIES } from './database-identity-manifest.ts';
 
 export {
+  APPLICATION_ROLE_SETTINGS,
   BEARER_ASSERTION_ROLE_SETTINGS,
   DATABASE_IDENTITIES,
+  databaseRoleSettings,
   DEDICATED_IDENTITY_MODULE_KEYS,
   ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,

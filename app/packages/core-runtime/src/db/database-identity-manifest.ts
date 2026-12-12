@@ -173,6 +173,22 @@ export const BEARER_ASSERTION_ROLE_SETTINGS = Object.freeze([
 ] as const);
 
 /**
+ * Every application login runs without JIT compilation. Its statements are short OLTP reads and
+ * writes; a large plan's estimated cost still crosses the JIT thresholds, and compiling then costs
+ * far more than executing (a Core Search page: 0.1 s executing, 1 s compiling, 12.5 s once the
+ * cost crossed `jit_optimize_above_cost`).
+ */
+export const APPLICATION_ROLE_SETTINGS = Object.freeze(['jit=off'] as const);
+
+/** The exact role settings of an application login: no JIT, and no bearer assertion in a log line where it handles them. */
+export const databaseRoleSettings = ({
+  handlesBearerAssertions,
+}: Pick<DatabaseIdentity, 'handlesBearerAssertions'>): readonly string[] => [
+  ...APPLICATION_ROLE_SETTINGS,
+  ...(handlesBearerAssertions ? BEARER_ASSERTION_ROLE_SETTINGS : []),
+];
+
+/**
  * What one access decision reads and writes in `core`, as the least-privilege request identity sees it.
  *
  * Every entry is reached by `access/enforcement/**` or `access/intent/**` on the request path only:

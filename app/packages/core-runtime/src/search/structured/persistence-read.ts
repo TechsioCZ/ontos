@@ -1,4 +1,3 @@
-import { sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { LegalEntityIdSchema } from '../../access/ids.ts';
@@ -1009,14 +1008,6 @@ const prefilterKeyIds = Effect.fn('CoreSearchStructuredPersistence.prefilterKeyI
 });
 
 /**
- * The page statements run without JIT compilation. Their plans are large (one subplan per operand
- * and segment path) and their estimated cost crosses PostgreSQL's JIT thresholds, while the work
- * itself takes milliseconds: compiling a 10,001-entry page took 1 s unoptimized and 12.5 s once a
- * second prefix operand crossed `jit_optimize_above_cost`, against 0.1 s of execution.
- */
-const WITHOUT_JIT = sql`set local jit = off`;
-
-/**
  * One page of a structured scope inside the caller's REPEATABLE READ transaction: the typo lookup,
  * the dictionary lookups, the page statement and the details statement of the page rows all read
  * the same snapshot. A cursor of another basis is `CoreSearchProjectionInvalid` before the page
@@ -1032,7 +1023,6 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   const { binding, corpus, request, structuredScope } = read;
   const { profile } = binding;
   const { scopeId } = structuredScope;
-  yield* executeStructured(transaction, WITHOUT_JIT);
   // A staff read serves only the decisions taken under each unit's current registration, from here on.
   const staff =
     corpus.kind === 'staff' ? yield* staffRegistrations(transaction, structuredScope, corpus.authorization) : undefined;
