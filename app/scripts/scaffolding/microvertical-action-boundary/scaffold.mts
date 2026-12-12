@@ -1,6 +1,6 @@
 import { Array as EffectArray, Effect, FileSystem, Option, Schema } from 'effect';
 
-import { hasNativeActionPrincipalComposition } from '../../generated-governed-http-boundary.mts';
+import { hasNativeActionPrincipalComposition } from '../../owner-action-approval-boundary.mts';
 import { createCodesmithGenerator } from '../generator-adapter.mts';
 import { acceptOwnedRedemptionReexport, planOwnerApprovalPublication } from './owner-approval-publication.mts';
 import {
