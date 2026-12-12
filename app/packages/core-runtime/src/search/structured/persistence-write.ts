@@ -18,6 +18,7 @@ import type { OperationalScope } from '../../operations/context.ts';
 import {
   CORE_SEARCH_STAFF_NO_EPOCH,
   CoreSearchStaffEntryWriteSchema,
+  CoreSearchStaffAliasWriteSchema,
   CoreSearchStaffEpochCommandSchema,
   coreSearchStaffRegistrationFingerprint,
   coreSearchStaffUnitKey,
@@ -793,6 +794,34 @@ const staffChangeEpochRoutine = defineScopedRoutine({
   schema: STAFF_ROUTINE_SCHEMA,
 });
 
+const TEXT_ARRAY_PARAMETER = { nullable: true, source: 'input', type: 'text[]' } as const;
+const NULLABLE_TEXT_PARAMETER = { nullable: true, source: 'input', type: 'text' } as const;
+
+/**
+ * The alias keys of a unit's records (`core.search_structured_staff_alias`): written and moved under the admission
+ * of every staff routine and the unit's registration; it answers whether the unit's aliases are complete.
+ */
+const staffAliasRoutine = defineScopedRoutine({
+  name: 'search_structured_staff_alias',
+  ownerModuleKey: STAFF_OWNER_MODULE,
+  parameters: [
+    TENANT_PARAMETER,
+    BIGINT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_PARAMETER,
+    TEXT_ARRAY_PARAMETER,
+    TEXT_ARRAY_PARAMETER,
+    NULLABLE_TEXT_PARAMETER,
+    NULLABLE_TEXT_PARAMETER,
+    { source: 'input', type: 'boolean' },
+  ] as const,
+  resultSchema: Schema.Struct({ search_structured_staff_alias: Schema.Boolean }),
+  routineKey: 'core.search-structured.staff-alias',
+  schema: STAFF_ROUTINE_SCHEMA,
+});
+
 /**
  * The SQLSTATE every staff routine raises for a unit Core has not provisioned (no unit row of the
  * writer in the scope): the typed refusal `CoreSearchStaffNotProvisioned`, never a retry.
@@ -822,6 +851,7 @@ const STAFF_OUTSIDE_TRANSACTION = 'Core Search staff write names another tenant 
 const ERROR_ON_EXCESS = { onExcessProperty: 'error' } as const;
 const decodeStaffWrite = Schema.decodeUnknownResult(CoreSearchStaffEntryWriteSchema, ERROR_ON_EXCESS);
 const decodeStaffEpochCommand = Schema.decodeUnknownResult(CoreSearchStaffEpochCommandSchema, ERROR_ON_EXCESS);
+const decodeStaffAliasWrite = Schema.decodeUnknownResult(CoreSearchStaffAliasWriteSchema, ERROR_ON_EXCESS);
 const decodeProjectionDocument = Schema.decodeUnknownResult(CoreSearchProjectionDocumentSchema, ERROR_ON_EXCESS);
 
 /** The typed refusal of a write to `unit` (or of a writer without any unit) before Core provisioned it. */
@@ -1206,7 +1236,36 @@ const staffWriter = (
     },
   );
 
-  return { changeEpoch, write };
+  const alias: CoreSearchStaffWriterService['alias'] = Effect.fn('CoreSearchStaffWriter.alias')(
+    function* writeStaffAlias(aliasInput, scope) {
+      const decoded = yield* Effect.fromResult(
+        decodeStaffAliasWrite(aliasInput).pipe(
+          Result.mapError(() => structuredInvalid('Core Search staff alias write is invalid')),
+        ),
+      );
+      const aliases = decoded.aliases ?? [];
+      if (new Set(aliases.map(({ aliasKey }) => aliasKey)).size !== aliases.length) {
+        return yield* structuredInvalid('Core Search staff alias write names an alias key twice');
+      }
+      const { registrationFingerprint, unit } = yield* Effect.fromResult(admit(decoded.unit, scope));
+      const rows = yield* invoke(unit, staffAliasRoutine, [
+        scopeId,
+        unit.moduleId,
+        unit.resourceType,
+        unit.writerModuleKey,
+        registrationFingerprint,
+        aliases.length === 0 ? null : aliases.map(({ aliasKey }) => aliasKey),
+        aliases.length === 0 ? null : aliases.map(({ recordKey }) => recordKey),
+        decoded.moved?.from ?? null,
+        decoded.moved?.to ?? null,
+        decoded.complete ?? false,
+      ]);
+      const [row] = rows;
+      return { complete: row?.search_structured_staff_alias === true };
+    },
+  );
+
+  return { alias, changeEpoch, write };
 };
 
 /**

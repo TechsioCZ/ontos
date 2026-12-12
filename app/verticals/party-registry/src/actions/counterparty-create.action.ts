@@ -22,6 +22,7 @@ import { counterpartyContextEvidenceIsSufficient } from '../../shared/domain/cou
 import { PartyAliasWriteRejected } from '../../shared/domain/merge-alias-resolution.ts';
 import { OutboxPayloadSchema as CounterpartyCreatedEventSchema } from '../../shared/outbox/party-registry-counterparty-created-v1.ts';
 import { createCounterpartyRecord } from '../services/counterparty-persistence.service.ts';
+import { partyCounterpartyAliasesForTransaction } from '../services/party-staff-index.service.ts';
 import type { CreateCounterpartyResult as PersistenceResult } from '../services/counterparty-persistence.service.ts';
 import { createCounterpartyCreatePartyRegistryCounterpartyCreatedV1OutboxMessage } from './counterparty-create.party-registry-counterparty-created-v1.outbox-message.ts';
 
@@ -41,6 +42,11 @@ const CounterpartyCreateError = Schema.Union([
 ]);
 
 export interface CounterpartyCreateServices {
+  /** Names the Party in staff search by the Counterparty, in this Action's transaction. */
+  readonly aliasCounterparty: (
+    counterpartyId: string,
+    partyId: string,
+  ) => Effect.Effect<void, CounterpartyPersistenceUnavailable>;
   readonly create: (
     payload: CounterpartyCreatePayload,
     context: ActionHandlerContext<CounterpartyCreateDomainEvents, CounterpartyCreateServices>,
@@ -50,6 +56,17 @@ export interface CounterpartyCreateServices {
 type CounterpartyCreateDomainEvents = Readonly<{
   'party.registry.counterparty-created.v1': typeof CounterpartyCreatedEventSchema;
 }>;
+
+/** A failed staff search alias fails the Counterparty creation: the Counterparty and its alias commit together. */
+const counterpartyUnavailable = (cause: unknown) =>
+  Object.defineProperty(
+    new CounterpartyPersistenceUnavailable({
+      code: 'counterparty_persistence_unavailable',
+      reason: 'The Counterparty could not be named in staff search',
+    }),
+    'cause',
+    { configurable: true, value: cause },
+  );
 
 const handleCounterpartyCreate = Effect.fn('CounterpartyCreateAction.handleCounterpartyCreate')(
   function* createCounterparty(
@@ -102,6 +119,7 @@ const handleCounterpartyCreate = Effect.fn('CounterpartyCreateAction.handleCount
       Match.tag('found', (found) => Effect.succeed(found)),
       Match.exhaustive,
     );
+    yield* context.services.aliasCounterparty(result.counterpartyRef.resourceId, result.partyRef.resourceId);
     yield* context.recordAuditEvidence({
       evidenceReference: payload.provenance.evidenceReference ?? null,
       provenanceMethod: payload.provenance.method,
@@ -192,7 +210,9 @@ export const counterpartyCreateAction = defineAction(
       );
     }
     const { legalEntityId } = scope;
-    return Effect.succeed({
+    return Effect.map(partyCounterpartyAliasesForTransaction(transaction, scope), (alias) => ({
+      aliasCounterparty: (counterpartyId: string, partyId: string) =>
+        alias(counterpartyId, partyId).pipe(Effect.mapError((cause) => counterpartyUnavailable(cause))),
       create: (
         payload: CounterpartyCreatePayload,
         context: ActionHandlerContext<CounterpartyCreateDomainEvents, CounterpartyCreateServices>,
@@ -206,6 +226,6 @@ export const counterpartyCreateAction = defineAction(
           provenance: payload.provenance,
           tenantId: context.scope.tenantId,
         }),
-    });
+    }));
   },
 );

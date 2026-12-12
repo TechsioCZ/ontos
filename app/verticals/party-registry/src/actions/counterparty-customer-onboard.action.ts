@@ -49,6 +49,8 @@ import type {
 import type { CustomerOnboardResult as PersistenceResult } from '../services/counterparty-persistence.service.ts';
 import { createCounterpartyCustomerOnboardPartyRegistryCounterpartyCreatedV1OutboxMessage } from './counterparty-customer-onboard-party-registry-counterparty-created-v1.outbox-message.ts';
 import { createCounterpartyCustomerOnboardPartyRegistryCounterpartyRoleAddedV1OutboxMessage } from './counterparty-customer-onboard-party-registry-counterparty-role-added-v1.outbox-message.ts';
+import { partyCounterpartyAliasesForTransaction } from '../services/party-staff-index.service.ts';
+import type { AliasCounterparty } from '../services/party-staff-index.service.ts';
 
 export type { CounterpartyCustomerOnboardPayload } from '../../shared/actions/counterparty-customer-onboard.ts';
 
@@ -72,6 +74,8 @@ type CounterpartyCustomerOnboardDomainEvents = Readonly<{
 }>;
 
 export interface CounterpartyCustomerOnboardServices {
+  /** Names the Party in staff search by the Counterparty, in this Action's transaction. */
+  readonly aliasCounterparty: AliasCounterparty;
   readonly onboard: (
     payload: CounterpartyCustomerOnboardPayload,
     context: ActionHandlerContext<CounterpartyCustomerOnboardDomainEvents, CounterpartyCustomerOnboardServices>,
@@ -180,6 +184,7 @@ const handleCounterpartyCustomerOnboard = Effect.fn('CounterpartyCustomerOnboard
     customerProvenanceReason: payload.customerEvidence.reason ?? payload.customerEvidence.method,
     customerProvenanceSource: payload.customerEvidence.source,
   });
+  yield* context.services.aliasCounterparty(result.counterpartyRef.resourceId, result.partyRef.resourceId);
   yield* context.recordDataAccess({
     accessKind: 'read',
     queryHash: `counterparty-customer-onboard:${result.partyRef.resourceId}`,
@@ -284,7 +289,8 @@ export const counterpartyCustomerOnboardAction = defineAction(
       );
     }
     const { legalEntityId } = scope;
-    return Effect.succeed({
+    return Effect.map(partyCounterpartyAliasesForTransaction(transaction, scope), (aliasCounterparty) => ({
+      aliasCounterparty,
       onboard: (
         payload: CounterpartyCustomerOnboardPayload,
         context: ActionHandlerContext<CounterpartyCustomerOnboardDomainEvents, CounterpartyCustomerOnboardServices>,
@@ -314,7 +320,7 @@ export const counterpartyCustomerOnboardAction = defineAction(
           ),
           withPartyClientSourcePrivacyRequirement('party.registry.counterparty-customer-onboard'),
         ),
-    });
+    }));
   },
 );
 

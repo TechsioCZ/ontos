@@ -22,7 +22,8 @@ import type { OrderStaffRow } from './order-staff-records.ts';
  * read `commerce.order.order.read` in its selling Legal Entity, so an entry carries that Legal Entity and the Order id
  * as its record key. It shows what that read opens: the Order number (title and exact code, with the full Order id),
  * its state, total and storefront (secondary) and the postal invoice and delivery addresses the buyer accepted (body).
- * The Order freezes no name of its buyer (only the Counterparty reference), so the buyer's name is not indexed here.
+ * The Order is related to its buyer's Counterparty, which Party Registry names as an alias of its Party: staff who may
+ * see the Party and its name find the Order by that name, renamed in the Party's own commit, and nothing else does.
  * The tax of the Order is part of its totals: Tax finalization has no text of its own and is found through its Order.
  * The commit writes the entry in its transaction, the approval consumption updates its state in its own; a first
  * build fills every company's committed Orders.
@@ -54,6 +55,8 @@ export const orderStaffIndexEntry = ({ legalEntityId, record, version }: OrderSt
   },
   legalEntityId,
   listAccess: { recordKey: record.orderRef.resourceId },
+  // The buyer's Counterparty names its Party in Party Registry's own staff entry, under that entry's own rules.
+  related: { buyer: record.counterpartyRef.resourceId },
   resourceId: record.orderRef.resourceId,
   title: `Objednávka ${record.number}`,
   version,

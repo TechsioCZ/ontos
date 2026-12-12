@@ -518,4 +518,5 @@ export const STRUCTURED_SEARCH_STAFF_ROUTINES: readonly string[] = [
   'core.search_structured_staff_prepare(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
   'core.search_structured_staff_write(uuid,bigint,text,text,text,text,bigint,text,bigint,uuid,jsonb)',
   'core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)',
+  'core.search_structured_staff_alias(uuid,bigint,text,text,text,text,text[],text[],text,text,boolean)',
 ];

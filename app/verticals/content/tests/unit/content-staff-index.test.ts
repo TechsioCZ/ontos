@@ -261,6 +261,7 @@ const recordStep = (state: OpenTransaction, step: StaffStep) =>
 
 /** The Core staff writer of one open transaction: the corpus of that transaction, bound to Content. */
 const staffWriterOf = (state: OpenTransaction): CoreSearchStaffWriterService => ({
+  alias: () => Effect.die('Content writes no staff alias'),
   changeEpoch: (command, scope) =>
     state.corpus
       .writer(MODULE)

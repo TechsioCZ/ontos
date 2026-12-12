@@ -896,16 +896,17 @@ const renderUpsertEnd = (value: string, relations: readonly StaffIndexRelationCo
   if (relations.length === 0) {
     return `      return ${expiring};`;
   }
-  const related = relations
-    .map(({ name }) => {
-      const member = toCamelCase(name);
-      return `        ...(entry.related?.${member} === undefined ? [] : [{ recordKey: entry.related.${member}, unit: ${value}Related.${member} }]),`;
-    })
-    .join('\n');
+  const relatedOf = ({ name }: StaffIndexRelationConfig): string => {
+    const member = toCamelCase(name);
+    return `(entry.related?.${member} === undefined ? [] : [{ recordKey: entry.related.${member}, unit: ${value}Related.${member} }])`;
+  };
+  const spreadRelated = (relation: StaffIndexRelationConfig): string => ['...', relatedOf(relation)].join('');
+  // One relation is its own list; several are spread into one.
+  const [only] = relations;
+  const related =
+    relations.length === 1 && only !== undefined ? relatedOf(only) : `[${relations.map(spreadRelated).join(', ')}]`;
   return `      const expiring = ${expiring};
-      const related = [
-${related}
-      ];
+      const related = ${related};
       return related.length === 0 ? expiring : { ...expiring, columns: { ...expiring.columns, related } };`;
 };
 

@@ -24,6 +24,7 @@ import {
 import type {
   CoreSearchStaffAuthorization,
   CoreSearchStaffAuthorizedUnit,
+  CoreSearchStaffAliasWriteInput,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffLegalEntityScope,
   CoreSearchStaffUnitRegistration,
@@ -1846,7 +1847,25 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
             inOwnerTransaction({ binding, relations: declared, scopeId }, (writer) => writeAll(writer, entries)),
             writeAll(oracle.writer(PARTY), entries),
           ]);
-        yield* both([renamed('Novak odberatel', '1'), relatedContact]);
+        /** A contact entry of company A related to `cp-a` by the alias key `cp-alias`. */
+        const aliasedContact: CoreSearchStaffEntryWriteInput = {
+          ...relatedContact,
+          columns: {
+            ...relatedContact.columns,
+            listAccess: { recordKey: 'contact-b', teamIds: [] },
+            related: [{ recordKey: 'cp-alias', unit: counterpartyUnit }],
+          },
+          resourceId: 'contact-b',
+          structured: small('Objednavka druha'),
+          title: 'Objednavka druha',
+        };
+        const aliasBoth = (input: CoreSearchStaffAliasWriteInput) =>
+          Effect.all([
+            inOwnerTransaction({ binding, relations: declared, scopeId }, (writer) => writer.alias(input, tenantWide)),
+            oracle.writer(PARTY).alias(input, tenantWide),
+          ]);
+        yield* both([renamed('Novak odberatel', '1'), relatedContact, aliasedContact]);
+        yield* aliasBoth({ aliases: [{ aliasKey: 'cp-alias', recordKey: 'cp-a' }], unit: counterpartyUnit });
         const postgres = makePostgresCoreSearchStaffCorpus(
           { executor: yield* makeTestDatabaseFromClient(admin, coreRelations) },
           { binding, corpus: staffCorpus, generationKey: generation },
@@ -1872,10 +1891,11 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
             { concurrency: 1 },
           );
         const contactHit = `${contactUnit.resourceType}/contact-a:Objednavka prvni`;
+        const aliasedHit = `${contactUnit.resourceType}/contact-b:Objednavka druha`;
         const expected = yield* answers(oracle, 'novak');
         expect(yield* answers(postgres, 'novak')).toEqual(expected);
         expect(expected).toEqual([
-          { hits: [`${counterpartyUnit.resourceType}/cp-a:Novak odberatel`, contactHit], total: 2 },
+          { hits: [`${counterpartyUnit.resourceType}/cp-a:Novak odberatel`, contactHit, aliasedHit], total: 3 },
           // Without the related unit, or with its name hidden, the related name finds and counts nothing.
           { hits: [], total: 0 },
           { hits: [], total: 0 },
@@ -1887,8 +1907,18 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
           Effect.all([answers(store, 'svoboda'), answers(store, 'novak')]),
         );
         expect(after[1]).toEqual(after[0]);
-        expect(after[0]?.[0][0]?.hits).toEqual([contactHit, `${counterpartyUnit.resourceType}/cp-a:Svoboda odberatel`]);
+        expect(after[0]?.[0][0]?.hits).toEqual([
+          contactHit,
+          aliasedHit,
+          `${counterpartyUnit.resourceType}/cp-a:Svoboda odberatel`,
+        ]);
         expect(after[0]?.[1][0]).toEqual({ hits: [], total: 0 });
+        // A merge moves the aliases of the merged record: the aliased entry follows the record it was merged into.
+        yield* both([{ ...inCompanyOf(counterpartyUnit, 'cp-z', 'Zeman odberatel', entityA), version: '1' }]);
+        yield* aliasBoth({ moved: { from: 'cp-a', to: 'cp-z' }, unit: counterpartyUnit });
+        const merged = yield* Effect.forEach([oracle, postgres], (store) => answers(store, 'zeman'));
+        expect(merged[1]).toEqual(merged[0]);
+        expect(merged[0]?.[0]?.hits).toEqual([aliasedHit, `${counterpartyUnit.resourceType}/cp-z:Zeman odberatel`]);
       }),
     );
 

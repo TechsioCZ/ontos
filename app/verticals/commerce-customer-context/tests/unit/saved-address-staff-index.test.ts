@@ -49,6 +49,7 @@ describe('Saved Address staff entry', () => {
       });
       yield* upsertSavedAddressStaffIndexEntry(entry, scope).pipe(
         Effect.provideService(CoreSearchStaffWriter, {
+          alias: () => Effect.die('no staff alias is written here'),
           changeEpoch: () => Effect.die('the entry test changes no epoch'),
           write: (write: CoreSearchStaffEntryWriteInput) =>
             Effect.sync(() => {

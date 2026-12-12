@@ -3,6 +3,8 @@ import type { Effect } from 'effect';
 
 import type { OperationalScope } from '../../operations/context.ts';
 import type {
+  CoreSearchStaffAliasWriteInput,
+  CoreSearchStaffAliasWriteResult,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffEpochState,
@@ -29,6 +31,14 @@ import type {
  * owner) or lands in both epochs.
  */
 export interface CoreSearchStaffWriterService {
+  /**
+   * Writes alias keys of the unit's records (`CoreSearchStaffAliasWriteSchema`), under the same writer and registration
+   * admission as an entry write; aliases are the unit's, not an epoch's, and any scope of the tenant may write them.
+   */
+  readonly alias: (
+    input: CoreSearchStaffAliasWriteInput,
+    scope: OperationalScope,
+  ) => Effect.Effect<CoreSearchStaffAliasWriteResult, CoreSearchStaffWriteFailure>;
   readonly changeEpoch: (
     command: CoreSearchStaffEpochCommandInput,
     scope: OperationalScope,

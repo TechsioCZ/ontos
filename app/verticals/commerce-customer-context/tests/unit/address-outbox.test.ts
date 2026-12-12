@@ -195,6 +195,7 @@ it.effect('executes the registered address factories against their scoped owner 
     const recordedStaffWriters = Layer.succeed(CoreSearchStaffWriters, {
       forTransaction: () =>
         Effect.succeed({
+          alias: () => Effect.die('no staff alias is written here'),
           changeEpoch: () => Effect.die('an address Action changes no staff epoch'),
           write: (write: CoreSearchStaffEntryWriteInput) =>
             Effect.sync(() => {
