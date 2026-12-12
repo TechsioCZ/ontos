@@ -242,6 +242,7 @@ const actorAuthentication = (principals: ReadonlyMap<string, TrustedPrincipalCon
     availableTenants: () => unsupported('availableTenants'),
     createFixtureUser: () => unsupported('createFixtureUser'),
     currentSession: () => unsupported('currentSession'),
+    readShellSession: () => unsupported('readShellSession'),
     resolveShellContext: () => unsupported('resolveShellContext'),
     resolveTenantContext: (headers) =>
       Effect.succeed(

@@ -45,6 +45,7 @@ const personaAuthentication = (principals: ReadonlyMap<string, TrustedPrincipalC
     availableTenants: () => unsupported('availableTenants'),
     createFixtureUser: () => unsupported('createFixtureUser'),
     currentSession: () => unsupported('currentSession'),
+    readShellSession: () => unsupported('readShellSession'),
     resolveShellContext: () => unsupported('resolveShellContext'),
     resolveTenantContext: (headers) =>
       Effect.succeed(
