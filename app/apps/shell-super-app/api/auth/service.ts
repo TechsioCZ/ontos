@@ -15,7 +15,7 @@ import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import type { APIError } from 'better-auth';
 import { isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
-import { Cause, Context, DateTime, Effect, Layer, Predicate, Redacted, Result, Schema } from 'effect';
+import { Cause, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
 import { AuthConfig } from './config.ts';
@@ -184,6 +184,25 @@ type ResolveAuthenticatedContext = (
   AccessDecisionGate | LegalEntityContext
 >;
 
+/** A session read without its company selection decided (`readShellSession`). */
+export type ShellSessionRead =
+  | {
+      readonly setCookieHeaders: readonly string[];
+      readonly state: 'anonymous';
+    }
+  | {
+      /** The decided context; its cookie headers repeat `setCookieHeaders` and add any selection update. */
+      readonly complete: Effect.Effect<
+        Exclude<ShellContextResult, { readonly state: 'anonymous' }>,
+        AuthenticationRuntimeError,
+        AccessDecisionGate | LegalEntityContext
+      >;
+      /** The principal in the company the session saved; none without a saved company. */
+      readonly savedPrincipal: Option.Option<TrustedPrincipalContext>;
+      readonly setCookieHeaders: readonly string[];
+      readonly state: 'authenticated';
+    };
+
 export type ShellContextResult =
   | {
       readonly availableLegalEntities: readonly { readonly legalEntityId: string; readonly legalName: string }[];
@@ -234,6 +253,14 @@ export interface AuthenticationServiceContract {
   ) => Effect.Effect<CurrentSessionResult, AuthenticationRuntimeError, AccessDecisionGate>;
   /** Better Auth OAuth 2.1 authorization server for MCP clients; mounted by api/auth/oauth-server/transport.ts. Optional so test doubles stay valid. */
   readonly oauth?: OAuthServerEndpoint;
+  /**
+   * The BetterAuth session alone, without deciding the company selection: the principal with the company the session
+   * saved, if any, and the deferred completion that decides the selection (`resolveShellContext`'s second half). The
+   * staff search fast path answers a caller's kept admission from the saved company and completes only when it cannot.
+   */
+  readonly readShellSession: (
+    requestHeaders: Headers,
+  ) => Effect.Effect<ShellSessionRead, AuthenticationRuntimeError, AccessDecisionGate>;
   readonly resolveDocumentContext: (requestHeaders: Headers) => Effect.Effect<
     {
       readonly context: ShellContextResult;
@@ -855,6 +882,26 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
       },
     );
 
+    const readShellSession: AuthenticationServiceContract['readShellSession'] = (requestHeaders) =>
+      readResolvedSession(requestHeaders).pipe(
+        Effect.map((resolved): ShellSessionRead =>
+          resolved.state === 'anonymous'
+            ? { setCookieHeaders: resolved.setCookieHeaders, state: 'anonymous' }
+            : {
+                complete: resolveContext(resolved, requestHeaders),
+                // A tenant-context session saved no company: it is decided as without a saved one.
+                savedPrincipal: Option.filter(
+                  Option.map(Option.fromUndefinedOr(resolved.savedLegalEntityId), (legalEntityId) =>
+                    Object.freeze({ ...resolved.principal, legalEntityId }),
+                  ),
+                  () => resolved.selectedContextKind === 'company',
+                ),
+                setCookieHeaders: resolved.setCookieHeaders,
+                state: 'authenticated',
+              },
+        ),
+      );
+
     const availableTenantsForSession = (resolved: AuthenticatedResolvedSession, requestHeaders: Headers) =>
       resolver.listAvailableTenants(resolved.userId).pipe(
         Effect.map((tenants) => ({
@@ -915,6 +962,7 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
           ),
         issuer: oauthIssuer,
       },
+      readShellSession,
       resolveDocumentContext,
       resolveShellContext,
       resolveTenantContext: (requestHeaders) =>

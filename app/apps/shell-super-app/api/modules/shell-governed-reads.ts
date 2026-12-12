@@ -65,6 +65,11 @@ export type ShellScopedModuleStateFactory = (
   transaction: Parameters<typeof makeTenantModuleStateService>[0]['executor'],
 ) => TenantModuleStateServiceContract;
 
+/** A search request whose company selection is decided only when the fast path cannot answer from its memo. */
+type ShellSearchRequest<E> = ShellReadRequest & {
+  readonly decide: Effect.Effect<TrustedPrincipalContext, E>;
+};
+
 export interface ShellGovernedReadsService {
   readonly composition: (input: ShellReadRequest) => Effect.Effect<ShellComposition, ReadCoreError>;
   readonly moduleTarget: (
@@ -79,13 +84,18 @@ export interface ShellGovernedReadsService {
   readonly resourceDetail: (
     input: ShellReadRequest & { readonly ref: ResourceRef },
   ) => Effect.Effect<ShellResourceResponse, ReadCoreError>;
-  readonly search: (
-    input: ShellReadRequest & OntosSearchReadInput,
-  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
-  /** The typeahead form of the same governed search read. */
-  readonly suggestions: (
-    input: ShellReadRequest & OntosSearchSuggestionsReadInput,
-  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected>;
+  /**
+   * One staff search through the fast path: `principal` is the caller in the company its session saved (the memo
+   * key), and `decide` decides the session's company selection, which only the cold path runs before the governed
+   * read (`ontos-search/fast-path.ts`).
+   */
+  readonly search: <E>(
+    input: ShellSearchRequest<E> & OntosSearchReadInput,
+  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected | E>;
+  /** The typeahead form of the same search. */
+  readonly suggestions: <E>(
+    input: ShellSearchRequest<E> & OntosSearchSuggestionsReadInput,
+  ) => Effect.Effect<OntosSearchGovernedResult, ReadCoreError | OntosSearchRequestRejected | E>;
   readonly tenantModuleTarget: (
     input: ShellReadRequest & {
       readonly canonicalPath?: string;
@@ -604,18 +614,32 @@ export const createShellGovernedReadDefinitionsLayer = (
   ]
 ) => Layer.effect(ShellGovernedReadDefinitions, makeRegistrations(gateways, assertionIssuer, scopedModuleStateFactory));
 
+/** The cold path of a staff search: decide the session's company selection, then run the governed read under it. */
+const decidedSearch =
+  <A, F, E>(
+    governed: (request: OntosSearchFastRequest) => Effect.Effect<A, F>,
+    decide: Effect.Effect<TrustedPrincipalContext, E>,
+  ) =>
+  (cold: OntosSearchFastRequest) =>
+    decide.pipe(Effect.flatMap((principal) => governed({ ...cold, principal })));
+
 export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRegistrationSet) =>
   Layer.effect(
     ShellGovernedReads,
     Effect.all([ReadRuntime, OntosSearchFactory], { concurrency: 1 }).pipe(
       Effect.map(([runtime, searchFactory]) => {
-        const coldSearch = (request: OntosSearchFastRequest) =>
+        // The governed search read: the staff fast path's cold path (`ontos-search/fast-path.ts`).
+        const governedSearch = (request: OntosSearchFastRequest) =>
           runtime.runRead({
             input: Struct.omit(request, ['correlationId', 'principal']),
             principal: request.principal,
             registration: registrations.search,
             transport: { correlationId: request.correlationId },
           });
+        // A caller's next searches are answered from its kept admission; the cold path decides the company
+        // selection, then runs the governed read.
+        const fastSearch = <E>({ decide, ...request }: ShellSearchRequest<E> & OntosSearchFastRequest) =>
+          searchFactory.fastPath.search(request, decidedSearch(governedSearch, decide));
         return {
           composition: (request) =>
             runtime.runRead({
@@ -661,9 +685,8 @@ export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRe
                 targetResourceType: request.ref.resourceType,
               },
             }),
-          // The governed read is the cold path; a caller's next searches are answered from its kept admission.
-          search: (request) => searchFactory.fastPath.search(request, coldSearch),
-          suggestions: (request) => searchFactory.fastPath.search(request, coldSearch),
+          search: fastSearch,
+          suggestions: fastSearch,
           // A verified tenant session without a selected company uses the tenant-only registration, which admits only
           // an explicitly opted-in page and gates its module by a genuine tenant `module.access` permission.
           tenantModuleTarget: (request) => {

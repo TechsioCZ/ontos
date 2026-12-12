@@ -1448,9 +1448,12 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
     );
   };
   let sequence = 0;
-  const request = (input: { readonly purpose?: 'suggestions'; readonly query: string }): OntosSearchFastRequest => {
+  const request = (
+    input: { readonly purpose?: 'suggestions'; readonly query: string },
+    principal: OperationalScope = scope,
+  ): OntosSearchFastRequest => {
     sequence += 1;
-    const caller = { compositionRevision: revision, correlationId: `fast-path-${String(sequence)}`, principal: scope };
+    const caller = { compositionRevision: revision, correlationId: `fast-path-${String(sequence)}`, principal };
     return input.purpose === undefined
       ? { ...caller, query: input.query }
       : { ...caller, purpose: input.purpose, query: input.query };
@@ -1458,6 +1461,9 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
   return {
     /** The answer the governed read alone gives now, keeping nothing. */
     cold: (input: Parameters<typeof request>[0]) => governed(request(input), NO_SINK),
+    /** The answer through the fast path for a session that saved another company than the read decides in. */
+    searchSaving: (input: Parameters<typeof request>[0], saved: OperationalScope) =>
+      fast.search(request(input, saved), (cold) => governed(cold, fast.sink)),
     /** The answer through the fast path. */
     search: (input: Parameters<typeof request>[0]) => fast.search(request(input), (cold) => governed(cold, fast.sink)),
     state,
@@ -1515,5 +1521,19 @@ it.effect('an access write is honored by the very next search: a revoked or remo
     expect('total' in removed && removed.total).toBe(0);
     const suggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
     expect(resultsOf(suggestions)).toEqual([]);
+  }),
+);
+
+it.effect('an admission decided in another company than the session saved is never kept for it', () =>
+  Effect.gen(function* anotherCompany() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    // The session saved a company the cold decision did not select: every search decides again.
+    const saved = { ...scope, legalEntityId: '30000000-0000-4000-8000-000000000099' };
+    yield* world.searchSaving({ query: QUERY }, saved);
+    yield* world.searchSaving({ query: QUERY }, saved);
+    expect(world.state.decisions).toBe(2);
+    expect(world.state.evidence).toEqual([]);
   }),
 );
