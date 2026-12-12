@@ -11,7 +11,7 @@
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Option } from 'effect';
+import { Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Option, Predicate } from 'effect';
 
 /** The longest a search route serves on a shared answer; the owner-approved revocation lag. */
 const SEARCH_READ_SHARE_MILLIS = 5000;
@@ -28,6 +28,10 @@ const SWEEP_SIZE = 1024;
  */
 const REFRESH_AHEAD_MILLIS = 1000;
 
+/** An answer the edge could not get (a 5xx problem), as opposed to a refusal. */
+const isOutage = <Failure>(failure: Failure): boolean =>
+  Predicate.hasProperty(failure, 'status') && Predicate.isNumber(failure.status) && failure.status >= 500;
+
 type CurrentApplication = Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>;
 
 interface Held<Value> {
@@ -39,7 +43,8 @@ interface Held<Value> {
 /**
  * Shared answers by key. An answer is asked once at a time per key: while no answer is held, concurrent requests
  * wait for the one being asked (and ask themselves only when it failed); while one is held, the first request in its
- * last `REFRESH_AHEAD_MILLIS` asks again and the others keep the held answer. A failure is never kept.
+ * last `REFRESH_AHEAD_MILLIS` asks again and the others keep the held answer; when that ask fails, it keeps the held
+ * answer too, until its end, when the ask met an outage (a refusal is answered). A failure is never kept.
  */
 const makeShelf = <Value>() => {
   const held = new Map<string, Held<Value>>();
@@ -85,9 +90,13 @@ const makeShelf = <Value>() => {
     ) {
       const entry = held.get(key);
       if (entry !== undefined && nowMillis < entry.endsAtMillis) {
+        // A refresh ahead of the held answer's end that meets an outage keeps the held answer until that end; a refusal
+        // is answered to the request that asked.
         return nowMillis < entry.refreshAtMillis || asking.has(key)
           ? entry.value
-          : yield* askAlone(key, nowMillis, ask, endOf);
+          : yield* askAlone(key, nowMillis, ask, endOf).pipe(
+              Effect.catchIf(isOutage, () => Effect.succeed(entry.value)),
+            );
       }
       const pending = asking.get(key);
       const shared = pending === undefined ? Option.none<Value>() : yield* Deferred.await(pending);
