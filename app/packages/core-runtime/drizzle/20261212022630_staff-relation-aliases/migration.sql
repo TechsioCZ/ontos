@@ -59,7 +59,7 @@ BEGIN
   IF v_pairs > 0 THEN
     INSERT INTO core.search_structured_staff_aliases AS a (tenant_id, scope_id, unit_id, alias_key, record_key)
     SELECT p_tenant_id, p_scope_id, v_unit.unit_id, k.alias_key, k.record_key
-      FROM pg_catalog.unnest(p_alias_keys, p_record_keys) AS k(alias_key, record_key)
+      FROM ROWS FROM (pg_catalog.unnest(p_alias_keys), pg_catalog.unnest(p_record_keys)) AS k(alias_key, record_key)
     ON CONFLICT (tenant_id, scope_id, unit_id, alias_key) DO UPDATE SET record_key = excluded.record_key;
   END IF;
   IF p_moved_from IS NOT NULL THEN

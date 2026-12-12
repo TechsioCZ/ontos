@@ -1,3 +1,4 @@
+import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type {
@@ -328,9 +329,10 @@ const staffFailureOf = (failure: PartyPersistenceUnavailableError): string => {
   const tagged = Schema.decodeUnknownOption(
     Schema.Struct({ _tag: Schema.String, reason: Schema.optional(Schema.String) }),
   )(cause);
+  const sqlState = Option.match(findPostgresFailure(cause), { onNone: () => '', onSome: ({ code }) => ` (${code})` });
   return Option.match(tagged, {
-    onNone: () => failure.reason,
-    onSome: ({ _tag, reason }) => `${_tag}: ${reason ?? ''}`,
+    onNone: () => `${failure.reason}${sqlState}`,
+    onSome: ({ _tag, reason }) => `${_tag}: ${reason ?? ''}${sqlState}`,
   });
 };
 
@@ -395,13 +397,16 @@ const aliasCounterparty = Effect.fn('PartyStaffIndex.aliasCounterparty')(functio
   counterpartyId: string,
   partyId: string,
 ) {
-  yield* requireScope(transaction, scope);
-  const canonicalId = yield* resolveCanonicalPartyId(transaction, scope.tenantId, partyId);
-  yield* writeEntries(transaction, [
-    aliasWrite({ aliases: [{ aliasKey: counterpartyId, recordKey: canonicalId }], unit: partyStaffIndexUnit }, scope),
-  ]).pipe(
+  yield* Effect.gen(function* alias() {
+    yield* requireScope(transaction, scope);
+    const canonicalId = yield* resolveCanonicalPartyId(transaction, scope.tenantId, partyId);
+    yield* writeEntries(transaction, [
+      aliasWrite({ aliases: [{ aliasKey: counterpartyId, recordKey: canonicalId }], unit: partyStaffIndexUnit }, scope),
+    ]);
+  }).pipe(
+    // A refused alias fails the Counterparty's commit; the refusal is named in the log, never its record data.
     Effect.tapError((failure) =>
-      Effect.logWarning('A Counterparty staff search alias failed').pipe(
+      Effect.logError('A Counterparty staff search alias failed').pipe(
         Effect.annotateLogs({ staffSearchFailure: staffFailureOf(failure) }),
       ),
     ),

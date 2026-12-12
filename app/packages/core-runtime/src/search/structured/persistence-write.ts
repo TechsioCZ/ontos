@@ -882,8 +882,9 @@ const staffRoutineFailure =
         if (code === CORE_SEARCH_STAFF_NOT_PROVISIONED_SQLSTATE) {
           return notProvisioned(unit);
         }
+        // The refusal names its SQLSTATE: it says which rule refused, never any data.
         return isDatabaseGuardRefusal({ code }) || Option.isNone(decodeDatabaseDriverFailure({ code }))
-          ? structuredInvalid(STAFF_REFUSED)
+          ? structuredInvalid(`${STAFF_REFUSED} (SQLSTATE ${code})`)
           : structuredUnavailable(code);
       },
     });
