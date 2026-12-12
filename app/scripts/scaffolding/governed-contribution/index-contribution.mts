@@ -762,7 +762,11 @@ const renderTombstone = (
     scope === 'optional'
       ? `\n  const tombstone: StaffIndexTombstone = { kind: 'tombstone', resourceId, unit: ${unit}, version };`
       : '';
-  return `/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+  return `/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstone${entryType} = Effect.fn('${type}.tombstone')(function* tombstone${entryType}(
   resourceId: string,
   version: string,${parameter}
@@ -1033,7 +1037,11 @@ export const upsert${entryType} = Effect.fn('${type}.upsert')(function* upsert${
 
 ${renderTombstone(declaration.legalEntityScope, entryType, type, `${value}Unit`)}
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const begin${type}Rebuild = Effect.fn('${type}.beginRebuild')(function* begin${type}Rebuild(
   scope: OperationalScope,
 ) {
@@ -1052,7 +1060,11 @@ export const backfill${entryType} = Effect.fn('${type}.backfill')(function* back
   return yield* writer.write({ ...upsert, rebuildEpoch }, scope);
 });
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flip${type}Rebuild = Effect.fn('${type}.flipRebuild')(function* flip${type}Rebuild(
   expectedEpoch: string,
   nextEpoch: string,
@@ -1200,7 +1212,11 @@ export const ${registrations}: readonly OntosStaffSearchRegistrationInput[] = [
   ${STAFF_SEARCH_REGISTRATION_SLOT_END}
 ];
 
-/** Their deployment form, which the module's API and worker hosts bind their staff writers to. */
+/**
+ * Their deployment form, which the module's API and worker hosts bind their staff writers to.
+ *
+ * @public
+ */
 export const ${deployment} = projectOntosStaffSearchHostRegistrations(moduleId, ${registrations});
 `;
 };
