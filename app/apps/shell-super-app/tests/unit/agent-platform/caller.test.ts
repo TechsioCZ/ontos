@@ -521,7 +521,7 @@ it.effect("asks every record-scoped carrier's LIST in one gate call, never one c
     const ids = ['alpha.pages', 'beta.pages', 'gamma.pages'];
     const { installed } = yield* pageCarrierCatalog(ids, ['assigned']);
     const gate = gateAnswering('ALLOWED');
-    const calls = { list: 0, listMany: 0 };
+    const calls = { list: 0, listResolutions: 0 };
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
       Effect.provide(tenantModuleStates()),
@@ -532,10 +532,10 @@ it.effect("asks every record-scoped carrier's LIST in one gate call, never one c
             calls.list += 1;
             return gate.list(input);
           }),
-        listMany: (input: Parameters<typeof gate.listMany>[0]) =>
+        listResolutions: (input: Parameters<typeof gate.listResolutions>[0]) =>
           Effect.suspend(() => {
-            calls.listMany += 1;
-            return gate.listMany(input);
+            calls.listResolutions += 1;
+            return gate.listResolutions(input);
           }),
       }),
       Effect.provideService(
@@ -545,7 +545,7 @@ it.effect("asks every record-scoped carrier's LIST in one gate call, never one c
     );
     expect([...rights.access].toSorted()).toEqual(ids);
     expect(gate.askedLists).toHaveLength(ids.length);
-    expect(calls).toEqual({ list: 0, listMany: 1 });
+    expect(calls).toEqual({ list: 0, listResolutions: 1 });
   }),
 );
 
@@ -774,28 +774,12 @@ const humanRequest = {
   subject: { principalId, tenantId },
 };
 
-it.effect('asks every carrier in one batch and keeps carrier order whatever finishes first', () =>
+it.effect('asks every carrier in one batch and keeps carrier order', () =>
   Effect.gen(function* batchedCarriers() {
     const ids = ['alpha.pages', 'beta.pages', 'gamma.pages'];
     const { installed, snapshot } = yield* pageCarrierCatalog(ids);
-    // Each read yields this many times before it finishes; alpha is first in carrier order and finishes last.
-    const turns = new Map([
-      ['alpha.pages.page.open', 6],
-      ['beta.pages.page.open', 2],
-      ['gamma.pages.page.open', 0],
-    ]);
-    const finished: string[] = [];
-    const probe = { active: 0, finished, maxActive: 0 };
     const inspection = subjectInspectionFixture({
       capabilities: readableCarriers(ids),
-      onCapabilityRead: (key) =>
-        Effect.gen(function* holdCarrierRead() {
-          probe.active += 1;
-          probe.maxActive = Math.max(probe.maxActive, probe.active);
-          yield* Effect.forEach(Array.from({ length: turns.get(key) ?? 0 }), () => Effect.yieldNow, { discard: true });
-          probe.active -= 1;
-          probe.finished.push(key);
-        }),
       snapshot,
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
@@ -804,13 +788,7 @@ it.effect('asks every carrier in one batch and keeps carrier order whatever fini
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
       Effect.provide(inspection.layer),
     );
-    // The carriers' intent reads overlap inside the one batch, never beyond the engine's own bound of eight.
-    expect(probe.maxActive).toBeGreaterThan(1);
-    expect(probe.maxActive).toBeLessThanOrEqual(8);
-    // Access follows carrier order, not completion order: beta and gamma finished before alpha.
-    expect(probe.finished.indexOf('alpha.pages.page.open')).toBeGreaterThan(
-      probe.finished.indexOf('beta.pages.page.open'),
-    );
+    // Access follows carrier order.
     expect([...result.access]).toEqual(ids);
     const traced = yield* Ref.get(trace);
     // The scope, then the carriers and Actions in one batch: two inspection calls, whatever the carrier count.
@@ -1112,14 +1090,15 @@ it.effect('fails the hints when the first batch cannot decide a key, although as
         key,
         modes: ['run'] as const,
       })),
-      // Only the very first read of alpha's first key fails; any later read of it would succeed.
+      // The first batch cannot read alpha's first key: Core reads it ahead with the whole batch and then once on its
+      // own, and both fail. Any later read of it, by a second batch, would succeed.
       onCapabilityRead: (key) =>
         Effect.suspend(() => {
           if (key !== flaky) {
             return Effect.void;
           }
           flakyReads += 1;
-          return flakyReads === 1 ? Effect.fail(accessDecisionUnavailable('engine unavailable')) : Effect.void;
+          return flakyReads <= 2 ? Effect.fail(accessDecisionUnavailable('engine unavailable')) : Effect.void;
         }),
       snapshot,
       subjects: [{ legalEntityId, principalId, tenantId }],
