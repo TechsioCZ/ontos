@@ -6,6 +6,7 @@
  *   node scripts/search-dev-proof/search-everything.mts brand
  *   node scripts/search-dev-proof/search-everything.mts assortment
  *   node scripts/search-dev-proof/search-everything.mts work
+ *   node scripts/search-dev-proof/search-everything.mts property
  *   node scripts/search-dev-proof/search-everything.mts existing <label> <query> <resourceId> <visible account keys>
  *   node scripts/search-dev-proof/search-everything.mts discover <query>…
  *
@@ -14,7 +15,9 @@
  * account gets no hit and no count. `brand` also renames the Brand and searches the new and the old word at once.
  * `assortment` creates a VISIBILITY Rule for a run Product and a SHARED B2C Binding that starts tomorrow, and proves
  * the owner's refusals: a Rule for a Product Catalog does not hold as ACTIVE, and a Closed Boundary, are refused with
- * their reason. `existing` judges one record already on DEV; `discover` lists what demo-owner finds for a query.
+ * their reason. `property` creates a Property, its Unit and Asset, a lease of the Unit, a Contract and its Document
+ * through Property Portfolio, Property Leasing and Legal Agreements, and searches each by its run word and by the first
+ * letters of its code or id. `existing` judges one record already on DEV; `discover` lists what demo-owner finds for a query.
  * Credentials are read inside the run (`config.mts`) and never printed.
  */
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
@@ -42,6 +45,15 @@ import {
 } from '../../verticals/catalog/shared/actions/brand-mutations.ts';
 import { executeCreateBrandWithAuthorization } from '../../verticals/catalog/src/api/create-brand-action-client.ts';
 import { executeRenameBrandWithAuthorization } from '../../verticals/catalog/src/api/rename-brand-action-client.ts';
+import { ApplyCommandPayloadSchema as AgreementsCommandSchema } from '../../verticals/legal-agreements/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeAgreementsCommand } from '../../verticals/legal-agreements/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeAgreementsRecords } from '../../verticals/legal-agreements/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as LeasingCommandSchema } from '../../verticals/property-leasing/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeLeasingCommand } from '../../verticals/property-leasing/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeLeasingRecords } from '../../verticals/property-leasing/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as PortfolioCommandSchema } from '../../verticals/property-portfolio/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executePortfolioCommand } from '../../verticals/property-portfolio/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executePortfolioRecords } from '../../verticals/property-portfolio/src/api/records-client.ts';
 import { loadCounterpartiesClientWithAuthorization } from '../../verticals/party-registry/src/api/counterparties-search-client.ts';
 import { ApplyCommandPayloadSchema as FacilityCommandPayloadSchema } from '../../verticals/facility-operations/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executeFacilityCommand } from '../../verticals/facility-operations/src/api/apply-command-action-client.ts';
@@ -583,6 +595,266 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
     yield* visibility(signed, fallback, 'Meter by supply point', supplyPoint, byId(meter), facility, supplyPoint, true);
   });
 
+/** The base URL and composition revision of a governed owner call. */
+const callOptions = (context: { readonly baseUrl: string; readonly compositionRevision: string }) => ({
+  baseUrl: context.baseUrl,
+  compositionRevision: context.compositionRevision,
+});
+
+/** The first letters of a code or id as staff type them. */
+const codePrefix = (code: string) => code.slice(0, 8);
+
+const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
+  Effect.gen(function* property() {
+    const portfolioVisible = accountKeys(
+      yield* Config.String('SEARCH_EVERYTHING_PROPERTY_VISIBLE').pipe(Config.withDefault('owner,sales')),
+    );
+    const agreementsVisible = accountKeys(
+      yield* Config.String('SEARCH_EVERYTHING_AGREEMENTS_VISIBLE').pipe(Config.withDefault('owner,finance')),
+    );
+    const today = DateTime.formatIsoDateUtc(yield* DateTime.now);
+    const ref = (moduleId: string, resourceType: string, resourceId: string) =>
+      tenantRef(session, moduleId, resourceType, resourceId);
+    const portfolioCommand = (
+      step: string,
+      revision: number,
+      command: (typeof PortfolioCommandSchema.Encoded)['command'],
+    ) =>
+      governedAction({
+        audience: 'property-portfolio',
+        candidate: { command, expectedRevision: revision },
+        execute: executePortfolioCommand,
+        idempotencyKey: `search-everything-${word('nemo')}-${step}`,
+        phase: SEED,
+        schema: PortfolioCommandSchema,
+        session,
+        step,
+      });
+
+    // Property Portfolio: a Property, its Unit and an Asset of the Unit, each named and coded by the run word.
+    const propertyWord = word('nemo');
+    const unitWord = word('jedn');
+    const assetWord = word('majt');
+    const portfolioContext = yield* ownerCallContext(
+      session,
+      SEED,
+      'property-portfolio revision',
+      'property-portfolio',
+    );
+    const { revision: start } = yield* executePortfolioRecords(
+      {},
+      Redacted.value(portfolioContext.credential),
+      yield* newId,
+      callOptions(portfolioContext),
+    ).pipe(Effect.orDie);
+    const createdProperty = yield* portfolioCommand('create property', start, {
+      _tag: 'CreateProperty',
+      address: `Proof ${propertyWord} 1, Praha`,
+      code: propertyWord.toUpperCase(),
+      name: `Proof ${propertyWord}`,
+    });
+    const propertyRef = {
+      moduleId: 'property.portfolio',
+      resourceId: createdProperty.resourceRef.resourceId,
+      resourceType: 'property.portfolio.property',
+      tenantId: session.tenantId,
+    } as const;
+    const createdUnit = yield* portfolioCommand('create unit', createdProperty.revision, {
+      _tag: 'CreateUnit',
+      capacity: null,
+      code: unitWord.toUpperCase(),
+      name: `Proof ${unitWord}`,
+      propertyRef,
+    });
+    const unitRef = {
+      moduleId: 'property.portfolio',
+      resourceId: createdUnit.resourceRef.resourceId,
+      resourceType: 'property.portfolio.unit',
+      tenantId: session.tenantId,
+    } as const;
+    const createdAsset = yield* portfolioCommand('create asset', createdUnit.revision, {
+      _tag: 'CreateAsset',
+      category: 'Spotřebič',
+      code: assetWord.toUpperCase(),
+      name: `Proof ${assetWord}`,
+      propertyRef,
+      unitRef,
+    });
+    yield* record(
+      check(SEED, `create property, unit and asset "${propertyWord}"`, 'PASS', {
+        fields: {
+          assetId: createdAsset.resourceRef.resourceId,
+          propertyId: propertyRef.resourceId,
+          unitId: unitRef.resourceId,
+        },
+      }),
+    );
+    for (const [label, query, id] of [
+      ['Property', propertyWord, propertyRef.resourceId],
+      ['Property by code prefix', codePrefix(propertyWord.toUpperCase()), propertyRef.resourceId],
+      ['Unit', unitWord, unitRef.resourceId],
+      ['Unit by code prefix', codePrefix(unitWord.toUpperCase()), unitRef.resourceId],
+      ['Asset', assetWord, createdAsset.resourceRef.resourceId],
+      ['Asset by code prefix', codePrefix(assetWord.toUpperCase()), createdAsset.resourceRef.resourceId],
+    ] as const) {
+      yield* visibility(signed, fallback, label, query, (_, hit) => hit === id, portfolioVisible);
+    }
+
+    // A fixture customer of the demo company is the tenant of the lease and the Counterparty of the Contract.
+    const partyContext = yield* ownerCallContext(session, SEED, 'counterparty', 'party-registry');
+    const counterpartyQuery = yield* Config.String('SEARCH_EVERYTHING_COUNTERPARTY').pipe(
+      Config.withDefault('adrp3p99m5'),
+    );
+    const [fixture] = yield* loadCounterpartiesClientWithAuthorization(
+      { query: counterpartyQuery },
+      Redacted.value(partyContext.credential),
+      yield* newId,
+      { baseUrl: partyContext.baseUrl, compositionRevision: partyContext.compositionRevision },
+    ).pipe(Effect.orDie);
+    const counterparty = yield* required(Option.fromUndefinedOr(fixture), 'a fixture Counterparty of the demo company');
+    const counterpartyRef = counterparty.ref;
+
+    // Property Leasing: a lease of the run Unit, found by the Unit's name (its related entry) and by its id.
+    const occupancyId = yield* newId;
+    const leasingContext = yield* ownerCallContext(session, SEED, 'property-leasing revision', 'property-leasing');
+    const { revision: leasingRevision } = yield* executeLeasingRecords(
+      {},
+      Redacted.value(leasingContext.credential),
+      yield* newId,
+      callOptions(leasingContext),
+    ).pipe(Effect.orDie);
+    yield* governedAction({
+      audience: 'property-leasing',
+      candidate: {
+        command: {
+          _tag: 'CreateDraft',
+          record: {
+            contractRef: null,
+            customerCounterpartyRef: counterpartyRef,
+            endDate: null,
+            externalBookingCorrelation: null,
+            guestPartyRef: null,
+            kind: 'LONG_TERM_LEASE',
+            note: null,
+            occupancyRef: ref('property.leasing', 'property.leasing.occupancy', occupancyId),
+            peopleCount: null,
+            startDate: today,
+            state: 'DRAFT',
+            unitRef,
+          },
+        },
+        expectedRevision: leasingRevision,
+      },
+      execute: executeLeasingCommand,
+      idempotencyKey: `search-everything-${unitWord}-lease`,
+      phase: SEED,
+      schema: LeasingCommandSchema,
+      session,
+      step: 'create lease',
+    });
+    yield* record(check(SEED, `create lease of "${unitWord}"`, 'PASS', { fields: { occupancyId } }));
+    yield* visibility(
+      signed,
+      fallback,
+      'lease by its Unit name',
+      unitWord,
+      (_, hit) => hit === occupancyId,
+      portfolioVisible,
+    );
+    yield* visibility(
+      signed,
+      fallback,
+      'lease by id prefix',
+      codePrefix(occupancyId),
+      (_, hit) => hit === occupancyId,
+      portfolioVisible,
+    );
+
+    // Legal Agreements: a Contract for the Counterparty and its Document, each titled by the run word.
+    const contractWord = word('smlv');
+    const documentWord = word('dokm');
+    const contractId = yield* newId;
+    const documentId = yield* newId;
+    const contractRef = {
+      moduleId: 'legal.agreements',
+      resourceId: contractId,
+      resourceType: 'legal.agreements.contract',
+      tenantId: session.tenantId,
+    } as const;
+    const agreementsContext = yield* ownerCallContext(session, SEED, 'legal-agreements revision', 'legal-agreements');
+    const { revision: agreementsRevision } = yield* executeAgreementsRecords(
+      {},
+      Redacted.value(agreementsContext.credential),
+      yield* newId,
+      callOptions(agreementsContext),
+    ).pipe(Effect.orDie);
+    const agreementsCommand = (
+      step: string,
+      revision: number,
+      command: (typeof AgreementsCommandSchema.Encoded)['command'],
+    ) =>
+      governedAction({
+        audience: 'legal-agreements',
+        candidate: { command, expectedRevision: revision },
+        execute: executeAgreementsCommand,
+        idempotencyKey: `search-everything-${contractWord}-${step}`,
+        phase: SEED,
+        schema: AgreementsCommandSchema,
+        session,
+        step,
+      });
+    const contract = yield* agreementsCommand('create contract', agreementsRevision, {
+      _tag: 'CreateContract',
+      record: {
+        contractRef,
+        counterpartyRef,
+        endDate: null,
+        kind: 'OTHER',
+        lifecycleState: 'DRAFT',
+        note: null,
+        occupancyRef: null,
+        propertyRef: null,
+        renewalNoticeDate: null,
+        signatureState: 'NOT_SENT',
+        startDate: today,
+        subject: `Proof ${contractWord}`,
+        supersedesContractRef: null,
+        unitRef: null,
+      },
+    });
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* agreementsCommand('create document', contract.revision, {
+      _tag: 'CreateDocument',
+      record: {
+        contractRef,
+        createdAt: now,
+        documentRef: {
+          moduleId: 'legal.agreements',
+          resourceId: documentId,
+          resourceType: 'legal.agreements.document',
+          tenantId: session.tenantId,
+        },
+        fileName: null,
+        kind: 'Příloha',
+        lifecycleState: 'DRAFT',
+        signedDocumentReference: null,
+        title: `Proof ${documentWord}`,
+        updatedAt: now,
+      },
+    });
+    yield* record(
+      check(SEED, `create contract "${contractWord}" and document`, 'PASS', { fields: { contractId, documentId } }),
+    );
+    for (const [label, query, id] of [
+      ['Contract', contractWord, contractId],
+      ['Contract by id prefix', codePrefix(contractId), contractId],
+      ['Document', documentWord, documentId],
+      ['Document by id prefix', codePrefix(documentId), documentId],
+    ] as const) {
+      yield* visibility(signed, fallback, label, query, (_, hit) => hit === id, agreementsVisible);
+    }
+  });
+
 export const proofRun = Effect.gen(function* prepare() {
   const home = yield* Config.String('HOME');
   const config = yield* required(
@@ -624,6 +896,7 @@ const cli = Command.make('search-everything').pipe(
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
     Command.make('assortment', {}, () => proofRun.pipe(Effect.flatMap(assortmentProof))),
     Command.make('work', {}, () => proofRun.pipe(Effect.flatMap(workProof))),
+    Command.make('property', {}, () => proofRun.pipe(Effect.flatMap(propertyProof))),
     Command.make(
       'existing',
       {
