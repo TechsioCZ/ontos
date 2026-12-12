@@ -1,0 +1,2 @@
+DROP INDEX "core"."core_search_structured_typo_terms_gin";--> statement-breakpoint
+CREATE INDEX "core_search_structured_typo_terms_gin" ON "core"."search_structured_typo_terms" USING gin ("delete_keys") WITH (fastupdate=false);
