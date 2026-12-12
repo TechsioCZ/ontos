@@ -136,6 +136,16 @@ export interface StaffIndexOwnerVisibilityConfig {
   readonly sqlFunction: string;
 }
 
+/**
+ * A unit of another owner whose entries the unit's entries may be related to: the unit's entry also matches what an
+ * admitted related entry matches. `name` is the entry member that carries the related record key.
+ */
+export interface StaffIndexRelationConfig {
+  readonly moduleId: string;
+  readonly name: string;
+  readonly resourceType: string;
+}
+
 export interface IndexContributionScaffoldConfig {
   /** Field keys whose text is body (weight class C). */
   readonly body: readonly string[];
@@ -159,6 +169,8 @@ export interface IndexContributionScaffoldConfig {
    * Access does not evaluate its other dimensions, and every candidate passes this read before release.
    */
   readonly ownerVisibility?: StaffIndexOwnerVisibilityConfig | undefined;
+  /** The units of other owners the unit's entries may be related to. */
+  readonly relations?: readonly StaffIndexRelationConfig[] | undefined;
   /**
    * Text field keys (title, secondary or body) a record lists several values of: each value is its
    * own occurrence with its own revision and owner identity, never joined with another.
@@ -199,6 +211,7 @@ interface StaffIndexPlan {
   readonly listRead: StaffIndexListReadConfig | undefined;
   readonly name: string;
   readonly ownerVisibility: StaffIndexOwnerVisibilityConfig | undefined;
+  readonly relations: readonly StaffIndexRelationConfig[];
   readonly resource: string;
   readonly resourceType: string;
 }
@@ -248,6 +261,27 @@ const validOwnerVisibility = (ownerVisibility: StaffIndexOwnerVisibilityConfig):
   OWNER_VISIBILITY_FUNCTION.test(ownerVisibility.sqlFunction)
     ? { sqlFunction: ownerVisibility.sqlFunction }
     : raiseScaffoldFailure('the owner visibility function must be <schema>.<function> of the owner module');
+
+/** The related units, refused unless each is another owner's unit under its own slug name, once. */
+const validRelations = (
+  relations: readonly StaffIndexRelationConfig[],
+  moduleId: string,
+): readonly StaffIndexRelationConfig[] => {
+  const valid = relations.map(({ moduleId: target, name, resourceType }) =>
+    target !== moduleId && isStaffUnit({ moduleId: target, resourceType, writerModuleKey: target })
+      ? { moduleId: target, name: requireCanonicalSlug(name, 'relation name'), resourceType }
+      : raiseScaffoldFailure(`the relation ${name} names a unit of another owner as <module>/<resource type>`),
+  );
+  requireUnique(
+    valid.map(({ name }) => name),
+    'relation names',
+  );
+  requireUnique(
+    valid.map(({ moduleId: target, resourceType }) => `${target}/${resourceType}`),
+    'related units',
+  );
+  return valid;
+};
 
 /** The bound list read, refused unless it names a module of the owner, an exported value and well-formed gates. */
 const validListRead = (listRead: StaffIndexListReadConfig): StaffIndexListReadConfig => {
@@ -344,6 +378,7 @@ const planStaffIndex = (
     listRead: config.listRead === undefined ? undefined : validListRead(config.listRead),
     name,
     ownerVisibility: config.ownerVisibility === undefined ? undefined : validOwnerVisibility(config.ownerVisibility),
+    relations: validRelations(config.relations ?? [], moduleId),
     resource,
     resourceType,
   };
@@ -437,6 +472,13 @@ const renderListRead = (listRead: StaffIndexListReadConfig | undefined): string 
         .join(', ')}], read: ${listRead.read} },`;
 
 /** The owner visibility function as the registration names it. */
+/** One related unit as a registration literal. */
+const renderRelatedUnit = ({ moduleId, resourceType }: StaffIndexRelationConfig): string =>
+  `{ moduleId: '${moduleId}', resourceType: '${resourceType}', writerModuleKey: '${moduleId}' }`;
+
+const renderRelations = (relations: readonly StaffIndexRelationConfig[]): string =>
+  relations.length === 0 ? '' : ` relations: [${relations.map(renderRelatedUnit).join(', ')}],`;
+
 const renderOwnerVisibility = (ownerVisibility: StaffIndexOwnerVisibilityConfig | undefined): string =>
   ownerVisibility === undefined ? '' : ` ownerVisibility: { sqlFunction: '${ownerVisibility.sqlFunction}' },`;
 
@@ -449,7 +491,7 @@ const dimensionConstant = (dimension: string): string => `${toCamelCase(dimensio
  */
 export const renderStaffIndexRegistration = (plan: StaffIndexPlan): string => {
   const { declaration, fields } = plan;
-  return `{ declaration: { dimensions: [${declaration.dimensions.map(dimensionConstant).join(', ')}], exactLookup: ${String(declaration.exactLookup)}, fieldGrantsInexpressible: ${String(declaration.fieldGrantsInexpressible)}, legalEntityScope: '${declaration.legalEntityScope}', searchable: true }, fields: { body: [${quoted(fields.body)}], identifiers: [${quoted(fields.identifiers)}], secondary: [${quoted(fields.secondary)}], title: '${fields.title}' },${renderListRead(plan.listRead)}${renderOwnerVisibility(plan.ownerVisibility)} unit: { moduleId, resourceType: '${plan.resourceType}', writerModuleKey: moduleId } },`;
+  return `{ declaration: { dimensions: [${declaration.dimensions.map(dimensionConstant).join(', ')}], exactLookup: ${String(declaration.exactLookup)}, fieldGrantsInexpressible: ${String(declaration.fieldGrantsInexpressible)}, legalEntityScope: '${declaration.legalEntityScope}', searchable: true }, fields: { body: [${quoted(fields.body)}], identifiers: [${quoted(fields.identifiers)}], secondary: [${quoted(fields.secondary)}], title: '${fields.title}' },${renderListRead(plan.listRead)}${renderOwnerVisibility(plan.ownerVisibility)}${renderRelations(plan.relations)} unit: { moduleId, resourceType: '${plan.resourceType}', writerModuleKey: moduleId } },`;
 };
 
 const fieldDoc = {
@@ -821,6 +863,48 @@ const staffIndexTexts = (
 `;
 
 /** The generated writer of an indexed unit: typed entry, mapping and the Core writer operations. */
+/** The related units of the unit, by relation name; nothing without relations. */
+const renderRelatedUnits = (value: string, relations: readonly StaffIndexRelationConfig[]): string =>
+  relations.length === 0
+    ? ''
+    : `
+/** The units of other owners an entry of the unit may be related to, by relation. */
+export const ${value}Related = {
+${relations.map(({ moduleId, name, resourceType }) => `  ${toCamelCase(name)}: { moduleId: '${moduleId}', resourceType: '${resourceType}', writerModuleKey: '${moduleId}' },`).join('\n')}
+} as const;
+`;
+
+/** The entry member carrying the record key of each related entry; nothing without relations. */
+const renderRelatedMember = (relations: readonly StaffIndexRelationConfig[]): string =>
+  relations.length === 0
+    ? ''
+    : `
+  /** The record key of each related entry: the entry also matches what an admitted related entry matches. */
+  readonly related?: {
+${relations.map(({ name, resourceType }) => `    /** A record of \`${resourceType}\`. */\n    readonly ${toCamelCase(name)}?: string | undefined;`).join('\n')}
+  };`;
+
+/** The end of the upsert builder: the expiry and, with relations, the related entries the record names. */
+const renderUpsertEnd = (value: string, relations: readonly StaffIndexRelationConfig[]): string => {
+  const expiring = `entry.expiresAtEpochMillis === undefined
+        ? revised
+        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } }`;
+  if (relations.length === 0) {
+    return `      return ${expiring};`;
+  }
+  const related = relations
+    .map(({ name }) => {
+      const member = toCamelCase(name);
+      return `        ...(entry.related?.${member} === undefined ? [] : [{ recordKey: entry.related.${member}, unit: ${value}Related.${member} }]),`;
+    })
+    .join('\n');
+  return `      const expiring = ${expiring};
+      const related = [
+${related}
+      ];
+      return related.length === 0 ? expiring : { ...expiring, columns: { ...expiring.columns, related } };`;
+};
+
 export const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, plan: StaffIndexPlan): string => {
   const type = `${toPascalCase(plan.name)}StaffIndex`;
   const value = `${toCamelCase(plan.name)}StaffIndex`;
@@ -829,7 +913,7 @@ export const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, pl
   const refusalType = `${type}ContradictoryGrants`;
   const types: StaffIndexValueTypes = { occurrence: `${type}Occurrence`, value: `${type}Value` };
   const valueType = types.value;
-  const { declaration, fields, listAccess, resourceType } = plan;
+  const { declaration, fields, listAccess, relations, resourceType } = plan;
   const repeated = fields.repeated.size > 0;
   const columns = renderColumns(declaration.legalEntityScope, listAccess, `${value}Unit`);
   const ordered = fields.identifiers.length > 0 || listAccess.includes('team');
@@ -850,6 +934,7 @@ export const ${value}Unit = {
   writerModuleKey: '${vertical.moduleId}',
 } as const;
 
+${renderRelatedUnits(value, relations)}
 type StaffIndexUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
 ${declaration.legalEntityScope === 'optional' ? "type StaffIndexTombstone = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'tombstone' }>;\n" : ''}${listAccess.length > 0 ? "type StaffIndexListAccess = StaffIndexUpsert['columns']['listAccess'];\n" : ''}type StaffIndexStructured = StaffIndexUpsert['structured'];
 
@@ -884,7 +969,7 @@ ${renderEntryFields(fields, types)}
   };${legalEntityMembers[declaration.legalEntityScope]}
   readonly listAccess: {
 ${renderListAccessType(listAccess)}
-  };
+  };${renderRelatedMember(relations)}
   readonly resourceId: string;
   /** The owner's own revision of the record, when it keeps one. */
   readonly sourceRevision?: string | undefined;
@@ -930,9 +1015,7 @@ ${renderTextFields(fields)}
         version,
       };
       const revised = entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
-      return entry.expiresAtEpochMillis === undefined
-        ? revised
-        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
+${renderUpsertEnd(value, relations)}
     },
   );
 };
@@ -1290,7 +1373,7 @@ const decideAdoption = Effect.fn('IndexContributionScaffold.decideAdoption')(fun
   plan: StaffIndexPlan,
   resourceTypes: readonly OntosResourceType[],
 ) {
-  const { declaration, fields, listRead, ownerVisibility } = plan;
+  const { declaration, fields, listRead, ownerVisibility, relations } = plan;
   const unit = { moduleId: vertical.moduleId, resourceType: plan.resourceType, writerModuleKey: vertical.moduleId };
   const roles = {
     body: fields.body,
@@ -1303,10 +1386,21 @@ const decideAdoption = Effect.fn('IndexContributionScaffold.decideAdoption')(fun
     listRead === undefined
       ? base
       : { ...base, listRead: { fieldGates: listRead.fieldGates, read: yield* loadListRead(vertical, listRead) } };
-  const registration: OntosStaffSearchRegistrationInput =
+  const visible: OntosStaffSearchRegistrationInput =
     ownerVisibility === undefined
       ? listed
       : { ...listed, ownerVisibility: { sqlFunction: ownerVisibility.sqlFunction } };
+  const registration: OntosStaffSearchRegistrationInput =
+    relations.length === 0
+      ? visible
+      : {
+          ...visible,
+          relations: relations.map(({ moduleId, resourceType }) => ({
+            moduleId,
+            resourceType,
+            writerModuleKey: moduleId,
+          })),
+        };
   const [serialized] = yield* tryScaffold(
     'the staff search registration violates the module manifest rules',
     () =>

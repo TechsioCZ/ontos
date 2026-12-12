@@ -2184,6 +2184,11 @@ export const searchStructuredEntries = enableCoreGovernedRls(
       amountCurrency: text('amount_currency'),
       amountMinor: bigint('amount_minor', { mode: 'bigint' }),
       /**
+       * The entries of other units a staff entry is related to (`coreSearchStaffRelatedRef`: the target unit key and
+       * record key): the entry also matches a query its admitted related entries match. Null without relations.
+       */
+      relatedRefs: text('related_refs').array(),
+      /**
        * The resource id of a public entry; null for a staff entry, which has no index row. Declared
        * last: it is computed from `unit_id` and `resource_id`.
        */
@@ -2239,6 +2244,9 @@ export const searchStructuredEntries = enableCoreGovernedRls(
       index('core_search_structured_entries_lex_gin')
         .using('gin', table.lexFull)
         .with({ fastupdate: true, gin_pending_list_limit: 512 }),
+      index('core_search_structured_entries_related_gin')
+        .using('gin', table.relatedRefs)
+        .where(sql`${table.relatedRefs} is not null`),
       index('core_search_structured_entries_title_prefix_idx').on(
         table.tenantId,
         table.scopeId,
