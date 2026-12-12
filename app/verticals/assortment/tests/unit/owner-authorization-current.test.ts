@@ -30,6 +30,9 @@ import {
   createRuleCurrentnessTarget,
 } from '../../src/actions/policy-administration-support.ts';
 import { AssortmentProposedOwnerCurrentness } from '../../src/services/assortment-proposed-owner-currentness.ts';
+import type { ProposedCounterpartyCurrentness } from '../../src/services/assortment-proposed-owner-currentness.ts';
+import { CreateClosedAssortmentBoundaryPayloadSchema } from '../../shared/actions/boundary-administration.ts';
+import { createBoundaryCurrentnessTarget } from '../../src/actions/boundary-administration-support.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -701,6 +704,7 @@ const proposedOwner = Layer.provide(
             binding.commercialScope.commerceMarketRef !== undefined &&
             binding.commercialScope.storefrontRef !== undefined,
         ),
+      counterparty: () => Effect.die('a Rule or Binding asked Party Registry'),
       product: (boundScope, atTime, product) =>
         Effect.succeed(
           boundScope.tenantId === tenantId &&
@@ -757,6 +761,7 @@ const notActiveOwner = Layer.provide(
     }),
     Layer.succeed(AssortmentProposedOwnerCurrentness, {
       bindingScope: () => Effect.succeed(true),
+      counterparty: () => Effect.die('a Rule asked Party Registry'),
       product: () => Effect.succeed('not_active' as const),
     }),
   ),
@@ -836,4 +841,130 @@ it.effect('requires the exact unretired local revision and its stored Current Pr
       'unavailable',
     );
   }).pipe(Effect.provide(proposedOwner)),
+);
+
+const boundaryCounterparty = {
+  moduleId: 'party.registry',
+  resourceId: '50000000-0000-4000-8000-000000000009',
+  resourceType: 'party.registry.counterparty',
+  tenantId,
+};
+const boundaryOwner = (counterparty: ProposedCounterpartyCurrentness, productActive = true) =>
+  Layer.provide(
+    assortmentOwnerAuthorizationOverlayLive,
+    Layer.merge(
+      Layer.succeed(AssortmentFixtureOwnerCurrentness, {
+        check: () => Effect.die('a Boundary used the fixture path'),
+      }),
+      Layer.succeed(AssortmentProposedOwnerCurrentness, {
+        bindingScope: () => Effect.die('a Boundary asked for a Binding scope'),
+        counterparty: (boundScope, ref) =>
+          Effect.succeed(
+            boundScope.legalEntityId === legalEntityId && ref.resourceId === boundaryCounterparty.resourceId
+              ? counterparty
+              : { status: 'unavailable' as const },
+          ),
+        product: (_, atTime, product) => {
+          if (DateTime.Order(atTime, operationAt) !== 0 || product.resourceId !== proposedProduct.resourceId) {
+            return Effect.succeed('unavailable' as const);
+          }
+          return Effect.succeed(productActive ? ('current' as const) : ('not_active' as const));
+        },
+      }),
+    ),
+  );
+const boundaryRequest = (overrides: Partial<typeof CreateClosedAssortmentBoundaryPayloadSchema.Encoded> = {}) =>
+  Effect.gen(function* proposedBoundary() {
+    const payload = yield* Schema.decodeUnknownEffect(CreateClosedAssortmentBoundaryPayloadSchema)({
+      admissionSet: { entries: [{ kind: 'PRODUCT', productRef: proposedProduct }] },
+      commercialScope: {
+        channelRef: {
+          moduleId: 'commerce.channel',
+          resourceId: 'B2B',
+          resourceType: 'commerce.channel.channel',
+          tenantId,
+        },
+        sellingLegalEntityRef: {
+          moduleId: 'core.identity',
+          resourceId: legalEntityId,
+          resourceType: 'core.identity.legal-entity',
+          tenantId,
+        },
+      },
+      decisionPurpose: 'VISIBILITY',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      provenanceRef: 'source',
+      reason: 'contract assortment',
+      subject: { counterpartyRef: boundaryCounterparty, kind: 'COUNTERPARTY' },
+      ...overrides,
+    });
+    return ownerInput(createBoundaryCurrentnessTarget(payload, scope), {
+      operationKey: 'commerce.assortment.create-closed-assortment-boundary',
+    });
+  });
+
+it.effect('admits a Boundary whose Counterparty Party Registry proves Current and whose Products are ACTIVE', () =>
+  Effect.gen(function* currentBoundary() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const request = yield* boundaryRequest();
+    expect(yield* overlay.authorize(transaction([]), request)).toBe('allowed');
+    // Without the fingerprinted proposal there is nothing for the owners to prove.
+    expect(
+      yield* overlay.authorize(transaction([]), {
+        ...request,
+        ownerFacts: { ...request.ownerFacts, 'assortment.currentness.proposedFingerprint': 'stale' },
+      }),
+    ).toBe('unavailable');
+  }).pipe(Effect.provide(boundaryOwner({ status: 'current' }))),
+);
+
+it.effect('refuses a Boundary whose Counterparty is not Current, never as unavailable', () =>
+  Effect.gen(function* notCurrentBoundary() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest())).toBe('denied');
+  }).pipe(Effect.provide(boundaryOwner({ reason: 'PARTY_ARCHIVED', status: 'not_current' }))),
+);
+
+it.effect('refuses a Boundary for a Counterparty of another company, which Party Registry answers NOT_FOUND', () =>
+  Effect.gen(function* foreignBoundary() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest())).toBe('denied');
+  }).pipe(Effect.provide(boundaryOwner({ reason: 'NOT_FOUND', status: 'not_current' }))),
+);
+
+it.effect('refuses a Boundary admitting a Product that is not ACTIVE', () =>
+  Effect.gen(function* inactiveProductBoundary() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest())).toBe('denied');
+  }).pipe(Effect.provide(boundaryOwner({ status: 'current' }, false))),
+);
+
+it.effect('keeps a Boundary unavailable while an owner cannot answer or publishes nothing for what it names', () =>
+  Effect.gen(function* unprovenBoundary() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const category = {
+      categoryRef: { ...proposedProduct, resourceType: 'commerce.catalog.product-category' },
+      kind: 'CATEGORY' as const,
+    };
+    expect(
+      yield* overlay.authorize(transaction([]), yield* boundaryRequest({ admissionSet: { entries: [category] } })),
+    ).toBe('unavailable');
+    const otherCounterparty = {
+      counterpartyRef: { ...boundaryCounterparty, resourceId: '50000000-0000-4000-8000-000000000008' },
+      kind: 'COUNTERPARTY' as const,
+    };
+    expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest({ subject: otherCounterparty }))).toBe(
+      'unavailable',
+    );
+    const retail = {
+      kind: 'RETAIL_CUSTOMER_PROFILE' as const,
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: '50000000-0000-4000-8000-000000000003',
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId,
+      },
+    };
+    expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest({ subject: retail }))).toBe('denied');
+  }).pipe(Effect.provide(boundaryOwner({ status: 'current' }))),
 );
