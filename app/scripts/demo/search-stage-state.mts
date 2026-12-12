@@ -16,13 +16,13 @@ import { CORE_SEARCH_FORMAT_VERSION } from '../../packages/core-runtime/src/sear
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
 import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
+/** The owners of legacy search projections. Work Tasks, Workforce and Facility Operations are found through OntOS
+ * staff search since their search workers were removed (dd64e4a08e..5481a5ac2f); they have no projection here.
+ */
 export const searchStageOwners = [
   'party.registry',
-  'work.tasks',
-  'facility.operations',
   'commerce.market-catalog',
   'core.identity',
-  'demo.workforce',
   'projects.core',
 ] as const;
 
@@ -46,8 +46,6 @@ const searchStageTopicWorkers = {
     ['people-search-rebuild-requested', 'rebuild-people-search'],
     ['principal-lifecycle-changed', 'project-people-lifecycle-search'],
   ],
-  'demo.workforce': refreshTopicWorkers,
-  'facility.operations': refreshTopicWorkers,
   'party.registry': [
     rebuildTopicWorker,
     ['party-created', 'project-party-created-to-search'],
@@ -66,7 +64,6 @@ const searchStageTopicWorkers = {
     ['official-identifier-ended', 'project-official-identifier-ended-to-search'],
   ],
   'projects.core': refreshTopicWorkers,
-  'work.tasks': refreshTopicWorkers,
 } as const satisfies Record<SearchStageOwner, readonly (readonly [string, string])[]>;
 
 export const searchStageSubscriptions = searchStageOwners.flatMap((owner) =>
@@ -126,10 +123,10 @@ export const summarizeSearchStageInventory = (observations: readonly DerivedObse
       if (registeredWorkers.length === 0) {
         return 'producer_missing';
       }
-      // Workforce and Projects have registered workers; registration alone does not prove
+      // Projects has registered workers; registration alone does not prove
       // implemented handlers, committed producer emission or a deployed/settled projection.
       // Parent must re-admit these owners after their delivery slice, not infer readiness from stamps.
-      if (owner === 'demo.workforce' || owner === 'projects.core') {
+      if (owner === 'projects.core') {
         return 'producer_unverified';
       }
       if (liveCount === null || liveCount === 0) {

@@ -10,12 +10,9 @@ import {
 
 const owners = {
   core: 'core.identity',
-  facility: 'facility.operations',
   market: 'commerce.market-catalog',
   party: 'party.registry',
   projects: 'projects.core',
-  tasks: 'work.tasks',
-  workforce: 'demo.workforce',
 } as const;
 const rebuildTopicWorker = ['search-rebuild-requested', 'rebuild-search'] as const;
 const refreshTopicWorker = ['search-refresh-requested', 'refresh-search'] as const;
@@ -23,7 +20,10 @@ const refreshTopicWorker = ['search-refresh-requested', 'refresh-search'] as con
 it('inventories the actual owner names, including owners without registered producers', () => {
   expect(new Set(searchStageOwners)).toEqual(new Set(Object.values(owners)));
   expect(new Set(searchStageOwners).size).toBe(searchStageOwners.length);
-  expect(searchStageOwners).not.toContain('workforce.core');
+  // Found through OntOS staff search: their legacy search workers no longer exist.
+  for (const staffSearched of ['work.tasks', 'facility.operations', 'demo.workforce', 'workforce.core']) {
+    expect(searchStageOwners).not.toContain(staffSearched);
+  }
   expect(searchStageOwners).not.toContain('demo.projects');
 });
 
@@ -55,7 +55,7 @@ it('mirrors the six registered Market lifecycle/rebuild topic-worker pairs, not 
 });
 
 it('distinguishes actual refresh/rebuild owners from changed/rebuild owners', () => {
-  for (const owner of [owners.workforce, owners.tasks, owners.facility]) {
+  for (const owner of [owners.projects]) {
     expectTopicWorkers(owner, [refreshTopicWorker, rebuildTopicWorker]);
     expect(searchStageTopics).not.toContain(`${owner}.search-changed.v1`);
   }
@@ -103,13 +103,6 @@ it('mirrors the registered Projects refresh/rebuild workers without inventing do
     liveCount: null,
     missingCount: null,
     owner: owners.projects,
-    staleCount: null,
-    status: 'producer_unverified',
-  });
-  expect(inventory.find(({ owner }) => owner === owners.workforce)).toEqual({
-    liveCount: null,
-    missingCount: null,
-    owner: owners.workforce,
     staleCount: null,
     status: 'producer_unverified',
   });
@@ -164,7 +157,7 @@ it('limits positive evidence to observed stamps, never source completeness or an
     status: 'observed_stamps_current',
   });
   expect(marketInventory([{ ...observed, liveCount: 0 }])?.status).toBe('unobserved');
-  for (const owner of [owners.workforce, owners.projects]) {
+  for (const owner of [owners.projects]) {
     const row = summarizeSearchStageInventory([{ ...observed, owner }]).find((item) => item.owner === owner);
     expect(row?.liveCount).toBe(observed.liveCount);
     expect(row?.status).toBe('producer_unverified');
@@ -176,10 +169,7 @@ it.effect('checks mirrored vertical subscriptions against source registrations w
     const fs = yield* FileSystem.FileSystem;
     for (const [owner, vertical] of [
       [owners.party, 'party-registry'],
-      [owners.tasks, 'work-tasks'],
-      [owners.facility, 'facility-operations'],
       [owners.market, 'commerce-market-catalog'],
-      [owners.workforce, 'workforce'],
       [owners.projects, 'projects'],
     ] as const) {
       const root = new URL(`../../verticals/${vertical}/`, import.meta.url);
