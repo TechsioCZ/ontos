@@ -1,7 +1,7 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { Context, Schema } from 'effect';
 import type { DateTime, Effect } from 'effect';
-import type { CounterpartyNotCurrentReason } from '@app/party-registry-contracts/counterparty-current';
+import type { CounterpartyNotCurrentReason } from '@app/party-registry-currentness-contracts/counterparty-current';
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
 import type { AssortmentPurchasingSubject, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 
