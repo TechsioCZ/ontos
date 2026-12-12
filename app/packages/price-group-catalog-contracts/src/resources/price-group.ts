@@ -34,4 +34,5 @@ export const priceGroupResourceDescriptor = {
   key: 'pricing.price-group-catalog.price-group',
   label: 'Price Group',
   owningModuleId: 'pricing.price-group-catalog',
+  recordPage: { none: 'Price Groups has no Shell page for a price group yet.' },
 } as const satisfies OntosResourceType;

@@ -49,6 +49,17 @@ Do not index a fact that becomes true or false over time without a write. Exampl
 with a future start or a scheduled end. A stored entry cannot follow such a fact. Leave it to your governed reads,
 which decide it at the instant asked.
 
+### Where a hit opens
+
+A hit opens where its resource type says: `recordPage` on the resource type descriptor names the module's own page
+contribution that shows one record and how that page takes the record's ID, in its route
+(`{ pageKey, parameter: { in: 'path', name: 'orderId' } }` for `/prodej/objednavky/:orderId`) or in its query
+(`{ in: 'query', name: 'documentId' }`). An ID stored as `<company>.<id>` adds `recordId: 'company-prefixed'`. A
+type with no such page declares `{ none: '<why>' }`; the Shell then opens its own record view when the module
+contributes a `resourceDetails` read for the type, and otherwise shows the hit without a link. The module manifest
+rejects a page that is not the module's own or whose route does not take exactly that parameter, and
+`scripts/staff-search-record-pages.test.mts` fails for a searchable unit whose type declares neither.
+
 ## 2. Generate the contribution
 
 ```sh
@@ -234,6 +245,7 @@ Do not seed serving epochs in a test that claims readiness: activation and the r
 ## Checklist
 
 - [ ] Every resource type of the module has a declared adoption. Every non-indexed one has a reason.
+- [ ] Every indexed resource type declares its `recordPage`, or `{ none }` with the reason it has no page.
 - [ ] `pnpm scaffold:staff-index` was run for each indexed unit. The generated file is not hand-edited.
 - [ ] `listRead` binds your own governed LIST read, and every mapped field has its gates.
 - [ ] `CoreSearchStaffWritersLive` is provided where indexed facts change.

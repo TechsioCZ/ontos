@@ -27,4 +27,5 @@ export const customerGroupResourceDescriptor = {
   key: 'commerce.customer-context.customer-group',
   label: 'Commerce Customer Group',
   owningModuleId: 'commerce.customer-context',
+  recordPage: { none: 'Customer Context has no Shell page for a customer group yet.' },
 } as const satisfies OntosResourceType;
