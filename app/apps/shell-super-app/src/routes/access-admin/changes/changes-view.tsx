@@ -257,7 +257,7 @@ export const ChangesView = (props: ChangesViewProps) => {
   );
   useAtomSubscribe(changeSelectionForm.submit, (result) => {
     if (AsyncResult.isSuccess(result) && !result.waiting) {
-      props.onPreview(result.value, 'adopt');
+      props.onPreview(result.value, 'adopt', roleChoicesFor(selected, chosenRoleKeys));
     }
   });
   return (
@@ -284,7 +284,13 @@ export const ChangesView = (props: ChangesViewProps) => {
           <Button disabled={props.busy} onClick={props.onRefresh} severity="secondary" type="button">
             {t('shell.accessAdmin.common.refresh')}
           </Button>
-          <SubmitButton disabled={disabled || !canPreviewDecision(selected, 'adopt')}>
+          <SubmitButton
+            disabled={
+              disabled ||
+              !canPreviewDecision(selected, 'adopt') ||
+              !selected.every((item) => hasChosenRole(item, chosenRoleKeys))
+            }
+          >
             {t('shell.accessAdmin.changes.previewBatch')}
           </SubmitButton>
         </div>
