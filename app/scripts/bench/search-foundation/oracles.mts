@@ -111,16 +111,24 @@ const checkListing = (expected: ListingExpectation, answer: StorefrontProductSea
   ]);
 };
 
-const readyCategoryIds = (answer: Extract<StorefrontSearchResponse, { readonly state: 'results' }>) =>
+type FullResults = Extract<StorefrontSearchResponse, { readonly state: 'results' }>;
+
+const readyCategoryIds = (answer: FullResults) =>
   answer.categories.state === 'ready' ? answer.categories.items.map(({ categoryId }) => categoryId) : [];
+
+const readyContentIds = (answer: FullResults) =>
+  answer.content.state === 'ready' ? answer.content.items.map(({ contentId }) => contentId) : [];
 
 const checkFull = (expected: FullExpectation, answer: StorefrontSearchResponse): Mismatch => {
   if (expected.state === 'empty_query' || answer.state === 'empty_query') {
     return expected.state === answer.state ? null : `state ${answer.state} instead of ${expected.state}`;
   }
+  const disabled = (expected.servedGroups ?? []).filter((group) => answer[group].state !== 'ready');
   return firstMismatch([
+    () => (disabled.length === 0 ? null : `group ${disabled.join(', ')} is not served`),
     () => productPageMismatch(expected.products, answer.products),
     () => missingIds('Categories', expected.requiredCategoryIds, readyCategoryIds(answer)),
+    () => missingIds('Content units', expected.requiredContentIds, readyContentIds(answer)),
   ]);
 };
 
@@ -130,6 +138,7 @@ const checkSuggestions = (expected: SuggestionsExpectation, answer: StorefrontSe
   }
   const productIds: string[] = [];
   const categoryIds: string[] = [];
+  const contentIds: string[] = [];
   for (const group of answer.groups) {
     if (group.group === 'PRODUCTS') {
       productIds.push(...group.items.map(({ productId }) => productId));
@@ -137,10 +146,14 @@ const checkSuggestions = (expected: SuggestionsExpectation, answer: StorefrontSe
     if (group.group === 'CATEGORIES') {
       categoryIds.push(...group.items.map(({ categoryId }) => categoryId));
     }
+    if (group.group === 'CONTENT') {
+      contentIds.push(...group.items.map(({ contentId }) => contentId));
+    }
   }
   return firstMismatch([
     () => missingIds('Products', expected.requiredProductIds, productIds),
     () => missingIds('Categories', expected.requiredCategoryIds, categoryIds),
+    () => missingIds('Content units', expected.requiredContentIds, contentIds),
   ]);
 };
 

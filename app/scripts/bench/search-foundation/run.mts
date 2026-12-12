@@ -7,10 +7,12 @@ import { FetchHttpClient, HttpClient } from 'effect/http';
 
 import { DATABASE_POOLS } from '../../../packages/core-runtime/src/db/pool-configuration.ts';
 import { readPasswords } from './accounts.mts';
+import { cpuMarkdown, layoutOf, segmentCpu, takeSnapshot } from './cpu.mts';
+import type { SegmentCpu } from './cpu.mts';
 import { CAPACITY_CLIENT_LIMITS, capacityClientLimitsConfiguration } from './fixture.mts';
 import { capacityClasses, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
-import { judgeAll, verdictMarkdown } from './measure.mts';
+import { failuresOf, judgeAll, verdictMarkdown } from './measure.mts';
 import type { AttemptRecord } from './measure.mts';
 import { CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
@@ -35,8 +37,11 @@ import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCre
  *   failures of their class and rank above every latency.
  * - Pinned and recorded: the expected SHA against what DEV reports, the schema heads of this checkout, the fixture
  *   (seed, digest, population), the schedule digest, the pool limits and the edge's client limits the run needs.
- * - p50/p95/p99/max per class, per window and per cohort, PASS only when every one of them is inside the owner's
- *   bound: 800 ms full search and listing, 300 ms suggestions, under 1 s every operator operation.
+ * - Each window runs every class mixed over the 50 workers, then each class alone at 50 in flight (sustained).
+ * - p50/p95/p99/max per phase, class, route, window and cohort, PASS only when the class failed no attempt and every
+ *   p99 is inside the owner's bound: 800 ms storefront full search and listing, 300 ms storefront suggestions, under
+ *   1 s staff search, staff suggestions and every operator operation.
+ * - App CPU per request of every process per segment, when the operator gives a snapshot command (`--cpu-snapshot`).
  *
  * Secrets: staff passwords are read from the accounts file inside the run and used only as sign-in bodies; the
  * storefront client's managed key comes from `ONTOS_CAPACITY_STOREFRONT_API_KEY`. Neither is ever printed, and no
@@ -44,7 +49,6 @@ import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCre
  */
 
 const STOREFRONT_READINESS = '/commerce-storefront-api-api/commerce-storefront-api/readiness';
-const SEARCH_READINESS = '/commerce-search-api/commerce-search/readiness';
 /** The storefront access token lives 300 s; it is renewed well inside that, beside the schedule. */
 const TOKEN_RENEWAL = Duration.seconds(120);
 
@@ -98,6 +102,7 @@ const pinnedPools = () => {
 
 interface RunOptions {
   readonly accountsPath: string;
+  readonly cpuSnapshot: Option.Option<string>;
   readonly dryRun: boolean;
   readonly expectedSha: string;
   readonly interleaveSeed: number;
@@ -107,6 +112,7 @@ interface RunOptions {
   readonly reportPath: string;
   readonly searchAttempts: number;
   readonly summaryPath: Option.Option<string>;
+  readonly sustainedAttempts: number;
   readonly timeoutMs: number;
   readonly windowGapSeconds: number;
 }
@@ -152,7 +158,12 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
     inFlight: CAPACITY_IN_FLIGHT,
     pools: pinnedPools(),
     retries: 0,
-    schedule: { digest: schedule.digest, interleaveSeed: schedule.interleaveSeed, windows: CAPACITY_WINDOWS },
+    schedule: {
+      digest: schedule.digest,
+      interleaveSeed: schedule.interleaveSeed,
+      sustainedAttemptsPerClass: schedule.sustainedAttemptsPerClass,
+      windows: CAPACITY_WINDOWS,
+    },
     schema: yield* Effect.all([
       schemaHead('packages/core-runtime'),
       schemaHead('verticals/commerce-search'),
@@ -163,22 +174,21 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
   };
 });
 
-/** DEV must run exactly the SHA the job was dispatched for; anything else measures other code. */
+/**
+ * DEV must run exactly the SHA the job was dispatched for; anything else measures other code. Every unit of the app
+ * container is one release, and the storefront edge is the unit that publishes its marker without a session.
+ */
 const requireDeployedSha = Effect.fn('SearchCapacity.requireDeployedSha')(function* requireDeployedSha(
   target: CapacityTarget,
   expectedSha: string,
 ) {
-  const markers = yield* Effect.all([
-    readDeployedMarker(target, STOREFRONT_READINESS),
-    readDeployedMarker(target, SEARCH_READINESS),
-  ]);
-  const foreign = markers.find(({ sourceRevision }) => sourceRevision !== expectedSha);
-  if (foreign !== undefined) {
+  const marker = yield* readDeployedMarker(target, STOREFRONT_READINESS);
+  if (marker.sourceRevision !== expectedSha) {
     return yield* new CapacityTargetError({
-      reason: `${foreign.path} reports source revision ${foreign.sourceRevision}, not ${expectedSha}`,
+      reason: `${marker.path} reports source revision ${marker.sourceRevision}, not ${expectedSha}`,
     });
   }
-  return markers;
+  return marker;
 });
 
 const signInAll = (
@@ -211,22 +221,47 @@ const renewTokens = (
     Effect.repeat(Schedule.forever),
   );
 
-const runWindows = (target: CapacityTarget, clients: CapacityClients, schedule: CapacitySchedule, gapSeconds: number) =>
-  Effect.all(
-    schedule.windows.map((attempts, window) =>
-      Effect.gen(function* windowRun() {
-        if (window > 0) {
-          yield* Effect.sleep(Duration.seconds(gapSeconds));
-        }
+/**
+ * Runs the windows, each segment after the previous one drained, with the app's CPU snapshotted around each segment.
+ * A redeploy during the run would mix two releases into one report, so the deployed SHA is checked after every window.
+ */
+const runWindows = (
+  target: CapacityTarget,
+  clients: CapacityClients,
+  schedule: CapacitySchedule,
+  options: RunOptions,
+) =>
+  Effect.gen(function* windows() {
+    const records: AttemptRecord[] = [];
+    const cpu: SegmentCpu[] = [];
+    for (const [window, segments] of schedule.windows.entries()) {
+      if (window > 0) {
+        yield* Effect.sleep(Duration.seconds(options.windowGapSeconds));
+      }
+      for (const segment of segments) {
         yield* Console.log(
-          `window ${String(window + 1)}: ${String(attempts.length)} attempts, ${String(CAPACITY_IN_FLIGHT)} in flight`,
+          `window ${String(window + 1)} ${segment.label}: ${String(segment.attempts.length)} attempts, ${String(CAPACITY_IN_FLIGHT)} in flight`,
         );
-        return yield* Effect.forEach(attempts, (attempt) => runAttempt(target, clients, attempt), {
+        const before = yield* takeSnapshot(options.cpuSnapshot);
+        const answered = yield* Effect.forEach(segment.attempts, (attempt) => runAttempt(target, clients, attempt), {
           concurrency: CAPACITY_IN_FLIGHT,
         });
-      }),
-    ),
-  ).pipe(Effect.map((windows): readonly AttemptRecord[] => windows.flat()));
+        const after = yield* takeSnapshot(options.cpuSnapshot);
+        records.push(...answered);
+        if (Option.isSome(before) && Option.isSome(after)) {
+          cpu.push(
+            segmentCpu(
+              { label: segment.label, phase: segment.phase, requests: answered.length, window },
+              before.value,
+              after.value,
+            ),
+          );
+        }
+      }
+      yield* requireDeployedSha(target, options.expectedSha);
+    }
+    return { cpu, records };
+  });
 
 type CapacityPins = Effect.Success<ReturnType<typeof recordedPins>>;
 
@@ -239,18 +274,21 @@ interface CapacityPlan {
   }[];
   readonly dryRun: true;
   readonly pins: CapacityPins;
+  readonly sustainedAttemptsPerClass: number;
 }
 
 interface CapacityReport {
+  readonly cpu: readonly SegmentCpu[];
   readonly deployed: Effect.Success<ReturnType<typeof requireDeployedSha>>;
   readonly endedAtEpochMs: number;
   readonly failedTokenRenewals: number;
   readonly kind: 'ontos.search-capacity.report';
+  readonly layout: ReturnType<typeof layoutOf> | null;
   readonly networkFloor: Effect.Success<ReturnType<typeof measureNetworkFloor>>;
   readonly pass: boolean;
   readonly pins: CapacityPins;
   readonly records: readonly AttemptRecord[];
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 2;
   readonly startedAtEpochMs: number;
   readonly target: string;
   readonly verdicts: ReturnType<typeof judgeAll>;
@@ -287,30 +325,45 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
   yield* Effect.forkScoped(renewTokens(target, credentials, storefrontToken, failedRenewals));
   const networkFloor = yield* measureNetworkFloor(target, STOREFRONT_READINESS);
   const clients: CapacityClients = { http: yield* HttpClient.HttpClient, staff, storefrontToken };
+  const layout = Option.match(yield* takeSnapshot(options.cpuSnapshot), {
+    onNone: () => null,
+    onSome: layoutOf,
+  });
   const startedAtEpochMs = yield* Clock.currentTimeMillis;
-  const records = yield* runWindows(target, clients, schedule, options.windowGapSeconds);
+  const { cpu, records } = yield* runWindows(target, clients, schedule, options);
   const verdicts = judgeAll(records);
   const pass = verdicts.every((verdict) => verdict.pass);
+  const failed = verdicts.reduce((total, verdict) => total + failuresOf(verdict.overall), 0);
   const markdown = [
     `## Search capacity on ${target.origin.origin}: ${pass ? 'PASS' : 'FAIL'}`,
     '',
-    `SHA ${options.expectedSha}, fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} windows, no retries.`,
+    `DEV SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} windows, no retries, no answer caching. Failed attempts: ${String(failed)}.`,
+    layout === null
+      ? 'Layout: not sampled.'
+      : `Layout: ${String(layout.cores)} cores (cpu.max ${layout.cpuMax}); processes ${Object.entries(layout.processes)
+          .map(([role, count]) => `${role}×${String(count)}`)
+          .join(', ')}.`,
+    `Network floor runner→origin: median ${String(networkFloor.medianMs === null ? '–' : Math.round(networkFloor.medianMs))} ms.`,
     '',
     verdictMarkdown(verdicts),
+    '',
+    cpuMarkdown(cpu),
     ...manifest.unmeasured.map(({ gate, reason }) => `\nUnmeasured: ${gate}. ${reason}`),
   ].join('\n');
   yield* writeReport(
     options,
     {
+      cpu,
       deployed,
       endedAtEpochMs: yield* Clock.currentTimeMillis,
       failedTokenRenewals: yield* Ref.get(failedRenewals),
       kind: 'ontos.search-capacity.report',
+      layout,
       networkFloor,
       pass,
       pins,
       records,
-      schemaVersion: 1,
+      schemaVersion: 2,
       startedAtEpochMs,
       target: target.origin.origin,
       verdicts,
@@ -335,11 +388,12 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
     attemptsPerClass: attemptsPerClass(options),
     interleaveSeed: options.interleaveSeed,
     questions: manifest.questions,
+    sustainedAttemptsPerClass: options.sustainedAttempts,
   });
   const pins = yield* recordedPins(options, manifest, schedule);
   if (options.dryRun) {
     const plan: CapacityPlan = {
-      attemptsPerWindow: schedule.windows[0]?.length ?? 0,
+      attemptsPerWindow: (schedule.windows[0] ?? []).reduce((total, { attempts }) => total + attempts.length, 0),
       classes: capacityClasses.map((capacityClass) => ({
         attempts: schedule.attemptsPerClass[capacityClass],
         capacityClass,
@@ -351,6 +405,7 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
       })),
       dryRun: true,
       pins,
+      sustainedAttemptsPerClass: schedule.sustainedAttemptsPerClass,
     };
     yield* writeReport(options, plan, `Search capacity dry run: schedule ${schedule.digest}`);
     return yield* Console.log(
@@ -374,6 +429,12 @@ const cli = Command.make(
         'The DEV account file (accounts.json or the DEV_EXTRA_ACCOUNTS_JSON bundle); read, never printed',
       ),
     ),
+    cpuSnapshot: Flag.String('cpu-snapshot').pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "A shell command printing one proc-cpu.sh snapshot of the app container (CI: ssh app 'sh -l -s' < proc-cpu.sh)",
+      ),
+    ),
     dryRun: Flag.Boolean('dry-run').pipe(
       Flag.withDefault(false),
       Flag.withDescription('Decode the manifest, build the schedule and record the pins; send nothing'),
@@ -388,6 +449,9 @@ const cli = Command.make(
     summaryPath: Flag.String('summary').pipe(
       Flag.optional,
       Flag.withDescription('A Markdown file the verdict table is appended to, such as GITHUB_STEP_SUMMARY'),
+    ),
+    sustainedAttempts: integerFlag('sustained-attempts', 500).pipe(
+      Flag.withDescription('Attempts of each class alone at 50 in flight, per window, after the mixed phase'),
     ),
     timeoutMs: integerFlag('timeout-ms', 10_000),
     windowGapSeconds: integerFlag('window-gap-seconds', 60),
