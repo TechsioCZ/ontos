@@ -19,6 +19,7 @@ import {
 import type { CoreSearchStaffEntryWriteColumnsSchema, CoreSearchVectorSegment } from '../../foundation/contracts.ts';
 import {
   coreSearchDocumentOccurrences,
+  coreSearchStaffRelatedRef,
   segmentCoreSearchFacetValues,
   segmentCoreSearchVector,
 } from '../../foundation/contracts.ts';
@@ -1227,6 +1228,10 @@ export const structuredStaffEntryJson = (input: {
     product_num_values: entry.productNumValues,
     product_value_ids: entry.productValueIds,
     record_key: columns.listAccess.recordKey,
+    related_refs:
+      columns.related === undefined || columns.related.length === 0
+        ? null
+        : [...new Set(columns.related.map(coreSearchStaffRelatedRef))].toSorted(compareCoreSearchText),
     role_spans: entry.roleSpans,
     segmented: entry.segmented,
     segments: rows.textSegments.map((segment) => ({

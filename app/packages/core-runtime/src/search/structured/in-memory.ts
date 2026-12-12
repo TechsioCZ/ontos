@@ -25,6 +25,7 @@ import {
   coreSearchStaffLegalEntityFits,
   coreSearchStaffRegisteredAuthorization,
   coreSearchStaffRegistrationFingerprint,
+  coreSearchStaffRelationDeclared,
   coreSearchStaffUnitKey,
   coreSearchStaffVisibleDocuments,
 } from '../foundation/contracts.ts';
@@ -1667,6 +1668,17 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           return yield* Result.fail(invalid(TENANT_WIDE_BACKFILL));
         }
         const { legalEntityScope, unitKey } = yield* admitUnit(unit, scope, deployment);
+        const registration = input.units.find((candidate) => coreSearchStaffUnitKey(candidate.unit) === unitKey);
+        if (
+          write.kind === 'upsert' &&
+          (write.columns.related ?? []).some(
+            (related) => registration === undefined || !coreSearchStaffRelationDeclared(registration, related.unit),
+          )
+        ) {
+          return yield* Result.fail(
+            invalid('Core Search staff entry names a related unit its registration does not declare'),
+          );
+        }
         if (!coreSearchStaffLegalEntityFits(legalEntityScope, owner)) {
           return yield* Result.fail(invalid(SCOPE_CONTRADICTION));
         }

@@ -908,6 +908,11 @@ export interface CoreSearchStaffWriterDeployment {
    * registration never reaches a unit; a unit without one is `CoreSearchStaffNotProvisioned`.
    */
   readonly registrationFingerprints: ReadonlyMap<string, string>;
+  /**
+   * The units each deployed unit (by `coreSearchStaffUnitKey`) declares as related (`relations`), by unit key: an
+   * upsert relates its entry only to entries of these units. Absent: no unit declares any.
+   */
+  readonly relations?: ReadonlyMap<string, ReadonlySet<string>>;
   /** The staff corpus scope (one generation) of the deployment. */
   readonly scopeId: typeof CoreSearchStructuredScopeIdSchema.Type;
   /** The one writer module key composition binds this writer to; no payload can name another. */
@@ -1007,6 +1012,13 @@ const staffWriter = (
 ): CoreSearchStaffWriterService => {
   const { binding, executor, registrationFingerprints, scopeId, writerModuleKey } = input;
   const { profile } = binding;
+  /** Whether every related entry of `upsert` is of a unit its registration declares. */
+  const relationsDeclared = (upsert: StaffUpsert, unit: StaffUnit): boolean => {
+    const declared = input.relations?.get(coreSearchStaffUnitKey(unit));
+    return (upsert.columns.related ?? []).every(
+      (related) => declared?.has(coreSearchStaffUnitKey(related.unit)) === true,
+    );
+  };
 
   const invoke = <
     RowSchema extends Schema.ConstraintDecoder<object>,
@@ -1116,6 +1128,11 @@ const staffWriter = (
       );
       const { registrationFingerprint, unit } = yield* Effect.fromResult(admit(writeUnit(decoded), scope));
       const upsert = decoded.kind === 'upsert' ? decoded : undefined;
+      if (upsert !== undefined && !relationsDeclared(upsert, unit)) {
+        return yield* structuredInvalid(
+          'Core Search staff entry names a related unit its registration does not declare',
+        );
+      }
       const attribution = writeAttribution(decoded) ?? null;
       // Under a company scope a write names that company or no company; its unit's company scope
       // and the stored owner of every target are judged by the routine on the locked rows.
@@ -1293,6 +1310,21 @@ const deployedRegistrationFingerprints = (
     ),
   );
 
+/** The units each unit of `writerModuleKey` declares as related, by `coreSearchStaffUnitKey`. */
+const deployedRelations = (deployment: CoreSearchStaffWritersDeployment): ReadonlyMap<string, ReadonlySet<string>> =>
+  new Map(
+    deployment.registrations.flatMap((registration): [string, ReadonlySet<string>][] =>
+      registration.unit.writerModuleKey === deployment.writerModuleKey
+        ? [
+            [
+              coreSearchStaffUnitKey(registration.unit),
+              new Set((registration.relations ?? []).map(coreSearchStaffUnitKey)),
+            ],
+          ]
+        : [],
+    ),
+  );
+
 /**
  * The staff writers of one owner (`CoreSearchStaffWritersService`), bound to the writer module key
  * and the registrations composition gives it and to the lexicons of the composition environment:
@@ -1312,6 +1344,7 @@ export const makeCoreSearchStaffWriters = Effect.fn('CoreSearchStaffWriters.make
             binding,
             executor: transaction,
             registrationFingerprints: deployedRegistrationFingerprints(deployment, binding.fingerprint),
+            relations: deployedRelations(deployment),
             scopeId,
             writerModuleKey,
           }),

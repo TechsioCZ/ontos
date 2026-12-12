@@ -833,6 +833,27 @@ export const CoreSearchStaffListAccessSchema = Schema.Struct({
   teamIds: Schema.Array(AccessTeamIdSchema.check(canonicalUuid)).check(Schema.isMaxLength(256)),
 });
 
+/** The most related entries one staff entry names. */
+export const CORE_SEARCH_STAFF_MAX_RELATED = 16;
+
+/**
+ * One entry of another unit a staff entry is related to: the target unit (one its registration declares in
+ * `relations`) and the target's record key. The entry also matches a query an admitted related entry matches, under
+ * the related unit's own authorization and field grants; nothing of the related entry is copied into it.
+ */
+export const CoreSearchStaffRelatedSchema = Schema.Struct({
+  recordKey: RecordKeySchema.check(storable),
+  unit: CoreSearchStaffUnitSchema,
+});
+export type CoreSearchStaffRelatedInput = typeof CoreSearchStaffRelatedSchema.Encoded;
+
+/**
+ * The stored reference of a related entry: the target unit key and its record key, joined by U+001F (a unit key is
+ * JSON, which escapes every control character, so the first separator splits it).
+ */
+export const coreSearchStaffRelatedRef = ({ recordKey, unit }: CoreSearchStaffRelatedInput): string =>
+  `${coreSearchStaffUnitKey(unit)}\u001F${recordKey}`;
+
 /**
  * The visibility columns an owner writes with its entry, in one commit with its facts.
  * `legalEntityId` is the record's one canonical legal entity; it is absent for a record without one.
@@ -843,6 +864,10 @@ export const CoreSearchStaffEntryWriteColumnsSchema = Schema.Struct({
   expiresAtEpochMillis: Schema.optionalKey(Schema.Int),
   legalEntityId: Schema.optionalKey(StaffLegalEntityIdSchema),
   listAccess: CoreSearchStaffListAccessSchema,
+  /** The related entries of other units, each of a unit the registration declares in `relations`. */
+  related: Schema.optionalKey(
+    Schema.Array(CoreSearchStaffRelatedSchema).check(Schema.isMaxLength(CORE_SEARCH_STAFF_MAX_RELATED)),
+  ),
   unit: CoreSearchStaffUnitSchema,
 });
 /** The visibility columns every stored staff entry carries: the written ones and the unit epoch the store set. */
@@ -1290,8 +1315,20 @@ export interface CoreSearchStaffUnitRegistration {
   readonly fields: CoreSearchStaffFieldMapping;
   readonly listRead?: CoreSearchStaffListRead;
   readonly ownerVisibility?: CoreSearchStaffOwnerVisibility;
+  /**
+   * The units of other owners whose entries the unit's entries may be related to (`CoreSearchStaffRelatedSchema`):
+   * an entry also matches what an admitted related entry matches.
+   */
+  readonly relations?: readonly CoreSearchStaffUnitInput[];
   readonly unit: CoreSearchStaffUnitInput;
 }
+
+/** Whether `registration` declares `target` as a unit its entries may be related to. */
+export const coreSearchStaffRelationDeclared = (
+  registration: Pick<CoreSearchStaffUnitRegistration, 'relations'>,
+  target: CoreSearchStaffUnitInput,
+): boolean =>
+  (registration.relations ?? []).some((unit) => coreSearchStaffUnitKey(unit) === coreSearchStaffUnitKey(target));
 
 /** Whether Core's candidates of the unit pass the owner's batched visibility read before release. */
 export const isCoreSearchStaffOwnerChecked = (registration: Pick<CoreSearchStaffUnitRegistration, 'ownerVisibility'>) =>
@@ -1419,7 +1456,7 @@ const canonicalAccessFieldGroup = ({ fields, modes, selectors, ...rest }: Access
  * present, so a registration without them keeps the fingerprint it had before they existed.
  */
 export const coreSearchStaffRegistrationFingerprint = (
-  { declaration, fields, listRead, ownerVisibility, unit }: CoreSearchStaffUnitRegistration,
+  { declaration, fields, listRead, ownerVisibility, relations, unit }: CoreSearchStaffUnitRegistration,
   profileFingerprint: string,
 ): string =>
   coreSearchStableDigest([
@@ -1447,6 +1484,7 @@ export const coreSearchStaffRegistrationFingerprint = (
           ...(listRead.legalEntityScope === undefined ? [] : [listRead.legalEntityScope]),
         ],
     ...(ownerVisibility === undefined ? [] : [[ownerVisibility.sqlFunction]]),
+    ...(relations === undefined ? [] : [['relations', sortedTexts(relations.map(coreSearchStaffUnitKey))]]),
   ]);
 
 /**

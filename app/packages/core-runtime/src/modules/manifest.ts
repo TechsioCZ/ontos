@@ -31,7 +31,11 @@ import type { OntosMcpContributionInput } from './mcp-contribution.ts';
 import { ModuleEntrypointSchema } from './module-entrypoint.ts';
 import { OntosShellContributionsSchema, validateShellContributions } from './shell-contribution.ts';
 import { LEGAL_ENTITY_SCOPES } from '../operations/legal-entity-scope.ts';
-import { CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN, CoreSearchStaffUnitSchema } from '../search/foundation/contracts.ts';
+import {
+  CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN,
+  CoreSearchStaffUnitSchema,
+  coreSearchStaffUnitKey,
+} from '../search/foundation/contracts.ts';
 import type { OntosShellContributions } from './shell-contribution.ts';
 import {
   OntosModuleIdSchema,
@@ -264,8 +268,27 @@ export const OntosStaffSearchRegistrationSchema = Schema.Struct({
       sqlFunction: Schema.String.check(Schema.isPattern(CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN)),
     }),
   ),
+  /**
+   * The units of other owners whose entries this unit's entries may be related to: an entry also matches what an
+   * admitted related entry matches, under that unit's own authorization and field grants.
+   */
+  relations: Schema.optionalKey(Schema.Array(CoreSearchStaffUnitSchema)),
   unit: CoreSearchStaffUnitSchema,
 });
+
+/** Why the declared relations of a unit are invalid: each names another owner's unit, once. */
+const staffSearchRelationsIssue = (
+  relations: readonly (typeof CoreSearchStaffUnitSchema.Encoded)[],
+  unit: typeof CoreSearchStaffUnitSchema.Encoded,
+): string | undefined => {
+  const keys = relations.map(coreSearchStaffUnitKey);
+  if (new Set(keys).size !== keys.length) {
+    return `staff search unit ${unit.resourceType} declares a relation twice`;
+  }
+  return relations.some(({ moduleId, writerModuleKey }) => moduleId === unit.moduleId || writerModuleKey !== moduleId)
+    ? `staff search unit ${unit.resourceType} declares a relation to a unit of its own module or one its owner does not write`
+    : undefined;
+};
 
 /** The database schema of a module's own tables and functions: its id with `.` and `-` as `_`. */
 const moduleSchemaOf = (moduleId: string): string => moduleId.replaceAll(/[.-]/gu, '_');
@@ -413,13 +436,14 @@ const staffSearchRegistrationsIssue = (
       readonly legalEntityScope?: (typeof LEGAL_ENTITY_SCOPES)[number];
     };
     readonly ownerVisibility?: { readonly sqlFunction: string };
+    readonly relations?: readonly (typeof CoreSearchStaffUnitSchema.Encoded)[];
     readonly unit: typeof CoreSearchStaffUnitSchema.Encoded;
   }[],
   moduleId: string,
   resourceTypes: ReadonlySet<string>,
 ): string | undefined => {
   const registered = new Set<string>();
-  for (const { declaration, fields, listRead, ownerVisibility, unit } of registrations) {
+  for (const { declaration, fields, listRead, ownerVisibility, relations, unit } of registrations) {
     if (unit.moduleId !== moduleId || unit.writerModuleKey !== moduleId) {
       return `staff search unit ${unit.resourceType} must be owned and written by manifest module ${moduleId}`;
     }
@@ -450,6 +474,10 @@ const staffSearchRegistrationsIssue = (
     }
     if (ownerVisibility !== undefined && !ownerVisibility.sqlFunction.startsWith(`${moduleSchemaOf(moduleId)}.`)) {
       return `staff search unit ${unit.resourceType} binds visibility function ${ownerVisibility.sqlFunction}, which is not a function of module ${moduleId}`;
+    }
+    const relationIssue = relations === undefined ? undefined : staffSearchRelationsIssue(relations, unit);
+    if (relationIssue !== undefined) {
+      return relationIssue;
     }
   }
   return undefined;
@@ -887,6 +915,9 @@ const withOptionalOwnerVisibility = <Base extends object, OwnerVisibility>(
   ownerVisibility: OwnerVisibility | undefined,
 ) => (ownerVisibility === undefined ? base : { ...base, ownerVisibility });
 
+const withOptionalRelations = <Base extends object, Relations>(base: Base, relations: Relations | undefined) =>
+  relations === undefined ? base : { ...base, relations };
+
 const withOptionalReadScope = <Base extends object>(
   base: Base,
   legalEntityScope: (typeof LEGAL_ENTITY_SCOPES)[number] | undefined,
@@ -1005,7 +1036,7 @@ const projectStaffSearch = (
   const registrations = staffSearch.map((registration) => {
     assertExactKeys(
       registration,
-      ['declaration', 'fields', 'listRead', 'ownerVisibility', 'unit'],
+      ['declaration', 'fields', 'listRead', 'ownerVisibility', 'relations', 'unit'],
       'staff search registration',
     );
     const { listRead, ownerVisibility, ...unbound } = registration;
@@ -1025,33 +1056,36 @@ const projectStaffSearch = (
     throw invalidManifest(issue);
   }
   return Object.freeze(
-    registrations.map(({ declaration, fields, listRead, ownerVisibility, unit }) =>
+    registrations.map(({ declaration, fields, listRead, ownerVisibility, relations, unit }) =>
       freezePlain(
-        withOptionalOwnerVisibility(
-          withOptionalListRead(
-            {
-              declaration: { ...declaration, dimensions: [...declaration.dimensions] },
-              fields: {
-                ...fields,
-                body: [...fields.body],
-                identifiers: [...fields.identifiers],
-                secondary: [...fields.secondary],
+        withOptionalRelations(
+          withOptionalOwnerVisibility(
+            withOptionalListRead(
+              {
+                declaration: { ...declaration, dimensions: [...declaration.dimensions] },
+                fields: {
+                  ...fields,
+                  body: [...fields.body],
+                  identifiers: [...fields.identifiers],
+                  secondary: [...fields.secondary],
+                },
+                unit: { ...unit },
               },
-              unit: { ...unit },
-            },
-            listRead === undefined
-              ? undefined
-              : withOptionalReadScope(
-                  {
-                    accessDeclaration: listRead.accessDeclaration,
-                    accessFieldGroups: [...listRead.accessFieldGroups],
-                    fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
-                    readKey: listRead.readKey,
-                  },
-                  listRead.legalEntityScope,
-                ),
+              listRead === undefined
+                ? undefined
+                : withOptionalReadScope(
+                    {
+                      accessDeclaration: listRead.accessDeclaration,
+                      accessFieldGroups: [...listRead.accessFieldGroups],
+                      fieldGates: listRead.fieldGates.map(({ field, gates }) => ({ field, gates: [...gates] })),
+                      readKey: listRead.readKey,
+                    },
+                    listRead.legalEntityScope,
+                  ),
+            ),
+            ownerVisibility === undefined ? undefined : { ...ownerVisibility },
           ),
-          ownerVisibility === undefined ? undefined : { ...ownerVisibility },
+          relations === undefined ? undefined : relations.map((target) => ({ ...target })),
         ),
       ),
     ),
@@ -1267,30 +1301,35 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
   if (staffSearch !== undefined) {
     Object.assign(publicSurface, {
       staffSearch: Object.freeze(
-        staffSearch.map(({ declaration, fields, listRead, ownerVisibility, unit }) =>
+        staffSearch.map(({ declaration, fields, listRead, ownerVisibility, relations, unit }) =>
           Object.freeze(
-            withOptionalOwnerVisibility(
-              withOptionalListRead(
-                {
-                  declaration: freezePlain({ ...declaration, dimensions: [...declaration.dimensions] }),
-                  fields: freezePlain({
-                    ...fields,
-                    body: [...fields.body],
-                    identifiers: [...fields.identifiers],
-                    secondary: [...fields.secondary],
-                  }),
-                  unit: freezePlain({ ...unit }),
-                },
-                listRead === undefined
-                  ? undefined
-                  : Object.freeze({
-                      fieldGates: Object.freeze(
-                        listRead.fieldGates.map(({ field, gates }) => freezePlain({ field, gates: [...gates] })),
-                      ),
-                      read: listRead.read,
+            withOptionalRelations(
+              withOptionalOwnerVisibility(
+                withOptionalListRead(
+                  {
+                    declaration: freezePlain({ ...declaration, dimensions: [...declaration.dimensions] }),
+                    fields: freezePlain({
+                      ...fields,
+                      body: [...fields.body],
+                      identifiers: [...fields.identifiers],
+                      secondary: [...fields.secondary],
                     }),
+                    unit: freezePlain({ ...unit }),
+                  },
+                  listRead === undefined
+                    ? undefined
+                    : Object.freeze({
+                        fieldGates: Object.freeze(
+                          listRead.fieldGates.map(({ field, gates }) => freezePlain({ field, gates: [...gates] })),
+                        ),
+                        read: listRead.read,
+                      }),
+                ),
+                ownerVisibility === undefined ? undefined : Object.freeze({ sqlFunction: ownerVisibility.sqlFunction }),
               ),
-              ownerVisibility === undefined ? undefined : Object.freeze({ sqlFunction: ownerVisibility.sqlFunction }),
+              relations === undefined
+                ? undefined
+                : Object.freeze(relations.map((target) => freezePlain({ ...target }))),
             ),
           ),
         ),

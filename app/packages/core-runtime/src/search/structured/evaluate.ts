@@ -1,6 +1,7 @@
 import { Result } from 'effect';
 
 import {
+  coreSearchStaffRelatedRef,
   coreSearchStaffUnitKey,
   coreSearchStaffVisibleDocuments,
   decideCoreSearchOccurrences,
@@ -229,11 +230,48 @@ const memberPasses = (member: StructuredIndexMember, values: ReadonlySet<string>
 const isBrowse = (compiled: CompiledStructuredQuery): boolean =>
   compiled.queryKey === null && compiled.codes === undefined;
 
-const pathStates = (document: StructuredIndexDocument, compiled: CompiledStructuredQuery): EntryState => {
+/** The leaves of a document's own text, as the caller sees it. */
+const ownLeafBits = (document: StructuredIndexDocument, compiled: CompiledStructuredQuery): readonly boolean[] =>
+  compiled.leaves.map((leaf) => evaluateTsQuery(leaf, document.full));
+
+/**
+ * The leaves of every document of a staff population: its own, or those of a document of the same population its
+ * `related` names (`coreSearchStaffRelatedRef`), which the caller sees with what its own unit hides hidden.
+ */
+const populationLeafBits = (
+  population: readonly StructuredIndexDocument[],
+  compiled: CompiledStructuredQuery,
+): ReadonlyMap<StructuredIndexDocument, readonly boolean[]> => {
+  const own = new Map(population.map((document) => [document, ownLeafBits(document, compiled)] as const));
+  const byRef = new Map(
+    population.flatMap((document) => {
+      const { staff } = document;
+      const bits = own.get(document);
+      return staff === undefined || bits === undefined
+        ? []
+        : [[coreSearchStaffRelatedRef({ recordKey: staff.listAccess.recordKey, unit: staff.unit }), bits] as const];
+    }),
+  );
+  return new Map(
+    population.map((document) => {
+      const bits = own.get(document) ?? [];
+      const related = (document.staff?.related ?? []).flatMap((ref) => {
+        const target = byRef.get(coreSearchStaffRelatedRef(ref));
+        return target === undefined ? [] : [target];
+      });
+      return [document, bits.map((bit, index) => bit || related.some((target) => target[index] === true))] as const;
+    }),
+  );
+};
+
+const pathStates = (
+  document: StructuredIndexDocument,
+  compiled: CompiledStructuredQuery,
+  documentBits: readonly boolean[] = ownLeafBits(document, compiled),
+): EntryState => {
   const probes = new Set(compiled.codes?.probes);
   const codes = document.codes.filter((code) => probes.has(code.value));
   const broad = compiled.codes?.compatibility === BROAD;
-  const documentBits = compiled.leaves.map((leaf) => evaluateTsQuery(leaf, document.full));
   const browse = isBrowse(compiled);
   const paths = document.members.map((member): PathState => {
     const { lexemes } = member;
@@ -1087,7 +1125,8 @@ export const evaluateStructuredPage = (
     snapshot.visibility === undefined
       ? snapshot.documents
       : coreSearchStaffVisibleDocuments(snapshot.documents, snapshot.visibility, snapshot.profile);
-  const entries = population.map((document) => pathStates(document, compiled));
+  const leafBits = populationLeafBits(population, compiled);
+  const entries = population.map((document) => pathStates(document, compiled, leafBits.get(document)));
   const compare = keyComparison(compiled.order);
   const ranked = entries
     .flatMap((entry): readonly RankedEntry[] => {
