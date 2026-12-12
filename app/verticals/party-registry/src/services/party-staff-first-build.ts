@@ -1,4 +1,5 @@
 import {
+  staffFirstBuildCompanies,
   staffFirstBuildScope,
   staffFirstBuildSweep,
   staffFirstBuildTransaction,
@@ -20,12 +21,16 @@ const PARTY_STAFF_FIRST_BUILD_PRINCIPAL = '7c000000-0000-4000-8000-00000000c002'
 
 const firstBuildTenant = Effect.fn('PartyStaffFirstBuild.tenant')(function* firstBuildTenant(tenantId: string) {
   const scope = yield* staffFirstBuildScope(partyStaffIndexUnit.moduleId, PARTY_STAFF_FIRST_BUILD_PRINCIPAL, tenantId);
+  const companies = staffFirstBuildCompanies(scope).pipe(
+    Effect.map((rows) => rows.map(({ legalEntityId }) => legalEntityId)),
+  );
   return yield* firstBuildPartyStaffIndex<
-    StaffFirstBuildTransactionError,
+    StaffFirstBuildTransactionError | Effect.Error<typeof companies>,
     StaffFirstBuildTransactionRequirements | CoreSearchStaffWriters
   >({
+    companies,
     scope,
-    transaction: (_scope, use) => staffFirstBuildTransaction(scope, use),
+    transaction: (runScope, use) => staffFirstBuildTransaction(runScope, use),
   });
 });
 

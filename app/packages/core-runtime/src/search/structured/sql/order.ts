@@ -7,6 +7,7 @@ import {
   searchStructuredEntries,
   searchStructuredMembers,
   searchStructuredOccurrences,
+  searchStructuredStaffAliases,
   searchStructuredTextSegments,
   searchStructuredUnits,
 } from '../../../db/schema.ts';
@@ -584,8 +585,12 @@ const relation = (name: string, body: SQL): SQL => sql`${sql.raw(name)} as (${bo
  * they can hold through it (`doc`), so they are candidates too. The unit key is the stable JSON of the unit's three
  * keys, whose grammar admits no character JSON escapes, written here as that JSON.
  */
-const relatedCandidatesSql = (scope: StructuredSqlScope): SQL =>
-  sql`select s.entry_id from ${searchStructuredEntries} s where ${structuredScopePredicate(scope, 's')} and s.related_refs && array(select '["' || u.source_module_key || '","' || u.source_resource_type || '","' || u.writer_module_key || '"]' || chr(31) || t.record_key from cand0 c join ${searchStructuredEntries} t on t.entry_id = c.entry_id join ${searchStructuredUnits} u on u.tenant_id = t.tenant_id and u.scope_id = t.scope_id and u.unit_id = t.unit_id where t.record_key is not null)`;
+const relatedCandidatesSql = (scope: StructuredSqlScope): SQL => {
+  const unitKey = sql`'["' || u.source_module_key || '","' || u.source_resource_type || '","' || u.writer_module_key || '"]' || chr(31)`;
+  const targets = sql`cand0 c join ${searchStructuredEntries} t on t.entry_id = c.entry_id join ${searchStructuredUnits} u on u.tenant_id = t.tenant_id and u.scope_id = t.scope_id and u.unit_id = t.unit_id`;
+  const keys = sql`select ${unitKey} || t.record_key from ${targets} where t.record_key is not null union all select ${unitKey} || a.alias_key from ${targets} join ${searchStructuredStaffAliases} a on a.tenant_id = t.tenant_id and a.scope_id = t.scope_id and a.unit_id = t.unit_id and a.record_key = t.record_key`;
+  return sql`select s.entry_id from ${searchStructuredEntries} s where ${structuredScopePredicate(scope, 's')} and s.related_refs && array(${keys})`;
+};
 
 /** The candidate relation `cand`; on a staff corpus also the entries related to a candidate. */
 const candidateRelationsOf = (plan: StructuredSqlPlan, candidates: SQL): readonly SQL[] =>

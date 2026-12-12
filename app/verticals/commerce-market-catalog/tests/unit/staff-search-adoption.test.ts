@@ -101,6 +101,7 @@ it.effect('keeps the full Market purpose searchable and projects its scheduled s
       tenantId: '10000000-0000-4000-8000-000000000001',
     }).pipe(
       Effect.provideService(CoreSearchStaffWriter, {
+        alias: () => Effect.die('no staff alias is written here'),
         changeEpoch: () => Effect.die('Unexpected epoch change'),
         write: (input) =>
           Effect.sync(() => {

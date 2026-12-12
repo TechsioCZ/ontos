@@ -218,6 +218,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             }).pipe(Effect.provideService(CoreSearchStaffWriters, writers)),
           );
         const rebuild = firstBuildPartyStaffIndex<SqlError, never>({
+          companies: Effect.succeed([]),
           scope,
           transaction: (_rebuildScope, use) =>
             runtime.transaction((transaction) =>

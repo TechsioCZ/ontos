@@ -44,6 +44,9 @@ export const commerceOrderStaffSearchRegistrations: readonly OntosStaffSearchReg
       ],
       read: orderDetailRead,
     },
+    relations: [
+      { moduleId: 'party.registry', resourceType: 'party.registry.party', writerModuleKey: 'party.registry' },
+    ],
     unit: { moduleId, resourceType: 'commerce.order.order', writerModuleKey: moduleId },
   },
   // </generated-staff-search-registrations>

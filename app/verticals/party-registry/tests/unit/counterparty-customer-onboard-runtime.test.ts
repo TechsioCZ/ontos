@@ -7,6 +7,7 @@ import { expect, it } from 'effect-rstest';
 import type { CounterpartyCustomerOnboardPayload } from '../../shared/actions/counterparty-customer-onboard.ts';
 import { counterpartyCustomerOnboardAction } from '../../src/actions/counterparty-customer-onboard.action.ts';
 import { CustomerOnboardFoundSchema } from '../../src/services/counterparty-persistence.service.ts';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 
 const tenantId = '81000000-0000-4000-8000-000000000001';
 const legalEntityId = '82000000-0000-4000-8000-000000000001';
@@ -99,6 +100,7 @@ it.effect('denies CUSTOMER onboarding before the owner handler when Action permi
       ownerRegistration: partyRegistryBackendRegistration,
       services: [
         bindActionTestServices(counterpartyCustomerOnboardAction, {
+          aliasCounterparty: () => Effect.void,
           onboard: () => Effect.die('the denied Action must not execute its owner handler'),
         }),
       ],
@@ -110,7 +112,7 @@ it.effect('denies CUSTOMER onboarding before the owner handler when Action permi
     expect(harness.snapshot().committed).toEqual([]);
     expect(harness.snapshot().permissionDenials).toHaveLength(1);
     expect(harness.snapshot().stages.includes('handler_executed')).toBe(false);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('recovers a committed CUSTOMER onboarding invocation without replaying owner writes', () =>
@@ -122,6 +124,7 @@ it.effect('recovers a committed CUSTOMER onboarding invocation without replaying
       ownerRegistration: partyRegistryBackendRegistration,
       services: [
         bindActionTestServices(counterpartyCustomerOnboardAction, {
+          aliasCounterparty: () => Effect.void,
           onboard: () =>
             Effect.sync(() => {
               calls += 1;
@@ -146,7 +149,7 @@ it.effect('recovers a committed CUSTOMER onboarding invocation without replaying
     expect(calls).toBe(1);
     expect(harness.snapshot().committed).toHaveLength(1);
     expect(harness.snapshot().committed[0]?.evidence.domainEvents).toHaveLength(2);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('exact-equivalent onboarding commits no duplicate domain events', () =>
@@ -157,6 +160,7 @@ it.effect('exact-equivalent onboarding commits no duplicate domain events', () =
       ownerRegistration: partyRegistryBackendRegistration,
       services: [
         bindActionTestServices(counterpartyCustomerOnboardAction, {
+          aliasCounterparty: () => Effect.void,
           onboard: () => Effect.succeed(persistenceResult({ counterpartyCreated: false, rolePeriodCreated: false })),
         }),
       ],
@@ -168,5 +172,5 @@ it.effect('exact-equivalent onboarding commits no duplicate domain events', () =
     expect(result.rolePeriodCreated).toBe(false);
     expect(harness.snapshot().committed[0]?.evidence.domainEvents).toEqual([]);
     expect(harness.snapshot().committed[0]?.evidence.outboxMessages).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
