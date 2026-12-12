@@ -319,6 +319,8 @@ const main = (requirementsPath, verifyOnly) =>
       // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its
       // owners take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled.
       yield* runAppScript('scripts/release-staff-search.mts');
+      // "Plný přístup" follows the deployed access catalog; every other role keeps guarantee 2.
+      yield* runAppScript('scripts/release-full-access.mts');
       return yield* serveReadiness(yield* migratorPort);
     }).pipe(Effect.tapCause((cause) => Effect.logError(Cause.pretty(cause)))),
   );

@@ -519,9 +519,27 @@ interface RoleRevisionWrite {
   readonly decidedBy: string;
   readonly edit: RoleCellEdit;
   readonly expectedHolders?: readonly string[];
+  /** The successor is the role's template over a newer release, so it stays `template` (`RecordRoleRevisionInput`). */
+  readonly followsTemplate?: true;
   readonly grantorCover?: readonly { readonly incarnationId: string; readonly roleRevisionId: string }[];
   readonly tenantId: string;
 }
+
+/**
+ * The provenance of a successor: what `derivedProvenance` derives, except that a successor that follows the template
+ * of a role nobody has changed keeps naming that template as unchanged. A role a person has changed never follows.
+ */
+const successorProvenance = (
+  current: { readonly provenance: string; readonly templateKey: string | null },
+  followsTemplate: boolean,
+): Option.Option<{ readonly provenance: RoleProvenance; readonly templateKey: string | null }> => {
+  if (!followsTemplate) {
+    return derivedProvenance(current);
+  }
+  return current.provenance === 'template'
+    ? Option.some({ provenance: 'template' as const, templateKey: current.templateKey })
+    : Option.none();
+};
 
 /**
  * A role revision is written only over the revision it was planned against, forward only, and never
@@ -620,11 +638,13 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
   if (successorIssue !== null) {
     return yield* storeConflict('access_changes_record_conflict', successorIssue);
   }
-  const derived = derivedProvenance(current);
+  const derived = successorProvenance(current, write.followsTemplate === true);
   if (Option.isNone(derived)) {
     return yield* storeConflict(
       'access_changes_record_conflict',
-      `role revision ${current.roleRevisionId} names an unknown provenance "${current.provenance}"`,
+      write.followsTemplate === true
+        ? `role revision ${current.roleRevisionId} is ${current.provenance}, so it no longer follows its template`
+        : `role revision ${current.roleRevisionId} names an unknown provenance "${current.provenance}"`,
     );
   }
   yield* transaction.insert(accessRoleRevisions).values({
@@ -1161,7 +1181,15 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
     return yield* runScoped(scope, (transaction) =>
       recordRevision(
         transaction,
-        withOptional(withOptional(write, 'expectedHolders', input.expectedHolders), 'grantorCover', input.grantorCover),
+        withOptional(
+          withOptional(
+            withOptional(write, 'expectedHolders', input.expectedHolders),
+            'grantorCover',
+            input.grantorCover,
+          ),
+          'followsTemplate',
+          input.followsTemplate,
+        ),
       ),
     );
   });

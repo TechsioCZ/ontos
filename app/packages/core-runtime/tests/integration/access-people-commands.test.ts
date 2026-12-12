@@ -49,6 +49,7 @@ import { AccessProjectionCompiler } from '../../src/access/intent/projection-com
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { AccessTeamStore, makeAccessTeamDrizzleStore } from '../../src/access/intent/teams.ts';
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
+import type { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { AccessPeopleCommands, AccessPeopleCommandsLive } from '../../src/access/lifecycle/people-service.ts';
 import type { GrantDelegationCommand } from '../../src/access/lifecycle/people-service.ts';
@@ -57,6 +58,12 @@ import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/auth
 import { CoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
+import {
+  RELEASE_ACTOR_DISPLAY_NAME,
+  followReleaseFullAccess,
+  publishDeployedRelease,
+  releaseActorId,
+} from '../../src/install/release-full-access.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
@@ -127,6 +134,12 @@ const nextModules: readonly AccessCatalogModule[] = [
 ];
 const noteReadCarrier = { accessDeclaration: decodeAccessDeclarationOrThrow(noteRead, noteReadEntrypoint) };
 const noteDeleteCarrier = { accessDeclaration: decodeAccessDeclarationOrThrow(noteDelete, noteDeleteEntrypoint) };
+const noteArchiveCarrier = {
+  accessDeclaration: decodeAccessDeclarationOrThrow(
+    declaration(NOTE_ARCHIVE, 'action'),
+    entrypoint('desk.notes.note-archive', 'write'),
+  ),
+};
 
 const owner = PrincipalIdSchema.make(uid(2));
 const colleague = PrincipalIdSchema.make(uid(3));
@@ -191,6 +204,8 @@ interface Tenant {
   /** The cells the full-access role compiles for one capability of the first release. */
   readonly cellsOf: (capabilityKey: string) => readonly Cell[];
   readonly changes: (typeof AccessChangesStore)['Service'];
+  /** The access writers over this tenant's database, for a release step. */
+  readonly context: Context.Context<AccessChangesStore | AccessProjectionWriter | CoreDatabase | TenantIntentLoader>;
   /** Creates a company role of exactly the named capability, as the role editor does, by the owner. */
   readonly createRole: (capabilityKey: string) => Effect.Effect<{ roleId: RoleId; roleRevisionId: RoleRevisionId }>;
   readonly gate: (typeof AccessDecisionGate)['Service'];
@@ -299,6 +314,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
       admin,
       cellsOf,
       changes: Context.get(context, AccessChangesStore),
+      context,
       createRole,
       gate: Context.get(context, AccessDecisionGate),
       newIncarnationId: crypto.uuidV4().pipe(
@@ -378,6 +394,14 @@ const assignInCompany = (tenant: Tenant, actor: OperationalScope, principalId: P
 
 /** The capability keys of a release, in one order. */
 const keysOf = (entries: readonly CatalogSnapshotEntry[]) => entries.map(({ key }) => key).toSorted();
+
+/** The release step of a deploy of `deployed`: its catalog is published, then the tenant's full access follows it. */
+const deployRelease = (tenant: Tenant, deployed: readonly AccessCatalogModule[]) =>
+  Effect.gen(function* deployReleaseEffect() {
+    const release = yield* publishDeployedRelease(deployed);
+    const report = yield* followReleaseFullAccess(release, [tenant.tenantId]);
+    return { release, report };
+  }).pipe(Effect.provideContext(tenant.context), Effect.orDie);
 
 /** The next release is published after the bootstrap's, whatever the clock reads. */
 const nextReleaseAt = DateTime.toDateUtc(DateTime.makeUnsafe('2029-01-01T00:00:00Z'));
@@ -499,6 +523,53 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         yield* tenant.people.revokeDelegation(tenant.owner, { delegationId }).pipe(Effect.orDie);
         expect((yield* decide(tenant, noteReadCarrier, teammate)).outcome).toBe('DENIED');
         expect((yield* Effect.flip(assign(teammate, role))).code).toBe('people_authority_missing');
+      }),
+    ),
+  );
+
+  suite.effect('lets "Plný přístup" follow a newer deployed release as the release actor, once', () =>
+    withTenant((tenant) =>
+      Effect.gen(function* fullAccessFollowsTheRelease() {
+        const custom = yield* tenant.createRole(NOTE_READ);
+        expect((yield* decide(tenant, noteArchiveCarrier, owner)).outcome).toBe('DENIED');
+        const deploy = deployRelease(tenant, nextModules);
+        const { release, report } = yield* deploy;
+        expect(report).toEqual([{ followed: 1, tenantId: tenant.tenantId }]);
+        // The owner holds full access, so the new capability reaches them in every company it is held in.
+        expect((yield* decide(tenant, noteArchiveCarrier, owner)).outcome).toBe('ALLOWED');
+
+        const revisions = yield* tenant.admin
+          .unsafe<{
+            readonly catalog_snapshot_id: string;
+            readonly created_by: string;
+            readonly provenance: string;
+            readonly revision: number;
+            readonly role_id: string;
+          }>(
+            `select role_id::text, revision, provenance, created_by::text, catalog_snapshot_id::text
+               from core.access_role_revisions where tenant_id = '${tenant.tenantId}' order by role_id, revision`,
+          )
+          .pipe(Effect.orDie);
+        const followed = revisions.filter(({ revision }) => revision === 2);
+        // One audited successor of the full-access role: still the template, authored by the release actor.
+        expect(followed).toEqual([
+          expect.objectContaining({
+            catalog_snapshot_id: release.id,
+            created_by: releaseActorId(tenant.tenantId),
+            provenance: 'template',
+          }),
+        ]);
+        // The role a person created adopts nothing.
+        expect(revisions.filter(({ role_id }) => role_id === custom.roleId)).toHaveLength(1);
+        const [actor] = yield* tenant.admin
+          .unsafe<{ readonly display_name: string; readonly kind: string }>(
+            `select kind, display_name from core.principals where principal_id = '${releaseActorId(tenant.tenantId)}'`,
+          )
+          .pipe(Effect.orDie);
+        expect(actor).toEqual({ display_name: RELEASE_ACTOR_DISPLAY_NAME, kind: 'system' });
+
+        // The same release again changes nothing.
+        expect((yield* deploy).report).toEqual([{ followed: 0, tenantId: tenant.tenantId }]);
       }),
     ),
   );
