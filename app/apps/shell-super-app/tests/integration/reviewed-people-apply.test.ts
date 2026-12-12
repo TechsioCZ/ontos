@@ -62,6 +62,7 @@ const ownerAuthentication = (owner: TrustedPrincipalContext) => {
     availableTenants: () => unsupported('availableTenants'),
     createFixtureUser: () => unsupported('createFixtureUser'),
     currentSession: () => unsupported('currentSession'),
+    readShellSession: () => unsupported('readShellSession'),
     resolveDocumentContext: () => Effect.die('Unexpected document authentication'),
     resolveShellContext: () => unsupported('resolveShellContext'),
     resolveTenantContext: (headers) =>
