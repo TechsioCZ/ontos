@@ -7,7 +7,6 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -30,25 +29,8 @@ const navigationContribution = (value: NavigationContributionInput) =>
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
 const workforceModuleId = 'demo.workforce';
 const recordsPageKey = 'demo.workforce.page.records';
-
-const peopleFamily = {
-  icon: 'icon-[mdi--account-group-outline]',
-  key: 'people',
-  label: { cs: 'Lidé', en: 'People' },
-  order: 10,
-} as const;
-
-const employeeGroup = {
-  icon: 'icon-[mdi--badge-account-horizontal-outline]',
-  key: 'employee',
-  label: { cs: 'Zaměstnanci', en: 'Employees' },
-  order: 230,
-} as const;
 
 export const workforceRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -153,35 +135,6 @@ export const workforceRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'demo.workforce.search-employees.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: 'workforce', level: 'basic' },
-            risk: 'sensitive',
-            selectors: ['all', 'assigned'],
-          },
-          contributionKey: 'demo.workforce.search.employees',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'demo.workforce.search.employees',
-            moduleKey: workforceModuleId,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: peopleFamily,
-            group: employeeGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: { idEncoding: 'native', idFormat: 'uuid', kind: 'query', parameterName: 'employeeId' },
-            },
-            scope: 'company',
-          },
-          searchKey: 'demo.workforce.employees',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
