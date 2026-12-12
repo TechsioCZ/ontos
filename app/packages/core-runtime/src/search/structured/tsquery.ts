@@ -503,6 +503,13 @@ const evaluateSimplified = (node: TsQueryNode, vector: LexemeVector): boolean =>
 export const evaluateTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
   evaluateSimplified(simplifyTsQuery(node), vector);
 
+/**
+ * `evaluateTsQuery` of a node already in normal form (a `simplifyTsQuery` result, as every compiled leaf is): a page
+ * evaluates the same leaves against every hit's spans and members, so they are simplified once, when compiled.
+ */
+export const evaluateNormalTsQuery = (node: TsQueryNode, vector: LexemeVector): boolean =>
+  evaluateSimplified(node, vector);
+
 /** The lexeme texts of queries, once each: exact operands and prefix operands. */
 export interface TsQueryOperandTexts {
   readonly exact: readonly string[];
