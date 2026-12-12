@@ -130,7 +130,11 @@ export const upsertProductCategoryStaffIndexEntry = Effect.fn('ProductCategorySt
   },
 );
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneProductCategoryStaffIndexEntry = Effect.fn('ProductCategoryStaffIndex.tombstone')(
   function* tombstoneProductCategoryStaffIndexEntry(resourceId: string, version: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -138,7 +142,11 @@ export const tombstoneProductCategoryStaffIndexEntry = Effect.fn('ProductCategor
   },
 );
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginProductCategoryStaffIndexRebuild = Effect.fn('ProductCategoryStaffIndex.beginRebuild')(
   function* beginProductCategoryStaffIndexRebuild(scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
@@ -159,7 +167,11 @@ export const backfillProductCategoryStaffIndexEntry = Effect.fn('ProductCategory
   },
 );
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipProductCategoryStaffIndexRebuild = Effect.fn('ProductCategoryStaffIndex.flipRebuild')(
   function* flipProductCategoryStaffIndexRebuild(expectedEpoch: string, nextEpoch: string, scope: OperationalScope) {
     const writer = yield* CoreSearchStaffWriter;
