@@ -4,6 +4,7 @@ import type {
   OperationalScope,
   OwnerAuthorizationDecision,
   OwnerAuthorizationInput,
+  OwnerAuthorizationOutcome,
   OwnerAuthorizationOverlayService,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
@@ -19,6 +20,7 @@ import type {
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { assortmentConfigurationReadSourceForScope } from './governed-configuration-read.service.ts';
 import { AssortmentProposedOwnerCurrentness } from './assortment-proposed-owner-currentness.ts';
+import type { ProposedProductCurrentness } from './assortment-proposed-owner-currentness.ts';
 import { importSymmyRuleActionKey } from './symmy-rule-fixture-enrollment.ts';
 
 import { assortmentCurrentnessTargetFromFacts } from './assortment-currentness-target.ts';
@@ -348,7 +350,24 @@ type ProposedCurrentnessCheck = (
   transaction: ScopedTransactionExecutor,
   input: OwnerAuthorizationInput,
   target: AssortmentCurrentnessTarget,
-) => Effect.Effect<OwnerAuthorizationDecision> | null;
+) => Effect.Effect<OwnerAuthorizationOutcome> | null;
+
+/** The refusal of a Rule or Binding whose Product Catalog decidedly does not hold as an ACTIVE Product. */
+export const PRODUCT_NOT_ACTIVE_REASON = 'deny.owner.product_not_active';
+
+/**
+ * The refusal of every proposed Closed Boundary: its Counterparty subject has no owner currentness contract Party
+ * Registry publishes, so no Boundary can be proven Current. A decided refusal, not a transient one.
+ */
+export const BOUNDARY_SUBJECT_UNPROVABLE_REASON = 'deny.owner.boundary_subject_currentness_unpublished';
+
+/** A proposed Product's currentness as the owner decision. */
+const productDecision = (currentness: ProposedProductCurrentness): OwnerAuthorizationOutcome => {
+  if (currentness === 'current') {
+    return 'allowed';
+  }
+  return currentness === 'not_active' ? { decision: 'denied', reasons: [PRODUCT_NOT_ACTIVE_REASON] } : 'unavailable';
+};
 
 /** The owner's ordinary Current assessment of a target, used whenever no proposed-owner proof applies. */
 const ordinaryOwnerDecision = (
@@ -380,9 +399,17 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       ) {
         return null;
       }
-      return product(scope, operationAt, proposal.selector.productRef).pipe(
-        Effect.map((isCurrent) => (isCurrent ? ('allowed' as const) : ('unavailable' as const))),
-      );
+      return product(scope, operationAt, proposal.selector.productRef).pipe(Effect.map(productDecision));
+    }
+    if (
+      target.kind === 'assortment_boundary' &&
+      target.mode === 'create' &&
+      operationKey === 'commerce.assortment.create-closed-assortment-boundary'
+    ) {
+      return Effect.succeed<OwnerAuthorizationOutcome>({
+        decision: 'denied',
+        reasons: [BOUNDARY_SUBJECT_UNPROVABLE_REASON],
+      });
     }
     if (
       target.kind !== 'assortment_binding' ||
@@ -413,8 +440,8 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       if (!(yield* bindingScope(scope, operationAt, binding))) {
         return 'unavailable' as const;
       }
-      return (yield* product(scope, operationAt, selected.value)) ? ('allowed' as const) : ('unavailable' as const);
-    }).pipe(Effect.orElseSucceed(() => 'unavailable' as const));
+      return productDecision(yield* product(scope, operationAt, selected.value));
+    }).pipe(Effect.orElseSucceed((): OwnerAuthorizationOutcome => 'unavailable'));
   };
   return check;
 });
