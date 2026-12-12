@@ -19,13 +19,13 @@ import {
 import { withKeepAlive } from './http-keep-alive.mts';
 import {
   httpProcessesFor,
-  balanceOwnerProcesses,
-  ownerProcessPort,
+  balanceProcesses,
+  processPort,
   readContainerCores,
   replicasOf,
   sharedPoolCap,
 } from './http-processes.mts';
-import type { OwnerProcessBalancer } from './http-processes.mts';
+import type { ProcessBalancer } from './http-processes.mts';
 import { compositionSnapshotResponse } from './composition-source-response.mts';
 import {
   HOST_REFUSAL_LOG_WINDOW,
@@ -1991,7 +1991,7 @@ export const hostApplication = <Failure, Requirements>(
   loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
   refusals: HostRefusalLog,
   drain: SupersedeDrain,
-  owners: OwnerProcessBalancer,
+  processes: { readonly owners: ProcessBalancer; readonly shell: ProcessBalancer },
 ) => {
   const forwardDispatcher = new Agent({
     bodyTimeout: 0,
@@ -2062,8 +2062,8 @@ export const hostApplication = <Failure, Requirements>(
           }),
         ),
       );
-    // An owner unit's request goes to the owner process with the fewest in flight, on that process's own port; the
-    // Shell has one process (http-processes.mts).
+    // A request goes to the process of its unit's set with the fewest in flight, on that process's own port
+    // (http-processes.mts).
     const relayTo = (port: number) =>
       relay(
         request,
@@ -2089,14 +2089,12 @@ export const hostApplication = <Failure, Requirements>(
               ),
         ),
       );
-    const serveHere =
-      unitPort === SHELL_PORT
-        ? relayTo(unitPort)
-        : Effect.acquireUseRelease(
-            Effect.sync(owners.pick),
-            (replica) => relayTo(ownerProcessPort(unitPort, replica)),
-            (replica) => Effect.sync(() => owners.release(replica)),
-          );
+    const set = unitPort === SHELL_PORT ? processes.shell : processes.owners;
+    const serveHere = Effect.acquireUseRelease(
+      Effect.sync(set.pick),
+      (replica) => relayTo(processPort(unitPort, replica)),
+      (replica) => Effect.sync(() => set.release(replica)),
+    );
     const answer = yield* serveHere;
     // A unit can refuse before the authority watch saw the fence (its last reading is up to 100 ms old). A safe
     // request answered 5xx while Core refuses this release is sent once more after the authority settled: it asked
@@ -2385,7 +2383,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // The owner and Shell processes for this container's cores (http-processes.mts); the public port balances the owners'.
   const cores = yield* readContainerCores;
   const httpProcesses = httpProcessesFor(cores);
-  const ownerProcesses = balanceOwnerProcesses(httpProcesses.owners);
+  const processBalancers = {
+    owners: balanceProcesses(httpProcesses.owners),
+    shell: balanceProcesses(httpProcesses.shell),
+  };
   const publicScope = yield* Scope.make();
   // Closing waits for in-flight requests (the server's graceful shutdown) and happens once, whoever asks first.
   // The public server is made here so the host can stop its listener alone (the drain's end) or close it whole (stop).
@@ -2399,7 +2400,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   }).pipe(
     Effect.mapError(() => failure(`public port ${String(publicPort)} could not be opened`)),
     Effect.flatMap((server) =>
-      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, ownerProcesses)),
+      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, processBalancers)),
     ),
     Scope.provide(publicScope),
     Effect.andThen(Console.log(`[app-host] accepting application traffic on port ${String(publicPort)}`)),
@@ -2427,13 +2428,15 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // Two sets of processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), and
   // every owner together, so their shared dependencies load once. The owners take every core but one, the Shell one
   // (http-processes.mts); a set's processes share the units' loopback ports, only the first runs background work, and
-  // each owner process also serves every unit on its own ports, where the public port sends it its requests.
+  // each process also serves its units on its own ports, where the public port sends it its requests.
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
   const replicaEnvironment = (replica: number, processes: number): ChildEnvironment => ({
     ONTOS_BACKGROUND_WORK: replica === 0 ? 'true' : 'false',
     ONTOS_HTTP_PROCESSES: String(processes),
     ONTOS_OWNER_PROCESSES: String(httpProcesses.owners),
+    ONTOS_PROCESS_REPLICA: String(replica),
+    ONTOS_SHELL_PROCESSES: String(httpProcesses.shell),
     ...Option.match(containerPoolCap, {
       onNone: () => ({}),
       onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, processes)) }),
@@ -2468,11 +2471,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         startUnitProcess(
           ownerIds,
           runtime,
-          {
-            ...ownersEnvironment.environment,
-            ...replicaEnvironment(replica, httpProcesses.owners),
-            ONTOS_OWNER_PROCESS: String(replica),
-          },
+          { ...ownersEnvironment.environment, ...replicaEnvironment(replica, httpProcesses.owners) },
           memoryBytes,
           channel,
         ),

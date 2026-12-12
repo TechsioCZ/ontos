@@ -9,12 +9,13 @@
  * process of each set alone runs the background work (`ONTOS_BACKGROUND_WORK`,
  * packages/core-runtime/src/runtime/background-work.ts).
  *
- * Load across the owner processes: each one also serves every unit on its own ports (`ownerProcessPort`). The host picks
- * the owner process of each public request, the one with the fewest requests in flight, and an owner's calls to the
- * units it serves itself stay on its own ports, so one public request is served by one owner process. Measured on DEV
- * (2026-12-11, two owner processes): with only the shared `reusePort` ports, the kernel placed each kept-alive connection
- * once and the callers reused the first idle one, so one owner process ran about 75% busy and the other far less while
- * 50 storefront searches waited. The shared ports stay for every other caller (the Shell, the Outbox host).
+ * Load across the processes of a set: each process also serves its units on its own ports (`processPort`). The host
+ * sends each public request to the process of its set with the fewest requests in flight; an owner process keeps its
+ * calls to the owner units in itself and spreads its calls to the Shell over the Shell processes in turn; the Shell
+ * spreads its calls to the owners over the owner processes in turn. Measured on DEV (2026-12-11, two owner processes):
+ * with only the shared `reusePort` ports, the kernel placed each kept-alive connection once and the callers reused the
+ * first idle one, so one owner process ran about 75% busy and the other far less while 50 storefront searches waited.
+ * The shared ports stay for every other caller (the Outbox host).
  *
  * Every process opens its pools up to the process cap (`ONTOS_DATABASE_POOL_MAX_CONNECTIONS`), so the host divides the
  * container's cap between the processes of a set: a release opens no more connections than with one process each.
@@ -24,13 +25,17 @@
  * (5.9 of its 8 GiB ceiling, autoscaling follows usage) and were OOM-killed under 50 storefront searches in flight, a
  * restart of the whole app. Two owner processes and one Shell take about 5.1 GiB, less than the two-and-two layout
  * before; a third owner process needs a higher DEV memory floor (ops/zerops-dev/resources.mjs).
+ * For current testing (2026-12-12, owner approval; revert when the capacity work ends) DEV's floor is 8 GiB, the
+ * container's ceiling: three owner processes (about 1.9 GiB each), two Shell processes (about 0.5 GiB each, so staff
+ * search gets a second one), the Outbox host and this host take about 7.2 GiB.
  */
 import os from 'node:os';
 
 import { Effect, FileSystem, Option } from 'effect';
 
-/** Owner processes that fit the DEV container's memory ceiling (see above). */
-export const MAX_OWNER_PROCESSES = 2;
+/** Owner and Shell processes that fit the DEV container's 8 GiB floor (see above). */
+export const MAX_OWNER_PROCESSES = 3;
+export const SHELL_PROCESSES = 2;
 
 /** cgroup v2 `cpu.max`: `<quota> <period>` in microseconds, or `max <period>` (no quota). */
 export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
@@ -43,7 +48,7 @@ export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
 /** The owner and Shell processes for `cores`: the owners every core but one, at least one and at most what fits. */
 export const httpProcessesFor = (cores: number) => ({
   owners: Math.min(MAX_OWNER_PROCESSES, Math.max(1, cores - 1)),
-  shell: 1,
+  shell: SHELL_PROCESSES,
 });
 
 /** The replica indexes of a set of `processes`: the first (0) runs the background work. */
@@ -65,18 +70,17 @@ export const readContainerCores = Effect.gen(function* readContainerCores() {
   return Option.match(quota, { onNone: () => affinity, onSome: (cores) => Math.min(cores, affinity) });
 });
 
-/** How far above a unit's shared port each owner process serves it alone: process `r` at `port + (r + 1) * stride`. */
-export const OWNER_PROCESS_PORT_STRIDE = 10_000;
+/** How far above a unit's shared port each process of a set serves it alone: process `r` at `port + (r + 1) * stride`. */
+export const PROCESS_PORT_STRIDE = 10_000;
 
-/** The port on which owner process `replica` alone serves the unit of `port`. */
-export const ownerProcessPort = (port: number, replica: number): number =>
-  port + (replica + 1) * OWNER_PROCESS_PORT_STRIDE;
+/** The port on which process `replica` of its set alone serves the unit of `port`. */
+export const processPort = (port: number, replica: number): number => port + (replica + 1) * PROCESS_PORT_STRIDE;
 
 /**
- * Which owner process serves the next public request: the one with the fewest requests in flight, the ties taken in
+ * Which process of a set serves the next public request: the one with the fewest requests in flight, the ties taken in
  * turn. A request counts from its pick until its unit answered with its status and headers (`release`).
  */
-export const balanceOwnerProcesses = (processes: number) => {
+export const balanceProcesses = (processes: number) => {
   const inFlight = Array.from({ length: processes }, () => 0);
   let turn = 0;
   return {
@@ -97,4 +101,4 @@ export const balanceOwnerProcesses = (processes: number) => {
     },
   };
 };
-export type OwnerProcessBalancer = ReturnType<typeof balanceOwnerProcesses>;
+export type ProcessBalancer = ReturnType<typeof balanceProcesses>;

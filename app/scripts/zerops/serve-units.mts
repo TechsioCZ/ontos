@@ -28,8 +28,8 @@ import { ActiveApplicationCompositionConfigLive } from '../../packages/core-runt
 import { ActiveApplicationCompositionSourceLive } from '../../packages/core-runtime/src/modules/active-application-composition-source.node.ts';
 import { nodeHostBootWarmUp } from '../../packages/core-runtime/src/runtime/node-host-boot-warm-up.ts';
 
-import { SHELL_ID, UNIT_ENTRY, readHostedUnits, workspaceRoot } from './hosted-units.mts';
-import { ownerProcessPort } from './http-processes.mts';
+import { SHELL_ID, SHELL_PORT, UNIT_ENTRY, readHostedUnits, workspaceRoot } from './hosted-units.mts';
+import { processPort } from './http-processes.mts';
 import type { HostedUnit } from './hosted-units.mts';
 import { keepConnectionsAlive } from './http-keep-alive.mts';
 import { API_BUNDLE, ENTRY_CLAIM_EXPORT, storeCopiesIn } from './hosted-credential-claim.mts';
@@ -42,7 +42,7 @@ import {
 import type { HostedCredentialHolders, UnitCredentialClaim } from './module-credentials.mts';
 import { NoSubprocessServicesLive } from './no-subprocess-services.mts';
 import { ownerWarmState } from './owner-warm-state.mts';
-import { installOwnerCallRouting, ownCallsStayIn, ownerCallsInTurn } from './owner-process-routing.mts';
+import { installUnitCallRouting } from './unit-call-routing.mts';
 
 export class ServeUnitsError extends Schema.TaggedError<ServeUnitsError>()('ServeUnitsError', {
   reason: Schema.String,
@@ -62,12 +62,13 @@ const isUnitStart = (
  * loopback port, so the kernel spreads the connections between them.
  */
 const HttpProcessesConfig = Config.Int('ONTOS_HTTP_PROCESSES').pipe(Config.withDefault(1));
-/** How many owner processes the host runs, and which one this is when it is one (http-processes.mts). */
+/** How many owner and Shell processes the host runs, and which one of its set this one is (http-processes.mts). */
 const OwnerProcessesConfig = Config.Int('ONTOS_OWNER_PROCESSES').pipe(Config.withDefault(1));
-const OwnerProcessConfig = Config.option(Config.Int('ONTOS_OWNER_PROCESS'));
+const ShellProcessesConfig = Config.Int('ONTOS_SHELL_PROCESSES').pipe(Config.withDefault(1));
+const ProcessReplicaConfig = Config.option(Config.Int('ONTOS_PROCESS_REPLICA'));
 
 /**
- * An owner process also serves each unit on its own port (http-processes.mts): the unit's server takes that port's
+ * A process also serves each of its units on its own port (http-processes.mts): the unit's server takes that port's
  * connections too, from the moment it listens until it closes.
  */
 const alsoServingOn =
@@ -114,16 +115,16 @@ const startUnitServer = (
   unit: HostedUnit,
   start: (typeof UnitModuleSchema.Type)['start'],
   reusePort: boolean,
-  ownerProcess: Option.Option<number>,
+  replica: Option.Option<number>,
 ) =>
   Effect.tryPromise({
     catch: () => new ServeUnitsError({ reason: `${unit.id} server failed to start` }),
     try: async () => {
       await start(
         unit.port,
-        Option.match(ownerProcess, {
+        Option.match(replica, {
           onNone: () => keepConnectionsAlive,
-          onSome: (replica) => alsoServingOn(ownerProcessPort(unit.port, replica)),
+          onSome: (own) => alsoServingOn(processPort(unit.port, own)),
         }),
         reusePort,
       );
@@ -159,12 +160,12 @@ const holdUnitCredentials = (
   });
 
 const serveUnit =
-  (holders: HostedCredentialHolders, reusePort: boolean, ownerProcess: Option.Option<number>) => (unit: HostedUnit) =>
+  (holders: HostedCredentialHolders, reusePort: boolean, replica: Option.Option<number>) => (unit: HostedUnit) =>
     Effect.gen(function* startUnit() {
       ownerWarmState.register(unit.id);
       const loaded = yield* loadUnitModule(unit);
       yield* holdUnitCredentials(holders, unit, loaded[ENTRY_CLAIM_EXPORT]);
-      yield* startUnitServer(unit, loaded.start, reusePort, ownerProcess);
+      yield* startUnitServer(unit, loaded.start, reusePort, replica);
       return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(unit.port)}`);
     });
 
@@ -212,19 +213,21 @@ const command = Command.make('serve-units', { ids: Argument.String('app-id').pip
     const ownerProcesses = yield* OwnerProcessesConfig.pipe(
       Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_OWNER_PROCESSES must be a whole number' })),
     );
-    const ownerProcess = yield* OwnerProcessConfig.pipe(
-      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_OWNER_PROCESS must be a whole number' })),
+    const shellProcesses = yield* ShellProcessesConfig.pipe(
+      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_SHELL_PROCESSES must be a whole number' })),
     );
-    // Before any unit loads, so every owner call of this process takes its route (owner-process-routing.mts).
-    const ownerPorts = new Set(units.flatMap(({ id, port }) => (id === SHELL_ID ? [] : [port])));
-    installOwnerCallRouting(
-      ownerPorts,
-      Option.match(ownerProcess, {
-        onNone: () => ownerCallsInTurn(ownerProcesses),
-        onSome: ownCallsStayIn,
-      }),
+    const replica = yield* ProcessReplicaConfig.pipe(
+      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_PROCESS_REPLICA must be a whole number' })),
     );
-    yield* Effect.forEach(selected.filter(Predicate.isNotUndefined), serveUnit(holders, processes > 1, ownerProcess), {
+    // Before any unit loads, so every unit call of this process takes its route (unit-call-routing.mts).
+    installUnitCallRouting({
+      ownerPorts: new Set(units.flatMap(({ id, port }) => (id === SHELL_ID ? [] : [port]))),
+      ownerProcesses,
+      ownProcess: served === 'owners' ? Option.getOrNull(replica) : null,
+      shellPort: SHELL_PORT,
+      shellProcesses,
+    });
+    yield* Effect.forEach(selected.filter(Predicate.isNotUndefined), serveUnit(holders, processes > 1, replica), {
       discard: true,
     });
     // The listening servers keep serving; this process ends when the host stops it, or when its module credential

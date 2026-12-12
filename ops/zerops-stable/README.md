@@ -34,6 +34,14 @@ All four explicit origin values remain auth/build identity metadata because the 
 
 The DEV resource policy is `../zerops-dev/resources.mjs`: dedicated app cores, shared storefront CPU, one runtime replica, measured storefront bounds, retained app memory headroom, and db18 memory held inside one PostgreSQL connection step (400 `max_connections`, no restart on autoscaling). It validates ownership before any mutation and reads the resulting settings back. This policy does not change canonical STABLE provisioning YAML.
 
+**For current testing; revert when capacity work ends.** On 2026-12-12 the owner approved raising the DEV app's memory
+floor from 4 GiB to 8 GiB (its ceiling; cores stay 4 dedicated, 8 under load). Reason: three owner processes and one
+Shell were OOM-killed under 50 storefront searches in flight while autoscaling had granted only 5.9 GiB, and the 50-in-
+flight budgets need a third owner process; staff search gets a second Shell process. The app now runs three owner and
+two Shell processes (`app/scripts/zerops/http-processes.mts`, about 7.2 GiB of RSS). Zerops allows swap only while
+memory can scale, so at a fixed 8 GiB the app runs without swap. To revert, set the app `minResource.memoryGBytes` back
+to 4 with `swapEnabled: true` in `../zerops-dev/resources.mjs` and the process counts back to two owners and one Shell.
+
 Explicit power operations share the deployment queue (`cancel-in-progress: false`):
 
 ```sh
