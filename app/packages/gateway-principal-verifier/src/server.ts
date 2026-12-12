@@ -761,11 +761,85 @@ const refuseOperationOutsideItsRoute = (
         }),
       );
 
+/** A repeatable assertion this verifier accepted, with what its acceptance depended on. */
+interface RememberedVerification {
+  readonly compositionRevision: string;
+  readonly configuration: VerificationConfiguration;
+  readonly expiresAtMillis: number;
+  readonly verified: VerifiedGatewayPrincipal;
+}
+/** How many remembered assertions one verifier keeps before it drops the expired ones. */
+const REMEMBERED_VERIFICATION_SWEEP_SIZE = 1024;
+
+/**
+ * The assertions a storefront presents again and again: its access token at the edge on every request, and a
+ * storefront search read at Commerce Search for its five seconds. One accepted under the same verifier configuration
+ * and the same active composition is the same verification until it expires, so it is not verified again. Every other
+ * assertion is verified each time it is presented; nothing refused is kept.
+ */
+const makeRememberedVerifications = () => {
+  const remembered = new Map<string, RememberedVerification>();
+  return {
+    get: (token: string, configuration: VerificationConfiguration, compositionRevision: string, nowMillis: number) => {
+      const kept = remembered.get(token);
+      return kept !== undefined &&
+        kept.configuration === configuration &&
+        kept.compositionRevision === compositionRevision &&
+        nowMillis < kept.expiresAtMillis
+        ? kept.verified
+        : undefined;
+    },
+    keep: (token: string, entry: RememberedVerification, nowMillis: number) => {
+      if (entry.verified.readUse === undefined && entry.verified.tokenUse === undefined) {
+        return;
+      }
+      if (remembered.size >= REMEMBERED_VERIFICATION_SWEEP_SIZE) {
+        for (const [candidate, kept] of remembered) {
+          if (kept.expiresAtMillis <= nowMillis) {
+            remembered.delete(candidate);
+          }
+        }
+      }
+      remembered.set(token, entry);
+    },
+  };
+};
+
 export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   expectedAudience: Audience,
   expectedDeployment: ReceivingGatewayDeployment,
 ) => {
   const receivingDeployment = Object.freeze({ ...expectedDeployment });
+  const remembered = makeRememberedVerifications();
+  const verifyRemembering = Effect.fnUntraced(function* verifyRemembering(
+    token: string,
+    options: GatewayPrincipalVerificationOptions,
+  ) {
+    const configuration = yield* (yield* GatewayPrincipalVerifierConfiguration).configuration;
+    const snapshot = yield* loadActiveApplicationComposition(yield* ActiveApplicationCompositionService).pipe(
+      Effect.catchTags({ ActiveApplicationCompositionUnavailableError: mapRedemptionUnavailable }),
+    );
+    const nowMillis =
+      options.currentTimeSeconds === undefined
+        ? yield* Clock.currentTimeMillis
+        : Duration.toMillis(Duration.seconds(yield* options.currentTimeSeconds));
+    const kept = remembered.get(token, configuration, snapshot.composition.revision, nowMillis);
+    if (kept !== undefined) {
+      return kept;
+    }
+    const verified = yield* verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options);
+    remembered.keep(
+      token,
+      {
+        compositionRevision: snapshot.composition.revision,
+        configuration,
+        expiresAtMillis: Duration.toMillis(Duration.seconds(verified.expiresAtEpochSeconds)),
+        verified,
+      },
+      nowMillis,
+    );
+    return verified;
+  });
   function verifyPrincipal(
     authorization: Redacted.Redacted<string | undefined>,
     options: GatewayPrincipalVerificationEnvironmentOptions,
@@ -787,7 +861,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
   > {
     const verification = readBearer(authorization).pipe(
-      Effect.flatMap((token) => verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options)),
+      Effect.flatMap((token) => verifyRemembering(token, options)),
       Effect.flatMap((verified) => refuseOperationOutsideItsRoute(verified, options.acceptsOperation)),
     );
     return options.environment === undefined
