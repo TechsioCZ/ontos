@@ -156,7 +156,9 @@ const harness = Effect.gen(function* harness() {
       return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: settingTenant }]);
     }
     if (statement.startsWith('select') && statement.includes('"core"."principals"')) {
-      return Effect.succeed([{ kind: 'system', status: 'active', workload: null }]);
+      return Effect.succeed([
+        { kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: null },
+      ]);
     }
     return Effect.succeed([]);
   });
