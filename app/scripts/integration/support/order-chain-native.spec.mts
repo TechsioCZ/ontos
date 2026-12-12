@@ -346,6 +346,7 @@ export const commitApprovedOrder = Effect.fn('OrderChain.commit')(function* comm
   const quoted = yield* ownerCall(world, {
     appId: 'pricing',
     body: {
+      candidateHash: candidate.candidateHash,
       candidateRef: candidate.candidateRef.resourceId,
       currentDecision: candidateJson.pricing,
       reason: 'The buyer quotes its final Cart candidate before the Order commitment',
