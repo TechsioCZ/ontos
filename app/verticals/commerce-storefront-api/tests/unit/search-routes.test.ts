@@ -60,6 +60,7 @@ import {
   searchChannelEntrypoint,
 } from '../../api/ingress/search-ingress.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
 
 /*
  * The three Commerce Search questions behind the whole edge boundary over HTTP: a signed storefront token, the
@@ -213,6 +214,7 @@ const isPlatformSpan = ({ kind, name }: Tracer.NativeSpan) =>
 
 /** The edge's host. */
 const makeEdge = Effect.fnUntraced(function* makeEdge() {
+  yield* handOverEdgeModuleCredential;
   yield* TestClock.setTime(frozenMillis);
   const clock = yield* Clock.Clock;
   const issuedAt = Math.floor(frozenMillis / 1000);
@@ -315,7 +317,6 @@ const makeEdge = Effect.fnUntraced(function* makeEdge() {
       Context.add(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromUnknown({
-          ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
           ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
           ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits,
         }),
