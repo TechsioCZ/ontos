@@ -112,6 +112,7 @@ const storefront = (
 ) =>
   Schema.decodeUnknownSync(StorefrontApplicationSummarySchema)({
     allowedChannels: channels,
+    allowedOrigins: [],
     effectiveInterval: { effectiveFrom: '2026-01-01T00:00:00.000Z' },
     lifecycle,
     revision: 1,

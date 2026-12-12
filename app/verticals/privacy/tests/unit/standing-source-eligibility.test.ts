@@ -794,7 +794,9 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           fixture.evaluatedAt,
         ),
       ).toMatchObject({ outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' });
-      expect(exactContextsRead).toBe(1);
+      // Every request reads the caller's contexts once for the native organization authority; only an organization
+      // business intent then also matches its exact context.
+      expect(exactContextsRead).toBe(2);
       // The same signed personal intake is governed by the route and never by an exact context.
       const { organizationBusinessUse: _use, ...personal } = company;
       let personalContextsRead = 0;
@@ -813,7 +815,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           fixture.evaluatedAt,
         )).outcome,
       ).toBe('DENIED');
-      expect(personalContextsRead).toBe(0);
+      expect(personalContextsRead).toBe(1);
     }),
   );
   it('lets a first-contact customer name its own contact point, and only through its admission', () => {
