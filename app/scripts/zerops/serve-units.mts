@@ -29,7 +29,7 @@ import { ActiveApplicationCompositionSourceLive } from '../../packages/core-runt
 import { nodeHostBootWarmUp } from '../../packages/core-runtime/src/runtime/node-host-boot-warm-up.ts';
 
 import { SHELL_ID, SHELL_PORT, UNIT_ENTRY, readHostedUnits, workspaceRoot } from './hosted-units.mts';
-import { processPort } from './http-processes.mts';
+import { SEARCH_UNIT_IDS, processPort } from './http-processes.mts';
 import type { HostedUnit } from './hosted-units.mts';
 import { keepConnectionsAlive } from './http-keep-alive.mts';
 import { API_BUNDLE, ENTRY_CLAIM_EXPORT, storeCopiesIn } from './hosted-credential-claim.mts';
@@ -62,8 +62,13 @@ const isUnitStart = (
  * loopback port, so the kernel spreads the connections between them.
  */
 const HttpProcessesConfig = Config.Int('ONTOS_HTTP_PROCESSES').pipe(Config.withDefault(1));
-/** How many owner and Shell processes the host runs, and which one of its set this one is (http-processes.mts). */
+/**
+ * How many owner, storefront search and Shell processes the host runs, and which one of its set this one is
+ * (http-processes.mts).
+ */
 const OwnerProcessesConfig = Config.Int('ONTOS_OWNER_PROCESSES').pipe(Config.withDefault(1));
+const SearchProcessesConfig = Config.Int('ONTOS_SEARCH_PROCESSES').pipe(Config.withDefault(1));
+const searchUnit = (id: string) => SEARCH_UNIT_IDS.includes(id);
 const ShellProcessesConfig = Config.Int('ONTOS_SHELL_PROCESSES').pipe(Config.withDefault(1));
 const ProcessReplicaConfig = Config.option(Config.Int('ONTOS_PROCESS_REPLICA'));
 
@@ -213,6 +218,9 @@ const command = Command.make('serve-units', { ids: Argument.String('app-id').pip
     const ownerProcesses = yield* OwnerProcessesConfig.pipe(
       Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_OWNER_PROCESSES must be a whole number' })),
     );
+    const searchProcesses = yield* SearchProcessesConfig.pipe(
+      Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_SEARCH_PROCESSES must be a whole number' })),
+    );
     const shellProcesses = yield* ShellProcessesConfig.pipe(
       Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_SHELL_PROCESSES must be a whole number' })),
     );
@@ -221,9 +229,12 @@ const command = Command.make('serve-units', { ids: Argument.String('app-id').pip
     );
     // Before any unit loads, so every unit call of this process takes its route (unit-call-routing.mts).
     installUnitCallRouting({
-      ownerPorts: new Set(units.flatMap(({ id, port }) => (id === SHELL_ID ? [] : [port]))),
+      ownerPorts: new Set(units.flatMap(({ id, port }) => (id === SHELL_ID || searchUnit(id) ? [] : [port]))),
       ownerProcesses,
+      ownPorts: new Set(selected.flatMap((unit) => (unit === undefined ? [] : [unit.port]))),
       ownProcess: served === 'owners' ? Option.getOrNull(replica) : null,
+      searchPorts: new Set(units.flatMap(({ id, port }) => (searchUnit(id) ? [port] : []))),
+      searchProcesses,
       shellPort: SHELL_PORT,
       shellProcesses,
     });

@@ -56,7 +56,12 @@ it.effect('rejects credential URLs and native login POSTs at the public host bef
         Effect.succeed(Option.none()),
         makeHostRefusalLog(),
         makeSupersedeDrain(),
-        { owners: balanceProcesses(1), shell: balanceProcesses(1) },
+        {
+          owners: balanceProcesses(1),
+          search: balanceProcesses(1),
+          searchPorts: new Set(),
+          shell: balanceProcesses(1),
+        },
       ).pipe(
         Effect.provideService(
           HttpServerRequest.HttpServerRequest,
