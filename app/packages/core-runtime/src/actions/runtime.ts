@@ -44,7 +44,7 @@ import {
 import type { SqlError } from 'effect/sql/SqlError';
 import { ConnectionError, UnknownError, isSqlError } from 'effect/sql/SqlError';
 
-import type { AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
+import type { AccessDeclaration, AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
 import type { AccessAmount, AccessDecision, AccessRecordTarget } from '../access/decision/contract.ts';
 import { ActionMandateDispatchBinding } from '../access/approvals/action-mandate-dispatch-binding.ts';
 import { lockActionAccessFence } from '../access/approvals/action-mandate-dispatch.ts';
@@ -1181,13 +1181,6 @@ const buildOwnerAuthorizationTargets = (
 export const makeActionRuntime = (...construction: ActionRuntimeConstruction): ActionRuntimeService => {
   const [database, repository, permission, operationalScopeResolver, options] = construction;
   const operationAuthority = options.expectedDeployment === undefined ? undefined : options.applicationComposition;
-  /** The groups a payload is held to: the deployed ones plus what the published release also governs (T1-2). */
-  const governedFieldGroupsOf = (declared: readonly AccessFieldGroup[], transaction?: CoreTransaction) =>
-    options.releasedFieldPaths === undefined
-      ? Effect.succeed(declared)
-      : options.releasedFieldPaths
-          .governed(declared, transaction)
-          .pipe(Effect.mapError((cause) => preserveFailureCause(permissionUnavailable(), cause)));
   const {
     accessDecision,
     authorizationPreflight,
@@ -1198,6 +1191,31 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
     ownerAuthorizationOverlay = failClosedOwnerAuthorizationOverlay,
   } = options;
   const resolveHandler = options.resolveHandler ?? getActionHandler;
+  /**
+   * What a payload is held to: the carrier's field groups plus what the published release governs under
+   * its declaration (T1-2). None when there is no declaration and no group to decide.
+   */
+  const fieldWriteGovernanceOf = Effect.fn('ActionRuntime.fieldWriteGovernance')(function* fieldWriteGovernanceEffect(
+    carrier: {
+      readonly accessDeclaration?: AccessDeclaration | undefined;
+      readonly accessFieldGroups?: readonly AccessFieldGroup[] | undefined;
+    },
+    transaction?: CoreTransaction,
+  ) {
+    const { accessDeclaration: declaration, accessFieldGroups: declared = NO_ACCESS_FIELD_GROUPS } = carrier;
+    if (accessDecision === undefined || declaration === undefined) {
+      // Definition time refuses a field group without its parent declaration (O58); a registration
+      // that lost one is a Core defect, so the Action answers a retryable 503.
+      return declared.length === 0 ? Option.none() : yield* permissionUnavailable();
+    }
+    const groups =
+      options.releasedFieldPaths === undefined
+        ? declared
+        : yield* options.releasedFieldPaths
+            .governed(declaration.key, declared, transaction)
+            .pipe(Effect.mapError((cause) => preserveFailureCause(permissionUnavailable(), cause)));
+    return Option.some({ accessDecision, declaration, groups });
+  });
   const resolveServiceFactory = options.resolveServiceFactory ?? getActionServiceFactory;
   const installScope = options.installScope ?? installOperationalScope;
   const openOwnerTransaction = options.openGovernedTransaction ?? openGovernedTransaction;
@@ -2224,20 +2242,12 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       const authorizeFieldWrites = Effect.fn('ActionRuntime.authorizeFieldWrites')(function* authorizeFieldWritesEffect(
         now: Date,
       ) {
-        const declaration = declaredCarrier.accessDeclaration;
-        const groups = declaredCarrier.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
-        if (groups.length === 0) {
+        const governance = yield* fieldWriteGovernanceOf(declaredCarrier);
+        if (Option.isNone(governance)) {
           return yield* Effect.void;
         }
-        if (accessDecision === undefined || declaration === undefined) {
-          // Definition time refuses a field group without its parent declaration (O58); a
-          // registration that lost one is a Core defect, so the Action answers a retryable 503.
-          return yield* permissionUnavailable();
-        }
         const authorization = yield* authorizeDeclaredFieldWrites({
-          accessDecision,
-          declaration,
-          groups: yield* governedFieldGroupsOf(groups),
+          ...governance.value,
           legalEntityScope: input.registration.descriptor.legalEntityScope,
           now,
           payload,
@@ -2314,18 +2324,12 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         if (decision.outcome !== 'ALLOWED') {
           return false;
         }
-        const groups = declaredCarrier.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
-        if (groups.length === 0) {
+        const governance = yield* fieldWriteGovernanceOf(declaredCarrier);
+        if (Option.isNone(governance)) {
           return true;
         }
-        const declaration = declaredCarrier.accessDeclaration;
-        if (accessDecision === undefined || declaration === undefined) {
-          return yield* permissionUnavailable();
-        }
         const fieldWrites = yield* authorizeDeclaredFieldWrites({
-          accessDecision,
-          declaration,
-          groups: yield* governedFieldGroupsOf(groups),
+          ...governance.value,
           legalEntityScope: input.registration.descriptor.legalEntityScope,
           now,
           payload,
@@ -2708,20 +2712,16 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               ? approvalRequiredFailure(current)
               : accessDeniedFailure(current);
           }
-          const groups = declaredCarrier.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
-          if (groups.length === 0) {
+          const governance = yield* fieldWriteGovernanceOf(declaredCarrier, transaction);
+          if (Option.isNone(governance)) {
             return Option.some(current);
           }
-          const declaration = declaredCarrier.accessDeclaration;
-          if (accessDecision === undefined || declaration === undefined) {
-            return yield* permissionUnavailable();
-          }
+          const { accessDecision: gate } = governance.value;
           const fieldWrites = yield* authorizeDeclaredFieldWrites({
+            ...governance.value,
             // The same transaction-bound decision: a governed field written inside the owner transaction
             // is decided from that transaction, exactly like the Action's own capability above (O75).
-            accessDecision: { decide: (fieldInput) => accessDecision.decide(fieldInput, transaction) },
-            declaration,
-            groups: yield* governedFieldGroupsOf(groups, transaction),
+            accessDecision: { decide: (fieldInput) => gate.decide(fieldInput, transaction) },
             legalEntityScope: input.registration.descriptor.legalEntityScope,
             now,
             payload,
@@ -3672,7 +3672,8 @@ export const makeActionRuntimeLive = (
           ? ownerAuthorizationOverlay.value
           : failClosedOwnerAuthorizationOverlay,
         releasedFieldPaths: {
-          governed: (groups, transaction) => governByRelease(transaction ?? database.executor, groups),
+          governed: (parentKey, groups, transaction) =>
+            governByRelease(transaction ?? database.executor, parentKey, groups),
         },
         resolveCompositionRevision: makeActionCompositionRevisionResolver(applicationComposition, expectedDeployment),
       };
