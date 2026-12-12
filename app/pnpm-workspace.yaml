@@ -113,6 +113,8 @@ patchedDependencies:
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6380 (optional policy/role fields)
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6429 (Effect 4.0.0 SqlError path and Schema.isBetweenLength; merged on rc5, unreleased)
   # TS 7.1: https://github.com/microsoft/TypeScript/pull/64307; share the unchanged distributive returning conditional across base/derived declarations.
+  # perf (ours): `is` keeps each class's entity kinds in a set, so a chunk that is not of the asked kind is answered
+  # without walking its class chain; Core Search's structured statements ask it thousands of times per search.
   drizzle-orm@1.0.0-rc.5-ab785fc: patches/drizzle-orm-rc5-declarations.patch
   # upstream: https://github.com/oxc-project/oxc/blob/main/napi/parser/src-js/visit/visitor.js (unfixed in 0.147.0 and 0.148.0; no upstream issue yet):
   # the `Visitor` class never resets its shared `{ enter, exit }` cache, so every visit function and its closure
