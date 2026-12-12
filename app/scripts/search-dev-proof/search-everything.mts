@@ -56,6 +56,9 @@ import { ApplyCommandPayloadSchema as PortfolioCommandSchema } from '../../verti
 import { executeApplyCommandWithAuthorization as executePortfolioCommand } from '../../verticals/property-portfolio/src/api/apply-command-action-client.ts';
 import { executeRecordsWithAuthorization as executePortfolioRecords } from '../../verticals/property-portfolio/src/api/records-client.ts';
 import { loadCounterpartiesClientWithAuthorization } from '../../verticals/party-registry/src/api/counterparties-search-client.ts';
+import { ApplyCommandPayloadSchema as CrmCommandPayloadSchema } from '../../verticals/crm/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeCrmCommand } from '../../verticals/crm/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeCrmRecords } from '../../verticals/crm/src/api/records-client.ts';
 import { ApplyCommandPayloadSchema as FacilityCommandPayloadSchema } from '../../verticals/facility-operations/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executeFacilityCommand } from '../../verticals/facility-operations/src/api/apply-command-action-client.ts';
 import { ApplyCommandPayloadSchema as TagCreatePayloadSchema } from '../../verticals/tagging/shared/actions/apply-command.ts';
@@ -652,6 +655,35 @@ const codesProof = ({ config, fallback, session, signed, word }: ProofRun) =>
       byId(taskId),
       tasks,
       taskId.slice(0, 8),
+    );
+
+    // A CRM client found by the start of its VAT number (DIČ), a code its readers type.
+    const crm = yield* visibleFor('CRM');
+    const vatNo = `CZ${millis.slice(-8)}`;
+    const client = yield* governedAction({
+      audience: 'crm',
+      candidate: {
+        command: { _tag: 'CreateClient', kind: 'organization', name: `Proof ${word('klient')} s.r.o.`, vatNo },
+        expectedRevision: yield* currentRevision(session, 'crm', executeCrmRecords),
+      },
+      execute: executeCrmCommand,
+      idempotencyKey: `search-everything-${vatNo}`,
+      phase: SEED,
+      schema: CrmCommandPayloadSchema,
+      session,
+      step: `create client ${vatNo}`,
+    });
+    const clientId = client.entityIds[0] ?? '';
+    yield* record(check(SEED, `create client ${vatNo}`, clientId === '' ? 'FAIL' : 'PASS', { fields: { clientId } }));
+    const isClient: HitMatch = (_, id) => id === clientId || id.endsWith(`.${clientId}`);
+    yield* visibility(
+      signed,
+      fallback,
+      'CRM client by VAT prefix',
+      vatNo.slice(0, 8),
+      isClient,
+      crm,
+      vatNo.slice(0, 6),
     );
   });
 
