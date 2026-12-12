@@ -789,10 +789,8 @@ const makeRememberedVerifications = () => {
         ? kept.verified
         : undefined;
     },
+    has: (token: string) => remembered.has(token),
     keep: (token: string, entry: RememberedVerification, nowMillis: number) => {
-      if (entry.verified.readUse === undefined && entry.verified.tokenUse === undefined) {
-        return;
-      }
       if (remembered.size >= REMEMBERED_VERIFICATION_SWEEP_SIZE) {
         for (const [candidate, kept] of remembered) {
           if (kept.expiresAtMillis <= nowMillis) {
@@ -811,10 +809,8 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
 ) => {
   const receivingDeployment = Object.freeze({ ...expectedDeployment });
   const remembered = makeRememberedVerifications();
-  const verifyRemembering = Effect.fnUntraced(function* verifyRemembering(
-    token: string,
-    options: GatewayPrincipalVerificationOptions,
-  ) {
+  /** What a remembered or newly verified assertion is checked against: the configuration, release and time now. */
+  const currentBasis = Effect.fnUntraced(function* currentBasis(options: GatewayPrincipalVerificationOptions) {
     const configuration = yield* (yield* GatewayPrincipalVerifierConfiguration).configuration;
     const snapshot = yield* loadActiveApplicationComposition(yield* ActiveApplicationCompositionService).pipe(
       Effect.catchTags({ ActiveApplicationCompositionUnavailableError: mapRedemptionUnavailable }),
@@ -823,21 +819,34 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
       options.currentTimeSeconds === undefined
         ? yield* Clock.currentTimeMillis
         : Duration.toMillis(Duration.seconds(yield* options.currentTimeSeconds));
-    const kept = remembered.get(token, configuration, snapshot.composition.revision, nowMillis);
-    if (kept !== undefined) {
-      return kept;
+    return { compositionRevision: snapshot.composition.revision, configuration, nowMillis };
+  });
+  // Only a token this verifier remembers reads its basis first; any other is verified exactly as before.
+  const verifyRemembering = Effect.fnUntraced(function* verifyRemembering(
+    token: string,
+    options: GatewayPrincipalVerificationOptions,
+  ) {
+    if (remembered.has(token)) {
+      const basis = yield* currentBasis(options);
+      const kept = remembered.get(token, basis.configuration, basis.compositionRevision, basis.nowMillis);
+      if (kept !== undefined) {
+        return kept;
+      }
     }
     const verified = yield* verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options);
-    remembered.keep(
-      token,
-      {
-        compositionRevision: snapshot.composition.revision,
-        configuration,
-        expiresAtMillis: Duration.toMillis(Duration.seconds(verified.expiresAtEpochSeconds)),
-        verified,
-      },
-      nowMillis,
-    );
+    if (verified.readUse !== undefined || verified.tokenUse !== undefined) {
+      const basis = yield* currentBasis(options);
+      remembered.keep(
+        token,
+        {
+          compositionRevision: basis.compositionRevision,
+          configuration: basis.configuration,
+          expiresAtMillis: Duration.toMillis(Duration.seconds(verified.expiresAtEpochSeconds)),
+          verified,
+        },
+        basis.nowMillis,
+      );
+    }
     return verified;
   });
   function verifyPrincipal(
