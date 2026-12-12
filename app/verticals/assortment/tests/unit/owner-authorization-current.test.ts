@@ -13,6 +13,7 @@ import {
   assortmentOwnerAuthorizationOverlayLive,
   assortmentAuthorizationCurrentForTransaction,
   assortmentOwnerAuthorizationOverlay,
+  PRODUCT_NOT_ACTIVE_REASON,
 } from '../../src/services/assortment-currentness.ts';
 import {
   assortmentCurrentnessFacts,
@@ -706,7 +707,9 @@ const proposedOwner = Layer.provide(
           boundScope.tenantId === tenantId &&
             DateTime.Order(atTime, operationAt) === 0 &&
             product.resourceId === proposedProduct.resourceId &&
-            product.tenantId === tenantId,
+            product.tenantId === tenantId
+            ? ('current' as const)
+            : ('unavailable' as const),
         ),
     }),
   ),
@@ -745,6 +748,40 @@ it.effect('requires the exact fingerprinted ordinary Product proposal and matchi
       yield* overlay.authorize({ ...scopedTransaction, scope: foreignScope }, { ...request, scope: foreignScope }),
     ).toBe('unavailable');
   }).pipe(Effect.provide(proposedOwner)),
+);
+
+const notActiveOwner = Layer.provide(
+  assortmentOwnerAuthorizationOverlayLive,
+  Layer.merge(
+    Layer.succeed(AssortmentFixtureOwnerCurrentness, {
+      check: () => Effect.die('ordinary authorization used the fixture path'),
+    }),
+    Layer.succeed(AssortmentProposedOwnerCurrentness, {
+      bindingScope: () => Effect.succeed(true),
+      product: () => Effect.succeed('not_active' as const),
+    }),
+  ),
+);
+
+it.effect('refuses a Rule for a Product Catalog does not hold as ACTIVE, with the reason, never as unavailable', () =>
+  Effect.gen(function* productNotActive() {
+    const { legalEntityId: _, ...tenantScope } = scope;
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const payload = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
+      effect: 'ALLOW',
+      provenanceRef: 'source',
+      purpose: 'VISIBILITY',
+      reason: 'publish',
+      selector: { kind: 'PRODUCT', productRef: proposedProduct },
+      stableCode: 'test-inactive',
+    });
+    const target = createRuleCurrentnessTarget(payload, tenantScope);
+    const request = ownerInput(target, { operationKey: 'commerce.assortment.create-rule', scope: tenantScope });
+    expect(yield* overlay.authorize({ ...transaction([]), scope: tenantScope }, request)).toEqual({
+      decision: 'denied',
+      reasons: [PRODUCT_NOT_ACTIVE_REASON],
+    });
+  }).pipe(Effect.provide(notActiveOwner)),
 );
 
 it.effect('requires the exact unretired local revision and its stored Current Product before binding', () =>

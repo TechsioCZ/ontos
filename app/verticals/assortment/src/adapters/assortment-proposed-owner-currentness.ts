@@ -115,7 +115,7 @@ export const proveProposedProductCurrent = Effect.fn('Assortment.proveProposedPr
   }) {
     const { at, crypto, product, scope } = input;
     if (product.tenantId !== scope.tenantId) {
-      return false;
+      return 'unavailable' as const;
     }
     const observe = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentProductCurrentRequestSchema))({
       effectiveAt: at,
@@ -125,28 +125,31 @@ export const proveProposedProductCurrent = Effect.fn('Assortment.proveProposedPr
     const catalog = { appId: 'catalog', legalEntityScope: 'tenant', scope } as const;
     const first = yield* ownerClient(AssortmentProductCurrentApi, catalog, crypto);
     const observed = yield* first.assortmentProductCurrent.execute({ payload: observe });
+    if (observed.status === 'NOT_ACTIVE') {
+      return 'not_active' as const;
+    }
     if (
       observed.operation !== 'OBSERVE' ||
       observed.status !== 'CURRENT' ||
       !sameRef(observed.observation.productRef, product) ||
       DateTime.Order(observed.observation.effectiveAt, at) !== 0
     ) {
-      return false;
+      return 'unavailable' as const;
     }
     const second = yield* ownerClient(AssortmentProductCurrentApi, catalog, crypto);
     const verified = yield* second.assortmentProductCurrent.execute({
       payload: { effectiveAt: at, observation: observed.observation, operation: 'VERIFY_CURRENT' },
     });
-    return (
-      verified.operation === 'VERIFY_CURRENT' &&
+    return verified.operation === 'VERIFY_CURRENT' &&
       verified.status === 'CURRENT' &&
       sameRef(verified.observation.productRef, product) &&
       verified.observation.productRevision === observed.observation.productRevision &&
       DateTime.Order(verified.observation.effectiveAt, at) === 0
-    );
+      ? ('current' as const)
+      : ('unavailable' as const);
   },
   assortmentEvidenceCall.proposedProductCurrentness,
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed(() => 'unavailable' as const),
 );
 
 interface Period {

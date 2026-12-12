@@ -63,9 +63,9 @@ interface OwnerRead {
   readonly response: unknown;
 }
 
-const exercise = <E, R>(
+const exercise = <A, E, R>(
   reads: readonly OwnerRead[],
-  prove: (crypto: SecureRandom.SecureRandom['Service']) => Effect.Effect<boolean, E, R>,
+  prove: (crypto: SecureRandom.SecureRandom['Service']) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* exerciseOwnerReads() {
     const requests: Request[] = [];
@@ -160,13 +160,19 @@ const proveProduct = (crypto: SecureRandom.SecureRandom['Service']) =>
   proveProposedProductCurrent({ at, crypto, product, scope });
 
 it.effect('observes and verifies the same ACTIVE Product revision at the same instant', () =>
-  exercise([observe, verify(verified)], proveProduct).pipe(Effect.map((result) => expect(result).toBe(true))),
+  exercise([observe, verify(verified)], proveProduct).pipe(Effect.map((result) => expect(result).toBe('current'))),
+);
+
+it.effect('answers a Product Catalog does not hold as ACTIVE as not active, without asking for verification', () =>
+  exercise([productRead(observeRequest, { operation: 'OBSERVE', status: 'NOT_ACTIVE' })], proveProduct).pipe(
+    Effect.map((result) => expect(result).toBe('not_active')),
+  ),
 );
 
 it.effect('declines cross-tenant proposals without delegation', () =>
   exercise([], (crypto) =>
     proveProposedProductCurrent({ at, crypto, product: parseProductRef({ ...productRef, tenantId: otherId }), scope }),
-  ).pipe(Effect.map((result) => expect(result).toBe(false))),
+  ).pipe(Effect.map((result) => expect(result).toBe('unavailable'))),
 );
 
 it.effect('declines mismatched Product observations without asking for verification', () =>
@@ -180,7 +186,7 @@ it.effect('declines mismatched Product observations without asking for verificat
         [productRead(observeRequest, { observation: mismatch, operation: 'OBSERVE', status: 'CURRENT' })],
         proveProduct,
       );
-      expect(result).toBe(false);
+      expect(result).toBe('unavailable');
     }
   }),
 );
@@ -195,7 +201,7 @@ it.effect('declines stale and mismatched Product verification responses', () =>
       { ...verified, observation: { ...observation, productRef: { ...productRef, tenantId: otherId } } },
     ] as const) {
       const result = yield* exercise([observe, verify(response)], proveProduct);
-      expect(result).toBe(false);
+      expect(result).toBe('unavailable');
     }
   }),
 );
