@@ -64,6 +64,9 @@ import { executeRecordsWithAuthorization as executeActivityRecords } from '../..
 import { ApplyCommandPayloadSchema as PipelineCommandPayloadSchema } from '../../verticals/sales-pipeline/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executePipelineCommand } from '../../verticals/sales-pipeline/src/api/apply-command-action-client.ts';
 import { executeRecordsWithAuthorization as executePipelineRecords } from '../../verticals/sales-pipeline/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as MetricCommandPayloadSchema } from '../../verticals/sales-insights/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeMetricCommand } from '../../verticals/sales-insights/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeMetricRecords } from '../../verticals/sales-insights/src/api/records-client.ts';
 import { loadCounterpartiesClientWithAuthorization } from '../../verticals/party-registry/src/api/counterparties-search-client.ts';
 import { ApplyCommandPayloadSchema as FacilityCommandPayloadSchema } from '../../verticals/facility-operations/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executeFacilityCommand } from '../../verticals/facility-operations/src/api/apply-command-action-client.ts';
@@ -486,8 +489,10 @@ const currentRevision = <Failure, Requirements>(
     return answer.revision;
   });
 
-/** DEV grants the CRM, Activity, Opportunity and Metric list reads to demo-owner and the Obchod role (demo-sales). */
+/** DEV grants the CRM, Activity and Opportunity list reads to demo-owner and the Obchod role (demo-sales). */
 const CRM_READERS = 'owner,sales';
+/** DEV grants the Sales Insights Metric list read to demo-owner and the Obchod and Finance roles. */
+const METRIC_READERS = 'owner,sales,finance';
 
 /**
  * Who must find a record of `module` whose read the Shell explains only per record id the proof cannot name up front:
@@ -1386,6 +1391,27 @@ const crmProof = ({ fallback, session, signed, word }: ProofRun) =>
           ),
       }),
     );
+
+    // A Sales Insights Metric, found by its title word by the roles DEV grants the Metric list read.
+    const metricWord = word('metrika');
+    const { metric } = yield* governedAction({
+      audience: 'sales-insights',
+      candidate: {
+        command: { _tag: 'CreateMetric', description: `Search DEV proof ${metricWord}`, title: `Proof ${metricWord}` },
+        expectedRevision: yield* currentRevision(session, 'sales-insights', executeMetricRecords),
+      },
+      execute: executeMetricCommand,
+      idempotencyKey: `search-everything-${metricWord}`,
+      phase: SEED,
+      schema: MetricCommandPayloadSchema,
+      session,
+      step: 'create Metric',
+    });
+    yield* record(
+      check(SEED, `create Metric "${metricWord}"`, 'PASS', { fields: { metricId: metric.ref.resourceId } }),
+    );
+    const metricReaders = yield* visibleFor('SALES_INSIGHTS', METRIC_READERS);
+    yield* visibility(signed, fallback, 'Metric', metricWord, byId(metric.ref.resourceId), metricReaders);
   });
 
 const cli = Command.make('search-everything').pipe(
