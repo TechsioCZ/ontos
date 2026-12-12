@@ -2,8 +2,7 @@
 /**
  * The Shell UI keeps two boundaries no workspace checker covers: it never takes a runtime import of a Shell server
  * implementation module, and it names no demo company (companies are tenant data, never platform behaviour).
- * Vertical ids in Core and the Shell platform are rejected by `scripts/check-lean-core-dependencies.mts`
- * (`checkPlatformVerticalIds`); production imports of Core's test fixtures by `scripts/check-database-access-boundaries.mts`.
+ * Production imports of Core's test fixtures are rejected by `scripts/check-database-access-boundaries.mts`.
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
