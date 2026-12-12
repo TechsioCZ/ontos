@@ -354,7 +354,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
               { concurrency: 1 },
             );
             const counts = new Map<string, number>();
-            const listed = yield* accessCase.gate.listMany(page).pipe(Effect.withTracer(countingTracer(counts)));
+            const listed = yield* accessCase.gate.listResolutions(page).pipe(Effect.withTracer(countingTracer(counts)));
             expect(listed.map(({ decision }) => decision.outcome)).toEqual(['ALLOWED', 'ALLOWED', 'ALLOWED']);
             const measured = {
               scopeReads: counts.get('TenantIntentLoader.readScope') ?? 0,
@@ -386,7 +386,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '120 se
             expect(
               [1, 3, 4].map((index) => batched[index]).map((answer) => (answer === undefined ? [] : codesOf(answer))),
             ).toEqual([['deny.scope_mismatch'], ['deny.scope_mismatch'], ['deny.scope_mismatch']]);
-            const listed = yield* accessCase.gate.listMany(questions);
+            const listed = yield* accessCase.gate.listResolutions(questions);
             expect(listed.map(({ decision }) => decision.outcome)).toEqual(expected);
             expect(listed.filter(({ predicate }) => predicate !== undefined)).toHaveLength(3);
           }),
