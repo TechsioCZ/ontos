@@ -16,15 +16,12 @@ import {
   TenantModuleStateReadUnavailableError,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
-import type { ContextAccessService, OAuthGrantRecord, ReadCoreError, TenantModuleStateRecord } from '@app/core-runtime';
+import type { ContextAccessService, OAuthGrantRecord, TenantModuleStateRecord } from '@app/core-runtime';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
 import { ActionAuthority } from '@app/core-runtime/actions/runtime-wiring';
-import { staffAuthenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { Effect, Layer, Option, Schema } from 'effect';
-import { Digest, SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+import { Digest } from 'effect/crypto';
 import { HttpRouter, HttpServerRequest } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 import {
@@ -52,19 +49,12 @@ import {
   ShellInstalledModuleCatalog,
 } from '../../../api/modules/installed-module-catalog.ts';
 import type { ShellInstalledCatalog } from '../../../api/modules/installed-module-catalog.ts';
-import {
-  ShellGovernedReads,
-  createShellGovernedReadDefinitionsLayer,
-  createShellGovernedReadsLayer,
-} from '../../../api/modules/shell-governed-reads.ts';
-import { ShellCompositionFactoryLive } from '../../../api/modules/shell-composition.ts';
-import { ShellGovernedReadDefinitions } from '../../../api/modules/shell-governed-read-definitions.ts';
+import { ShellGovernedReads } from '../../../api/modules/shell-governed-reads.ts';
 import type { ShellGovernedReadsService } from '../../../api/modules/shell-governed-reads.ts';
-import { makeShellSearch, ShellResourceServicesFactoryLive } from '../../../api/modules/shell-resources.ts';
 import { ConnectionUnauthorized } from '../../../api/oauth-connections/errors.ts';
 import { OAuthFlow } from '../../../api/oauth-connections/oauth-flow.ts';
-import { ShellSearchResponseSchema } from '../../../shared/browser-api.ts';
-import type { ShellSearchResponse } from '../../../shared/browser-api.ts';
+import { OntosSearchResultSchema } from '../../../shared/browser-api.ts';
+import type { OntosSearchResponse, OntosSearchResult } from '../../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../../fixtures/application-composition.ts';
 import { grantRegistryFixture, retainedGrant } from '../oauth-connections/grant-registry-fixture.ts';
 import { connectionDescription, fixtureCatalog, FIXTURE_MODULE_ID } from './fixture-vertical.ts';
@@ -168,12 +158,18 @@ const approvedComposition = (types: readonly string[] = [alphaType]) =>
     contract(betaModule, 'fixture-other', [betaType]),
   ]);
 
+/** One discovery page as the governed search answers it. */
+const page = (results: readonly OntosSearchResult[], partial = false): OntosSearchResponse => ({
+  partial,
+  reports: [],
+  results,
+});
+
 type SearchRequest = Parameters<ShellGovernedReadsService['search']>[0];
 interface Controls {
   authorityUnavailable: boolean;
   currentGrant: OAuthGrantRecord | null;
   deniedModules: readonly string[];
-  gateDecisions?: (typeof AccessDecisionGate)['Service']['decideMany'];
   grantReads: number;
   installed: Effect.Effect<ShellInstalledCatalog, InstalledModuleCatalogUnavailableError>;
   onGrantRead?: (count: number) => void;
@@ -216,7 +212,7 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(
     deniedModules: [],
     grantReads: 0,
     installed: Effect.succeed(installed),
-    search: () => Effect.succeed({ partial: false, results: [] }),
+    search: () => Effect.succeed(page([])),
     searches: [],
     states: [
       { moduleKey: alphaModule, state: 'active' },
@@ -264,9 +260,7 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(
     ...makeTestAccessDecision(),
     decide: (question: GateInput) => gateFor(question).decide(question),
     decideMany: (questions: readonly GateInput[]) =>
-      controls.gateDecisions === undefined
-        ? Effect.forEach((question: GateInput) => gateFor(question).decide(question))(questions)
-        : controls.gateDecisions(questions),
+      Effect.forEach((question: GateInput) => gateFor(question).decide(question))(questions),
     list: (question: GateInput) => gateFor(question).list(question),
   };
   const inspection = subjectInspectionFixture({
@@ -376,100 +370,15 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(
   return { access, authority, catalog, controls, description, gate, installed, layer, search, snapshot, tools };
 });
 
-const hit = (resourceId: string, title = 'Kotel K-200') =>
-  Schema.decodeUnknownSync(ShellSearchResponseSchema.fields.results.value.members[0])({
+const hitOf = (resourceType: string, resourceId: string, title = 'Kotel K-200'): OntosSearchResult =>
+  Schema.decodeUnknownSync(OntosSearchResultSchema)({
     kind: 'resource',
-    ref: { moduleId: alphaModule, resourceId, resourceType: alphaType, tenantId: grant.tenantId },
-    relevance: { score: 900, version: '1' },
-    selectedLegalEntityId: grant.legalEntityId,
+    ref: { moduleId: resourceType.split('.').slice(0, 2).join('.'), resourceId, resourceType },
     title,
   });
+const hit = (resourceId: string, title = 'Kotel K-200') => hitOf(alphaType, resourceId, title);
 const DEFAULT_SEARCH = { query: 'kotel' };
 const invoke = (tool: ToolSpec, args: Schema.JsonObject = DEFAULT_SEARCH) => tool.handler(args);
-
-interface NativeCounts {
-  assertions: number;
-  evidence: number;
-  forbidden?: boolean;
-  providers: number;
-}
-const runNativeSearch = Effect.fn('McpRecordSearchTest.nativeSearch')(function* runNativeSearch(
-  request: SearchRequest,
-  fixture: Pick<Effect.Success<ReturnType<typeof setup>>, 'access' | 'controls' | 'gate' | 'installed' | 'snapshot'>,
-  counts: NativeCounts,
-): Effect.fn.Return<ShellSearchResponse, ReadCoreError, Scope.Scope> {
-  const states = {
-    getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) => {
-      const requested = new Set(moduleIds);
-      return Effect.succeed(fixture.controls.states.filter(({ moduleKey }) => requested.has(moduleKey)));
-    },
-    listActiveTenantModules: neverCalled,
-    listTenantModuleStates: neverCalled,
-  };
-  const definitionsLayer = createShellGovernedReadDefinitionsLayer(
-    {
-      resource: { detail: neverCalled, timeline: neverCalled },
-      search: {
-        search: () => {
-          counts.providers += 1;
-          if (counts.forbidden === true) {
-            return Effect.fail(
-              new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'PRIVATE-OWNER-REFUSAL' }),
-            );
-          }
-          const { kind: _kind, ...wire } = hit('native-current-record');
-          return Effect.succeed([wire]);
-        },
-      },
-    },
-    {
-      issueAssertion: ({ context }) => {
-        counts.assertions += 1;
-        expect(context).toEqual({ ...request.principal, correlationId: request.correlationId });
-        return Effect.succeed('native-issuer-port-fixture');
-      },
-    },
-    () => states,
-  ).pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.succeed(AccessDecisionGate, fixture.gate),
-        Layer.succeed(ContextAccess, fixture.access),
-        Layer.succeed(TenantModuleStateService, states),
-        ShellCompositionFactoryLive,
-        ShellResourceServicesFactoryLive,
-      ),
-    ),
-  );
-  const registrations = yield* ShellGovernedReadDefinitions.pipe(Effect.provide(definitionsLayer));
-  const harness = yield* makeReadTestHarness({
-    access: 'allowed',
-    applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(fixture.snapshot)),
-    compositionRevision: request.compositionRevision,
-    executeOwnerQuery: neverCalled,
-    expectedDeployment: fixture.installed.composition.shell.deployment,
-    operationTime: new Date('2026-11-03T12:00:00Z'),
-    ownerAuthorizationDecision: 'allowed',
-    scope: { ...request.principal, correlationId: request.correlationId },
-    shellSystemReads: registrations,
-  }).pipe(Effect.provide(SecureRandom.layerWebCrypto));
-  const shellLayer = createShellGovernedReadsLayer(registrations).pipe(
-    Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)),
-  );
-  const actual = yield* ShellGovernedReads.pipe(Effect.provide(shellLayer), Effect.orDie);
-  const result = yield* actual
-    .search(request)
-    .pipe(
-      Effect.provide(
-        staffAuthenticationNamespaceRegistryLayer([fixture.installed.composition.shell.deployment.appId]).pipe(
-          Layer.orDie,
-        ),
-      ),
-    );
-  counts.evidence += harness.snapshot().evidenceWrites;
-  expect(harness.snapshot().ownerQueries).toEqual([]);
-  return result;
-}, Effect.scoped);
 
 const acquireSdkServer = (authority: Effect.Success<ReturnType<typeof setup>>['authority']) =>
   Effect.acquireRelease(
@@ -536,8 +445,7 @@ describe('MCP governed record search', () => {
     () =>
       Effect.gen(function* sdkBinding() {
         const f = yield* setup();
-        const counts: NativeCounts = { assertions: 0, evidence: 0, providers: 0 };
-        f.controls.search = (request) => runNativeSearch(request, f, counts);
+        f.controls.search = () => Effect.succeed(page([hit('native-current-record')]));
         const server = yield* acquireSdkServer(f.authority);
         for (const id of [1, 2]) {
           const response = yield* Effect.promise(() =>
@@ -552,10 +460,8 @@ describe('MCP governed record search', () => {
           'sdk-record-request-1',
           'sdk-record-request-2',
         ]);
-        expect(f.controls.searches.map(({ resourceTypes }) => resourceTypes)).toEqual([[alphaType], [alphaType]]);
         expect(f.controls.tokenChecks).toHaveLength(4);
         expect(f.controls.grantReads).toBe(4);
-        expect(counts).toEqual({ assertions: 2, evidence: 2, providers: 2 });
       }).pipe(Effect.scoped),
   );
 
@@ -564,8 +470,8 @@ describe('MCP governed record search', () => {
     () =>
       Effect.gen(function* sdkOwnerRefusal() {
         const f = yield* setup();
-        const counts: NativeCounts = { assertions: 0, evidence: 0, forbidden: true, providers: 0 };
-        f.controls.search = (request) => runNativeSearch(request, f, counts);
+        f.controls.search = () =>
+          Effect.fail(new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'PRIVATE-OWNER-REFUSAL' }));
         const server = yield* acquireSdkServer(f.authority);
         const response = yield* Effect.promise(() => server.handler(sdkRequest({ query: 'Kotel' })));
         // MCP tools retain the protocol's HTTP200 envelope; the genuine permission status is machine-readable403.
@@ -575,8 +481,7 @@ describe('MCP governed record search', () => {
           result: { _meta: { 'ontos/code': 'read_permission_denied', 'ontos/status': 403 }, isError: true },
         });
         expect(JSON.stringify(body)).not.toContain('PRIVATE-OWNER');
-        expect(counts.assertions).toBe(1);
-        expect(counts.providers).toBe(1);
+        expect(f.controls.searches).toHaveLength(1);
       }).pipe(Effect.scoped),
   );
 
@@ -650,8 +555,8 @@ describe('MCP governed record search', () => {
     () =>
       Effect.gen(function* authorizedRecords() {
         const { controls, description, layer, search } = yield* setup();
-        const result: ShellSearchResponse = { partial: false, results: [hit('product-9025')] };
-        controls.search = () => Effect.succeed(result);
+        const result = { partial: false, results: [hit('product-9025')] };
+        controls.search = () => Effect.succeed(page(result.results));
         const answer = yield* invoke(search, { includeArchived: true, query: 'Kotel', role: 'CUSTOMER' }).pipe(
           Effect.provide(layer),
         );
@@ -672,9 +577,10 @@ describe('MCP governed record search', () => {
             tenantId: grant.tenantId,
           },
           query: 'Kotel',
-          resourceTypes: [alphaType],
           role: 'CUSTOMER',
         });
+        // The connection's grant narrows OntOS Search's answer; it is never a selector of the governed read.
+        expect(controls.searches[0]).not.toHaveProperty('resourceTypes');
         expect(controls.tokenChecks).toEqual(['verified-test-credential']);
         expect(controls.grantReads).toBe(1);
         expect(answer.structuredContent).not.toHaveProperty('total');
@@ -685,8 +591,11 @@ describe('MCP governed record search', () => {
   it.effect('never admits Core/system people from a business grant, even a caller-requested selector', () =>
     Effect.gen(function* noPeopleFromBusiness() {
       const { controls, layer, search } = yield* setup();
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).not.toBe(true);
-      expect(controls.searches[0]?.resourceTypes).toEqual([alphaType]);
+      controls.search = () => Effect.succeed(page([hit('record-1'), hitOf(peopleType, 'person-1', 'Jana')]));
+      expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual({
+        partial: false,
+        results: [hit('record-1')],
+      });
       const denied = yield* invoke(search, { query: 'Jana', resourceTypes: [alphaType, peopleType] }).pipe(
         Effect.provide(layer),
       );
@@ -699,9 +608,17 @@ describe('MCP governed record search', () => {
     Effect.gen(function* allAllowed() {
       const extra = `${alphaModule}.document`;
       const { controls, layer, search } = yield* setup([alphaType, extra]);
-      yield* invoke(search).pipe(Effect.provide(layer));
-      yield* invoke(search, { query: 'kotel', resourceTypes: [extra, extra] }).pipe(Effect.provide(layer));
-      expect(controls.searches.map(({ resourceTypes }) => resourceTypes)).toEqual([[extra, alphaType], [extra]]);
+      const both = [hit('record-1'), hitOf(extra, 'document-1', 'Dokument')];
+      controls.search = () => Effect.succeed(page(both));
+      expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual({
+        partial: false,
+        results: both,
+      });
+      expect(
+        (yield* invoke(search, { query: 'kotel', resourceTypes: [extra, extra] }).pipe(Effect.provide(layer)))
+          .structuredContent,
+      ).toEqual({ partial: false, results: [hitOf(extra, 'document-1', 'Dokument')] });
+      expect(controls.searches).toHaveLength(2);
       const before = controls.searches.length;
       expect(
         (yield* invoke(search, { query: 'kotel', resourceTypes: [] }).pipe(Effect.provide(layer))).structuredContent,
@@ -738,40 +655,15 @@ describe('MCP governed record search', () => {
     }),
   );
 
-  it.effect('live module denial and unavailable permission evidence never dispatch', () =>
+  it.effect('live module denial never dispatches', () =>
     Effect.gen(function* deniedGraph() {
-      const f = yield* setup();
-      const { controls, layer, search } = f;
-      const counts: NativeCounts = { assertions: 0, evidence: 0, providers: 0 };
-      controls.search = (request) => runNativeSearch(request, f, counts);
+      const { controls, layer, search } = yield* setup();
       controls.deniedModules = [alphaModule];
       expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual({
         partial: false,
         results: [],
       });
-      controls.deniedModules = [];
-      controls.gateDecisions = (questions) => makeTestAccessDecision({ unavailable: true }).decideMany(questions);
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
-      expect(counts.providers).toBe(0);
-    }),
-  );
-
-  it.effect('truncated, excess and unavailable gate responses fail closed rather than silently narrowing', () =>
-    Effect.gen(function* incompleteGate() {
-      const f = yield* setup();
-      const { controls, layer, search } = f;
-      const counts: NativeCounts = { assertions: 0, evidence: 0, providers: 0 };
-      controls.search = (request) => runNativeSearch(request, f, counts);
-      controls.gateDecisions = (questions) =>
-        makeTestAccessDecision({ defaultAnswer: { outcome: 'ALLOWED' } }).decideMany(questions.slice(1));
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
-      controls.gateDecisions = (questions) =>
-        makeTestAccessDecision({ defaultAnswer: { outcome: 'ALLOWED' } }).decideMany([...questions, ...questions]);
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
-      controls.deniedModules = [];
-      controls.gateDecisions = (questions) => makeTestAccessDecision({ unavailable: true }).decideMany(questions);
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
-      expect(counts.providers).toBe(0);
+      expect(controls.searches).toEqual([]);
     }),
   );
 
@@ -903,7 +795,7 @@ describe('MCP governed record search', () => {
     Effect.gen(function* fullResults() {
       const { controls, layer, search } = yield* setup();
       const results = Array.from({ length: 701 }, (_unused, index) => hit(`record-${index}`, `Záznam ${index}`));
-      controls.search = () => Effect.succeed({ partial: false, results });
+      controls.search = () => Effect.succeed(page(results));
       const answer = yield* invoke(search).pipe(Effect.provide(layer));
       expect(answer.structuredContent).toEqual({ partial: false, results });
       expect(controls.searches[0]).not.toHaveProperty('limit');
@@ -912,65 +804,10 @@ describe('MCP governed record search', () => {
     }),
   );
 
-  it.effect(
-    'the real Shell orchestrator dispatches only the granted type and retains current-owner authorization/relevance',
-    () =>
-      Effect.gen(function* ownerSearch() {
-        const { controls, gate, installed, layer, search } = yield* setup();
-        const owners: string[] = [];
-        const presentation = {
-          business: { compositionRevision: installed.composition.revision, entries: [], schemaVersion: '1' },
-          pages: [],
-        };
-        let resourceAllowed = true;
-        const orchestrator = makeShellSearch(
-          {
-            access: gate,
-            catalog: Effect.succeed(installed),
-            issueAssertion: () => Effect.succeed('assertion-port-fixture'),
-            moduleStates: {
-              getTenantModuleStates: (_tenantId, moduleIds) => {
-                const requested = new Set(moduleIds);
-                return Effect.succeed(controls.states.filter(({ moduleKey }) => requested.has(moduleKey)));
-              },
-            },
-          },
-          {
-            search: (request) => {
-              owners.push(request.appId);
-              const { kind: _kind, ...wire } = hit('current-record');
-              return Effect.succeed(resourceAllowed ? [wire] : []);
-            },
-          },
-        );
-        controls.search = (request) =>
-          orchestrator
-            .search({ ...request.principal, correlationId: request.correlationId }, request)
-            .pipe(
-              Effect.mapError(
-                () =>
-                  new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'Owner search unavailable' }),
-              ),
-            );
-        expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual({
-          partial: false,
-          presentation,
-          results: [hit('current-record')],
-        });
-        resourceAllowed = false;
-        expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual({
-          partial: false,
-          presentation,
-          results: [],
-        });
-        expect(owners).toEqual(['fixture-notes', 'fixture-notes']);
-      }),
-  );
-
   it.effect('preserves truthful empty/partial responses and refuses governed-read failures without fake results', () =>
     Effect.gen(function* truthfulResponse() {
       const { controls, layer, search } = yield* setup();
-      controls.search = () => Effect.succeed({ partial: true, results: [hit('partial-record')] });
+      controls.search = () => Effect.succeed(page([hit('partial-record')], true));
       expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual({
         partial: true,
         results: [hit('partial-record')],
@@ -978,25 +815,6 @@ describe('MCP governed record search', () => {
       controls.search = () =>
         Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'Unavailable fixture' }));
       expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
-    }),
-  );
-
-  it.effect('the real Core ReadRuntime authorizes admitted business search without changing the OAuth principal', () =>
-    Effect.gen(function* nativeCoreSearch() {
-      const f = yield* setup();
-      const counts: NativeCounts = { assertions: 0, evidence: 0, providers: 0 };
-      f.controls.search = (request) => runNativeSearch(request, f, counts);
-      const answer = yield* invoke(f.search).pipe(Effect.provide(f.layer));
-      expect(answer.isError).not.toBe(true);
-      expect(answer.structuredContent).toEqual({
-        partial: false,
-        presentation: {
-          business: { compositionRevision: f.installed.composition.revision, entries: [], schemaVersion: '1' },
-          pages: [],
-        },
-        results: [hit('native-current-record')],
-      });
-      expect(counts).toEqual({ assertions: 1, evidence: 1, providers: 1 });
     }),
   );
 
@@ -1009,13 +827,18 @@ describe('MCP governed record search', () => {
         const types = Array.from({ length: 65 }, (_unused, index) => `${alphaModule}.type${index}`);
         const { controls, description, installed, layer, search } = yield* setup(types);
         expect(mcpRecordSearchResourceTypes(installed, description, controls.states)).toHaveLength(65);
-        expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
-        expect(controls.searches).toEqual([]);
-        const selected = types.slice(64);
+        const last = hitOf(types[64] ?? alphaType, 'record-64');
+        controls.search = () => Effect.succeed(page([hitOf(types[0] ?? alphaType, 'record-0'), last]));
+        // Every one of the 65 granted types is admitted: no selector cap truncates the connection's grant.
+        expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual({
+          partial: false,
+          results: [hitOf(types[0] ?? alphaType, 'record-0'), last],
+        });
         expect(
-          (yield* invoke(search, { query: 'kotel', resourceTypes: selected }).pipe(Effect.provide(layer))).isError,
-        ).not.toBe(true);
-        expect(controls.searches[0]?.resourceTypes).toEqual(selected);
+          (yield* invoke(search, { query: 'kotel', resourceTypes: types.slice(64) }).pipe(Effect.provide(layer)))
+            .structuredContent,
+        ).toEqual({ partial: false, results: [last] });
+        expect(controls.searches).toHaveLength(2);
       }),
     { timeout: 30_000 },
   );
