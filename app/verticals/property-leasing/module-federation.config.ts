@@ -16,7 +16,7 @@ const runtimeVersion = runtimeVersionMetadata.version;
 const reactVersion = reactVersionMetadata.version;
 const reactDomVersion = reactDomVersionMetadata.version;
 
-const tsrsCompilerInstance = resolveEffectTsrsCompiler({ from: import.meta.url });
+const tsgoCompilerInstance = resolveEffectTsrsCompiler({ from: import.meta.url });
 
 const uiKitShared = uiKitSharedConfig({ role: 'remote', uiKit: resolveUiKitShare(import.meta.url) });
 
@@ -27,7 +27,7 @@ const moduleFederationConfig: Parameters<typeof createModuleFederationConfig>[0]
   dts: {
     displayErrorInTerminal: true,
     generateTypes: {
-      compilerInstance: tsrsCompilerInstance,
+      compilerInstance: tsgoCompilerInstance,
     },
     tsConfigPath: './tsconfig.mf-types.json',
   },
