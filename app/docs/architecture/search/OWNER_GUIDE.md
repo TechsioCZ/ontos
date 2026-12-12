@@ -67,7 +67,7 @@ pnpm scaffold:staff-index -- \
 | `--resource`                   | A resource type your module already declares (`./shared/resources/<resource>.ts` registered in the resource slot, or one inline declaration). Anything else is refused. |
 | `--title`                      | The field whose text is the title (weight A). The hit title is a separate text you authorize, never copied from a field value.                                          |
 | `--secondary`, `--body`        | Text fields of weight B and C.                                                                                                                                          |
-| `--identifiers`                | Exact identifier codes. Each field key is the code kind. Codes are matched exactly, never as text.                                                                      |
+| `--identifiers`                | Identifier codes. Each field key is the code kind. A code is matched whole, or by its start while it is typed (`KVX20` finds `KVX2025-0001`); never as text.            |
 | `--repeated`                   | Text fields a record lists several values of. Each value is its own occurrence with its own revision and owner identity, never joined with another.                     |
 | `--legal-entity-scope`         | The `legalEntityScope` of your staff LIST read (see the table below).                                                                                                   |
 | `--list-access`                | The list-access columns your own LIST is decided on, besides the record key, which is always present.                                                                   |

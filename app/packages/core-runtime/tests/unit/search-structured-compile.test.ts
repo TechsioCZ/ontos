@@ -706,7 +706,7 @@ it.effect('fails with LexicalTooComplex over the leaf and prefilter caps', () =>
 it.effect('resolves filters, counts and order to dictionary keys and canonical decimals', () =>
   Effect.gen(function* resolve() {
     const compiled = yield* compile({
-      codes: { compatibility: 'strict', probes: ['TR-001', '0012'] },
+      codes: { compatibility: 'strict', prefix: false, probes: ['TR-001', '0012'] },
       counts: [
         { facet: 'color', kind: 'terms', limit: 10, values: ['red'] },
         { facet: 'size', kind: 'terms', limit: 5 },
@@ -722,7 +722,12 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
       ],
       order: { direction: 'asc', kind: 'metric', members: 'all', metric: 'price' },
     });
-    expect(compiled.codes).toEqual({ compatibility: 'strict', probes: ['TR-001', '0012'] });
+    expect(compiled.codes).toEqual({ compatibility: 'strict', prefixes: [], probes: ['TR-001', '0012'] });
+    // With prefix lookup each probe of two or more code points is one folded range; one character is exact only.
+    const prefixed = yield* compile({
+      codes: { compatibility: 'broad', prefix: true, probes: ['KVX20', 'x', 'kvx20'] },
+    });
+    expect(prefixed.codes?.prefixes).toEqual([{ from: 'kvx20', to: 'kvx21' }]);
     expect(compiled.filters).toEqual([
       {
         facet: 'color',
@@ -826,7 +831,7 @@ it.effect('fingerprints what decides the sequence and nothing else', () =>
       compile({ ...price('299'), binding: 'configuration-2' }),
       compile({ ...price('299'), lexical: lexicalOf('stenu') }),
       compile({ ...price('299'), lexical: lexicalOf('stena', { prefix: false }) }),
-      compile({ ...price('299'), codes: { compatibility: 'broad', probes: ['0012'] } }),
+      compile({ ...price('299'), codes: { compatibility: 'broad', prefix: false, probes: ['0012'] } }),
       compile({ ...price('299'), order: { ...relevance, classWeights: { A: 900, B: 300, C: 100, D: 10 } } }),
       compile({ ...price('299'), unit: { ...unit, projection: { ...unit.projection, sliceKey: 'store-two/cs' } } }),
       compile(price('299'), { scope: principal('40000000-0000-4000-8000-000000000007') }),
@@ -1221,7 +1226,9 @@ it.effect('preserves literal replacement characters and well-formed surrogate pa
     expect(rendered(replacement)).toEqual(["'t:http://shop.example/a\uFFFD' | 'x:http://shop.example/a\uFFFD'"]);
     const pair = yield* compile({ lexical: lexicalOf('http://shop.example/\u{1F600}', { prefix: false }) });
     expect(pair.queryKey).toBe('http://shop.example/\u{1F600}');
-    const probes = yield* compile({ codes: { compatibility: 'strict', probes: ['TR-\uFFFD', 'TR-\u{1F600}'] } });
+    const probes = yield* compile({
+      codes: { compatibility: 'strict', prefix: false, probes: ['TR-\uFFFD', 'TR-\u{1F600}'] },
+    });
     expect(probes.codes?.probes).toEqual(['TR-\uFFFD', 'TR-\u{1F600}']);
   }),
 );

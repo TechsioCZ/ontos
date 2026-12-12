@@ -4,6 +4,7 @@ import type { Effect } from 'effect';
 import type { CoreSearchStaffEntryColumns, CoreSearchStaffVisibility } from '../foundation/contracts.ts';
 import type { MorphologyIdentity } from '../lexical/contracts.ts';
 import type { CoreSearchProjectionHit, CoreSearchProjectionUnavailableError } from '../projection.ts';
+import type { StructuredCodePrefixRange } from './code-prefix.ts';
 import type {
   CoreSearchStructuredCodeCompatibility,
   CoreSearchStructuredCodeState,
@@ -449,6 +450,8 @@ export interface StructuredCompiledEdge {
 export interface CompiledStructuredQuery {
   readonly codes?: {
     readonly compatibility: CoreSearchStructuredCodeCompatibility;
+    /** The prefix ranges of the probes; empty when the request does not look codes up by prefix. */
+    readonly prefixes: readonly StructuredCodePrefixRange[];
     readonly probes: readonly string[];
   };
   readonly counts: readonly ResolvedCountRequest[];

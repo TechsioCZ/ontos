@@ -34,6 +34,7 @@ import { defineAccessTables } from './access-schema.ts';
 import type { CompanyAffiliation, CompanyMembershipStatus } from '../permissions/company-membership.ts';
 
 import { SHARED_RUNTIME_IDENTITY } from './database-identity-manifest.ts';
+import { STRUCTURED_CODE_FOLD_FROM, STRUCTURED_CODE_FOLD_TO } from '../search/structured/code-prefix.ts';
 
 export { emailDeliveries, emailSchema, emailSettings } from './email-schema.ts';
 
@@ -2467,6 +2468,12 @@ export const searchStructuredCodes = enableCoreGovernedRls(
         table.state,
         table.entryId,
         table.memberOrdinal,
+      ),
+      // The codes a probe starts: one range of the ASCII-folded value per probe (`code-prefix.ts`).
+      index('core_search_structured_codes_prefix_idx').on(
+        table.tenantId,
+        table.scopeId,
+        sql`(translate(${table.codeValue}, ${sql.raw(STRUCTURED_CODE_FOLD_FROM)}, ${sql.raw(STRUCTURED_CODE_FOLD_TO)}) collate "C")`,
       ),
       structuredEntryForeignKey(
         'core_search_structured_codes_tenant_entry_fk',

@@ -1,0 +1,1 @@
+CREATE INDEX "core_search_structured_codes_prefix_idx" ON "core"."search_structured_codes" ("tenant_id","scope_id",(translate("code_value", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') collate "C"));
