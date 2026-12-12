@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { Effect, Schema } from 'effect';
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import {
@@ -125,7 +126,7 @@ describe('governed SKU Action contracts', () => {
         { actionKey: 'commerce.catalog.rename-sku', encodedResult: { revision: 2 }, schemaVersion: 1 },
         { actionKey: 'commerce.catalog.correct-sku', encodedResult: { revision: 2 }, schemaVersion: 1 },
       ]);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('fails the decoded-success hook when snapshot persistence fails', () =>
@@ -161,7 +162,7 @@ describe('governed SKU Action contracts', () => {
         );
         expect(Schema.is(ActionTransactionError)(error)).toBe(true);
       }
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it('retains exact correction attribution and permits a same-target display-code intent', () => {

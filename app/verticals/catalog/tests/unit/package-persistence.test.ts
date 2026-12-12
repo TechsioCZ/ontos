@@ -1,4 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { readFileSync } from 'node:fs';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
@@ -264,7 +265,7 @@ describe('Package persistence', () => {
           Match.orElse(() => 0),
         ),
       ).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('rejects an unexplained correction before reading or writing content history', () =>
@@ -290,7 +291,7 @@ describe('Package persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('keeps effective Current unchanged when a successor is scheduled for the future', () =>
@@ -335,7 +336,7 @@ describe('Package persistence', () => {
           expect.objectContaining({ changeKind: 'physical_change', priorErrorExplanation: null, revision: 2 }),
         ],
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('persists a correction explanation in a new row without changing the historical revision', () =>
@@ -395,7 +396,7 @@ describe('Package persistence', () => {
           revision: 2,
         }),
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('rejects a conflicting pending schedule without overwriting Current or history', () =>
@@ -429,7 +430,7 @@ describe('Package persistence', () => {
           Match.orElse(() => ''),
         ),
       ).toBe('A successor content revision is already scheduled');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect(
@@ -455,6 +456,6 @@ describe('Package persistence', () => {
         const service = packagePersistenceForScope(transaction, scope, basis);
         const failure = yield* service.retire({ ...evidence, payload: retirePayload }).pipe(Effect.flip);
         expect(Schema.is(PackagePersistenceUnavailable)(failure)).toBe(true);
-      }),
+      }).pipe(withUnrecordedStaffWrites),
   );
 });
