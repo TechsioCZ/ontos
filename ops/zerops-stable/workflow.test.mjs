@@ -12,6 +12,10 @@ const jobs = Object.entries(workflow.jobs);
 const steps = jobs.flatMap(([, job]) => job.steps ?? []);
 const runs = (name) => workflow.jobs[name].steps.map((step) => step.run ?? '').join('\n');
 
+// Pushes and deploys share one delivery queue; a dispatched accounts run waits in its own, so no push replaces it.
+const DELIVERY_GROUP =
+  "${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'accounts') && 'zerops-dev-accounts' || 'zerops-dev-delivery' }}";
+
 test('every demo push pins its exact commit and deploys DEV without path filtering or cancellation', () => {
   assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
   assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && (github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy' || inputs.mode == 'verify')");
@@ -19,7 +23,7 @@ test('every demo push pins its exact commit and deploys DEV without path filteri
   assert.equal(pin.env.REF, "${{ github.event_name == 'push' && github.sha || inputs.ref }}");
   assert.equal(pin.env.MODE, "${{ github.event_name == 'push' && 'deploy' || inputs.mode }}");
   assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
-  assert.equal(workflow.concurrency.group, 'zerops-dev-delivery');
+  assert.equal(workflow.concurrency.group, DELIVERY_GROUP);
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
 });
 
