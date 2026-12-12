@@ -37,7 +37,7 @@ import { ContactPointOriginalEmailApi } from './shared/apis/contact-point-origin
 import { contactPointOriginalEmailRead } from './src/api/contact-point-original-email.read.ts';
 import { correctPartyFactAction } from './src/actions/correct-party-fact.action.ts';
 import { counterpartyCreateAction } from './src/actions/counterparty-create.action.ts';
-import { CounterpartyCurrentApi } from '@app/party-registry-contracts/counterparty-current';
+import { CounterpartyCurrentApi } from '@app/party-registry-currentness-contracts/counterparty-current';
 import { counterpartyCurrentRead } from './src/api/counterparty-current.read.ts';
 import { counterpartyCustomerOnboardAction } from './src/actions/counterparty-customer-onboard.action.ts';
 import { CounterpartyMigrationCorrelationApi } from './shared/apis/counterparty-migration-correlation.ts';
