@@ -35,8 +35,10 @@ permissions:
   contents: read
 # One DEV delivery at a time, across push and dispatch; never interrupt an active install.
 # GitHub concurrency may replace a pending run during bursts; it is not a FIFO queue of every push.
+# An accounts reconcile has its own group: in the delivery group every push replaced it while it waited. It refuses
+# unless app is ACTIVE, and its commit is one transaction, so an install that restarts app only fails it.
 concurrency:
-  group: zerops-dev-delivery
+  group: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'accounts') && 'zerops-dev-accounts' || 'zerops-dev-delivery' }}
   cancel-in-progress: false
 jobs:
   power:
