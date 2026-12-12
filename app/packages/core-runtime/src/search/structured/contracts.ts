@@ -199,8 +199,15 @@ const controlEscape = (point: number): string => {
   }
 };
 
+/** Text without a quote, backslash or control character; `isWellFormed` rules out a lone surrogate. */
+const plainJsonText = /^[ !#-[\]-\u{10FFFF}]*$/u;
+
 /** JSON text of a string as `JSON.stringify` writes it: quotes, backslashes, controls and lone surrogates escaped. */
 const jsonString = (text: string): string => {
+  // Almost every key and leaf (identifiers, revisions, lexemes) needs no escape.
+  if (plainJsonText.test(text) && text.isWellFormed()) {
+    return `"${text}"`;
+  }
   let json = '"';
   let pending = 0;
   let at = 0;
