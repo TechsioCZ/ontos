@@ -7,6 +7,8 @@ import {
   DatabaseConfigLive,
   DatabaseIdentityEnrollmentContext,
   defineDatabaseIdentityEnrollment,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
 import { Config, Context, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from 'effect';
@@ -166,7 +168,12 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
   });
   const transactionRunnerLive = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
     Layer.provide(
-      fixturePreflightDatabaseLive.pipe(Layer.provideMerge(CorePersistenceLive), Layer.provide(DatabaseConfigLive)),
+      fixturePreflightDatabaseLive.pipe(
+        Layer.provideMerge(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
+        Layer.provide(DatabaseConfigLive),
+      ),
     ),
   );
   const coreIdentityLive = CommerceCoreIdentityClientLive.pipe(Layer.provide(coreIdentityConfigurationLive));
