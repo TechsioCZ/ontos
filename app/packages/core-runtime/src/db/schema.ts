@@ -3103,6 +3103,7 @@ export const {
 } = accessTables.tables;
 
 export const accessDatabaseSchema = accessTables.tables;
+export const accessProjectionTokens = accessTables.projectionTokens;
 export const ACCESS_TABLE_INVENTORY = accessTables.inventory;
 export const ACCESS_TABLES = accessTables.all;
 
@@ -3242,12 +3243,14 @@ export const CORE_TABLE_INVENTORY = [
   'source_execution_gate_actions',
   'source_execution_fences',
   'access_intent_generations',
+  'access_projection_tokens',
   ...ACCESS_TABLE_INVENTORY,
 ] as const;
 
 export const coreDatabaseSchema = {
   ...accessDatabaseSchema,
   accessIntentGenerations,
+  accessProjectionTokens,
   applicationCompositionAuthority,
   applicationCompositionDrainAbandonments,
   applicationCompositionDurableWork,
@@ -3381,6 +3384,7 @@ export const CORE_TABLES = [
   sourceExecutionGateActions,
   sourceExecutionFences,
   accessIntentGenerations,
+  accessProjectionTokens,
   ...ACCESS_TABLES,
   agentProposals,
   legalEntityNavigationExclusions,

@@ -134,6 +134,13 @@ export const ACCESS_DECISION_REQUEST_GRANTS: readonly DatabaseTableGrant[] = Obj
     table: 'core.access_scopes',
   },
   {
+    columns: { select: ['projection_token', 'tenant_id'] },
+    privileges: ['select'],
+    reason:
+      "Core access/intent/tenant-intent-loader.ts reads the tenant's last projection token the engine checks at least as fresh as",
+    table: 'core.access_projection_tokens',
+  },
+  {
     columns: {
       select: [
         'agent_id',

@@ -9,7 +9,7 @@ import { CoreDatabase } from '../../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../../../db/database-identities.ts';
 import { installOperationalScope } from '../../../db/scoped-transaction.ts';
-import { accessOperationJournals, accessScopeFences } from '../../../db/schema.ts';
+import { accessOperationJournals, accessProjectionTokens, accessScopeFences } from '../../../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../../db/types.ts';
 import type { OperationalScope } from '../../../operations/context.ts';
 import { AccessOperationIdSchema, AccessScopeIdSchema, CommandDigestSchema, TenantIdSchema } from '../../ids.ts';
@@ -447,6 +447,16 @@ const releaseFenceTransaction = Effect.fn('accessLifecycle.persistence.releaseFe
     const [givenBack] = released;
     if (givenBack !== undefined) {
       const fence = yield* fenceFromRow(givenBack);
+      if (command.projectionToken !== undefined) {
+        // Still inside the release that frees the fence, so tokens are published in write order.
+        yield* transaction
+          .insert(accessProjectionTokens)
+          .values({ projectionToken: command.projectionToken, tenantId: command.tenantId })
+          .onConflictDoUpdate({
+            set: { projectionToken: command.projectionToken },
+            target: accessProjectionTokens.tenantId,
+          });
+      }
       return { _tag: 'Released', fence };
     }
     // Only the operation that observed this revision holds this fence; anybody else finds the row

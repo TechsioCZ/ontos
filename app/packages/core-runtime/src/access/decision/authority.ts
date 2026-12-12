@@ -177,6 +177,12 @@ export interface DecisionAuthorityPort {
   readonly readConnection: (
     query: ConnectionQuery,
   ) => Effect.Effect<Option.Option<ResolvedAgentConnection>, AccessDecisionUnavailable>;
+  /**
+   * The engine token of the tenant's last committed projection write: the engine is asked at least as
+   * fresh as it, so a decision sees every committed access write while the engine may answer from its
+   * caches. None (no write yet) or an absent port (a scripted double) checks fully consistent.
+   */
+  readonly readProjectionToken?: Effect.Effect<Option.Option<string>, AccessDecisionUnavailable>;
   readonly readScope: (
     query: ScopeQuery,
   ) => Effect.Effect<Option.Option<ResolvedAccessScope>, AccessDecisionUnavailable>;

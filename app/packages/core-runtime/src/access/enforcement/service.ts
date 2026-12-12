@@ -21,6 +21,7 @@ import type { ActorContextInput, DecisionAuthorityPort } from '../decision/autho
 import type { AccessDecision, AccessDecisionRequest, DecisionCapabilityPolicy } from '../decision/contract.ts';
 import {
   DecisionCheck,
+  checkAsOfProjection,
   decideAccess,
   decideAccessMany,
   resolveListAccess,
@@ -1680,7 +1681,7 @@ export const makeAccessDecisionService = (
       // its connection names may act: the engine decides an agent on both sides, so neither stands in for the other.
       const subjects = memberHoldersOf(actor).map(holderSubjectOf);
       const answers = yield* Effect.option(
-        ports.check.checkBulk(
+        checkAsOfProjection(ports.authorityFor(input.scope), ports.check).checkBulk(
           asked.flatMap((legalEntityId) =>
             subjects.map((subject) => ({
               permission: SELECT_PERMISSION,

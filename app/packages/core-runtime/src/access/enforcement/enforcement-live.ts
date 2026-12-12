@@ -29,10 +29,13 @@ const unavailableCheck = (reason: string): DecisionCheckPort => ({
 export const SPICEDB_CHECK_SPAN = 'AccessDecision.spicedbCheckBulk';
 
 export const enginePortOf = (rpc: SpiceDbRpc): DecisionCheckPort => ({
-  checkBulk: (items) =>
-    checkBulkInRequests(items, (request) =>
-      // One span per engine round trip, so a request can count and time its SpiceDB calls.
-      rpc.checkBulkPermissions(request).pipe(Effect.withSpan(SPICEDB_CHECK_SPAN)),
+  checkBulk: (items, atLeastAsFresh) =>
+    checkBulkInRequests(
+      items,
+      (request) =>
+        // One span per engine round trip, so a request can count and time its SpiceDB calls.
+        rpc.checkBulkPermissions(request).pipe(Effect.withSpan(SPICEDB_CHECK_SPAN)),
+      atLeastAsFresh,
     ),
 });
 

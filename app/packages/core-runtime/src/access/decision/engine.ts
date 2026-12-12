@@ -139,10 +139,33 @@ export interface AccessCheckResult {
  * capability slot and the exact grant that fills it are never evaluated independently (D22).
  */
 export interface DecisionCheckPort {
+  /**
+   * `atLeastAsFresh` is the engine token of the tenant's last committed projection write: the snapshot is
+   * at least that new, so it holds every committed access write and may still come from the engine's
+   * caches. Without one the snapshot is fully consistent.
+   */
   readonly checkBulk: (
     items: readonly AccessCheckItem[],
+    atLeastAsFresh?: string,
   ) => Effect.Effect<readonly AccessCheckResult[], AccessDecisionUnavailable>;
 }
+
+/**
+ * The engine port that asks at least as fresh as the tenant's last committed projection write. The token
+ * is read only when the engine is asked, in the authority's own read (the caller's transaction when it
+ * joined one); a token that cannot be read is an unavailable engine, never a staler snapshot.
+ */
+export const checkAsOfProjection = (authority: DecisionAuthorityPort, check: DecisionCheckPort): DecisionCheckPort => {
+  const { readProjectionToken } = authority;
+  return readProjectionToken === undefined
+    ? check
+    : {
+        checkBulk: (items, atLeastAsFresh) =>
+          atLeastAsFresh === undefined
+            ? readProjectionToken.pipe(Effect.flatMap((token) => check.checkBulk(items, Option.getOrUndefined(token))))
+            : check.checkBulk(items, atLeastAsFresh),
+      };
+};
 
 /** The runtime binds the SpiceDB check transport through this service tag. */
 export class DecisionCheck extends Context.Service<DecisionCheck, DecisionCheckPort>()(
@@ -1310,7 +1333,7 @@ const decideAccessEffect: (
     request,
     resolved,
   });
-  const { engineFailed, evaluation } = yield* runSnapshot(check, planList(plans));
+  const { engineFailed, evaluation } = yield* runSnapshot(checkAsOfProjection(authority, check), planList(plans));
   // A per-item engine error or a missing answer is an unavailable engine, never a denial (L1).
   if (engineFailed || evaluation === undefined) {
     return unavailableDecision();
@@ -1590,6 +1613,7 @@ const preloadedAuthority = (
     readTeamIds: authority.readTeamIds,
     ...withOptional({}, 'readConfigureBases', authority.readConfigureBases),
     ...withOptional({}, 'readsThroughCallerTransaction', authority.readsThroughCallerTransaction),
+    ...withOptional({}, 'readProjectionToken', authority.readProjectionToken),
   };
 };
 
@@ -1776,8 +1800,12 @@ const decideAccessManyEffect: (
       { concurrency: BATCH_READ_CONCURRENCY },
     );
     // ONE snapshot for every request's items: a batch can never be answered from two views.
+    // A token is the last write of ONE tenant: a batch over one tenant asks at least as fresh as it, and a
+    // batch that spans tenants (which no request does) stays fully consistent.
+    const [first] = groups;
+    const tenants = new Set(groups.flatMap(({ inputs }) => inputs.map(({ actor }) => actor.tenantId)));
     const { engineFailed, evaluation } = yield* runSnapshot(
-      check,
+      first === undefined || tenants.size > 1 ? check : checkAsOfProjection(first.authority, check),
       plannedGroups.flatMap(({ plans }) => plans),
     );
     const decided = plannedGroups.map(({ entries }) =>
@@ -2347,7 +2375,11 @@ const resolveListAccessEffect: (
   if (plannedSides === undefined) {
     return { decision: unavailableIntentDecision() };
   }
-  const snapshot = yield* listSnapshot(check, plannedSides, projectionScopeOf(prepared.resolved.scope));
+  const snapshot = yield* listSnapshot(
+    checkAsOfProjection(authority, check),
+    plannedSides,
+    projectionScopeOf(prepared.resolved.scope),
+  );
   const [answered] = yield* withListMemberBaseline(check, [
     { ready: prepared, resolution: finishList(prepared, plannedSides, snapshot) },
   ]);
@@ -2451,7 +2483,9 @@ export const resolveListAccessMany: (
     const planned = yield* Effect.forEach(prepared, (list) => planListOf(preloaded, list), { concurrency: 1 });
     const items = planned.flatMap((list) => (list.kind === 'planned' ? list.plan.listItems : []));
     const answers =
-      items.length === 0 ? Option.some<readonly AccessCheckResult[]>([]) : yield* Effect.option(check.checkBulk(items));
+      items.length === 0
+        ? Option.some<readonly AccessCheckResult[]>([])
+        : yield* Effect.option(checkAsOfProjection(authority, check).checkBulk(items));
     const complete = answers.pipe(Option.filter((results) => results.length === items.length));
     let offset = 0;
     const resolutions = planned.map((list) => {
