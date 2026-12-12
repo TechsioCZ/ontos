@@ -1,3 +1,4 @@
+import { tokenizeLexicalText } from '@app/core-runtime/search/lexical/text';
 import type { CoreSearchStructuredBinding, OperationalScope } from '@app/core-runtime';
 import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { coreSearchStaffRegistrationFingerprint } from '@app/core-runtime/search/foundation/contracts';
@@ -43,6 +44,17 @@ const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
   ],
 });
 const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
+
+const termSlot = (text: string, index: number) => ({
+  alternatives: [{ kind: 'token', text }] as const,
+  id: `slot-${index}`,
+});
+
+/** One mandatory slot per term of `query`, as OntOS Search asks. */
+const termSlots = (query: string): LexicalRequestInput['slots'] => {
+  const [first = query, ...rest] = tokenizeLexicalText(query).map(({ surface }) => surface);
+  return [termSlot(first, 0), ...rest.map((term, index) => termSlot(term, index + 1))];
+};
 
 /** A staff caller granted the current-payment read in the companies `legalEntityIds`. */
 export const paymentStaffReader = (legalEntityIds: readonly string[]): CoreSearchStaffAuthorization => ({
@@ -114,7 +126,7 @@ export const makePaymentStaffCorpus = Effect.fn('PaymentStaffCorpus.make')(funct
               policy: { morphology: { kind: 'disabled' }, prefix: true, synonyms: false, typo: { kind: 'disabled' } },
               rules: [],
               scope: lexicalScopeInput,
-              slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
+              slots: termSlots(query),
             } satisfies LexicalRequestInput,
           },
           order: { kind: 'name' },
