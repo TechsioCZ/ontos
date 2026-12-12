@@ -1,1 +1,1 @@
-{"mode":"demo-modules","modules":"party.registry,commerce.customer-context,payment.term-catalog,commerce.pricing,commerce.tax,commerce.catalog,commerce.market-catalog,commerce.cart,commerce.order","redrive_search":false,"release_project_refresh":"","recipient":"","release_title_rebuild":"","requestedAt":"2026-12-12T18:58:00Z"}
+{"mode":"demo-modules","modules":"demo.sales-insights","redrive_search":false,"release_project_refresh":"","recipient":"","release_title_rebuild":"","requestedAt":"2026-12-12T19:36:32Z"}
