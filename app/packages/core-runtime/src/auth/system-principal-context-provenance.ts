@@ -343,32 +343,38 @@ const attachPrincipalContextProvenance = <Context extends TrustedPrincipalContex
   return Object.freeze(carrier);
 };
 
+const isProvenanceCarrier = Schema.is(PrincipalContextProvenanceCarrierSchema);
+const isTrustedPrincipalContext = Schema.is(TrustedPrincipalContextSchema);
+const isOperationalLegalEntityCarrier = Schema.is(OperationalLegalEntityCarrierSchema);
+
 const readPrincipalContextProvenance = <Context>(
   context: Context,
   token: PrincipalContextProvenanceToken,
 ): PrincipalContextProvenance | undefined => {
-  if (!Schema.is(PrincipalContextProvenanceCarrierSchema)(context)) {
+  if (!isProvenanceCarrier(context)) {
     return undefined;
   }
+  // Most reads ask for a provenance the context does not carry: the seal answers that before the shape is checked.
   const provenance = readPrincipalContextProvenanceSeal(context);
-  if (!Schema.is(TrustedPrincipalContextSchema)(context)) {
+  if (provenance?.token !== token) {
+    return undefined;
+  }
+  if (!isTrustedPrincipalContext(context)) {
     // A derived operational scope carries the signed company separately from the tenant-local system Principal.
-    const gateway = provenance?.redeemedGateway;
+    const gateway = provenance.redeemedGateway;
     const registeredCompany =
       gateway?.workload?.legalEntityId ??
       (gateway?.routeScope?.nativeReadReceiver === undefined ? undefined : gateway.routeScope.legalEntityId);
     if (
       registeredCompany === undefined ||
-      !Schema.is(OperationalLegalEntityCarrierSchema)(context) ||
+      !isOperationalLegalEntityCarrier(context) ||
       context.legalEntityId !== registeredCompany ||
-      !Schema.is(TrustedPrincipalContextSchema)(
-        Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId')),
-      )
+      !isTrustedPrincipalContext(Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId')))
     ) {
       return undefined;
     }
   }
-  return provenance?.token === token ? provenance : undefined;
+  return provenance;
 };
 
 const hasSystemProvenance = <Context>(context: Context): boolean =>
