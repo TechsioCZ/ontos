@@ -385,9 +385,19 @@ const aliasCounterparty = Effect.fn('PartyStaffIndex.aliasCounterparty')(functio
 ) {
   yield* requireScope(transaction, scope);
   const canonicalId = yield* resolveCanonicalPartyId(transaction, scope.tenantId, partyId);
-  yield* writeEntries(transaction, [
-    aliasWrite({ aliases: [{ aliasKey: counterpartyId, recordKey: canonicalId }], unit: partyStaffIndexUnit }, scope),
-  ]);
+  const writers = yield* CoreSearchStaffWriters;
+  yield* writers.forTransaction(transaction).pipe(
+    Effect.flatMap((writer) =>
+      writer.alias(
+        { aliases: [{ aliasKey: counterpartyId, recordKey: canonicalId }], unit: partyStaffIndexUnit },
+        scope,
+      ),
+    ),
+    // Aliases belong to a provisioned unit: the first build of a unit provisioned later names every Counterparty.
+    Effect.catchTag('CoreSearchStaffNotProvisioned', () => Effect.void),
+    Effect.mapError(staffWriteUnavailable),
+    Effect.asVoid,
+  );
 });
 
 /** Names the canonical Party of a Party by one of its Counterparties, in the business transaction it is bound to. */
