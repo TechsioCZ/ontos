@@ -37,9 +37,9 @@ const destinationsOf = (catalog: ShellRecordCatalog): ReadonlyMap<string, Destin
     for (const resource of manifest.publicSurface.resourceTypes) {
       const key = `${manifest.module.id}\u0000${resource.key}`;
       const { recordPage } = resource;
-      if (recordPage !== undefined && 'pageKey' in recordPage) {
+      if (recordPage !== undefined && 'page' in recordPage) {
         // The manifest proved this page is the module's own and takes exactly the record parameter.
-        const page = pages.find(({ contributionKey }) => contributionKey === recordPage.pageKey);
+        const page = pages.find(({ contributionKey }) => contributionKey === recordPage.page);
         if (page !== undefined) {
           destinations.set(key, { kind: 'page', recordPage, routePath: page.routePath });
         }

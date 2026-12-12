@@ -18,18 +18,18 @@ const catalog: ShellRecordCatalog = {
             {
               key: 'owner.records.order',
               recordPage: recordPage({
-                pageKey: 'owner.records.page.order',
+                page: 'owner.records.page.order',
                 parameter: { in: 'path', name: 'orderId' },
               }),
             },
             {
               key: 'owner.records.invoice',
-              recordPage: recordPage({ pageKey: 'owner.records.page.finance', parameter: { in: 'query', name: 'id' } }),
+              recordPage: recordPage({ page: 'owner.records.page.finance', parameter: { in: 'query', name: 'id' } }),
             },
             {
               key: 'owner.records.asset',
               recordPage: recordPage({
-                pageKey: 'owner.records.page.finance',
+                page: 'owner.records.page.finance',
                 parameter: { in: 'query', name: 'asset', recordId: 'company-prefixed' },
               }),
             },
@@ -77,8 +77,8 @@ it('a record page must be one page of the module whose route takes exactly its r
     { contributionKey: 'owner.records.page.order', routePath: '/prodej/objednavky/:orderId' },
     { contributionKey: 'owner.records.page.finance', routePath: '/finance' },
   ];
-  const page = (pageKey: string, place: 'path' | 'query', name: string) =>
-    shellRecordPageIssue(recordPage({ pageKey, parameter: { in: place, name } }), pages);
+  const page = (key: string, place: 'path' | 'query', name: string) =>
+    shellRecordPageIssue(recordPage({ page: key, parameter: { in: place, name } }), pages);
   expect(page('owner.records.page.order', 'path', 'orderId')).toBeUndefined();
   expect(page('owner.records.page.finance', 'query', 'id')).toBeUndefined();
   expect(page('owner.records.page.order', 'path', 'id')).toContain('does not take exactly its record parameter');
