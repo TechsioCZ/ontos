@@ -60,18 +60,17 @@ const writerTransaction = ({ invoke, scope }: CoreSearchStaffWriterTransaction):
  * The Assortment units of the OntOS Search staff corpus, each decided under its staff detail read
  * (`commerce.assortment.<record>.read`). A Rule is titled by its stable code and a Rule Revision by its Rule's code and
  * number with its purpose, effect and selector; both are Tenant records found in every company
- * (`unrecorded-legal-entity`), a Rule until its retirement takes effect (the entry expires then). A Binding is titled
+ * (`unrecorded-legal-entity`); a retired Rule stays findable with its retirement as its status. A Binding is titled
  * by the Rule Revision it binds with its audience and commercial scope, a Boundary by its subject with its purpose and
- * commercial scope; each belongs to its company and is found while the owner's visibility function finds it current
- * (from its effective start until its end, after which the entry expires). Every Action that writes a record writes its
- * entry in the same transaction; the entry of a record is rebuilt from the stored record, never from the request.
+ * commercial scope; each belongs to its company and is found through the owner's visibility function, scheduled,
+ * current or ended alike: a record's dates are shown by its detail read, never a visibility rule. Every Action that
+ * writes a record writes its entry in the same transaction; the entry is rebuilt from the stored record.
  */
 
 const SHOWN = { display: true, match: true } as const;
 const shown = (value: string) => ({ grants: SHOWN, value });
 const words = (...values: readonly (string | null | undefined)[]): string =>
   values.filter((value): value is string => value !== null && value !== undefined && value !== '').join(' ');
-const epochOf = (instant: Date | undefined): number | undefined => instant?.getTime();
 
 /** The stored facts of one Rule its entry carries. */
 interface StableRuleStaffFacts {
@@ -119,9 +118,8 @@ interface ClosedAssortmentBoundaryStaffFacts {
   readonly subjectResourceId: string;
 }
 
-/** The staff entry of one Rule; it expires when the Rule's retirement takes effect. */
+/** The staff entry of one Rule; a retired Rule stays findable, its retirement shown as its status. */
 export const stableRuleStaffIndexEntry = (facts: StableRuleStaffFacts): StableRuleStaffIndexEntry => ({
-  expiresAtEpochMillis: epochOf(facts.retiredAt),
   fields: {
     stableCode: shown(facts.stableCode),
     status: shown(facts.retiredAt === undefined ? 'active' : `retired ${facts.retiredAt.toISOString()}`),
@@ -148,13 +146,12 @@ export const ruleRevisionStaffIndexEntry = (facts: RuleRevisionStaffFacts): Rule
   };
 };
 
-/** The staff entry of one Applicability Binding; it expires when the Binding's end takes effect. */
+/** The staff entry of one Applicability Binding, scheduled, current or ended alike. */
 export const applicabilityBindingStaffIndexEntry = (
   facts: ApplicabilityBindingStaffFacts,
 ): ApplicabilityBindingStaffIndexEntry => {
   const title = `${facts.stableCode} #${String(facts.revisionNumber)}`;
   return {
-    expiresAtEpochMillis: epochOf(facts.endsAt),
     fields: {
       audience: shown(
         words(facts.bindingKind, facts.customerGroupResourceId, facts.subjectKind, facts.subjectResourceId),
@@ -171,13 +168,12 @@ export const applicabilityBindingStaffIndexEntry = (
   };
 };
 
-/** The staff entry of one Closed Assortment Boundary; it expires when the Boundary's end takes effect. */
+/** The staff entry of one Closed Assortment Boundary, scheduled, current or ended alike. */
 export const closedAssortmentBoundaryStaffIndexEntry = (
   facts: ClosedAssortmentBoundaryStaffFacts,
 ): ClosedAssortmentBoundaryStaffIndexEntry => {
   const title = `${facts.subjectKind} ${facts.subjectResourceId}`;
   return {
-    expiresAtEpochMillis: epochOf(facts.endsAt),
     fields: {
       boundaryScope: shown(words(facts.channelResourceId, facts.marketResourceId, facts.storefrontResourceId)),
       purpose: shown(facts.purpose),
