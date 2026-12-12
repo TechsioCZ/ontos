@@ -1,4 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
@@ -199,7 +200,7 @@ describe('Variant Action handlers', () => {
         run.value,
       ).pipe(Effect.flip);
       expect(error).toMatchObject({ code: 'variant_action_conflict', conflict: 'REVISION' });
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('passes semantic classification through to owner-local persistence', () =>
@@ -406,7 +407,7 @@ describe('Variant Action handlers', () => {
         collision.value,
       ).pipe(Effect.flip);
       expect(reactivateError).toMatchObject({ code: 'variant_action_conflict', conflict: 'IDENTITY' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('keeps an open-selection revalidation requirement distinct from a lifecycle conflict', () =>
@@ -421,6 +422,6 @@ describe('Variant Action handlers', () => {
       ).pipe(Effect.flip);
       expect(error).toMatchObject({ code: 'variant_action_conflict', conflict: 'SELECTION_REVALIDATION' });
       expect(Schema.is(VariantActionConflict)(error) && error.conflict).not.toBe('LIFECYCLE');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
   );
 });
