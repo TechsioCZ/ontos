@@ -775,22 +775,25 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
 
 /**
  * DEV_EXTRA_ACCOUNTS_JSON (a private GitHub secret; parsed here, never printed or written): the DEV-only tenants and
- * their accounts beyond the bundle's, in the accounts file's own tenant and account shapes, and the modules each of
- * those tenants runs (activated by its owner after the commit, as the bundle's `modules` are).
+ * their accounts beyond the bundle's, in the accounts file's own tenant and account shapes, the further people of the
+ * bundle's own tenants (never an owner: a tenant has exactly one, the bundle's), and the modules each of the new
+ * tenants runs (activated by its owner after the commit, as the bundle's `modules` are).
  *   { "schemaVersion": 1, "kind": "ontos.dev.extra-accounts", "tenants": [<a new tenant of the accounts file>],
- *     "modules": { "<slug of one of these tenants>": ["<module key>", …] } }
+ *     "members": { "<slug of a bundle tenant>": [<an account of the accounts file>, …] },
+ *     "modules": { "<slug of one of the new tenants>": ["<module key>", …] } }
  */
 export const EXTRA_ACCOUNTS_KIND = 'ontos.dev.extra-accounts';
 const PLATFORM_TENANT_SLUG = 'ontos-platform';
 
 /**
- * The bundle's accounts file with the DEV tenants added after its own: every bundle tenant and account entry is kept
- * exactly as it is (so no existing password changes). An email appears once in the whole file, and no identifier of a new tenant or account is one the file already uses.
+ * The bundle's accounts file with the DEV members added after each bundle tenant's own accounts and the DEV tenants
+ * added after its tenants: every bundle tenant and account entry is kept exactly as it is (so no existing password
+ * changes). An email appears once in the whole file, and no identifier of a new tenant or account is one the file already uses.
  * Errors name fields and emails, never passwords.
  */
 export const mergeExtraAccounts = (base, text) => {
   const extra = parseJsonSecret('DEV_EXTRA_ACCOUNTS_JSON', text);
-  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'modules'].includes(key));
+  const unknown = Object.keys(extra).filter((key) => !['schemaVersion', 'kind', 'tenants', 'members', 'modules'].includes(key));
   if (unknown.length > 0) fail(`DEV_EXTRA_ACCOUNTS_JSON has unknown keys ${unknown.join(', ')}`);
   if (extra.schemaVersion !== 1 || extra.kind !== EXTRA_ACCOUNTS_KIND) {
     fail(`DEV_EXTRA_ACCOUNTS_JSON must be schemaVersion 1 of kind ${EXTRA_ACCOUNTS_KIND}`);
@@ -805,7 +808,20 @@ export const mergeExtraAccounts = (base, text) => {
     // dry run, meets that row, so the slug is refused here.
     if (tenant.slug === PLATFORM_TENANT_SLUG) fail(`DEV_EXTRA_ACCOUNTS_JSON tenant slug ${tenant.slug} is Core's own platform tenant`);
   }
-  const merged = { ...base, tenants: [...base.tenants, ...tenants] };
+  const members = extra.members ?? {};
+  if (!isRecord(members)) fail('DEV_EXTRA_ACCOUNTS_JSON members must map bundle tenant slugs to accounts');
+  for (const [slug, people] of Object.entries(members)) {
+    if (!base.tenants.some((tenant) => tenant.slug === slug)) fail(`DEV_EXTRA_ACCOUNTS_JSON members names ${slug}, which is not a bundle tenant`);
+    if (!Array.isArray(people) || people.length === 0 || !people.every(isRecord)) {
+      fail(`DEV_EXTRA_ACCOUNTS_JSON members.${slug} must be a non-empty list of accounts`);
+    }
+    const owner = people.find(({ grants }) => grants?.owner !== false);
+    if (owner !== undefined) fail(`DEV_EXTRA_ACCOUNTS_JSON members.${slug} names ${owner.email} as an owner; the bundle tenant has its one owner`);
+  }
+  const joined = base.tenants.map((tenant) =>
+    members[tenant.slug] === undefined ? tenant : { ...tenant, accounts: [...tenant.accounts, ...members[tenant.slug]] },
+  );
+  const merged = { ...base, tenants: [...joined, ...tenants] };
   const once = (label, values) => {
     const seen = new Set();
     for (const value of values) {

@@ -603,6 +603,19 @@ test('extra accounts refuse a second use of an email or identifier', () => {
   assert.match(mergeRefusal(withAccount(extraAccount('gone@example.com', 3)), withRetired), /gone@example\.com more than once/u);
 });
 
+test('extra members join a bundle tenant after its own accounts, never as its owner', () => {
+  const [first, second] = accounts.tenants;
+  const reader = extraAccount('reader@akros.example', 4);
+  const merged = mergeExtraAccounts(accounts, extraText({ members: { [first.slug]: [reader] } }));
+  assert.deepEqual(merged.tenants[0], { ...first, accounts: [...first.accounts, reader] });
+  assert.deepEqual(merged.tenants[1], second);
+  assert.equal(merged.tenants.length, accounts.tenants.length + 1);
+  assert.match(mergeRefusal(extraText({ members: { elsewhere: [reader] } })), /members names elsewhere, which is not a bundle tenant/u);
+  assert.match(mergeRefusal(extraText({ members: { [first.slug]: [] } })), /must be a non-empty list of accounts/u);
+  assert.match(mergeRefusal(extraText({ members: { [first.slug]: [extraAccount('o@akros.example', 4, true)] } })), /as an owner/u);
+  assert.match(mergeRefusal(extraText({ members: { [first.slug]: [{ ...reader, email: first.accounts[0].email }] } })), /more than once/u);
+});
+
 const planOf = (file, action = () => 'leave its password', extra = []) =>
   [
     "Stage accounts dry run: the move transaction took the real run's locks and made its writes, then rolled back; nothing was written",
