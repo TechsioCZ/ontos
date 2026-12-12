@@ -563,7 +563,10 @@ export const accessIntentGenerations = enableCoreGovernedRls(
   coreSchema.table(
     'access_intent_generations',
     {
-      tenantId: tenantId().primaryKey(),
+      // The generation belongs to its tenant: removing the tenant removes it.
+      tenantId: uuid('tenant_id')
+        .primaryKey()
+        .references(() => tenants.tenantId, { onDelete: 'cascade' }),
       generation: bigint('generation', { mode: 'bigint' }).notNull(),
     },
     (table) => [

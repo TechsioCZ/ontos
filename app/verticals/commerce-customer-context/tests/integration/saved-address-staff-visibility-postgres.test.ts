@@ -119,8 +119,9 @@ const seedWorld = Effect.fn('SavedAddressStaffVisibilityTest.seed')(function* se
   const counterparty = `counterparty-${randomUUID()}`;
   yield* seedProfile(admin, tenantId, legalEntityId, { counterparty, id: counterpartyProfile, kind: 'COUNTERPARTY' });
   yield* seedProfile(admin, tenantId, legalEntityId, { id: retailProfile, kind: 'RETAIL' });
+  // A counterparty is unique in its tenant: the other company's address book belongs to another one.
   yield* seedProfile(admin, tenantId, otherLegalEntityId, {
-    counterparty,
+    counterparty: [counterparty, 'other'].join('-'),
     id: otherCompanyProfile,
     kind: 'COUNTERPARTY',
   });
