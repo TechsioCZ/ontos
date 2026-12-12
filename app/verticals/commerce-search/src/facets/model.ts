@@ -186,15 +186,19 @@ const mergeFilters = (filters: readonly CompiledFilter[]): readonly CompiledFilt
 };
 
 /** Empty selections impose no restriction; repeated term selections merge as OR, never AND. */
+/** Built once: a schema made per request is compiled again for every request. */
+const decodeFilterInput = Schema.decodeUnknownEffect(Schema.Array(DiscoveryFilterSchema), FACET_PARSE_OPTIONS);
+const decodeCompiledFilters = Schema.decodeUnknownEffect(
+  Schema.Array(CoreSearchStructuredFilterSchema).check(Schema.isMaxLength(20)),
+  FACET_PARSE_OPTIONS,
+);
+
 export const compileDiscoveryFilters = Effect.fn('CommerceSearch.compileDiscoveryFilters')(
   function* compileDiscoveryFilters(input: UnparsedDiscoveryFilters) {
     if (!Array.isArray(input) || input.length > 22) {
       return yield* invalid();
     }
-    const filters = yield* Schema.decodeUnknownEffect(
-      Schema.Array(DiscoveryFilterSchema),
-      FACET_PARSE_OPTIONS,
-    )(input).pipe(Effect.catchTag('SchemaError', invalid));
+    const filters = yield* decodeFilterInput(input).pipe(Effect.catchTag('SchemaError', invalid));
     const tenants = filters.flatMap((filter) => [
       ...(isAttributeKey(filter.key) ? [filter.key.definitionRef.tenantId] : []),
       ...(filter.kind === termsKind
@@ -209,9 +213,6 @@ export const compileDiscoveryFilters = Effect.fn('CommerceSearch.compileDiscover
     if (merged === undefined) {
       return yield* invalid();
     }
-    return yield* Schema.decodeUnknownEffect(
-      Schema.Array(CoreSearchStructuredFilterSchema).check(Schema.isMaxLength(20)),
-      FACET_PARSE_OPTIONS,
-    )(merged).pipe(Effect.catchTag('SchemaError', invalid));
+    return yield* decodeCompiledFilters(merged).pipe(Effect.catchTag('SchemaError', invalid));
   },
 );

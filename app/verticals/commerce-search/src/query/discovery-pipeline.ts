@@ -799,6 +799,9 @@ const bindCompleteInput = Effect.fnUntraced(function* bindCompleteInput(
   );
 });
 
+/** Built once: a schema made per request is compiled again for every request. */
+const decodeProductRefs = Schema.decodeUnknownEffect(Schema.Array(ProductRefSchema), QUERY_PARSE_OPTIONS);
+
 export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
   input: DiscoveryQueryInput<E, R>,
   bound: DiscoveryQueryBinding,
@@ -916,11 +919,13 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   if (!matchesPublication(page.basis, identity)) {
     return yield* context.fast === undefined ? unavailable() : context.fast.laneMoved;
   }
-  const productRefs = yield* Schema.decodeUnknownEffect(
-    Schema.Array(ProductRefSchema),
-    QUERY_PARSE_OPTIONS,
-  )(page.hits.map(({ document }) => document.ref)).pipe(Effect.catch(unavailable));
-  const facets = yield* resolveReleaseFacets(page.counts, terms.facetValues ?? [], scope);
+  const [productRefs, facets] = yield* Effect.all(
+    [
+      decodeProductRefs(page.hits.map(({ document }) => document.ref)).pipe(Effect.catch(unavailable)),
+      resolveReleaseFacets(page.counts, terms.facetValues ?? [], scope),
+    ],
+    { concurrency: 1 },
+  );
   const { evidence, proof } = yield* verify(productRefs, facets, input.groupReads);
   const released = yield* filterReleasedPage(
     page,
