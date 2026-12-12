@@ -673,7 +673,13 @@ it.live(
       expect((yield* importItems([lost], { key: lostKey })).items).toMatchObject([{ status: 'ACCEPTED' }]);
       expect((yield* observe()).ledger).toEqual(committed.ledger);
 
-      // 8. Wrong Tenant, company context and unknown target Position add nothing.
+      // 8. A selected company is no authority here: the Action is Tenant-wide, so Core drops it and imports.
+      const withCompany = yield* importItems([yield* proposal('current')], {
+        actor: { ...fixture.manager, legalEntityId: fixture.legalEntityId },
+      });
+      expect(withCompany.items).toMatchObject([{ status: 'ACCEPTED' }]);
+
+      // Wrong Tenant and unknown target Position add nothing.
       const beforeRefusals = yield* observe();
       const probe = yield* proposal('current');
       const foreignTenant = yield* nextId;
@@ -686,10 +692,6 @@ it.live(
       });
       const wrongTenant = yield* importItems([foreignProbe]).pipe(Effect.flip);
       expect(wrongTenant).toMatchObject({ status: 403 });
-      const companyContext = yield* importItems([probe], {
-        actor: { ...fixture.manager, legalEntityId: fixture.legalEntityId },
-      }).pipe(Effect.flip);
-      expect(companyContext).toMatchObject({ status: 403 });
       const unknownPosition = yield* importItems([
         { ...probe, positionRef: { ...positionRef, resourceId: yield* nextId } },
       ]).pipe(Effect.flip);
