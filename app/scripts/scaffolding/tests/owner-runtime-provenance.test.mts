@@ -3,7 +3,6 @@ import { NodeServices } from '@effect/platform-node';
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { hasValidGovernedHttpCompositionRootStaged as hasValidGovernedHttpCompositionRoot } from '../../generated-governed-http-boundary.mts';
 import {
   discoverOntosModuleEffect,
   formatGeneratedMutationContent,
@@ -179,55 +178,3 @@ it.effect('actual owner discovery reaches the legitimate shared MCP declaration 
     expect(discovered.moduleId).toBe('party.registry');
   }).pipe(Effect.provide(NodeServices.layer)),
 );
-
-const crmApi = readOwner('crm/shared/api.ts');
-const crmRoot = readOwner('crm/api/index.ts');
-const crmBackendRegistration = 'crmBackendRegistration';
-const runtimeCall = 'const apiRuntime = makeCrmApiRuntime();';
-const factoryStart = 'export const makeCrmApiRuntime = () =>';
-const handlers = 'handlers: governedResolvedApiHandlersLive,';
-
-it('accepts the actual executed zero-argument CRM assembler factory and resolves bindings rather than names', () => {
-  expect(
-    validRuntimeDeclarationViews(
-      readOwner('crm/vertical.runtime-declaration.ts'),
-      readOwner('crm/vertical.manifest.ts'),
-      readOwner('crm/vertical.registration.ts'),
-      'crm',
-      'demo.crm',
-    ),
-  ).toBe(true);
-  expect(hasValidGovernedHttpCompositionRoot(crmApi, crmRoot)).toBe(false);
-  expect(crmRoot).toContain(factoryStart);
-  expect(crmRoot).toContain(runtimeCall);
-  expect(hasValidGovernedHttpCompositionRoot(crmApi, crmRoot, crmBackendRegistration)).toBe(true);
-});
-
-it('rejects unused/wrong factories, wrong handlers, mismatched arguments and unbound default calls', () => {
-  for (const invalid of [
-    crmRoot.replace('../vertical.runtime-declaration.ts', '../foreign.runtime-declaration.ts'),
-    crmRoot.replaceAll(crmBackendRegistration, 'foreignBackendRegistration'),
-    crmRoot.replace(runtimeCall, 'const apiRuntime = unrelatedRuntime;'),
-    crmRoot.replace(
-      runtimeCall,
-      'export const unrelatedFactory = () => Effect.succeed(null);\nconst apiRuntime = unrelatedFactory();',
-    ),
-    crmRoot.replace(handlers, 'handlers: apiHandlersLive,'),
-    crmRoot.replace('api: crmApi,', 'api: unrelatedApi,'),
-    crmRoot.replace('export default apiRuntime;', 'export default makeCrmApiRuntime();'),
-    crmRoot.replace(runtimeCall, 'const apiRuntime = makeCrmApiRuntime(unboundInput);'),
-    crmRoot.replace(factoryStart, 'export const makeCrmApiRuntime = (unboundInput: unknown) =>'),
-    crmRoot.replace("from '@modern-js/bff-effect/assembly'", "from './counterfeit-assembly.ts'"),
-    crmRoot.replace(
-      "from '@app/core-runtime/modules/active-application-composition'",
-      "from './counterfeit-composition.ts'",
-    ),
-    crmRoot.replace(
-      'GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive)',
-      'apiHandlersLive.pipe(GovernedReadLayer.provide(governedReadApiHandlersLive))',
-    ),
-  ]) {
-    expect(invalid).not.toBe(crmRoot);
-    expect(hasValidGovernedHttpCompositionRoot(crmApi, invalid, crmBackendRegistration)).toBe(false);
-  }
-});

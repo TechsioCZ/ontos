@@ -2191,12 +2191,23 @@ const preparedOwnerActionRuntimeArguments = (source: string, runtime: string): r
 };
 
 /** Scaffolds may preserve adapted roots only when both construction and owner provenance are proven. */
+/** The owner's full registration, or (demo-only) its backend-only registration from the UI-free runtime declaration. */
+const isOwnerRuntimeRegistration = (
+  registration: ReturnType<typeof namedSourceImport>,
+  ownerRegistration: string,
+  backendRegistration: string,
+): boolean =>
+  (registration?.modulePath === '../vertical.registration.ts' && registration.imported === ownerRegistration) ||
+  (registration?.modulePath === '../vertical.runtime-declaration.ts' && registration.imported === backendRegistration);
+
 export const hasOwnerBoundGovernedRuntime = (
   source: string,
   kind: 'read' | 'action',
   ownerRegistration: string,
 ): boolean => {
-  if (!hasGovernedHandlerRoot(source)) {
+  // Demo-only: the owner's full registration, or its backend-only registration from the UI-free runtime declaration.
+  const backendRegistration = ownerRegistration.replace(/Registration$/u, 'BackendRegistration');
+  if (!hasGovernedHandlerRoot(source, backendRegistration)) {
     return false;
   }
   const construction = governedRuntimeConstruction[kind];
@@ -2208,7 +2219,7 @@ export const hasOwnerBoundGovernedRuntime = (
     return false;
   }
   const registration = namedSourceImport(source, args[1] ?? '');
-  if (registration?.modulePath !== '../vertical.registration.ts' || registration.imported !== ownerRegistration) {
+  if (!isOwnerRuntimeRegistration(registration, ownerRegistration, backendRegistration)) {
     return false;
   }
   if (kind === 'read') {

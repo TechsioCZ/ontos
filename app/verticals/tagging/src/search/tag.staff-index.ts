@@ -205,7 +205,11 @@ export const upsertTagStaffIndexEntry = Effect.fn('TagStaffIndex.upsert')(functi
   return yield* writer.write(upsert, scope);
 });
 
-/** Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction. */
+/**
+ * Removes the entry of a deleted, revoked or no longer listed record inside the owner's business transaction.
+ *
+ * @public
+ */
 export const tombstoneTagStaffIndexEntry = Effect.fn('TagStaffIndex.tombstone')(function* tombstoneTagStaffIndexEntry(
   resourceId: string,
   version: string,
@@ -216,7 +220,11 @@ export const tombstoneTagStaffIndexEntry = Effect.fn('TagStaffIndex.tombstone')(
   return yield* writer.write({ kind: 'tombstone', legalEntityId, resourceId, unit: tagStaffIndexUnit, version }, scope);
 });
 
-/** Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one. */
+/**
+ * Opens a rebuild of the unit: a new unit epoch that live writes reach together with the serving one.
+ *
+ * @public
+ */
 export const beginTagStaffIndexRebuild = Effect.fn('TagStaffIndex.beginRebuild')(function* beginTagStaffIndexRebuild(
   scope: OperationalScope,
 ) {
@@ -235,7 +243,11 @@ export const backfillTagStaffIndexEntry = Effect.fn('TagStaffIndex.backfill')(fu
   return yield* writer.write({ ...upsert, rebuildEpoch }, scope);
 });
 
-/** Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch. */
+/**
+ * Serves the rebuilt epoch by compare-and-set on the serving and the rebuilt epoch.
+ *
+ * @public
+ */
 export const flipTagStaffIndexRebuild = Effect.fn('TagStaffIndex.flipRebuild')(function* flipTagStaffIndexRebuild(
   expectedEpoch: string,
   nextEpoch: string,
