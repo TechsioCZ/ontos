@@ -198,10 +198,30 @@ it.effect('keeps the source create immutable while Czech localized facts change 
       (statement, params) => {
         if (statement.includes('from "catalog"."products"')) {
           // The mutation locks the owner; the localized read only checks its existence.
+          if (statement.startsWith('select "description", "lifecycle_state", "name"')) {
+            // The Product's staff search entry is rewritten from the Product as the change left it.
+            return Effect.succeed([{ description: null, lifecycleState: 'DRAFT', name: null, productId, revision: 1 }]);
+          }
           return Effect.succeed(
             statement.startsWith('select "lifecycle_state"')
               ? [{ lifecycleState: 'DRAFT', productId }]
               : [{ id: productId }],
+          );
+        }
+        if (statement.startsWith('select "description", "locale", "name", "product_id", "current_revision", "state"')) {
+          return Effect.succeed(
+            current === undefined
+              ? []
+              : [
+                  {
+                    description: current.description,
+                    locale: current.locale,
+                    name: current.name,
+                    productId: current.productId,
+                    revision: current.currentRevision,
+                    state: current.state,
+                  },
+                ],
           );
         }
         if (statement.startsWith('select') && statement.includes('"product_localized_facts"')) {
