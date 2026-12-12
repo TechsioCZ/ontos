@@ -9,6 +9,8 @@ export const financeStates = financeSchema.table.withRLS(
   {
     legalEntityId: uuid('legal_entity_id').notNull(),
     revision: integer('revision').default(0).notNull(),
+    /** The ledger revision whose invoices and documents OntOS Search holds: behind `revision` after a worker save. */
+    staffIndexedRevision: integer('staff_indexed_revision').default(0).notNull(),
     state: jsonb('state').$type<typeof FinanceStateSchema.Encoded>().notNull(),
     tenantId: uuid('tenant_id').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

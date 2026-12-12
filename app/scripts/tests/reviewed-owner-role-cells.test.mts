@@ -132,7 +132,6 @@ const expectedDemoTargetCells = expectedDemoSourceRows
   )
   .toSorted();
 const unreviewedMaintenance = [
-  'demo.merchandise.request-search-rebuild.write',
   'demo.merchandise.bootstrap-playground-catalog.write',
 ] as const;
 const isUnreviewedMaintenance = ({ capabilityKey }: PolicyCellRow): boolean =>

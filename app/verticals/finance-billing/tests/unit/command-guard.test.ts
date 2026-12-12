@@ -11,6 +11,7 @@ import {
 } from '@app/core-runtime';
 import type { AgentGrantWritePolicy } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer } from '@app/core-runtime/testing/scripted-pg-client';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
@@ -78,6 +79,7 @@ const unusedProductionServices = Layer.mergeAll(
     HttpServerRequest.fromWeb(new Request('https://ontos.test/actions')),
   ),
   Layer.succeed(ReadRuntime, { runRead: unused }),
+  Layer.succeed(CoreSearchStaffWriters, { forTransaction: unused }),
   // Tests that reach reference preparation provide their own per-request validators.
   Layer.succeed(FinanceReferenceValidators, { forScope: unused }),
 );
@@ -102,6 +104,7 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
     suite.effect('executes an API-key principal through the real Action when native execute is allowed', () =>
       Effect.gen(function* apiKeyCommand() {
         const saved: FinanceState[] = [];
+        const staffWrites: { readonly after: number; readonly before: number }[] = [];
         expect(profileActionGrants('direct').map(({ relation }) => relation)).toEqual(['role']);
         const transition = yield* transitionFinance(
           { financialPlanEntries: [], invoices: [] },
@@ -119,7 +122,11 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
         // the registered preparation below runs that SQL through Core's read-only snapshot fixture.
         const queryBuilder = yield* testCoreDatabase;
         const snapshotQuery = queryBuilder
-          .select({ revision: financeStates.revision, state: financeStates.state })
+          .select({
+            revision: financeStates.revision,
+            staffIndexedRevision: financeStates.staffIndexedRevision,
+            state: financeStates.state,
+          })
           .from(financeStates)
           .where(
             and(
@@ -137,16 +144,22 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
               execute: ({ params, scope }) => {
                 expect(scope).toEqual({ legalEntityId: principal.legalEntityId, tenantId: principal.tenantId });
                 expect(params).toEqual(snapshotQuery.params);
-                return Effect.succeed([{ revision: 0, state: { financialPlanEntries: [], invoices: [] } }]);
+                return Effect.succeed([
+                  { revision: 0, staffIndexedRevision: 0, state: { financialPlanEntries: [], invoices: [] } },
+                ]);
               },
               sql: snapshotQuery.sql,
             },
           ],
           services: [
             bindActionTestServices(applyCommandAction, {
-              load: () => Effect.succeed({ revision: 0, state: { financialPlanEntries: [], invoices: [] } }),
+              load: () =>
+                Effect.succeed({
+                  revision: 0,
+                  staffIndexedRevision: 0,
+                  state: { financialPlanEntries: [], invoices: [] },
+                }),
               loadDocument: unused,
-              loadSearchStateRow: unused,
               loadStateRow: unused,
               prepared: { payload, transition },
               save: (state, revision) =>
@@ -155,6 +168,10 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
                   return revision + 1;
                 }),
               writeDocument: () => Effect.void,
+              writeStaffEntries: (before, after) =>
+                Effect.sync(() => {
+                  staffWrites.push({ after: after.revision, before: before.revision });
+                }),
             }),
           ],
         });
@@ -187,6 +204,8 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
         const snapshot = harness.snapshot();
         expect(saved).toHaveLength(1);
         expect(saved[0]?.invoices).toHaveLength(1);
+        // The saved ledger reaches staff search in the Action's own transaction.
+        expect(staffWrites).toEqual([{ after: 1, before: 0 }]);
         expect(applyCommandAction.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
         expect(snapshot.invocations[0]?.principalId).toBe(principal.principalId);
         expect(snapshot.invocations[0]?.status).toBe('succeeded');

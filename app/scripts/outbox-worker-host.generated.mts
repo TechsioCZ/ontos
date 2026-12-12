@@ -11,7 +11,6 @@ import { outboxWorkerEntry as propertyPortfolioOutboxWorkerEntry } from '@app/pr
 import { outboxWorkerEntry as propertyLeasingOutboxWorkerEntry } from '@app/property-leasing/outbox-worker-host';
 import { outboxWorkerEntry as legalAgreementsOutboxWorkerEntry } from '@app/legal-agreements/outbox-worker-host';
 import { outboxWorkerEntry as salesPipelineOutboxWorkerEntry } from '@app/sales-pipeline/outbox-worker-host';
-import { outboxWorkerEntry as merchandiseOutboxWorkerEntry } from '@app/merchandise/outbox-worker-host';
 import { outboxWorkerEntry as financeBillingOutboxWorkerEntry } from '@app/finance-billing/outbox-worker-host';
 import { outboxWorkerEntry as crmOutboxWorkerEntry } from '@app/crm/outbox-worker-host';
 import { outboxWorkerEntry as projectsOutboxWorkerEntry } from '@app/projects/outbox-worker-host';
@@ -33,7 +32,6 @@ startOutboxWorkerHost({
     propertyLeasingOutboxWorkerEntry,
     legalAgreementsOutboxWorkerEntry,
     salesPipelineOutboxWorkerEntry,
-    merchandiseOutboxWorkerEntry,
     financeBillingOutboxWorkerEntry,
     crmOutboxWorkerEntry,
     projectsOutboxWorkerEntry,
