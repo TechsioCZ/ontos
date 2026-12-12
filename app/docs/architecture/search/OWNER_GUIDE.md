@@ -53,7 +53,7 @@ which decide it at the instant asked.
 
 A hit opens where its resource type says: `recordPage` on the resource type descriptor names the module's own page
 contribution that shows one record and how that page takes the record's ID, in its route
-(`{ pageKey, parameter: { in: 'path', name: 'orderId' } }` for `/prodej/objednavky/:orderId`) or in its query
+(`{ page, parameter: { in: 'path', name: 'orderId' } }` for `/prodej/objednavky/:orderId`) or in its query
 (`{ in: 'query', name: 'documentId' }`). An ID stored as `<company>.<id>` adds `recordId: 'company-prefixed'`. A
 type with no such page declares `{ none: '<why>' }`; the Shell then opens its own record view when the module
 contributes a `resourceDetails` read for the type, and otherwise shows the hit without a link. The module manifest
