@@ -66,10 +66,10 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
     (permission) =>
       requireAccessScope({
         counterpartyRef: payload.counterpartyRef,
+        grantor: 'customer',
         permission,
         principalRefs: [actor],
         reason: payload.reason,
-        requireCustomerDelegable: true,
         scope: payload.scope,
         tenantId: context.scope.tenantId,
       }),

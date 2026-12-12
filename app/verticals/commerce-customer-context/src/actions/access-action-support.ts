@@ -5,7 +5,12 @@ import type {
   OwnerAccessFacts,
   TrustedPrincipalContext,
 } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import {
+  readVerifiedGatewayActor,
+  readVerifiedGatewayWorkload,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { Effect, Schema } from 'effect';
 import type {
   AccessDeniedAuditEvidence,
   AccessAuditEvidence,
@@ -44,6 +49,29 @@ export const accessGrantEventSubject = (grant: CounterpartyAccessGrant) => ({
   subjectResourceType: grant.grantRef.resourceType,
 });
 
+/**
+ * Who issues a Counterparty permission. A customer delegates only what the catalogue marks
+ * customer-delegable; the seller's own staff issue what it marks internally grantable (the
+ * address book, price group, payment terms, purchase limit and approval hierarchy management
+ * no customer may hand out).
+ */
+export const AccessGrantorSchema = Schema.Literals(['customer', 'seller_staff']);
+export type AccessGrantor = typeof AccessGrantorSchema.Type;
+
+/**
+ * The seller's staff member acting as itself: a Shell staff sign-in or that person's own API key,
+ * with no Storefront, no impersonation, no relaying module and no workload in between. Any request
+ * a Storefront or another module carries for a customer is the customer's.
+ */
+export const accessGrantorOf = (context: TrustedPrincipalContext): AccessGrantor =>
+  context.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID &&
+  context.trustedStorefrontId === undefined &&
+  context.impersonatedByPrincipalId === undefined &&
+  readVerifiedGatewayActor(context) === undefined &&
+  readVerifiedGatewayWorkload(context) === undefined
+    ? 'seller_staff'
+    : 'customer';
+
 export const requireAccessLegalEntity = (
   scope: OperationalScope,
 ): Effect.Effect<string, CounterpartyAccessContractViolation> =>
@@ -58,10 +86,10 @@ export const requireAccessLegalEntity = (
 
 export const requireAccessScope = (input: {
   readonly counterpartyRef: CounterpartyRef;
+  readonly grantor: AccessGrantor;
   readonly permission: CounterpartyPermissionCode;
   readonly principalRefs: readonly PrincipalRef[];
   readonly reason?: string | undefined;
-  readonly requireCustomerDelegable: boolean;
   readonly scope: CounterpartyPermissionScope;
   readonly tenantId: string;
 }): Effect.Effect<void, CounterpartyAccessContractViolation> => {
@@ -82,11 +110,14 @@ export const requireAccessScope = (input: {
     );
   }
   const metadata = permissionDescriptor(input.permission);
-  if (input.requireCustomerDelegable && !metadata.customerDelegable) {
+  if (input.grantor === 'customer' ? !metadata.customerDelegable : !metadata.internalGrantable) {
     return Effect.fail(
       new CounterpartyAccessContractViolation({
         code: 'permission_not_delegable',
-        reason: 'The requested permission is not customer-delegable',
+        reason:
+          input.grantor === 'customer'
+            ? 'The requested permission is not customer-delegable'
+            : 'The requested permission is not internally grantable',
       }),
     );
   }
