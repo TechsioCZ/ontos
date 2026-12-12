@@ -199,6 +199,8 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'decision-explanation',
     'discovery-disclosure',
     'import-symmy-rule-action',
+    // Demo divergence: the demo's owner Action approvals (0d392e6f2c).
+    'owner-action-approvals',
     'purchase',
     'rule-revision-detail',
     'seal-guest-discovery-coverage',

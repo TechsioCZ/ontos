@@ -112,6 +112,7 @@ it.effect('acquires a fresh worker assertion for every execution and sends only 
     expect(delegation).toEqual(
       destinations.map(([audience, moduleId, read]) => ({
         audience,
+        callingAppId: 'commerce-search',
         legalEntityScope: 'subject',
         requestCorrelation: correlation,
         subject: {

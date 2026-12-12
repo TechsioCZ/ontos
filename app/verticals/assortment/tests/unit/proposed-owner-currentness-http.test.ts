@@ -11,6 +11,7 @@ import { ConfigProvider, DateTime, Effect, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
+import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 
 import { CreateApplicabilityBindingPayloadSchema } from '../../shared/actions/policy-administration.ts';
 import { CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
@@ -44,10 +45,14 @@ const origin = 'https://shell.example.test';
 const gatewayPath = '/shell-super-app-api/auth/delegated/gateway-context';
 const moduleKey = 'assortment-module-key';
 const configuration = ConfigProvider.layer(
-  ConfigProvider.fromUnknown({
-    ONTOS_GATEWAY_MODULE_API_KEY: moduleKey,
-    ONTOS_SHELL_GATEWAY_BASE_URL: `${origin}/shell-super-app-api`,
-  }),
+  ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: `${origin}/shell-super-app-api` }),
+);
+/** This test process as a host: it hands Assortment its own module credential once, before any delegated call. */
+const handOverModuleKey = claimHostedModuleCredentials(['assortment']).pipe(
+  Effect.flatMap((receiver) =>
+    receiver.accept({ credentials: { assortment: Redacted.make(moduleKey) }, schemaVersion: 1 }),
+  ),
+  Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
 );
 const effectiveAt = '2026-10-01T10:15:30.007Z';
 const at = DateTime.makeUnsafe('2026-10-01T12:15:30.007+02:00');
@@ -68,6 +73,7 @@ const exercise = <A, E, R>(
   prove: (crypto: SecureRandom.SecureRandom['Service']) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* exerciseOwnerReads() {
+    yield* handOverModuleKey;
     const requests: Request[] = [];
     let sequence = 0;
     const crypto = SecureRandom.make((size) => {

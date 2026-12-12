@@ -43,6 +43,7 @@ import type { EnrollmentAttemptScopedRoutineInvoker } from '../../src/enrollment
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { RETAIL_PORTAL_PERMISSION_CODES } from '../../shared/domain/profile-contracts.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -220,6 +221,8 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
                     bindingId,
                     createdAt: at,
                     enrollmentEvidenceRef: 'enrollment-proof',
+                    // The binding holds every Retail Portal code; the Read decides the requested one.
+                    grantedPermissions: RETAIL_PORTAL_PERMISSION_CODES,
                     principalId: state.bindingPrincipal,
                     profileId: state.bindingProfile,
                     reason: 'Enrollment',
