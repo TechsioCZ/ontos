@@ -1,7 +1,6 @@
 import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime';
 
 export const propertyPortfolioMcpContribution = defineOntosMcpContribution({
-  actions: { 'request-search-rebuild': 'hidden' },
   approvals: true,
   commandFieldLabels: {
     address: 'Adresa',
@@ -34,11 +33,15 @@ export const propertyPortfolioMcpContribution = defineOntosMcpContribution({
   label: { cs: 'Nemovitosti a jednotky', en: 'Properties and units' },
   page: '/nemovitosti',
   reads: {
+    // The governed staff read OntOS Search decides hits under; agents read records.
+    'asset-detail': OntosMcpHidden,
+    // The governed staff read OntOS Search decides hits under; agents read records.
+    'property-detail': OntosMcpHidden,
+    // The governed staff read OntOS Search decides hits under; agents read records.
     records: {
       title: { cs: 'Přehled nemovitostí, jednotek a vybavení', en: 'Properties, units and equipment overview' },
     },
-    // The Shell Search provider's label projection, not an agent operation.
-    'search-labels': OntosMcpHidden,
+    'unit-detail': OntosMcpHidden,
   },
   revision: { read: 'records' },
 });

@@ -8,11 +8,8 @@
     "./clients/records": "./src/api/records-client.ts",
     "./contracts/apply-command": "./shared/actions/apply-command.ts",
     "./contracts/records": "./shared/apis/records.ts",
-    "./outbox/property-leasing-search-rebuild-requested-v1": "./shared/outbox/property-leasing-search-rebuild-requested-v1.ts",
-    "./outbox/property-leasing-search-refresh-requested-v1": "./shared/outbox/property-leasing-search-refresh-requested-v1.ts",
     "./resources/occupancy": "./shared/resources/occupancy.ts",
-    "./Route": "./src/federation-entry.tsx",
-    "./outbox-worker-host": "./src/worker-host/entry.ts"
+    "./Route": "./src/federation-entry.tsx"
   },
   "scripts": {
     "build": "pnpm --dir ../.. exec ultramodern-create ultramodern routes-generate --app property-leasing --manifest-only && modern build --deploy-target node && node ../../scripts/check-remote-ui-kit.mts dist && node ../../scripts/generate-ontos-module-contract.mts --vertical property-leasing --target dist && pnpm --dir ../.. exec ultramodern-create ultramodern public-surface --app property-leasing --target dist && modern deploy --skip-build --deploy-target node",
@@ -24,8 +21,7 @@
     "serve": "modern serve",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
-    "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
     "@app/admin-ui": "workspace:*",

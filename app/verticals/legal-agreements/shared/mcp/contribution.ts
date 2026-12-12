@@ -1,11 +1,6 @@
-import { defineOntosMcpContribution } from '@app/core-runtime';
+import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime';
 
 export const legalAgreementsMcpContribution = defineOntosMcpContribution({
-  actions: {
-    'request-search-rebuild': {
-      title: { cs: 'Vyžádat obnovu vyhledávacího indexu smluv', en: 'Request a contracts search index rebuild' },
-    },
-  },
   approvals: true,
   commandFieldLabels: {
     contractRef: 'Smlouva',
@@ -32,6 +27,10 @@ export const legalAgreementsMcpContribution = defineOntosMcpContribution({
   label: { cs: 'Smlouvy a dokumenty', en: 'Contracts and documents' },
   page: '/smlouvy',
   reads: {
+    // The governed staff read OntOS Search decides hits under; agents read records.
+    'contract-detail': OntosMcpHidden,
+    // The governed staff read OntOS Search decides hits under; agents read records.
+    'document-detail': OntosMcpHidden,
     records: { title: { cs: 'Přehled smluv a dokumentů', en: 'Contracts and documents overview' } },
   },
   revision: { read: 'records' },

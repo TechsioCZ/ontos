@@ -2186,6 +2186,179 @@
       ]
     },
     {
+      "moduleId": "legal.agreements",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "subject",
+              "kind",
+              "state",
+              "period",
+              "responsible"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "legal.agreements.contract.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "legal-agreements",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "subject",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "period",
+                "gates": []
+              },
+              {
+                "field": "responsible",
+                "gates": []
+              }
+            ],
+            "readKey": "legal.agreements.api.contract-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            },
+            {
+              "moduleId": "property.portfolio",
+              "resourceType": "property.portfolio.unit",
+              "writerModuleKey": "property.portfolio"
+            }
+          ],
+          "unit": {
+            "moduleId": "legal.agreements",
+            "resourceType": "legal.agreements.contract",
+            "writerModuleKey": "legal.agreements"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "reference"
+            ],
+            "secondary": [
+              "file-name",
+              "kind",
+              "state",
+              "contract",
+              "signed-by"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "legal.agreements.document.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "legal-agreements",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "reference",
+                "gates": []
+              },
+              {
+                "field": "file-name",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "contract",
+                "gates": []
+              },
+              {
+                "field": "signed-by",
+                "gates": []
+              }
+            ],
+            "readKey": "legal.agreements.api.document-detail"
+          },
+          "unit": {
+            "moduleId": "legal.agreements",
+            "resourceType": "legal.agreements.document",
+            "writerModuleKey": "legal.agreements"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "party.registry",
       "staffSearch": [
         {
@@ -2962,6 +3135,310 @@
             "moduleId": "projects.core",
             "resourceType": "projects.project",
             "writerModuleKey": "projects.core"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "property.leasing",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "kind",
+              "state",
+              "period"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.leasing.occupancy.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-leasing",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "period",
+                "gates": []
+              }
+            ],
+            "readKey": "property.leasing.api.occupancy-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            },
+            {
+              "moduleId": "property.portfolio",
+              "resourceType": "property.portfolio.unit",
+              "writerModuleKey": "property.portfolio"
+            }
+          ],
+          "unit": {
+            "moduleId": "property.leasing",
+            "resourceType": "property.leasing.occupancy",
+            "writerModuleKey": "property.leasing"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "property.portfolio",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code",
+              "serial-number"
+            ],
+            "secondary": [
+              "category",
+              "property",
+              "unit",
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.portfolio.asset.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-portfolio",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "serial-number",
+                "gates": []
+              },
+              {
+                "field": "category",
+                "gates": []
+              },
+              {
+                "field": "property",
+                "gates": []
+              },
+              {
+                "field": "unit",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "property.portfolio.api.asset-detail"
+          },
+          "unit": {
+            "moduleId": "property.portfolio",
+            "resourceType": "property.portfolio.asset",
+            "writerModuleKey": "property.portfolio"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "address",
+              "property-type",
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.portfolio.property.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-portfolio",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "address",
+                "gates": []
+              },
+              {
+                "field": "property-type",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "property.portfolio.api.property-detail"
+          },
+          "unit": {
+            "moduleId": "property.portfolio",
+            "resourceType": "property.portfolio.property",
+            "writerModuleKey": "property.portfolio"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "code"
+            ],
+            "secondary": [
+              "property",
+              "unit-kind",
+              "state"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "property.portfolio.unit.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "property-portfolio",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "code",
+                "gates": []
+              },
+              {
+                "field": "property",
+                "gates": []
+              },
+              {
+                "field": "unit-kind",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              }
+            ],
+            "readKey": "property.portfolio.api.unit-detail"
+          },
+          "unit": {
+            "moduleId": "property.portfolio",
+            "resourceType": "property.portfolio.unit",
+            "writerModuleKey": "property.portfolio"
           }
         }
       ]

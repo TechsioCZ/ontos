@@ -10,9 +10,11 @@ export const propertyPortfolioRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'asset-detail': () => import('./src/api/asset-detail-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
+      'property-detail': () => import('./src/api/property-detail-client.ts'),
       records: () => import('./src/api/records-client.ts'),
-      'search-labels': () => import('./src/api/search-labels-client.ts'),
+      'unit-detail': () => import('./src/api/unit-detail-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -31,9 +33,6 @@ export const propertyPortfolioRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      assets: () => import('./src/api/assets-search-client.ts'),
-      properties: () => import('./src/api/properties-search-client.ts'),
-      units: () => import('./src/api/units-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

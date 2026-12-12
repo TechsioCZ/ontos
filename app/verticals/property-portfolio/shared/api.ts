@@ -10,12 +10,10 @@ import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { AssetsSearchApi } from './apis/assets-search.ts';
-import { PropertiesSearchApi } from './apis/properties-search.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
-import { SearchLabelsApi } from './apis/search-labels.ts';
-import { UnitsSearchApi } from './apis/units-search.ts';
+import { AssetDetailApi } from './apis/asset-detail.ts';
+import { PropertyDetailApi } from './apis/property-detail.ts';
+import { UnitDetailApi } from './apis/unit-detail.ts';
 // </generated-governed-http-api-imports>
 
 export type OperationContext = MicroVerticalOperationContext;
@@ -39,12 +37,10 @@ export const propertyPortfolioApi = HttpApi.make('PropertyPortfolioApi')
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(AssetsSearchApi)
-  .addHttpApi(PropertiesSearchApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
-  .addHttpApi(SearchLabelsApi)
-  .addHttpApi(UnitsSearchApi)
+  .addHttpApi(AssetDetailApi)
+  .addHttpApi(PropertyDetailApi)
+  .addHttpApi(UnitDetailApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

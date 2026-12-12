@@ -11,15 +11,20 @@ import {
   isStaffOnlyPropertyCommand,
 } from '../../shared/actions/apply-command.ts';
 import type { ApplyCommandPayload } from '../../shared/actions/apply-command.ts';
+import type { PropertyState } from '../../shared/apis/records.ts';
 import { persistenceService } from '../services/persistence.service.ts';
+import { writePortfolioStaffEntries } from '../services/portfolio-staff-index.service.ts';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 
-import { OutboxPayloadSchema } from '../../shared/outbox/property-portfolio-search-refresh-requested-v1.ts';
-import { createApplyCommandPropertyPortfolioSearchRefreshRequestedV1OutboxMessage } from './apply-command-property-portfolio-search-refresh-requested-v1.outbox-message.ts';
-
-const domainEvents = { 'property.portfolio.search-refresh-requested.v1': OutboxPayloadSchema } as const;
+const domainEvents = {} as const;
 const owningModuleKey = 'property.portfolio';
-type Services = Effect.Success<ReturnType<typeof persistenceService>>;
+type Services = Effect.Success<ReturnType<typeof persistenceService>> & {
+  readonly writeStaffEntries: (
+    before: PropertyState,
+    after: PropertyState,
+    revision: number,
+  ) => ReturnType<typeof writePortfolioStaffEntries>;
+};
 const handleApplyCommand = Effect.fn('Property.Action.applyCommand')(function* handlePropertyCommand(
   payload: ApplyCommandPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
@@ -48,25 +53,13 @@ const handleApplyCommand = Effect.fn('Property.Action.applyCommand')(function* h
     resultCount: 1,
     servingModuleKey: owningModuleKey,
   });
-  const result = yield* context.services.apply({
+  const { after, before, resourceRef, revision } = yield* context.services.apply({
     ...payload,
     now: DateTime.formatIso(DateTime.makeUnsafe(milliseconds)),
     resourceId: context.actionInvocationId,
   });
-  const refresh = { requestId: context.actionInvocationId };
-  const event = yield* context.addDomainEvent({
-    eventType: 'property.portfolio.search-refresh-requested.v1',
-    payloadJson: refresh,
-    producerModuleKey: owningModuleKey,
-    subjectModuleKey: 'core.identity',
-    subjectResourceId: context.scope.tenantId,
-    subjectResourceType: 'tenant',
-  });
-  yield* context.addOutboxMessage(
-    event,
-    createApplyCommandPropertyPortfolioSearchRefreshRequestedV1OutboxMessage(refresh),
-  );
-  return result;
+  yield* context.services.writeStaffEntries(before, after, revision);
+  return { resourceRef, revision };
 });
 
 export const applyCommandAction = defineAction(
@@ -103,13 +96,16 @@ export const applyCommandAction = defineAction(
     schemaVersion: '1',
   },
   handleApplyCommand,
-  persistenceService,
+  // The command writes the staff search entries it changed in its own transaction.
+  (transaction, scope) =>
+    persistenceService(transaction, scope).pipe(
+      Effect.map((persistence) => ({
+        ...persistence,
+        writeStaffEntries: (before: PropertyState, after: PropertyState, revision: number) =>
+          writePortfolioStaffEntries(transaction, scope, before, after, revision),
+      })),
+    ),
 );
 
 // <generated-outbox-message-exports>
-export { ApplyCommandPropertyPortfolioSearchRefreshRequestedV1OutboxPayloadSchema } from './apply-command-property-portfolio-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandPropertyPortfolioSearchRefreshRequestedV1OutboxProducerModuleKey } from './apply-command-property-portfolio-search-refresh-requested-v1.outbox-message.ts';
-export { ApplyCommandPropertyPortfolioSearchRefreshRequestedV1OutboxTopic } from './apply-command-property-portfolio-search-refresh-requested-v1.outbox-message.ts';
-export { createApplyCommandPropertyPortfolioSearchRefreshRequestedV1OutboxMessage } from './apply-command-property-portfolio-search-refresh-requested-v1.outbox-message.ts';
-export type { ApplyCommandPropertyPortfolioSearchRefreshRequestedV1OutboxPayload } from './apply-command-property-portfolio-search-refresh-requested-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

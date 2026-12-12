@@ -10,6 +10,8 @@ export const legalAgreementsRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'contract-detail': () => import('./src/api/contract-detail-client.ts'),
+      'document-detail': () => import('./src/api/document-detail-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       records: () => import('./src/api/records-client.ts'),
       // </generated-module-registration-apis>
@@ -29,8 +31,6 @@ export const legalAgreementsRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      contracts: () => import('./src/api/contracts-search-client.ts'),
-      documents: () => import('./src/api/documents-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

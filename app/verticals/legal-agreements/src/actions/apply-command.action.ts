@@ -28,11 +28,10 @@ import {
   persistenceService,
   transitionAgreements,
 } from '../services/persistence.service.ts';
+import { writeAgreementsStaffEntries } from '../services/agreements-staff-index.service.ts';
+import type { AgreementsState } from '../../shared/apis/records.ts';
 
-import { OutboxPayloadSchema as SearchChangedPayloadSchema } from '../../shared/outbox/legal-agreements-search-changed-v1.ts';
-import { createApplyCommandLegalAgreementsSearchChangedV1OutboxMessage } from './apply-command-legal-agreements-search-changed-v1.outbox-message.ts';
-
-const domainEvents = { 'legal.agreements.search-changed.v1': SearchChangedPayloadSchema };
+const domainEvents = {} as const;
 
 const OWNER_MODULE_KEY = 'legal.agreements';
 type Persistence = Effect.Success<ReturnType<typeof persistenceService>>;
@@ -46,6 +45,12 @@ export type ApplyCommandServices = Persistence & {
     readonly payload: ApplyCommandPayload;
     readonly transition: Effect.Success<ReturnType<typeof transitionAgreements>>;
   };
+  /** Writes the staff search entries the command changed, in the command's transaction. */
+  readonly writeStaffEntries: (
+    before: AgreementsState,
+    after: AgreementsState,
+    revision: number,
+  ) => ReturnType<typeof writeAgreementsStaffEntries>;
 };
 const samePayload = Schema.toEquivalence(ApplyCommandPayloadSchema);
 const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);
@@ -68,16 +73,7 @@ const handleApplyCommand = Effect.fn('Agreements.applyCommand')(function* applyC
   });
   const changed = context.services.prepared.transition;
   const revision = yield* context.services.save(changed.snapshot, payload.expectedRevision);
-  const searchChange = { data: { revision } };
-  const event = yield* context.addDomainEvent({
-    eventType: 'legal.agreements.search-changed.v1',
-    payloadJson: searchChange,
-    producerModuleKey: OWNER_MODULE_KEY,
-    subjectModuleKey: 'core.identity',
-    subjectResourceId: context.scope.tenantId,
-    subjectResourceType: 'tenant',
-  });
-  yield* context.addOutboxMessage(event, createApplyCommandLegalAgreementsSearchChangedV1OutboxMessage(searchChange));
+  yield* context.services.writeStaffEntries(current.snapshot, changed.snapshot, revision);
   return { resourceRef: changed.resourceRef, revision };
 });
 // Unprepared execution must never acquire remote validators inside a business transaction.
@@ -138,7 +134,12 @@ export const prepareApplyCommandServices = Effect.fn('Agreements.prepareApplyCom
           ),
         ),
       );
-      return { ...persistence, prepared: { payload, transition } };
+      return {
+        ...persistence,
+        prepared: { payload, transition },
+        writeStaffEntries: (before: AgreementsState, after: AgreementsState, revision: number) =>
+          writeAgreementsStaffEntries(transaction, scope, before, after, revision),
+      };
     });
     return factory;
   },
@@ -180,9 +181,4 @@ export const applyCommandAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
-export { ApplyCommandLegalAgreementsSearchChangedV1OutboxPayloadSchema } from './apply-command-legal-agreements-search-changed-v1.outbox-message.ts';
-export { ApplyCommandLegalAgreementsSearchChangedV1OutboxProducerModuleKey } from './apply-command-legal-agreements-search-changed-v1.outbox-message.ts';
-export { ApplyCommandLegalAgreementsSearchChangedV1OutboxTopic } from './apply-command-legal-agreements-search-changed-v1.outbox-message.ts';
-export { createApplyCommandLegalAgreementsSearchChangedV1OutboxMessage } from './apply-command-legal-agreements-search-changed-v1.outbox-message.ts';
-export type { ApplyCommandLegalAgreementsSearchChangedV1OutboxPayload } from './apply-command-legal-agreements-search-changed-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

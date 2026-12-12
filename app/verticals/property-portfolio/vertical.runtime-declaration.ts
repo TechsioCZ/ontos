@@ -7,21 +7,21 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { RecordsApi } from './shared/apis/records.ts';
-import { SearchLabelsApi } from './shared/apis/search-labels.ts';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { searchLabelsRead } from './src/api/search-labels.read.ts';
+import { AssetDetailApi } from './shared/apis/asset-detail.ts';
+import { assetDetailRead } from './src/api/asset-detail.read.ts';
+import { PropertyDetailApi } from './shared/apis/property-detail.ts';
+import { propertyDetailRead } from './src/api/property-detail.read.ts';
+import { UnitDetailApi } from './shared/apis/unit-detail.ts';
+import { unitDetailRead } from './src/api/unit-detail.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from './src/workers/refresh-search.worker.ts';
 // </generated-module-registration-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -32,39 +32,10 @@ const navigationContribution = (value: NavigationContributionInput) =>
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
 const moduleKey = 'property.portfolio';
-const searchPlacementGroup = 'property-portfolio';
+const placementGroup = 'property-portfolio';
 const overviewPageKey = 'property.portfolio.page.overview';
 const recordsPageKey = 'property.portfolio.page.records';
-
-const propertyFamily = {
-  icon: 'icon-[mdi--home-city-outline]',
-  key: 'property',
-  label: { cs: 'Nemovitosti a nájmy', en: 'Real estate and leases' },
-  order: 50,
-} as const;
-
-const propertyGroup = {
-  icon: 'icon-[mdi--office-building-outline]',
-  key: 'property',
-  label: { cs: 'Nemovitosti', en: 'Properties' },
-  order: 150,
-} as const;
-const unitGroup = {
-  icon: 'icon-[mdi--door]',
-  key: 'unit',
-  label: { cs: 'Jednotky', en: 'Units' },
-  order: 160,
-} as const;
-const assetGroup = {
-  icon: 'icon-[mdi--toolbox-outline]',
-  key: 'asset',
-  label: { cs: 'Majetek', en: 'Assets' },
-  order: 180,
-} as const;
 
 export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -78,14 +49,15 @@ export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput[
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
+      'asset-detail': AssetDetailApi,
       'owner-action-approvals': OwnerActionApprovalApi,
+      'property-detail': PropertyDetailApi,
       records: RecordsApi,
-      'search-labels': SearchLabelsApi,
+      'unit-detail': UnitDetailApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -96,9 +68,19 @@ export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput[
         registration: recordsRead,
       },
       {
-        apiKey: 'search-labels',
-        operationKey: 'searchLabels.execute',
-        registration: searchLabelsRead,
+        apiKey: 'asset-detail',
+        operationKey: 'assetDetail.execute',
+        registration: assetDetailRead,
+      },
+      {
+        apiKey: 'property-detail',
+        operationKey: 'propertyDetail.execute',
+        registration: propertyDetailRead,
+      },
+      {
+        apiKey: 'unit-detail',
+        operationKey: 'unitDetail.execute',
+        registration: unitDetailRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -111,7 +93,7 @@ export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput[
             key: 'property.portfolio.navigation-overview.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -136,7 +118,7 @@ export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput[
             key: 'property.portfolio.navigation-records.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -164,7 +146,7 @@ export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput[
             key: 'property.portfolio.page-overview.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -186,7 +168,7 @@ export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput[
             key: 'property.portfolio.page-records.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -216,108 +198,6 @@ export const propertyPortfolioRuntimeManifest: VerticalRuntimeRegistrationInput[
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'property.portfolio.search-assets.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: ['all'],
-          },
-          contributionKey: 'property.portfolio.search.assets',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'property.portfolio.search.assets',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: assetGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'resourceId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'property.portfolio.assets',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'property.portfolio.search-properties.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: ['all'],
-          },
-          contributionKey: 'property.portfolio.search.properties',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'property.portfolio.search.properties',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: propertyGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'resourceId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'property.portfolio.properties',
-        }),
-        searchContribution({
-          accessDeclaration: {
-            key: 'property.portfolio.search-units.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: ['all'],
-          },
-          contributionKey: 'property.portfolio.search.units',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'property.portfolio.search.units',
-            moduleKey,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: unitGroup,
-            record: {
-              pageKey: recordsPageKey,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'resourceId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'property.portfolio.units',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -330,14 +210,14 @@ export const propertyPortfolioRuntimeDeclaration: VerticalRuntimeRegistrationInp
   manifest: propertyPortfolioRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    rebuildSearchWorker,
-    refreshSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
     recordsRead,
-    searchLabelsRead,
+    assetDetailRead,
+    propertyDetailRead,
+    unitDetailRead,
     // </generated-module-registration-reads>
   ],
 };
