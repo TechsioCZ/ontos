@@ -3629,16 +3629,20 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
         signBuyer: (audience: string, legalEntity: boolean) => signBuyer(audience, legalEntity, false),
         snapshot,
         /**
-         * Starts `fixture` of `owner` (its `tests/support` entry) as a process of `appId`'s deployment: that
-         * owner's credential and every owner base, as the deployed worker of that owner runs.
+         * Starts the deployed Commerce Order worker process: the Order module's own credential and every owner
+         * base, as `commerce-order-worker` runs.
          */
-        startOwnerProcess: (owner: string, fixture: string, appId: string) =>
-          Effect.gen(function* startOwnerProcess() {
-            const artifact = yield* buildOwnerExecutable(owner, fixture, artifactRoot);
+        startOrderWorker: () =>
+          Effect.gen(function* startOrderWorker() {
+            const artifact = yield* buildOwnerExecutable(
+              'verticals/commerce-order',
+              'order-worker-host.fixture.ts',
+              artifactRoot,
+            );
             return yield* openNativeChild({
               args: [artifact],
-              environment: { ...environmentFor(appId), OUTBOX_WORKER_POLL_INTERVAL_MS: '250' },
-              stage: `owner-process:${owner}:${fixture}`,
+              environment: { ...environmentFor(orderAudience), OUTBOX_WORKER_POLL_INTERVAL_MS: '250' },
+              stage: 'order-worker',
             });
           }),
         storefrontId,
