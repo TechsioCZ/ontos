@@ -50,6 +50,7 @@ import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-e
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { executeAdmitSymmyJobWithAuthorization } from '../../src/api/admit-symmy-job-action-client.ts';
 import { executeSymmyJobStatusWithAuthorization } from '../../src/api/symmy-job-status-client.ts';
+import { projectOntosStaffSearchRegistrations } from '@app/core-runtime/modules/manifest';
 import { symmyIntegrationManifest } from '../../vertical.manifest.ts';
 import { symmyIntegrationRegistration } from '../../vertical.registration.ts';
 import { fixtureOperation } from '../support/symmy-job-execution-native.fixture.ts';
@@ -105,6 +106,9 @@ const makeComposition = Effect.fn('SymmyJobNative.composition')(function* makeCo
         resourceTypes: manifest.publicSurface.resourceTypes,
         search: [],
         shellContributions: owner.shellContributions,
+        // The deployed module's staff search units, so the fixture tenant's staff corpus provisions them as an
+        // activation does and the admitting Action writes its job's entry.
+        staffSearch: projectOntosStaffSearchRegistrations(manifest),
       },
       requirements: owner.requirements,
     },

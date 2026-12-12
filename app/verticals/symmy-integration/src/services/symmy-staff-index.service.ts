@@ -1,4 +1,5 @@
 import type { OperationalScope, ScopedRoutineInvoker, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { CoreSearchStaffWriterTransaction } from '@app/core-runtime/search/foundation/contracts';
 import {
   staffFirstBuildScope,
   staffOwnerFirstBuildSweep,
@@ -29,6 +30,12 @@ import {
   upsertSyncAdmissionStaffIndexEntry,
 } from '../search/sync-admission.staff-index.ts';
 import type { SyncAdmissionStaffIndexEntry } from '../search/sync-admission.staff-index.ts';
+
+/** The narrow part of an owner transaction a staff write needs: its routine invoker and its scope. */
+const writerTransaction = ({ invoke, scope }: CoreSearchStaffWriterTransaction): CoreSearchStaffWriterTransaction => ({
+  invoke,
+  scope,
+});
 
 /*
  * The Symmy units of the OntOS Search staff corpus. A job (`integration.symmy.import-job`) is decided under
@@ -164,7 +171,7 @@ export const writeSymmyJobStaffEntry = (
       Effect.flatMap((found) => Effect.fromOption(found).pipe(Effect.mapError(missing))),
       Effect.flatMap((found) =>
         withStaffWriterOf(
-          transaction,
+          writerTransaction(transaction),
           upsertImportJobStaffIndexEntry(symmyJobStaffIndexEntry(recordFacts(found)), scope),
         ),
       ),
@@ -182,7 +189,7 @@ export const writeSymmySyncAdmissionStaffEntry = (
       Effect.flatMap((found) => Effect.fromOption(found).pipe(Effect.mapError(missing))),
       Effect.flatMap((found) =>
         withStaffWriterOf(
-          transaction,
+          writerTransaction(transaction),
           upsertSyncAdmissionStaffIndexEntry(symmySyncAdmissionStaffIndexEntry(found), scope),
         ),
       ),

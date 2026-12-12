@@ -8,6 +8,7 @@ import {
 } from '../../shared/apis/applicability-binding-detail.ts';
 import type { ApplicabilityBindingDetailRequest } from '../../shared/apis/applicability-binding-detail.ts';
 import { readAssortmentStaffRecord } from '../services/assortment-staff-record-read.ts';
+import { assortmentConfigurationReadSourceForScope } from '../services/governed-configuration-read.service.ts';
 import type { AssortmentStaffRecordServices } from '../services/assortment-staff-record-read.ts';
 
 /** The staff detail read of one Assortment Applicability Binding (`readAssortmentStaffRecord`). */
@@ -19,6 +20,15 @@ const applicabilityBindingDetailEntrypoint = defineTenantModuleEntrypoint({
   moduleKey: 'commerce.assortment',
   role: 'api',
 });
+
+export const readApplicabilityBindingDetail = Effect.fn('ApplicabilityBindingDetailRead.read')(
+  function* readApplicabilityBindingDetail(
+    input: ApplicabilityBindingDetailRequest,
+    context: ReadLoadContext<AssortmentStaffRecordServices>,
+  ) {
+    return yield* readAssortmentStaffRecord(input.ref, context);
+  },
+);
 
 export const applicabilityBindingDetailRead = defineRead(
   {
@@ -44,9 +54,7 @@ export const applicabilityBindingDetailRead = defineRead(
     resultSchema: ApplicabilityBindingDetailResponseSchema,
     schemaVersion: '1',
   },
-  {
-    load: (input: ApplicabilityBindingDetailRequest, context: ReadLoadContext<AssortmentStaffRecordServices>) =>
-      readAssortmentStaffRecord(input.ref, context),
-  },
-  (transaction) => Effect.succeed({ transaction }),
+  { load: readApplicabilityBindingDetail },
+  (transaction, scope) =>
+    Effect.succeed({ resolve: assortmentConfigurationReadSourceForScope(transaction, scope).resolve }),
 );
