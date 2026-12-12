@@ -42,17 +42,22 @@ it.effect('every documented host pool states its own size and acquisition deadli
   ),
 );
 
-it.effect('the native pool configuration carries only the pool size, deadlines, startup parameters and URL', () =>
-  Effect.gen(function* verifyConfigurationKeys() {
-    const configuration = yield* configureDatabasePool(Redacted.make(runtimeUrl), ownerPool);
-    expect(Object.keys(configuration).toSorted()).toStrictEqual([
-      'acquireTimeout',
-      'connectTimeout',
-      'maxConnections',
-      'startupParameters',
-      'url',
-    ]);
-  }),
+it.effect(
+  'the native pool configuration carries only the pool size, budget, deadlines, startup parameters and URL',
+  () =>
+    Effect.gen(function* verifyConfigurationKeys() {
+      const configuration = yield* configureDatabasePool(Redacted.make(runtimeUrl), ownerPool);
+      expect(Object.keys(configuration).toSorted()).toStrictEqual([
+        'acquireTimeout',
+        'connectTimeout',
+        'idleTimeout',
+        'maxConnections',
+        'minConnections',
+        'processShared',
+        'startupParameters',
+        'url',
+      ]);
+    }),
 );
 
 it('every documented host pool has its own name', () => {

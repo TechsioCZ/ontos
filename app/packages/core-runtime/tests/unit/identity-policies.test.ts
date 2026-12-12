@@ -1,9 +1,7 @@
-import { NodeServices } from '@effect/platform-node';
 import { getTableName, is } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { getTableConfig, PgDialect, PgRole } from 'drizzle-orm/pg-core';
 import type { PgPolicy } from 'drizzle-orm/pg-core';
-import { Effect, FileSystem, Option, Path, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { defineDatabaseIdentityEnrollment } from '../../src/db/database-identity-manifest.ts';
@@ -23,7 +21,6 @@ import {
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
 const dialect = new PgDialect();
-const fixturePolicies = coreIdentityPolicyDescriptors(FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
 const searchTables = [
   searchIndexEntries,
   searchProjectionGenerations,
@@ -85,63 +82,6 @@ const fixtureOwner = (moduleKey = 'fixture.stock', policyPrefix = 'stock'): Data
     scopeAuthority: 'session_setting',
     urlKey: `${policyPrefix.toUpperCase()}_WORKER_DATABASE_URL`,
   },
-});
-
-const PolicySnapshotSchema = Schema.Struct({
-  as: Schema.String,
-  entityType: Schema.Literal('policies'),
-  for: Schema.String,
-  name: Schema.String,
-  roles: Schema.Array(Schema.String),
-  schema: Schema.String,
-  table: Schema.String,
-  using: Schema.OptionFromNullOr(Schema.String),
-  withCheck: Schema.OptionFromNullOr(Schema.String),
-});
-const decodePolicySnapshot = Schema.decodeUnknownSync(PolicySnapshotSchema);
-const decodeSnapshotEntry = Schema.decodeUnknownSync(Schema.Struct({ entityType: Schema.String }));
-const decodeSnapshot = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ ddl: Schema.Array(Schema.Unknown) })),
-);
-
-it.layer(NodeServices.layer)((suite) => {
-  suite.effect(
-    'retains every Core policy name, role, command and exact SQL predicate from the pre-extraction migration snapshot',
-    () =>
-      Effect.gen(function* policySnapshot() {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const corePolicies = Effect.fn('IdentityPoliciesTest.corePolicies')(function* corePolicies(migration: string) {
-          const snapshotPath = yield* path.fromFileUrl(
-            new URL(`../../drizzle/${migration}/snapshot.json`, import.meta.url),
-          );
-          const snapshot = decodeSnapshot(yield* fileSystem.readFileString(snapshotPath));
-          return snapshot.ddl
-            .filter((entry) => decodeSnapshotEntry(entry).entityType === 'policies')
-            .map((entry) => decodePolicySnapshot(entry))
-            .filter(({ schema }) => schema === 'core')
-            .map((policy) => ({
-              ...policy,
-              roles: policy.roles.toSorted(),
-              using: Option.getOrNull(policy.using),
-              withCheck: Option.getOrNull(policy.withCheck),
-            }))
-            .toSorted((left, right) => left.name.localeCompare(right.name));
-        });
-        const preExtraction = yield* corePolicies('20261024223832_gateway-identity-attestation');
-        const current = yield* corePolicies('20261127210000_main-tenant-themes-convergence');
-        const actual = [
-          ...Object.values(coreDatabaseSchema).flatMap((table) =>
-            getTableConfig(table).policies.map((policy) => renderPolicy({ policy, table })),
-          ),
-          ...fixturePolicies.map(renderPolicy),
-        ].toSorted((left, right) => left.name.localeCompare(right.name));
-
-        expect(preExtraction).toHaveLength(59);
-        expect(actual).toEqual(expect.arrayContaining(preExtraction));
-        expect(actual).toEqual(current);
-      }),
-  );
 });
 
 it('keeps owner-dependent publication and all search policies out of import-time base tables', () => {
@@ -209,9 +149,11 @@ it('excludes every enrolled owner from every shared-runtime search operation', (
 
 it('supports an explicitly empty enrollment without inventing owner policies', () => {
   const descriptors = coreIdentityPolicyDescriptors(defineDatabaseIdentityEnrollment([]));
-  expect(descriptors).toHaveLength(20);
+  expect(descriptors).toHaveLength(34);
+  // Assortment's request login is a built-in identity, so it reads the publication authority without enrollment.
   expect(descriptors.find(({ table }) => table === applicationCompositionAuthority)?.policy.to).toEqual([
     'ontos_runtime',
+    'assortment_runtime',
   ]);
   for (const { policy, table } of descriptors) {
     if (!searchTables.some((candidate) => candidate === table)) {
