@@ -628,9 +628,10 @@ describe('Promotion native Core Action management', () => {
           expect(provisioned.voucherRef.resourceId).toBe(voucherId);
           // Found right after the commit by the Promotion's name (word and typed prefix) and the Voucher's code (text,
           // typed prefix and exact code); a caller of another company or without the grant finds nothing, no count.
+          // The Voucher shows its Promotion's name, so the whole name finds both records.
           expect(yield* staff.search('Native management', granted, company)).toStrictEqual({
-            ids: [originalId],
-            total: 1,
+            ids: [originalId, voucherId].toSorted(),
+            total: 2,
           });
           expect((yield* staff.search('manag', granted, company)).ids).toStrictEqual([originalId]);
           expect((yield* staff.search('vip-native', granted, company)).ids).toStrictEqual([voucherId]);
