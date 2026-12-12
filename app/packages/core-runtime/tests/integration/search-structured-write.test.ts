@@ -1895,7 +1895,8 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         const expected = yield* answers(oracle, 'novak');
         expect(yield* answers(postgres, 'novak')).toEqual(expected);
         expect(expected).toEqual([
-          { hits: [`${counterpartyUnit.resourceType}/cp-a:Novak odberatel`, contactHit, aliasedHit], total: 3 },
+          // In name order: the counterparty, then the second and the first Order (`druha` before `prvni`).
+          { hits: [`${counterpartyUnit.resourceType}/cp-a:Novak odberatel`, aliasedHit, contactHit], total: 3 },
           // Without the related unit, or with its name hidden, the related name finds and counts nothing.
           { hits: [], total: 0 },
           { hits: [], total: 0 },
@@ -1908,8 +1909,8 @@ it.layer(writeStorageLayer, { excludeTestServices: true, timeout: '300 seconds' 
         );
         expect(after[1]).toEqual(after[0]);
         expect(after[0]?.[0][0]?.hits).toEqual([
-          contactHit,
           aliasedHit,
+          contactHit,
           `${counterpartyUnit.resourceType}/cp-a:Svoboda odberatel`,
         ]);
         expect(after[0]?.[1][0]).toEqual({ hits: [], total: 0 });
