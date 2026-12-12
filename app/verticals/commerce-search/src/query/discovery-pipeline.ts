@@ -326,11 +326,12 @@ export interface DiscoveryQueryBinding {
   readonly requestedMarketId?: DiscoveryQueryInput<never, never>['requestedMarketId'];
 }
 
-// These observations contain value records and UTC instants, plus the original callbacks.
-// Copy both at ingress and on read. A copy this function made is frozen all the way down, so it is never copied
-// again: the memoized lane, configuration and verified page are copied once, not on every request and every read. An
-// instant is copied as a frozen UTC instant too; effect keeps the calendar parts a frozen instant computes lazily
-// beside it (its `sealedCaches`), so freezing one changes nothing it answers.
+// What crosses a callback (the group readers, `resolveTerms`, an owner call) is copied there: value records and UTC
+// instants. A copy this function made is frozen all the way down, so it is never copied again: the memoized lane and
+// configuration are copied once, not on every request. Values this pipeline builds itself (the Core request and page,
+// the release evidence and proof, the verified page) are not copied: nothing else holds them. An instant is copied as a
+// frozen UTC instant too; effect keeps the calendar parts a frozen instant computes lazily beside it (its
+// `sealedCaches`), so freezing one changes nothing it answers.
 const sharedCopy = Symbol('frozen observation copy');
 const isSharedCopy = <A>(member: A): boolean => !Predicate.isObject(member) || Object.hasOwn(member, sharedCopy);
 const frozenCopy = <A extends object, Member>(copy: A, members: readonly Member[]): A => {
@@ -339,7 +340,7 @@ const frozenCopy = <A extends object, Member>(copy: A, members: readonly Member[
   }
   return Object.freeze(copy);
 };
-const copyObservation = <A>(value: A): A => {
+export const copyObservation = <A>(value: A): A => {
   if (Predicate.isObject(value) && Object.hasOwn(value, sharedCopy)) {
     return value;
   }
@@ -361,13 +362,22 @@ const copyObservation = <A>(value: A): A => {
   return value;
 };
 
-const copyConfiguration = ({
-  provenance,
-  ...configuration
-}: EffectiveSearchConfiguration): EffectiveSearchConfiguration => ({
-  ...copyObservation(configuration),
-  provenance: new Map(copyObservation([...provenance])),
-});
+/**
+ * The configuration copied once: a copy is marked as shared and handed out as it is, so the memoized lane's
+ * configuration (copied when the fast path keeps it) is not copied again on every request.
+ */
+export const copyConfiguration = (configuration: EffectiveSearchConfiguration): EffectiveSearchConfiguration => {
+  if (Object.hasOwn(configuration, sharedCopy)) {
+    return configuration;
+  }
+  const { provenance, ...rest } = configuration;
+  const copy: EffectiveSearchConfiguration = {
+    ...copyObservation(rest),
+    provenance: new Map(copyObservation([...provenance])),
+  };
+  Object.defineProperty(copy, sharedCopy, { value: true });
+  return Object.freeze(copy);
+};
 
 interface VerifiedPageObservation {
   readonly completeInput?: CompleteInput;
@@ -391,10 +401,10 @@ class VerifiedPage {
 
   constructor(mint: typeof verifiedPageMint, observation: VerifiedPageObservation) {
     assert.ok(mint === verifiedPageMint);
-    this.#observation = copyObservation(observation);
+    this.#observation = observation;
   }
 
-  static readonly read = (page: VerifiedPage): VerifiedPageObservation => copyObservation(page.#observation);
+  static readonly read = (page: VerifiedPage): VerifiedPageObservation => page.#observation;
 }
 
 export const readVerifiedDiscoveryPage = VerifiedPage.read;
@@ -627,7 +637,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     validFrom: DateTime.formatIso(lane.validFrom),
     validUntil: DateTime.formatIso(lane.validUntil),
   }).pipe(Effect.catch(unavailable));
-  const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable), Effect.map(copyObservation));
+  const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable));
   const configurationBasis = configuration.basis;
   const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
   /** The same publication as bound: every identity stamp, the seal and the lane's bindings. */
@@ -649,7 +659,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     ) {
       return yield* unavailable();
     }
-    return copyObservation(freshIdentity);
+    return freshIdentity;
   });
   const reread = () => {
     const observation = transaction(
@@ -717,9 +727,8 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
       readAt,
       seal,
     };
-    const evidence: DiscoveryReleaseEvidence = copyObservation(
-      requestedMarketId === undefined ? baseEvidence : { ...baseEvidence, requestedMarketId },
-    );
+    const evidence: DiscoveryReleaseEvidence =
+      requestedMarketId === undefined ? baseEvidence : { ...baseEvidence, requestedMarketId };
     if (groupReads !== undefined && context.fast === undefined) {
       // No transaction opens while a call is in flight: the group reads (each in its own Search transaction, and none
       // for a group with nothing to read) end before the coverage call.
@@ -740,7 +749,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
       rereadIdentity,
       fenceRecheckIdentity,
     );
-    return { evidence, proof: copyObservation(proof) };
+    return { evidence, proof };
   });
   return { discovery, identity, readAt, rereadIdentity, seal, unit, verify };
 });
@@ -842,7 +851,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     profileFingerprint: lane.profileFingerprint,
     unit,
   };
-  const request = yield* buildCoreQuery(plan).pipe(Effect.map(copyObservation));
+  const request = yield* buildCoreQuery(plan);
   if (request.pageSize > 24) {
     return yield* invalidCoreQuery();
   }
@@ -891,7 +900,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
       })
     : Effect.void;
   const completeInput = yield* bindCompleteInput(plan, request, scope);
-  const slots = copyObservation(request.lexical?.request.slots ?? []);
+  const slots = request.lexical?.request.slots ?? [];
   const store = yield* (yield* DiscoveryReadStores).forLane(structured);
   const page = yield* store.queryPage(after === undefined ? request : { ...request, after }, scope).pipe(
     Effect.catchTags({
@@ -903,7 +912,6 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
       LexicalTooComplex: invalidCoreQuery,
       LexicalUnsupported: invalidCoreQuery,
     }),
-    Effect.map(copyObservation),
   );
   if (!matchesPublication(page.basis, identity)) {
     return yield* context.fast === undefined ? unavailable() : context.fast.laneMoved;
