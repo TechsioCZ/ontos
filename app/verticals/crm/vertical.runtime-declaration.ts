@@ -23,7 +23,8 @@ import { recordsRead } from './src/api/records.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
-import { clientListRead, contactListRead } from './src/search/crm-list.reads.ts';
+import { clientListRead } from './src/search/client-list.read.ts';
+import { contactListRead } from './src/search/contact-list.read.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;

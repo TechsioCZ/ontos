@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 import { CatalogSnapshotEntrySchema } from '../../packages/core-runtime/src/access/model.ts';
 import { policyRoleCellRows } from '../demo/access-policy.mts';
 import {
+  crmListCapabilities,
   crmReadCapability,
   demoRoles,
   facilityPersonalAgendaCapability,
@@ -70,9 +71,9 @@ const catalog = [...keys].map((key) => {
     });
   }
   let selectors: CatalogSnapshotEntry['selectors'] = [];
-  if (key === pipelineReadCapability) {
+  if (key === pipelineReadCapability || key === pipelineSearchCapability) {
     selectors = ['all', 'entrusted'];
-  } else if (key === crmReadCapability) {
+  } else if (key === crmReadCapability || crmListCapabilities.some((list) => list === key)) {
     selectors = ['all', 'assigned', 'entrusted'];
   }
   return Schema.decodeUnknownSync(CatalogSnapshotEntrySchema)({ ...base, kind: 'read', modes: ['run'], selectors });

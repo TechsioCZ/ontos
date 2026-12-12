@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 import { CatalogSnapshotEntrySchema } from '../../packages/core-runtime/src/access/model.ts';
 import { policyRoleCellRows } from '../demo/access-policy.mts';
 import {
+  crmListCapabilities,
   crmReadCapability,
   facilityPersonalAgendaCapability,
   pipelineReadCapability,
@@ -22,7 +23,10 @@ const catalog = Object.values(external.role.capabilityKeys)
       moduleKey: key.split('.').slice(0, 2).join('.'),
       placement: { group: 'personal-agenda', level: 'extended' },
       risk: key === facilityPersonalAgendaCapability ? 'sensitive' : 'routine',
-      selectors: key === crmReadCapability || key === pipelineReadCapability ? ['all', 'assigned', 'entrusted'] : [],
+      selectors:
+        key === crmReadCapability || key === pipelineReadCapability || crmListCapabilities.some((list) => list === key)
+          ? ['all', 'assigned', 'entrusted']
+          : [],
     }),
   );
 

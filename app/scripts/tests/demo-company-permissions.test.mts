@@ -13,6 +13,7 @@ import {
   companyHumanAccounts,
   companyRoles,
   crmDemoRoles,
+  crmListCapabilities,
   crmReadCapability,
   crmWriteCapability,
   crmAssignCapability,
@@ -83,11 +84,13 @@ it('keeps the CRM narrowing explicit instead of granting the whole module to a r
   expect(crmDemoRoles.crmRep.capabilityKeys?.['demo.crm']).toEqual([
     ...crmNavigationKeys,
     crmReadCapability,
+    ...crmListCapabilities,
     crmWriteCapability,
   ]);
   expect(crmDemoRoles.crmManager.capabilityKeys?.['demo.crm']).toEqual([
     ...crmNavigationKeys,
     crmReadCapability,
+    ...crmListCapabilities,
     crmWriteCapability,
     crmAssignCapability,
   ]);
