@@ -254,7 +254,8 @@
         "./verticals/assortment#2/4",
         "root:scripts/integration/trusted-gateway-scope.test.mts",
         "root:scripts/integration/symmy-c14-source-commit-window.test.mts",
-        "root:scripts/integration/symmy-privacy-composition-drain-native.test.mts"
+        "root:scripts/integration/symmy-privacy-composition-drain-native.test.mts",
+        "root:scripts/integration/projects-owner-candidates-field-grant.test.mts"
       ]
     },
     {
@@ -325,7 +326,8 @@
         "./verticals/commerce-customer-context#53/56",
         "./verticals/assortment#4/4",
         "root:scripts/integration/communications-owner-admission.test.mts",
-        "root:scripts/integration/symmy-variant-identity.test.mts"
+        "root:scripts/integration/symmy-variant-identity.test.mts",
+        "root:scripts/integration/organization-name-export-real-grant.test.mts"
       ]
     },
     {
