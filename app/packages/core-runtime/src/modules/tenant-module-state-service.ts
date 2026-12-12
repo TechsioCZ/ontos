@@ -13,7 +13,7 @@ import { tenantModuleIntrinsicDependencyClosure } from './module-dependency-cont
 import { moduleStateAllowsAccess } from './module-state-access.ts';
 
 import { unsatisfiedTenantModuleDependency as unsatisfiedDependency } from './tenant-module-state-unsatisfied-dependency-error.ts';
-import type { OntosModuleId } from './manifest.ts';
+import type { OntosModuleId, OntosStaffSearchRegistration } from './manifest.ts';
 import { OntosModuleIdSchema } from './manifest.ts';
 import type { TenantModuleStateTransitionError } from './tenant-module-state-errors.ts';
 import {
@@ -265,8 +265,18 @@ const persistenceUnavailable = (cause?: unknown) => {
   return error;
 };
 
-/** The installed composition a staff search reconciliation reads the registrations from. */
-export type TenantStaffSearchComposition = Pick<InstalledModuleCatalog, 'contracts'>;
+/**
+ * The composition a staff search reconciliation reads the registrations from: the installed catalog, or the module
+ * contracts of a release being deployed (each module's id and its published staff search registrations).
+ */
+export interface TenantStaffSearchComposition {
+  readonly contracts: readonly {
+    readonly manifest: {
+      readonly module: { readonly id: string };
+      readonly publicSurface: { readonly staffSearch?: readonly OntosStaffSearchRegistration[] | undefined };
+    };
+  }[];
+}
 
 /** The transaction a reconciliation runs in: the state change's or the install's, with the tenant's scope. */
 export type TenantStaffSearchTransaction = Pick<ScopedTransactionExecutor, 'delete' | 'insert' | 'select'>;
