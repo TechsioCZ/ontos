@@ -159,7 +159,7 @@ describe('SKU lifecycle admission by caller', () => {
         variantSource,
       );
       expect(isInvalid(option)).toBe(true);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 });
 
