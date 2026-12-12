@@ -61,6 +61,7 @@ const ServiceEnvironmentSchema = Schema.Struct({
 });
 const DATABASE_URL_KEYS = [
   'ASSORTMENT_DATABASE_URL',
+  'ASSORTMENT_WORKER_DATABASE_URL',
   'DATABASE_URL',
   'PARTY_REGISTRY_DATABASE_URL',
   'PARTY_REGISTRY_WORKER_DATABASE_URL',
@@ -709,6 +710,7 @@ it('lets only the migrator hold every database identity URL', () => {
   // the identity passwords as its sensitive secrets, references `${<KEY>}` rather than `${migrator_<KEY>}`.
   expect(environments.get('migrator')).toMatchObject({
     ASSORTMENT_DATABASE_URL: identityUrl('assortment_runtime', 'ASSORTMENT_DB_PASSWORD'),
+    ASSORTMENT_WORKER_DATABASE_URL: identityUrl('assortment_worker', 'ASSORTMENT_WORKER_DB_PASSWORD'),
     PARTY_REGISTRY_DATABASE_URL: identityUrl('party_registry_runtime', 'PARTY_REGISTRY_DB_PASSWORD'),
     PARTY_REGISTRY_WORKER_DATABASE_URL: identityUrl('party_registry_worker', 'PARTY_REGISTRY_WORKER_DB_PASSWORD'),
     SHELL_GATEWAY_ISSUER_DATABASE_URL: identityUrl('shell_gateway_issuer', 'SHELL_GATEWAY_ISSUER_DB_PASSWORD'),
@@ -719,6 +721,8 @@ it('references each identity password only from the migrator and the services th
   const environments = serviceEnvironments();
   const owners = {
     ASSORTMENT_DB_PASSWORD: ['migrator', 'assortment'],
+    // Only the migrator's release step builds Assortment's staff search units as the Assortment worker.
+    ASSORTMENT_WORKER_DB_PASSWORD: ['migrator'],
     PARTY_REGISTRY_DB_PASSWORD: ['migrator', 'party-registry'],
     PARTY_REGISTRY_WORKER_DB_PASSWORD: ['migrator', PARTY_REGISTRY_WORKER_SETUP, OUTBOX_WORKER_HOST.stageSetup],
     SHELL_GATEWAY_ISSUER_DB_PASSWORD: ['migrator', 'shellsuperapp'],

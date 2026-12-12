@@ -11,6 +11,7 @@ const DATABASE_IDENTITY_IDS = [
   'party_registry_request',
   'assortment_request',
   'party_registry_worker',
+  'assortment_worker',
 ] as const;
 export type DatabaseIdentityId = (typeof DATABASE_IDENTITY_IDS)[number];
 
@@ -20,6 +21,7 @@ const DATABASE_URL_KEYS = [
   'PARTY_REGISTRY_DATABASE_URL',
   'ASSORTMENT_DATABASE_URL',
   'PARTY_REGISTRY_WORKER_DATABASE_URL',
+  'ASSORTMENT_WORKER_DATABASE_URL',
 ] as const;
 export type DatabaseUrlKey = (typeof DATABASE_URL_KEYS)[number];
 
@@ -153,12 +155,32 @@ export const PARTY_REGISTRY_WORKER_IDENTITY: DatabaseIdentity = freezeIdentity({
   urlKey: 'PARTY_REGISTRY_WORKER_DATABASE_URL',
 });
 
+/**
+ * Assortment's release identity: the first build of Assortment's OntOS Search staff units, run by the migrator's
+ * release step under a session-set Tenant scope (the Assortment request identity takes its scope only from a gateway
+ * grant). It reads Assortment records only through Assortment's staff search routines and writes only Assortment's
+ * staff units.
+ */
+export const ASSORTMENT_WORKER_IDENTITY: DatabaseIdentity = freezeIdentity({
+  cloudflareHyperdrive: null,
+  gatewayScopeAudiences: [],
+  handlesBearerAssertions: false,
+  id: 'assortment_worker',
+  ownerModuleKey: 'commerce.assortment',
+  registersGatewayScopeGrants: false,
+  role: 'assortment_worker',
+  runsActions: false,
+  scopeAuthority: 'session_setting',
+  urlKey: 'ASSORTMENT_WORKER_DATABASE_URL',
+});
+
 export const DATABASE_IDENTITIES: readonly DatabaseIdentity[] = Object.freeze([
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
 ]);
 
 export const DEDICATED_IDENTITY_MODULE_KEYS: readonly string[] = Object.freeze([

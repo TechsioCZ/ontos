@@ -278,13 +278,19 @@ The passwords are `migrator` service secrets, referenced as `${migrator_<KEY>}`,
 | `shellsuperapp`         | `DATABASE_URL`, `SHELL_GATEWAY_ISSUER_DATABASE_URL`  |
 | `migrator`              | all of them, plus `DATABASE_ADMIN_URL`               |
 
+`ASSORTMENT_WORKER_DATABASE_URL` is the migrator's alone: its release step builds Assortment's staff search units as
+the `assortment_worker` login. Its password is the sensitive `migrator` service secret `ASSORTMENT_WORKER_DB_PASSWORD`.
+Set that secret on an environment before the first deploy of a revision that contains `assortment_worker`: the
+migrator's role bootstrap fails without it, and the deploy fails. DEV gets it when this change is deployed there. STABLE
+needs it set before `main` deploys there.
+
 Each selected login bootstrap resets its password and role settings, reapplies its existing grant manifest and rejects a URL whose user differs from the manifest role or targets another database. Selection includes identities referenced by genuinely pending SQL, such as roles required by Core policies, without loading unrelated passwords for already journaled SQL. An all-identity bootstrap retains the original full behavior. This is initialization of existing identities, not a new owner-role policy or permission rollout.
 
 Party requests fail closed during the first deploy of this change, from the end of the migrator until Shell finishes. The old Party Worker still connects as `ontos_runtime`, which no Party policy matches, or the new Party Worker receives assertions from an old Shell that registers no grants. The planner order (migrator, providers, workers, Shell) is unchanged, so announce that deploy as stage maintenance. Later deploys are unaffected.
 
 Rotation (human operator, during stage maintenance):
 
-1. Change the relevant sensitive `migrator` service secret, then explicitly run the existing administrative bootstrap for that login with `pnpm db:bootstrap-runtime-role --identities <identity-id>` and its matching administrative/runtime URLs. A migration run with no pending SQL does not rotate credentials. Use the canonical identity ID (`shared_runtime`, `party_registry_request`, `party_registry_worker`, or `shell_gateway_issuer`), not the PostgreSQL role name.
+1. Change the relevant sensitive `migrator` service secret, then explicitly run the existing administrative bootstrap for that login with `pnpm db:bootstrap-runtime-role --identities <identity-id>` and its matching administrative/runtime URLs. A migration run with no pending SQL does not rotate credentials. Use the canonical identity ID (`shared_runtime`, `party_registry_request`, `party_registry_worker`, `assortment_worker`, or `shell_gateway_issuer`), not the PostgreSQL role name.
 2. For the Party runtime or gateway issuer credential, run `node scripts/ops/cloudflare-stage-cutover.mts provision` from the VPN host with `DATABASE_ADMIN_URL` set. Provision validates the existing Hyperdrive's non-secret settings, then sends `PUT /accounts/{accountId}/hyperdrive/configs/{id}` with the current origin password from the matching `migrator` service secret. Existing config IDs stay unchanged. Because Cloudflare does not reveal origin passwords, every provision re-applies them even when the other settings match; `--dry-run` only describes the update. A drift or update failure stops provisioning; do not treat it as a completed rotation.
 3. After provision succeeds, restart every service using the credential and verify fresh connections with its deployed runtime identity. `verify` checks non-secret settings, not password equality. For `PARTY_REGISTRY_WORKER_DB_PASSWORD`, skip the Hyperdrive step: the worker connects directly.
 

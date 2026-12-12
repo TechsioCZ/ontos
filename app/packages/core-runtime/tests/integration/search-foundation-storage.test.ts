@@ -91,14 +91,21 @@ const ROW_SECURITY_TABLES = [
   'search_structured_value_summaries',
 ] as const;
 const FORCED_TABLES: ReadonlySet<string> = new Set(['search_structured_member_postings', 'search_structured_scopes']);
-const RUNTIME_LOGINS = ['assortment_runtime', 'ontos_runtime', 'party_registry_runtime', 'party_registry_worker'];
+const RUNTIME_LOGINS = [
+  'assortment_runtime',
+  'assortment_worker',
+  'ontos_runtime',
+  'party_registry_runtime',
+  'party_registry_worker',
+];
 /**
  * The logins that execute the staff routines (`STRUCTURED_SEARCH_STAFF_ROUTINES` of the identity
- * manifest): the shared runtime, the Party and Assortment request logins and the Party worker, which
- * runs the Party unit's first build.
+ * manifest): the shared runtime, the Party and Assortment request logins and the Party and Assortment
+ * workers, which run their units' first builds.
  */
 const STAFF_WRITER_LOGINS: ReadonlySet<string> = new Set([
   'assortment_runtime',
+  'assortment_worker',
   'ontos_runtime',
   'party_registry_runtime',
   'party_registry_worker',
@@ -139,6 +146,7 @@ const sqlConstraint = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 interface StaffStorageService {
   readonly admin: PgClient.PgClient;
   readonly assortment: PgClient.PgClient;
+  readonly assortmentWorker: PgClient.PgClient;
   readonly party: PgClient.PgClient;
   readonly runtime: PgClient.PgClient;
   readonly runtimeUrl: string;
@@ -198,6 +206,9 @@ const makeStaffStorage = Effect.gen(function* staffStorage() {
       if not exists (select 1 from pg_roles where rolname = 'assortment_runtime') then
         create role assortment_runtime login nosuperuser nobypassrls;
       end if;
+      if not exists (select 1 from pg_roles where rolname = 'assortment_worker') then
+        create role assortment_worker login nosuperuser nobypassrls;
+      end if;
     end $$`);
   yield* sourceAdmin.unsafe(`create database "${database}"`);
   yield* Effect.addFinalizer(() =>
@@ -219,7 +230,7 @@ const makeStaffStorage = Effect.gen(function* staffStorage() {
     [
       ...SHARED_RUNTIME_CORE_GRANTS,
       // A dedicated login reaches the staff routines through its schema usage; EXECUTE is the migration's.
-      'grant usage on schema core to party_registry_runtime, party_registry_worker, assortment_runtime',
+      'grant usage on schema core to party_registry_runtime, party_registry_worker, assortment_runtime, assortment_worker',
       // Only the Party Registry request login is enrolled; the Assortment request login is not.
       `insert into trust.gateway_audience_roles (audience, role_name)
          values ('party-registry', 'party_registry_runtime')
@@ -246,6 +257,9 @@ const makeStaffStorage = Effect.gen(function* staffStorage() {
     admin,
     assortment: yield* makeTestPgClient(
       replacedDatabase(identities.runtime.assortment_request.connectionString, database),
+    ),
+    assortmentWorker: yield* makeTestPgClient(
+      replacedDatabase(identities.runtime.assortment_worker.connectionString, database),
     ),
     party: yield* makeTestPgClient(
       replacedDatabase(identities.runtime.party_registry_request.connectionString, database),
@@ -932,7 +946,7 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
 
     suite.effect('lets each owner write its own unit and refuses foreign tenants, writers and units', () =>
       Effect.gen(function* ownerWrites() {
-        const { assortment, party, runtime, worker } = yield* StaffStorage;
+        const { assortment, assortmentWorker, party, runtime, worker } = yield* StaffStorage;
         const scopeId = yield* createScope(tenantA, 'staff');
         const partyTarget = yield* registerUnit(tenantA, scopeId, partyUnit, '1', null);
         const sharedTarget = yield* registerUnit(tenantA, scopeId, sharedUnit, '1', null);
@@ -955,6 +969,14 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           { fingerprint: null, live: false, unitEpoch: '1', version: '2' },
         ]);
 
+        // The Assortment worker writes the Assortment unit tenant-wide under its session scope (its first build).
+        expect(
+          yield* writeStaff(assortmentWorker, assortmentTarget, { ...upsert, resourceId: 'a-1', version: '1' }).pipe(
+            inSession(assortmentWorker, tenantA),
+          ),
+        ).toEqual(applied);
+        expect(yield* entriesOf(scopeId, 'a-1')).toEqual([expect.objectContaining({ unitEpoch: '1' })]);
+
         const shared = { entry: entryOf({ fingerprint: 'c1', legalEntityId: entityA }), resourceId: 'c-1' };
         expect(
           yield* writeStaff(runtime, sharedTarget, { ...shared, version: '1' }).pipe(inSession(runtime, tenantA)),
@@ -973,6 +995,10 @@ it.layer(storageLayer, { excludeTestServices: true, timeout: '180 seconds' })(
           // The Party worker writes only the Party unit (its first build), never another owner's.
           writeStaff(worker, assortmentTarget, { ...upsert, resourceId: 'p-2', version: '1' }).pipe(
             inSession(worker, tenantA),
+          ),
+          // The Assortment worker writes only the Assortment unit, never another owner's.
+          writeStaff(assortmentWorker, partyTarget, { ...upsert, version: '3' }).pipe(
+            inSession(assortmentWorker, tenantA),
           ),
           // A gateway identity without an established gateway scope.
           writeStaff(party, partyTarget, { ...upsert, version: '3' }).pipe(inSession(party, tenantA)),

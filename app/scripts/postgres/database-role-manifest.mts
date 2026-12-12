@@ -1,8 +1,12 @@
 /// <reference types="node" />
 
-import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../verticals/assortment/src/db/database-grants.ts';
+import {
+  ASSORTMENT_REQUEST_DATABASE_GRANTS,
+  ASSORTMENT_WORKER_DATABASE_GRANTS,
+} from '../../verticals/assortment/src/db/database-grants.ts';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   databaseRoleSettings,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
@@ -95,6 +99,13 @@ export const DATABASE_ROLE_GRANT_MANIFEST: readonly DatabaseRoleGrantManifestEnt
     identity: PARTY_REGISTRY_WORKER_IDENTITY,
     kind: 'explicit',
     roleSettings: databaseRoleSettings(PARTY_REGISTRY_WORKER_IDENTITY),
+  },
+  {
+    databaseTemporary: false,
+    grants: ASSORTMENT_WORKER_DATABASE_GRANTS,
+    identity: ASSORTMENT_WORKER_IDENTITY,
+    kind: 'explicit',
+    roleSettings: databaseRoleSettings(ASSORTMENT_WORKER_IDENTITY),
   },
 ];
 

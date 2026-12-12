@@ -12,6 +12,7 @@ import { DatabaseConfigLive, loadDatabaseConnectionPair } from '../src/db/config
 import { DATABASE_CONNECTION_TOPOLOGIES, verifyDatabaseConnectionCapacity } from '../src/db/pool-configuration.ts';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -94,6 +95,7 @@ const SHARED_ROLE = SHARED_RUNTIME_IDENTITY.role;
 const REQUEST_ROLE = PARTY_REGISTRY_REQUEST_IDENTITY.role;
 const WORKER_ROLE = PARTY_REGISTRY_WORKER_IDENTITY.role;
 const ASSORTMENT_ROLE = ASSORTMENT_REQUEST_IDENTITY.role;
+const ASSORTMENT_WORKER_ROLE = ASSORTMENT_WORKER_IDENTITY.role;
 const COMPOSITION_AUTHORITY_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
 
 interface ExpectedPolicy {
@@ -695,8 +697,11 @@ interface StructuredSearchRoutine {
   readonly volatility: 's' | 'v';
 }
 
-/** The runtime, the dedicated owner request logins and the Party worker (its unit's first build) write staff units through these routines. */
-const STAFF_WRITER_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE];
+/**
+ * The runtime, the dedicated owner request logins and the Party and Assortment workers (their units' first builds)
+ * write staff units through these routines.
+ */
+const STAFF_WRITER_ROLES = [SHARED_ROLE, REQUEST_ROLE, WORKER_ROLE, ASSORTMENT_ROLE, ASSORTMENT_WORKER_ROLE];
 const readRoutine = (signature: string): StructuredSearchRoutine => ({
   executors: [SHARED_ROLE],
   securityDefiner: true,
@@ -751,7 +756,9 @@ const verifyStructuredSearchRoutines = Effect.gen(function* verifyStructuredSear
   const database = yield* CoreDatabase;
   const unhardened: string[] = [];
   for (const { executors, securityDefiner, signature, volatility } of STRUCTURED_SEARCH_ROUTINES) {
-    const deniedRoles = COMPOSITION_AUTHORITY_ROLES.filter((role) => !executors.includes(role));
+    const deniedRoles = [...COMPOSITION_AUTHORITY_ROLES, ASSORTMENT_WORKER_ROLE].filter(
+      (role) => !executors.includes(role),
+    );
     const [routine] = yield* database.executor
       .execute<{ hardened: boolean }>(
         sql`

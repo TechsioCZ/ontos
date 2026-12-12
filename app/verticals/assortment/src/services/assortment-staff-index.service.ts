@@ -1,12 +1,9 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type {
-  CoreSearchStaffEpochState,
-  CoreSearchStaffWriterTransaction,
-} from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
-import { withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import type { CoreSearchStaffWriterTransaction } from '@app/core-runtime/search/foundation/contracts';
+import { staffOwnerFirstBuild, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { and, eq } from 'drizzle-orm';
 import { Context, Effect, Option, Schema } from 'effect';
 
@@ -23,32 +20,29 @@ import {
 import type { AssortmentStaffSearchTransaction } from '../database/types.ts';
 import {
   backfillApplicabilityBindingStaffIndexEntry,
-  beginApplicabilityBindingStaffIndexRebuild,
-  flipApplicabilityBindingStaffIndexRebuild,
+  applicabilityBindingStaffIndexUnit,
   upsertApplicabilityBindingStaffIndexEntry,
 } from '../search/applicability-binding.staff-index.ts';
 import type { ApplicabilityBindingStaffIndexEntry } from '../search/applicability-binding.staff-index.ts';
 import {
   backfillClosedAssortmentBoundaryStaffIndexEntry,
-  beginClosedAssortmentBoundaryStaffIndexRebuild,
-  flipClosedAssortmentBoundaryStaffIndexRebuild,
+  closedAssortmentBoundaryStaffIndexUnit,
   upsertClosedAssortmentBoundaryStaffIndexEntry,
 } from '../search/closed-assortment-boundary.staff-index.ts';
 import type { ClosedAssortmentBoundaryStaffIndexEntry } from '../search/closed-assortment-boundary.staff-index.ts';
 import {
   backfillRuleRevisionStaffIndexEntry,
-  beginRuleRevisionStaffIndexRebuild,
-  flipRuleRevisionStaffIndexRebuild,
+  ruleRevisionStaffIndexUnit,
   upsertRuleRevisionStaffIndexEntry,
 } from '../search/rule-revision.staff-index.ts';
 import type { RuleRevisionStaffIndexEntry } from '../search/rule-revision.staff-index.ts';
 import {
   backfillStableRuleStaffIndexEntry,
-  beginStableRuleStaffIndexRebuild,
-  flipStableRuleStaffIndexRebuild,
+  stableRuleStaffIndexUnit,
   upsertStableRuleStaffIndexEntry,
 } from '../search/stable-rule.staff-index.ts';
 import type { StableRuleStaffIndexEntry } from '../search/stable-rule.staff-index.ts';
+import { assortmentStaffSearchDeployment } from '../staff-search.registrations.ts';
 
 /** The narrow part of an owner transaction a staff write needs: its routine invoker and its scope. */
 const writerTransaction = ({ invoke, scope }: CoreSearchStaffWriterTransaction): CoreSearchStaffWriterTransaction => ({
@@ -445,12 +439,53 @@ export const assortmentStaffEntryWriter = Effect.fn('AssortmentStaffIndex.writer
     );
 });
 
-/* The Tenant-wide rebuild ------------------------------------------------------------------------ */
+/* The first build ------------------------------------------------------------------------------- */
 
-const companyBindings = defineScopedRoutine({
-  name: 'staff_search_applicability_bindings',
+/** Records backfilled per short Tenant transaction of a first build; the build routines answer at most 1000. */
+const ASSORTMENT_STAFF_BUILD_PAGE_SIZE = 200;
+
+/**
+ * What every paged build read shares: its owner, and its parameters — the session Tenant, the last record id of the
+ * previous page and the page size.
+ */
+const BUILD_ROUTINE = {
   ownerModuleKey: 'commerce.assortment',
-  parameters: [{ source: 'tenantId', type: 'uuid' }],
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { nullable: true, source: 'input', type: 'uuid' },
+    { source: 'input', type: 'integer' },
+  ],
+  schema: 'assortment',
+} as const;
+
+const buildRules = defineScopedRoutine({
+  name: 'staff_search_stable_rules',
+  ...BUILD_ROUTINE,
+  resultSchema: Schema.Struct({
+    retired_at: Schema.OptionFromNullOr(Schema.Date),
+    stable_code: Schema.String,
+    stable_rule_id: Schema.String,
+  }),
+  routineKey: 'staff-search.build-rules',
+});
+
+const buildRevisions = defineScopedRoutine({
+  name: 'staff_search_rule_revisions',
+  ...BUILD_ROUTINE,
+  resultSchema: Schema.Struct({
+    effect: Schema.String,
+    purpose: Schema.String,
+    revision_number: Schema.Int,
+    rule_revision_id: Schema.String,
+    selector_kind: Schema.String,
+    stable_code: Schema.String,
+  }),
+  routineKey: 'staff-search.build-revisions',
+});
+
+const buildBindings = defineScopedRoutine({
+  name: 'staff_search_applicability_bindings',
+  ...BUILD_ROUTINE,
   resultSchema: Schema.Struct({
     applicability_binding_id: Schema.String,
     binding_kind: Schema.String,
@@ -465,14 +500,12 @@ const companyBindings = defineScopedRoutine({
     subject_kind: Schema.OptionFromNullOr(Schema.String),
     subject_resource_id: Schema.OptionFromNullOr(Schema.String),
   }),
-  routineKey: 'staff-search.company-bindings',
-  schema: 'assortment',
+  routineKey: 'staff-search.build-bindings',
 });
 
-const companyBoundaries = defineScopedRoutine({
+const buildBoundaries = defineScopedRoutine({
   name: 'staff_search_closed_boundaries',
-  ownerModuleKey: 'commerce.assortment',
-  parameters: [{ source: 'tenantId', type: 'uuid' }],
+  ...BUILD_ROUTINE,
   resultSchema: Schema.Struct({
     channel_resource_id: Schema.String,
     closed_boundary_id: Schema.String,
@@ -484,161 +517,139 @@ const companyBoundaries = defineScopedRoutine({
     subject_kind: Schema.String,
     subject_resource_id: Schema.String,
   }),
-  routineKey: 'staff-search.company-boundaries',
-  schema: 'assortment',
+  routineKey: 'staff-search.build-boundaries',
 });
 
-/** Every Rule of the session's Tenant with its retirement. */
-const tenantRules = (transaction: AssortmentStaffSearchTransaction) =>
-  Effect.all(
-    [
-      transaction
-        .select({ stableCode: stableRules.stableCode, stableRuleId: stableRules.stableRuleId })
-        .from(stableRules)
-        .where(eq(stableRules.tenantId, transaction.scope.tenantId)),
-      transaction
-        .select({ effectiveAt: ruleRetirementFacts.effectiveAt, stableRuleId: ruleRetirementFacts.stableRuleId })
-        .from(ruleRetirementFacts)
-        .where(eq(ruleRetirementFacts.tenantId, transaction.scope.tenantId)),
-    ],
-    { concurrency: 1 },
-  ).pipe(
-    Effect.map(([rules, retirements]) => {
-      const retiredAt = new Map(retirements.map(({ effectiveAt, stableRuleId }) => [stableRuleId, effectiveAt]));
-      return rules.map((rule): StableRuleStaffFacts => ({ ...rule, retiredAt: retiredAt.get(rule.stableRuleId) }));
-    }),
-  );
-
-/** Every Rule Revision of the session's Tenant with its Rule's code. */
-const tenantRevisions = (transaction: AssortmentStaffSearchTransaction) =>
-  transaction
-    .select({
-      effect: ruleRevisions.effect,
-      purpose: ruleRevisions.purpose,
-      revisionNumber: ruleRevisions.revisionNumber,
-      ruleRevisionId: ruleRevisions.ruleRevisionId,
-      selectorKind: ruleRevisions.selectorKind,
-      stableCode: stableRules.stableCode,
-    })
-    .from(ruleRevisions)
-    .innerJoin(
-      stableRules,
-      and(eq(stableRules.tenantId, ruleRevisions.tenantId), eq(stableRules.stableRuleId, ruleRevisions.stableRuleId)),
-    )
-    .where(eq(ruleRevisions.tenantId, transaction.scope.tenantId));
-
-/** Every Binding of every company of the session's Tenant. */
-const tenantBindings = (transaction: AssortmentStaffSearchTransaction) =>
-  transaction.invoke(companyBindings, []).pipe(
-    Effect.map((rows) =>
-      rows.map((row): ApplicabilityBindingStaffFacts => ({
-        applicabilityBindingId: row.applicability_binding_id,
-        bindingKind: row.binding_kind,
-        channelResourceId: row.channel_resource_id,
-        customerGroupResourceId: Option.getOrNull(row.customer_group_resource_id),
-        endsAt: Option.getOrUndefined(row.ends_at),
-        legalEntityId: row.legal_entity_id,
-        marketResourceId: Option.getOrNull(row.market_resource_id),
-        revisionNumber: row.revision_number,
-        stableCode: row.stable_code,
-        storefrontResourceId: Option.getOrNull(row.storefront_resource_id),
-        subjectKind: Option.getOrNull(row.subject_kind),
-        subjectResourceId: Option.getOrNull(row.subject_resource_id),
-      })),
-    ),
-  );
-
-/** Every Boundary of every company of the session's Tenant. */
-const tenantBoundaries = (transaction: AssortmentStaffSearchTransaction) =>
-  transaction.invoke(companyBoundaries, []).pipe(
-    Effect.map((rows) =>
-      rows.map((row): ClosedAssortmentBoundaryStaffFacts => ({
-        channelResourceId: row.channel_resource_id,
-        closedBoundaryId: row.closed_boundary_id,
-        endsAt: Option.getOrUndefined(row.ends_at),
-        legalEntityId: row.legal_entity_id,
-        marketResourceId: Option.getOrNull(row.market_resource_id),
-        purpose: row.purpose,
-        storefrontResourceId: Option.getOrNull(row.storefront_resource_id),
-        subjectKind: row.subject_kind,
-        subjectResourceId: row.subject_resource_id,
-      })),
-    ),
-  );
-
-/** One unit rebuilt: a new epoch, every record backfilled into it, then served in place of the old one. */
-const rebuildUnit = Effect.fn('AssortmentStaffIndex.rebuildUnit')(function* rebuildUnit<Facts, ReadFailure>(
-  records: Effect.Effect<readonly Facts[], ReadFailure>,
-  unit: {
-    readonly backfill: (
-      facts: Facts,
-      rebuildEpoch: string,
-    ) => Effect.Effect<unknown, { readonly _tag: string }, CoreSearchStaffWriter>;
-    readonly begin: Effect.Effect<CoreSearchStaffEpochState, { readonly _tag: string }, CoreSearchStaffWriter>;
-    readonly flip: (
-      expectedEpoch: string,
-      nextEpoch: string,
-    ) => Effect.Effect<unknown, { readonly _tag: string }, CoreSearchStaffWriter>;
-  },
-) {
-  const opened = yield* unit.begin;
-  const building = opened.buildingEpoch;
-  if (building === undefined) {
-    return yield* unavailable('no building epoch');
-  }
-  const facts = yield* records;
-  yield* Effect.forEach(facts, (fact) => unit.backfill(fact, building), { concurrency: 1, discard: true });
-  yield* unit.flip(opened.servingEpoch, building);
-  return facts.length;
-});
+const paging = { pageSize: ASSORTMENT_STAFF_BUILD_PAGE_SIZE } as const;
 
 /**
- * Rebuilds every Assortment unit of the session's Tenant from the stored records, in the transaction of the Tenant-wide
- * rebuild Action: each unit opens a new epoch, receives every record and serves it in place of the previous epoch, so
- * records written before the units were provisioned are found too. Answers how many records it indexed.
+ * The first build of each Assortment unit (`staffOwnerFirstBuild`): every record of the Tenant, retired, scheduled,
+ * current or ended alike, read page by page through the build routines in short Tenant-wide transactions and written
+ * into the unit's first epoch, which then serves. Only the Assortment worker identity executes the routines; the
+ * migrator's release step runs these with it for every Tenant whose Assortment units were left unbuilt.
  */
-export const rebuildAssortmentStaffSearch = Effect.fn('AssortmentStaffIndex.rebuild')(
-  function* rebuildAssortmentStaffSearch(transaction: AssortmentStaffSearchTransaction, scope: OperationalScope) {
-    const counts = yield* Effect.all(
-      [
-        rebuildUnit(tenantRules(transaction), {
-          backfill: (facts, epoch) => backfillStableRuleStaffIndexEntry(stableRuleStaffIndexEntry(facts), epoch, scope),
-          begin: beginStableRuleStaffIndexRebuild(scope),
-          flip: (expected, next) => flipStableRuleStaffIndexRebuild(expected, next, scope),
-        }),
-        rebuildUnit(tenantRevisions(transaction), {
-          backfill: (facts, epoch) =>
-            backfillRuleRevisionStaffIndexEntry(ruleRevisionStaffIndexEntry(facts), epoch, scope),
-          begin: beginRuleRevisionStaffIndexRebuild(scope),
-          flip: (expected, next) => flipRuleRevisionStaffIndexRebuild(expected, next, scope),
-        }),
-        rebuildUnit(tenantBindings(transaction), {
-          backfill: (facts, epoch) =>
-            backfillApplicabilityBindingStaffIndexEntry(applicabilityBindingStaffIndexEntry(facts), epoch, scope),
-          begin: beginApplicabilityBindingStaffIndexRebuild(scope),
-          flip: (expected, next) => flipApplicabilityBindingStaffIndexRebuild(expected, next, scope),
-        }),
-        rebuildUnit(tenantBoundaries(transaction), {
-          backfill: (facts, epoch) =>
-            backfillClosedAssortmentBoundaryStaffIndexEntry(
-              closedAssortmentBoundaryStaffIndexEntry(facts),
-              epoch,
-              scope,
-            ),
-          begin: beginClosedAssortmentBoundaryStaffIndexRebuild(scope),
-          flip: (expected, next) => flipClosedAssortmentBoundaryStaffIndexRebuild(expected, next, scope),
-        }),
-      ],
-      { concurrency: 1 },
-    ).pipe(
-      (rebuild) => withStaffWriterOf(writerTransaction(transaction), rebuild),
-      Effect.tapError((failure) =>
-        Effect.logWarning('The Assortment staff search rebuild failed').pipe(
-          Effect.annotateLogs({ staffSearchFailure: failure._tag }),
+const firstBuildRules = (tenantId: string) =>
+  staffOwnerFirstBuild(
+    {
+      ...paging,
+      backfill: (row: (typeof buildRules.resultSchema)['Type'], rebuildEpoch, scope) =>
+        backfillStableRuleStaffIndexEntry(
+          stableRuleStaffIndexEntry({
+            retiredAt: Option.getOrUndefined(row.retired_at),
+            stableCode: row.stable_code,
+            stableRuleId: row.stable_rule_id,
+          }),
+          rebuildEpoch,
+          scope,
         ),
-      ),
-      Effect.mapError(unavailable),
-    );
-    return counts.reduce((sum, count) => sum + count, 0);
+      principalId: '7c000000-0000-4000-8000-00000000c00b',
+      readPage: (transaction, after, limit) => transaction.invoke(buildRules, [after ?? null, limit]),
+      resourceId: (row) => row.stable_rule_id,
+      unit: stableRuleStaffIndexUnit,
+    },
+    tenantId,
+  );
+
+const firstBuildRevisions = (tenantId: string) =>
+  staffOwnerFirstBuild(
+    {
+      ...paging,
+      backfill: (row: (typeof buildRevisions.resultSchema)['Type'], rebuildEpoch, scope) =>
+        backfillRuleRevisionStaffIndexEntry(
+          ruleRevisionStaffIndexEntry({
+            effect: row.effect,
+            purpose: row.purpose,
+            revisionNumber: row.revision_number,
+            ruleRevisionId: row.rule_revision_id,
+            selectorKind: row.selector_kind,
+            stableCode: row.stable_code,
+          }),
+          rebuildEpoch,
+          scope,
+        ),
+      principalId: '7c000000-0000-4000-8000-00000000c00c',
+      readPage: (transaction, after, limit) => transaction.invoke(buildRevisions, [after ?? null, limit]),
+      resourceId: (row) => row.rule_revision_id,
+      unit: ruleRevisionStaffIndexUnit,
+    },
+    tenantId,
+  );
+
+const firstBuildBindings = (tenantId: string) =>
+  staffOwnerFirstBuild(
+    {
+      ...paging,
+      backfill: (row: (typeof buildBindings.resultSchema)['Type'], rebuildEpoch, scope) =>
+        backfillApplicabilityBindingStaffIndexEntry(
+          applicabilityBindingStaffIndexEntry({
+            applicabilityBindingId: row.applicability_binding_id,
+            bindingKind: row.binding_kind,
+            channelResourceId: row.channel_resource_id,
+            customerGroupResourceId: Option.getOrNull(row.customer_group_resource_id),
+            endsAt: Option.getOrUndefined(row.ends_at),
+            legalEntityId: row.legal_entity_id,
+            marketResourceId: Option.getOrNull(row.market_resource_id),
+            revisionNumber: row.revision_number,
+            stableCode: row.stable_code,
+            storefrontResourceId: Option.getOrNull(row.storefront_resource_id),
+            subjectKind: Option.getOrNull(row.subject_kind),
+            subjectResourceId: Option.getOrNull(row.subject_resource_id),
+          }),
+          rebuildEpoch,
+          scope,
+        ),
+      principalId: '7c000000-0000-4000-8000-00000000c00d',
+      readPage: (transaction, after, limit) => transaction.invoke(buildBindings, [after ?? null, limit]),
+      resourceId: (row) => row.applicability_binding_id,
+      unit: applicabilityBindingStaffIndexUnit,
+    },
+    tenantId,
+  );
+
+const firstBuildBoundaries = (tenantId: string) =>
+  staffOwnerFirstBuild(
+    {
+      ...paging,
+      backfill: (row: (typeof buildBoundaries.resultSchema)['Type'], rebuildEpoch, scope) =>
+        backfillClosedAssortmentBoundaryStaffIndexEntry(
+          closedAssortmentBoundaryStaffIndexEntry({
+            channelResourceId: row.channel_resource_id,
+            closedBoundaryId: row.closed_boundary_id,
+            endsAt: Option.getOrUndefined(row.ends_at),
+            legalEntityId: row.legal_entity_id,
+            marketResourceId: Option.getOrNull(row.market_resource_id),
+            purpose: row.purpose,
+            storefrontResourceId: Option.getOrNull(row.storefront_resource_id),
+            subjectKind: row.subject_kind,
+            subjectResourceId: row.subject_resource_id,
+          }),
+          rebuildEpoch,
+          scope,
+        ),
+      principalId: '7c000000-0000-4000-8000-00000000c00e',
+      readPage: (transaction, after, limit) => transaction.invoke(buildBoundaries, [after ?? null, limit]),
+      resourceId: (row) => row.closed_boundary_id,
+      unit: closedAssortmentBoundaryStaffIndexUnit,
+    },
+    tenantId,
+  );
+
+/**
+ * The first build of every Assortment unit of Tenant `tenantId` that never served, one unit after the other; a unit
+ * that already serves is left alone, so running it again changes nothing. It runs on the Core database of the
+ * Assortment worker identity with the staff writers bound to Assortment (`assortmentStaffFirstBuildWritersLive`).
+ */
+export const firstBuildAssortmentStaffSearch = Effect.fn('AssortmentStaffIndex.firstBuild')(
+  function* firstBuildAssortmentStaffSearch(tenantId: string) {
+    yield* firstBuildRules(tenantId);
+    yield* firstBuildRevisions(tenantId);
+    yield* firstBuildBindings(tenantId);
+    return yield* firstBuildBoundaries(tenantId);
   },
 );
+
+/** The OntOS Search staff writers bound to Assortment, for the process that runs its first build. */
+export const assortmentStaffFirstBuildWritersLive = CoreSearchStaffWritersLive({
+  registrations: assortmentStaffSearchDeployment,
+  writerModuleKey: stableRuleStaffIndexUnit.writerModuleKey,
+});
