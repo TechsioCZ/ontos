@@ -21,10 +21,11 @@ import type { OrderStaffRow } from './order-staff-records.ts';
  * The Order unit (`commerce.order.order`) of the OntOS Search staff corpus. An Order is decided under its staff detail
  * read `commerce.order.order.read` in its selling Legal Entity, so an entry carries that Legal Entity and the Order id
  * as its record key. It shows what that read opens: the Order number (title and exact code, with the full Order id),
- * its state, total and storefront (secondary) and the invoice and delivery addresses the buyer accepted (body; the
- * invoice address names the buyer's company as the buyer gave it). The tax of the Order is part of its totals: Tax
- * finalization has no text of its own and is found through its Order. The commit writes the entry in its transaction,
- * the approval consumption updates its state in its own; a first build fills every company's committed Orders.
+ * its state, total and storefront (secondary) and the postal invoice and delivery addresses the buyer accepted (body).
+ * The Order freezes no name of its buyer (only the Counterparty reference), so the buyer's name is not indexed here.
+ * The tax of the Order is part of its totals: Tax finalization has no text of its own and is found through its Order.
+ * The commit writes the entry in its transaction, the approval consumption updates its state in its own; a first
+ * build fills every company's committed Orders.
  */
 
 /** Every indexed fact is shown by the Order read to every caller it admits. */
