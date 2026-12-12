@@ -7,6 +7,7 @@ import { ModuleKeySchema } from '../../packages/core-runtime/src/access/ids.ts';
 import { PROPOSAL_REVIEW_CAPABILITY, policyRoleCells, policyRoleKeys } from '../demo/access-policy.mts';
 import {
   crmDemoRoles,
+  crmListCapabilities,
   crmReadCapability,
   crmWriteCapability,
   crmAssignCapability,
@@ -60,6 +61,7 @@ const namedCapabilityKeys = [
   ...partyHumanWriterKeys,
   ...crmNavigationKeys,
   crmReadCapability,
+  ...crmListCapabilities,
   crmWriteCapability,
   crmAssignCapability,
   'commerce.customer-context.market-use.assess',
@@ -86,7 +88,7 @@ const catalog: readonly CatalogSnapshotEntry[] = [
     entry(key, {
       moduleKey: ModuleKeySchema.make(key.split('.').slice(0, 2).join('.')),
       risk: 'sensitive',
-      ...(key === crmReadCapability
+      ...(key === crmReadCapability || crmListCapabilities.some((list) => list === key)
         ? { kind: 'read' as const, modes: ['run'] as const, selectors: ['all', 'assigned', 'entrusted'] as const }
         : { kind: 'action' as const, modes: ['run', 'propose', 'approve'] as const, selectors: [] }),
     }),

@@ -467,6 +467,7 @@
         "./verticals/commerce-customer-context#34/56",
         "whole:party-worker",
         "./verticals/sales-pipeline",
+        "./verticals/sales-insights",
         "root:25/47",
         "./verticals/tagging",
         "./verticals/content",
