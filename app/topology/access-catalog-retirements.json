@@ -36,6 +36,66 @@
       "moduleKey": "facility.operations",
       "reason": "Assets, security devices, documents and meters are written to the OntOS Search staff corpus in the agenda save's own transaction and built by the owner's first builds; the old facility search projection and its rebuild Action are removed.",
       "retiredIn": "demo/sales-crm sd/work-demo-index"
+    },
+    {
+      "key": "legal.agreements.request-search-rebuild.write",
+      "moduleKey": "legal.agreements",
+      "reason": "Contracts and Documents are written to the OntOS Search staff corpus in the transaction of each Agreements command; no search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "legal.agreements.search-contracts.read",
+      "moduleKey": "legal.agreements",
+      "reason": "Staff find Contracts through OntOS Search under the Agreements records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "legal.agreements.search-documents.read",
+      "moduleKey": "legal.agreements",
+      "reason": "Staff find Documents through OntOS Search under the Agreements records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.leasing.request-search-rebuild.write",
+      "moduleKey": "property.leasing",
+      "reason": "Occupancies are written to the OntOS Search staff corpus in the transaction of each Leasing command; no search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.leasing.search-leases.read",
+      "moduleKey": "property.leasing",
+      "reason": "Staff find Occupancies through OntOS Search under the Leasing records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.api-search-labels.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Leasing and Agreements entries name their Property and Unit as related staff search entries; no search label read serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.request-search-rebuild.write",
+      "moduleKey": "property.portfolio",
+      "reason": "Properties, Units and Assets are written to the OntOS Search staff corpus in the transaction of each Portfolio command; no search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.search-assets.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Staff find Assets through OntOS Search under the Portfolio records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.search-properties.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Staff find Properties through OntOS Search under the Portfolio records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
+    },
+    {
+      "key": "property.portfolio.search-units.read",
+      "moduleKey": "property.portfolio",
+      "reason": "Staff find Units through OntOS Search under the Portfolio records read; no module search provider serves them any more.",
+      "retiredIn": "demo/sales-crm staff search adoption of the property modules"
     }
   ]
 }

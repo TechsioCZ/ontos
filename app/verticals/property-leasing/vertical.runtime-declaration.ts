@@ -7,7 +7,6 @@ import {
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
-  ShellSearchContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -15,19 +14,15 @@ import { Result, Schema } from 'effect';
 import { AgentReviewApi } from './shared/apis/agent-review.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { agentReviewRead } from './src/api/agent-review.read.ts';
 import { recordsRead } from './src/api/records.read.ts';
+import { OccupancyDetailApi } from './shared/apis/occupancy-detail.ts';
+import { occupancyDetailRead } from './src/api/occupancy-detail.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from './src/workers/refresh-search.worker.ts';
 // </generated-module-registration-imports>
 
-const searchContribution = (value: typeof ShellSearchContributionSchema.Encoded) =>
-  Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
-
-const searchPlacementGroup = 'property-leasing';
+const placementGroup = 'property-leasing';
 const OWNER_MODULE_KEY = 'property.leasing';
 const RECORDS_PAGE_KEY = 'property.leasing.page.records';
 
@@ -38,20 +33,6 @@ const navigationContribution = (value: NavigationContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellNavigationContributionSchema)(value));
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
-
-const propertyFamily = {
-  icon: 'icon-[mdi--home-city-outline]',
-  key: 'property',
-  label: { cs: 'Nemovitosti a nájmy', en: 'Real estate and leases' },
-  order: 50,
-} as const;
-
-const leaseGroup = {
-  icon: 'icon-[mdi--key-chain-variant]',
-  key: 'lease',
-  label: { cs: 'Nájmy', en: 'Leases' },
-  order: 170,
-} as const;
 
 export const propertyLeasingRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -65,12 +46,12 @@ export const propertyLeasingRuntimeManifest: VerticalRuntimeRegistrationInput['m
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
       'agent-review': AgentReviewApi,
+      'occupancy-detail': OccupancyDetailApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       records: RecordsApi,
       // </generated-module-manifest-apis>
@@ -87,6 +68,11 @@ export const propertyLeasingRuntimeManifest: VerticalRuntimeRegistrationInput['m
         operationKey: 'records.execute',
         registration: recordsRead,
       },
+      {
+        apiKey: 'occupancy-detail',
+        operationKey: 'occupancyDetail.execute',
+        registration: occupancyDetailRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     shellContributions: {
@@ -98,7 +84,7 @@ export const propertyLeasingRuntimeManifest: VerticalRuntimeRegistrationInput['m
             key: 'property.leasing.navigation-records.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -127,7 +113,7 @@ export const propertyLeasingRuntimeManifest: VerticalRuntimeRegistrationInput['m
             key: 'property.leasing.page-records.read',
             kind: 'read',
             modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
+            placement: { group: placementGroup, level: 'basic' },
             risk: 'routine',
             selectors: [],
           },
@@ -157,40 +143,6 @@ export const propertyLeasingRuntimeManifest: VerticalRuntimeRegistrationInput['m
       resourceDetails: [],
       search: [
         // <generated-module-shell-search>
-        searchContribution({
-          accessDeclaration: {
-            key: 'property.leasing.search-leases.read',
-            kind: 'read',
-            modes: ['run'],
-            placement: { group: searchPlacementGroup, level: 'basic' },
-            risk: 'routine',
-            selectors: ['all'],
-          },
-          contributionKey: 'property.leasing.search.leases',
-          entrypoint: {
-            access: 'read',
-            authorization: { kind: 'protected' },
-            entrypointKey: 'property.leasing.search.leases',
-            moduleKey: OWNER_MODULE_KEY,
-            role: 'search',
-            scope: 'tenant',
-          },
-          presentation: {
-            family: propertyFamily,
-            group: leaseGroup,
-            record: {
-              pageKey: RECORDS_PAGE_KEY,
-              selector: {
-                idEncoding: 'native',
-                idFormat: 'opaque',
-                kind: 'query',
-                parameterName: 'resourceId',
-              },
-            },
-            scope: 'company',
-          },
-          searchKey: 'property.leasing.leases',
-        }),
         // </generated-module-shell-search>
       ],
       timelines: [],
@@ -203,14 +155,13 @@ export const propertyLeasingRuntimeDeclaration: VerticalRuntimeRegistrationInput
   manifest: propertyLeasingRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    rebuildSearchWorker,
-    refreshSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
     agentReviewRead,
     recordsRead,
+    occupancyDetailRead,
     // </generated-module-registration-reads>
   ],
 };

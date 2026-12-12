@@ -750,7 +750,7 @@ export type OccupancyPersistence = Readonly<{
 }>;
 export const persistenceService = (
   transaction: ScopedTransaction,
-  scope: OperationalScope,
+  scope: Pick<OperationalScope, 'legalEntityId' | 'tenantId'>,
 ): Effect.Effect<OccupancyPersistence, OccupancyPersistenceUnavailable> => {
   if (scope.legalEntityId === undefined) {
     return Effect.fail(unavailable());

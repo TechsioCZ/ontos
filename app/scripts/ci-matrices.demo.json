@@ -146,6 +146,15 @@
         "./verticals/work-tasks",
         "./verticals/workforce"
       ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (Property Portfolio)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "./verticals/property-portfolio"
+      ]
     }
   ],
   "source": [

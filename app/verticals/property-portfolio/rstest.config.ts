@@ -12,6 +12,13 @@ export default defineConfig({
       testEnvironment: 'node',
       tools: { swc: { jsc: { transform: { react: { runtime: 'automatic' } } } } },
     },
+    {
+      include: ['tests/integration/**/*.test.ts'],
+      name: 'integration',
+      setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
+      testEnvironment: 'node',
+      testTimeout: 30_000,
+    },
   ],
   root: new URL('.', import.meta.url).pathname,
 });

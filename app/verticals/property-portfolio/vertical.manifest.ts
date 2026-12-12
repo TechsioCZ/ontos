@@ -5,16 +5,15 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { assetResourceDescriptor } from './shared/resources/asset.ts';
-import { propertyResourceDescriptor } from './shared/resources/property.ts';
-import { unitResourceDescriptor } from './shared/resources/unit.ts';
-import { RecordsPage } from './src/routes/[lang]/nemovitosti/page.tsx';
 import { OverviewPage } from './src/routes/[lang]/nemovitosti/prehled/page.tsx';
+import { propertyPortfolioStaffSearchRegistrations } from './src/staff-search.registrations.ts';
+import { propertyResourceDescriptor } from './shared/resources/property.ts';
+import { RecordsPage } from './src/routes/[lang]/nemovitosti/page.tsx';
+import { unitResourceDescriptor } from './shared/resources/unit.ts';
 // </generated-module-manifest-imports>
 import { propertyPortfolioMcpContribution } from './shared/mcp/contribution.ts';
 
 import { propertyPortfolioRuntimeManifest } from './vertical.runtime-declaration.ts';
-
-const moduleKey = propertyPortfolioRuntimeManifest.module.id;
 
 export const propertyPortfolioManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   ...propertyPortfolioRuntimeManifest,
@@ -51,27 +50,8 @@ export const propertyPortfolioManifest: OntosModuleManifestInput = defineOntosMo
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'resource_permission',
-        key: 'property.portfolio.assets',
-        owningModuleId: moduleKey,
-        resourceType: 'property.portfolio.asset',
-      },
-      {
-        accessFiltering: 'resource_permission',
-        key: 'property.portfolio.properties',
-        owningModuleId: moduleKey,
-        requestFilters: ['includeArchived'],
-        resourceType: 'property.portfolio.property',
-      },
-      {
-        accessFiltering: 'resource_permission',
-        key: 'property.portfolio.units',
-        owningModuleId: moduleKey,
-        requestFilters: ['includeArchived'],
-        resourceType: 'property.portfolio.unit',
-      },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...propertyPortfolioStaffSearchRegistrations],
   },
 });

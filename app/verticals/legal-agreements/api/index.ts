@@ -16,8 +16,6 @@ import type { OperationContext } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 
 import {
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -55,13 +53,16 @@ import {
 } from './auth/action-principal.ts';
 // </generated-governed-http-handler-support-imports>
 
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { AgreementsStaffFirstBuildLive } from '../src/services/agreements-staff-index.service.ts';
+import { legalAgreementsStaffSearchDeployment } from '../src/staff-search.registrations.ts';
+
 // <generated-governed-http-handler-imports>
+import { contractDetailReadApiLive } from './contract-detail-read-server.ts';
+import { documentDetailReadApiLive } from './document-detail-read-server.ts';
 import { AgreementsReferenceValidatorsLive } from '../src/services/persistence.service.ts';
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
-import { contractsReadApiLive } from './contracts-search-server.ts';
-import { documentsReadApiLive } from './documents-search-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
@@ -149,6 +150,20 @@ const governedActionRuntimeLive = makeActionRuntimeLive(
   ),
 );
 
+/**
+ * Legal Agreements's OntOS Search staff writers: its command writes the Contracts and Documents entries it changed in its own transaction,
+ * and the first builds fill the units Core provisioned, each as Legal Agreements's own writer only.
+ */
+const staffWritersLive = CoreSearchStaffWritersLive({
+  registrations: legalAgreementsStaffSearchDeployment,
+  writerModuleKey: 'legal.agreements',
+});
+
+/** The first builds of the staff units for every Tenant Core provisioned them in; they serve no route. */
+const staffFirstBuildLive = GovernedReadLayer.mergeAll(...AgreementsStaffFirstBuildLive).pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, staffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(legalAgreementsApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -160,13 +175,11 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  contractsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  documentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  contractDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  documentDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
-  GovernedReadLayer.provide(CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive))),
   // <generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
@@ -175,6 +188,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(staffWritersLive),
+  GovernedReadLayer.provide(staffFirstBuildLive),
   // apply-command builds its party, unit and property reference validators per request from that request's scope.
   GovernedReadLayer.provide(AgreementsReferenceValidatorsLive),
   GovernedReadLayer.provide(GatewayAssertionRedemptionDatabaseLive),

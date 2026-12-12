@@ -586,7 +586,7 @@ export type AgreementsPersistence = Readonly<{
 }>;
 export const persistenceService = (
   transaction: ScopedTransaction,
-  scope: OperationalScope,
+  scope: Pick<OperationalScope, 'legalEntityId' | 'tenantId'>,
 ): Effect.Effect<AgreementsPersistence, AgreementsPersistenceUnavailable> => {
   if (scope.legalEntityId === undefined) {
     return Effect.fail(unavailable());

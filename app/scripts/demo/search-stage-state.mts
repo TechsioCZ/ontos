@@ -23,9 +23,6 @@ export const searchStageOwners = [
   'demo.merchandise',
   'work.tasks',
   'finance.billing',
-  'legal.agreements',
-  'property.portfolio',
-  'property.leasing',
   'facility.operations',
   'commerce.market-catalog',
   'core.identity',
@@ -60,7 +57,6 @@ const searchStageTopicWorkers = {
   'demo.workforce': refreshTopicWorkers,
   'facility.operations': refreshTopicWorkers,
   'finance.billing': changedTopicWorkers,
-  'legal.agreements': changedTopicWorkers,
   'party.registry': [
     rebuildTopicWorker,
     ['party-created', 'project-party-created-to-search'],
@@ -79,8 +75,6 @@ const searchStageTopicWorkers = {
     ['official-identifier-ended', 'project-official-identifier-ended-to-search'],
   ],
   'projects.core': refreshTopicWorkers,
-  'property.leasing': refreshTopicWorkers,
-  'property.portfolio': refreshTopicWorkers,
   'work.tasks': refreshTopicWorkers,
 } as const satisfies Record<SearchStageOwner, readonly (readonly [string, string])[]>;
 
