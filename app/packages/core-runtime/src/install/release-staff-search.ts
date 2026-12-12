@@ -47,8 +47,8 @@ export class ReleaseStaffSearchError extends Schema.TaggedError<ReleaseStaffSear
   reason: Schema.String,
 }) {}
 
-/** Every active Tenant with a module state, in Tenant order: the Tenants whose staff corpus a release reconciles. */
-const releaseTenants = Effect.fn('ReleaseStaffSearch.tenants')(function* releaseTenants() {
+/** Every active Tenant with a module state, in Tenant order: the Tenants a release step reconciles. */
+export const releaseTenants = Effect.fn('ReleaseStaffSearch.tenants')(function* releaseTenants() {
   const database = yield* CoreDatabase;
   const rows = yield* database.executor
     .selectDistinct({ tenantId: tenantModuleStates.tenantId })

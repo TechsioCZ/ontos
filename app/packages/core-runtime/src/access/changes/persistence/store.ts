@@ -69,6 +69,12 @@ export interface RecordRoleRevisionInput {
    * saw that person. Absent when a permanent basis authorized the edit, which reaches anyone.
    */
   readonly expectedHolders?: readonly AssignmentIncarnationId[];
+  /**
+   * The successor is the role's own template over a newer release (the release step's "Plný přístup", the one
+   * exception to guarantee 2): it stays `template` instead of becoming `customer_changed`, so the next release finds
+   * the role still unchanged. The store refuses it for a role whose current revision is not `template`.
+   */
+  readonly followsTemplate?: true;
   /** The grantor assignments covering the delegated edit's cells, locked and re-checked as it commits. */
   readonly grantorCover?: GrantorCover;
   /** The trusted request scope: its tenant is written and its person is the author (O66). */

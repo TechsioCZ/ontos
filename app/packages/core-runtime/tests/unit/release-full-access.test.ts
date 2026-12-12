@@ -1,0 +1,250 @@
+import { Context, Effect, Option, Result } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { FULL_ACCESS_ROLE_TEMPLATE_KEY, compileFullAccessRole } from '../../src/access/bootstrap/full-access-role.ts';
+import type { AccessChangesStoreService, RecordRoleRevisionInput } from '../../src/access/changes/persistence/store.ts';
+import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
+import type { RoleWithRevision } from '../../src/access/changes/role-edits.ts';
+import type { TenantProjectionIntent } from '../../src/access/compiler/intent.ts';
+import {
+  AccessOperationIdSchema,
+  AccessScopeIdSchema,
+  CommandDigestSchema,
+  ModuleKeySchema,
+  PrincipalIdSchema,
+  TenantIdSchema,
+} from '../../src/access/ids.ts';
+import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
+import type { TenantProjectionWrite } from '../../src/access/intent/projection-writer.ts';
+import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
+import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
+import type { CatalogSnapshot, CatalogSnapshotEntry } from '../../src/access/model.ts';
+import { CatalogSnapshotSchema, RoleRevisionSchema, RoleSchema } from '../../src/access/model.ts';
+import { CoreDatabase } from '../../src/db/client.ts';
+import {
+  droppedCapabilities,
+  followReleaseFullAccess,
+  releaseActorId,
+  releaseFullAccessLines,
+} from '../../src/install/release-full-access.ts';
+import { makeTestDatabase } from '../support/database.ts';
+import { decodeWith, entry, fixedId, instant, TENANT, tenantScopeRecord } from './access-changes-fixtures.ts';
+
+/*
+ * The release step of "Plný přístup" (guarantee 2 and its one exception). A role that still is the full-access
+ * template gains exactly the capabilities a newer release adds for the modules the Tenant has installed, in one
+ * additions-only revision of the Tenant's release actor that stays `template`; a role a person changed and every other
+ * role gain nothing. A release that drops a capability without lineage is not a successor.
+ */
+
+const installed = 'test.access';
+const OLD_KEY = 'test.access.invoice.read';
+const NEW_KEY = 'test.access.invoice.export';
+const NOT_INSTALLED_KEY = 'test.other.report.read';
+
+const release = (entries: readonly CatalogSnapshotEntry[], index: number, digest: string): CatalogSnapshot =>
+  decodeWith('catalog snapshot', CatalogSnapshotSchema, {
+    digest: digest.repeat(64),
+    entries,
+    id: fixedId(900 + index),
+    publishedAt: instant(index),
+  });
+
+const previous = release([entry({ key: OLD_KEY, moduleKey: installed })], 1, 'a');
+const newest = release(
+  [
+    entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] }),
+    entry({ key: OLD_KEY, moduleKey: installed }),
+    entry({ key: NOT_INSTALLED_KEY, moduleKey: 'test.other' }),
+  ],
+  2,
+  'b',
+);
+
+const fullAccessCells = (catalog: CatalogSnapshot) => {
+  const compiled = compileFullAccessRole(catalog);
+  if (Result.isFailure(compiled)) {
+    throw new Error('the full-access fixture does not compile');
+  }
+  return compiled.success.cells;
+};
+
+/** The stored revision of role `index`: only a template-derived one names the full-access template. */
+const revisionInput = (index: number, provenance: 'customer_changed' | 'manual' | 'template') => {
+  const base = {
+    catalogSnapshotId: previous.id,
+    cells: fullAccessCells(previous),
+    createdAt: instant(0),
+    createdBy: fixedId(4),
+    id: fixedId(40 + index),
+    provenance,
+    revision: 1,
+    roleId: fixedId(20 + index),
+    tenantId: TENANT,
+  };
+  if (provenance === 'manual') {
+    return base;
+  }
+  return { ...base, templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY };
+};
+
+/** A role whose current revision is pinned to `previous` with `provenance` and the full-access cells of it. */
+const roleOf = (index: number, provenance: 'customer_changed' | 'manual' | 'template'): RoleWithRevision => {
+  const roleId = fixedId(20 + index);
+  return {
+    revision: decodeWith('role revision', RoleRevisionSchema, revisionInput(index, provenance)),
+    role: decodeWith('role', RoleSchema, {
+      createdAt: instant(0),
+      createdBy: fixedId(4),
+      id: roleId,
+      name: 'Plný přístup',
+      tenantId: TENANT,
+    }),
+  };
+};
+
+const fullAccess = roleOf(0, 'template');
+const changedByPerson = roleOf(1, 'customer_changed');
+const manual = roleOf(2, 'manual');
+
+const intent: TenantProjectionIntent = {
+  catalogEntries: [],
+  coverage: 'complete',
+  legalEntities: [],
+  members: [],
+  owners: [],
+  principals: [],
+  scopes: [
+    {
+      assignments: [],
+      connections: [],
+      delegations: [],
+      installations: [{ moduleKey: ModuleKeySchema.make(installed) }],
+      roleRevisions: [],
+      scope: tenantScopeRecord(),
+    },
+  ],
+  suspended: [],
+  tenantId: TenantIdSchema.make(TENANT),
+};
+
+const projected: TenantProjectionWrite = {
+  deletions: 0,
+  digest: CommandDigestSchema.make('c'.repeat(64)),
+  operationId: AccessOperationIdSchema.make(fixedId(90)),
+  projectionToken: 'projected:1',
+  resumed: false,
+  scopeId: AccessScopeIdSchema.make(fixedId(2)),
+  touches: 1,
+  units: ['tenant'],
+  verified: true,
+};
+
+const unused = () => Effect.die('the release step never calls this method');
+
+const harness = Effect.gen(function* harness() {
+  const revisions: RecordRoleRevisionInput[] = [];
+  const reconciled: string[] = [];
+  let roles: readonly RoleWithRevision[] = [fullAccess, changedByPerson, manual];
+  let settingTenant = '';
+  const executor = yield* makeTestDatabase((statement, params) => {
+    if (statement.includes('set_config')) {
+      settingTenant = String(params[0]);
+      return Effect.succeed([{}]);
+    }
+    if (statement.includes("current_setting('ontos.tenant_id'")) {
+      return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: settingTenant }]);
+    }
+    if (statement.startsWith('select') && statement.includes('"core"."principals"')) {
+      return Effect.succeed([{ kind: 'system', status: 'active', workload: null }]);
+    }
+    return Effect.succeed([]);
+  });
+  const store: AccessChangesStoreService = {
+    loadPublishedCatalog: () => Effect.succeed(Option.some(newest)),
+    loadTenantChanges: () => Effect.sync(() => ({ decisions: [], items: [], revisions: [], roles })),
+    publishCatalog: unused,
+    recordAdoption: unused,
+    recordChangeItems: unused,
+    recordDecline: unused,
+    recordRole: unused,
+    recordRoleRevision: (input) =>
+      Effect.sync(() => {
+        revisions.push(input);
+        // The store keeps the successor `template`, so the next release finds the role unchanged.
+        roles = roles.map((role) =>
+          role.role.id === input.edit.roleId
+            ? {
+                ...role,
+                revision: { ...role.revision, catalogSnapshotId: input.catalogSnapshotId, cells: input.edit.cells },
+              }
+            : role,
+        );
+      }),
+    recordUndo: unused,
+  };
+  const loader: TenantIntentLoaderService = {
+    loadAuthorityCells: unused,
+    loadAuthorityCellsMany: unused,
+    loadConfigureBases: unused,
+    loadConnection: unused,
+    loadProjection: () => Effect.succeed(intent),
+    loadScope: unused,
+    loadTeamIds: unused,
+    loadTenantContextScopeId: unused,
+  };
+  const context = Context.make(AccessChangesStore, store).pipe(
+    Context.add(TenantIntentLoader, loader),
+    Context.add(AccessProjectionWriter, {
+      reconcileTenant: ({ scope }) => Effect.sync(() => reconciled.push(scope.tenantId)).pipe(Effect.as(projected)),
+    }),
+    Context.add(CoreDatabase, { executor }),
+  );
+  return { context, reconciled, revisions };
+});
+
+it.effect('gives the unchanged full-access role exactly the installed new capabilities, as the release actor', () =>
+  Effect.gen(function* fullAccessFollows() {
+    const { context, reconciled, revisions } = yield* harness;
+    const follow = followReleaseFullAccess(newest, [TENANT]).pipe(Effect.provideContext(context));
+    const report = yield* follow;
+
+    expect(report).toEqual([{ followed: 1, tenantId: TENANT }]);
+    expect(revisions).toHaveLength(1);
+    const [revision] = revisions;
+    expect(revision?.edit.roleId).toBe(fullAccess.role.id);
+    expect(revision?.followsTemplate).toBe(true);
+    expect(revision?.catalogSnapshotId).toBe(newest.id);
+    // Additions only: the new capability of the installed module, never the module the Tenant does not have.
+    expect(revision?.edit.removedCells).toEqual([]);
+    expect(revision?.edit.addedCells.map(({ capabilityKey }) => capabilityKey)).toEqual([NEW_KEY]);
+    // Audited as the Tenant's release actor, never a person.
+    expect(revision?.scope.principalId).toBe(PrincipalIdSchema.make(releaseActorId(TENANT)));
+    expect(revision?.scope.authMethod).toBe('system');
+    expect(reconciled).toEqual([TENANT]);
+    expect(releaseFullAccessLines(newest, report)).toEqual([
+      `[release-full-access] tenant ${TENANT}: release ${newest.id}, 1 full-access role(s) gained capabilities, access projection reconciled`,
+    ]);
+
+    // Idempotent: the role already holds the release's cells, so a second run writes no revision.
+    expect(yield* follow).toEqual([{ followed: 0, tenantId: TENANT }]);
+    expect(revisions).toHaveLength(1);
+    expect(reconciled).toEqual([TENANT, TENANT]);
+  }),
+);
+
+it('refuses a release that drops a capability of the newest one unless it declares the lineage', () => {
+  const dropping = release([entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] })], 3, 'c');
+  expect(droppedCapabilities(newest, dropping)).toEqual([OLD_KEY, NOT_INSTALLED_KEY]);
+  const renaming = release(
+    [
+      entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] }),
+      entry({ key: 'test.access.invoice.view', lineage: { renamedFrom: [OLD_KEY] }, moduleKey: installed }),
+      entry({ key: NOT_INSTALLED_KEY, moduleKey: 'test.other' }),
+    ],
+    4,
+    'd',
+  );
+  expect(droppedCapabilities(newest, renaming)).toEqual([]);
+  expect(droppedCapabilities(previous, newest)).toEqual([]);
+});
