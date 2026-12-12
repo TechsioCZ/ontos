@@ -17,8 +17,9 @@ it('reads a cgroup v2 CPU quota as whole cores and treats `max` and malformed va
   expect(parseCgroupCpuMax('')).toEqual(Option.none());
 });
 
-it('gives the owners every core but one, at least one and no more than memory allows, and the Shell two', () => {
-  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores).owners)).toEqual([1, 1, 2, 3, 3, 3]);
+it('gives the owners every core but one, at least one and no more than memory allows, and storefront search its set', () => {
+  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores).owners)).toEqual([1, 1, 2, 2, 2, 2]);
+  expect([1, 4, 64].map((cores) => httpProcessesFor(cores).search)).toEqual([4, 4, 4]);
   expect([1, 4, 64].map((cores) => httpProcessesFor(cores).shell)).toEqual([2, 2, 2]);
 });
 
@@ -42,7 +43,15 @@ it('sends each public request to the owner process with the fewest in flight, ti
 });
 
 it('keeps an owner process calls to its units in itself and spreads calls to the other set in turn', () => {
-  const layout = { ownerPorts: new Set([4102, 4200]), ownerProcesses: 2, shellPort: 3020, shellProcesses: 2 };
+  const layout = {
+    ownerPorts: new Set([4102, 4200]),
+    ownerProcesses: 2,
+    ownPorts: new Set([4102, 4200]),
+    searchPorts: new Set([4300]),
+    searchProcesses: 3,
+    shellPort: 3020,
+    shellProcesses: 2,
+  };
   const sent: (string | URL | undefined)[] = [];
   const dispatch = routingUnitCalls(unitCallRoute({ ...layout, ownProcess: 1 }))((options) => {
     sent.push(options.origin);
@@ -65,7 +74,13 @@ it('keeps an owner process calls to its units in itself and spreads calls to the
     'https://x.test',
     'http://127.0.0.1:5432',
   ]);
-  const shell = unitCallRoute({ ...layout, ownProcess: null });
+  const shell = unitCallRoute({ ...layout, ownPorts: new Set(), ownProcess: null });
   expect([shell(4102), shell(4200), shell(4102), shell(3020)]).toEqual([14_102, 24_200, 14_102, 13_020]);
+  // The storefront search set: its calls to its own units stay in it, other sets' units are spread in turn.
+  expect([shell(4300), shell(4300), shell(4300), shell(4300)]).toEqual([14_300, 24_300, 34_300, 14_300]);
+  const search = unitCallRoute({ ...layout, ownPorts: new Set([4300]), ownProcess: 2 });
+  expect([search(4300), search(4102), search(4200), search(4300)]).toEqual([34_300, 14_102, 24_200, 34_300]);
+  const owner = unitCallRoute({ ...layout, ownProcess: 0 });
+  expect([owner(4102), owner(4300), owner(4300)]).toEqual([14_102, 14_300, 24_300]);
   expect(loopbackPortOf('http://localhost:4102')).toBeUndefined();
 });

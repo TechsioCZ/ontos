@@ -18,6 +18,8 @@ import {
 } from './heap-limits.mts';
 import { withKeepAlive } from './http-keep-alive.mts';
 import {
+  MAX_OWNER_PROCESSES,
+  SEARCH_UNIT_IDS,
   httpProcessesFor,
   balanceProcesses,
   processPort,
@@ -1991,7 +1993,13 @@ export const hostApplication = <Failure, Requirements>(
   loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
   refusals: HostRefusalLog,
   drain: SupersedeDrain,
-  processes: { readonly owners: ProcessBalancer; readonly shell: ProcessBalancer },
+  processes: {
+    readonly owners: ProcessBalancer;
+    readonly search: ProcessBalancer;
+    /** The units the storefront search set serves, by their shared port. */
+    readonly searchPorts: ReadonlySet<number>;
+    readonly shell: ProcessBalancer;
+  },
 ) => {
   const forwardDispatcher = new Agent({
     bodyTimeout: 0,
@@ -2089,7 +2097,8 @@ export const hostApplication = <Failure, Requirements>(
               ),
         ),
       );
-    const set = unitPort === SHELL_PORT ? processes.shell : processes.owners;
+    const owned = processes.searchPorts.has(unitPort) ? processes.search : processes.owners;
+    const set = unitPort === SHELL_PORT ? processes.shell : owned;
     const serveHere = Effect.acquireUseRelease(
       Effect.sync(set.pick),
       (replica) => relayTo(processPort(unitPort, replica)),
@@ -2385,6 +2394,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const httpProcesses = httpProcessesFor(cores);
   const processBalancers = {
     owners: balanceProcesses(httpProcesses.owners),
+    search: balanceProcesses(httpProcesses.search),
+    searchPorts: new Set(units.flatMap(({ id, port }) => (SEARCH_UNIT_IDS.includes(id) ? [port] : []))),
     shell: balanceProcesses(httpProcesses.shell),
   };
   const publicScope = yield* Scope.make();
@@ -2425,25 +2436,32 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ),
     );
 
-  // Two sets of processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), and
-  // every owner together, so their shared dependencies load once. The owners take every core but one, the Shell one
-  // (http-processes.mts); a set's processes share the units' loopback ports, only the first runs background work, and
-  // each process also serves its units on its own ports, where the public port sends it its requests.
+  // Three sets of processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), the
+  // storefront search set (the Storefront API edge and Commerce Search) and every other owner together, so their shared
+  // dependencies load once (http-processes.mts); a set's processes share the units' loopback ports, only the first runs
+  // background work, and each process also serves its units on its own ports, where the public port sends it its
+  // requests.
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
+  const searchIds = ownerIds.filter((id) => SEARCH_UNIT_IDS.includes(id));
+  const otherOwnerIds = ownerIds.filter((id) => !SEARCH_UNIT_IDS.includes(id));
+  const searchProcesses = searchIds.length === 0 ? 0 : httpProcesses.search;
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
-  const replicaEnvironment = (replica: number, processes: number): ChildEnvironment => ({
+  // A process of the storefront search set holds a storefront search's two transactions for each search in flight, so
+  // it gets the share of an owner process of two rather than a quarter of the cap.
+  const replicaEnvironment = (replica: number, processes: number, poolShare = processes): ChildEnvironment => ({
     ONTOS_BACKGROUND_WORK: replica === 0 ? 'true' : 'false',
     ONTOS_HTTP_PROCESSES: String(processes),
     ONTOS_OWNER_PROCESSES: String(httpProcesses.owners),
     ONTOS_PROCESS_REPLICA: String(replica),
+    ONTOS_SEARCH_PROCESSES: String(Math.max(1, searchProcesses)),
     ONTOS_SHELL_PROCESSES: String(httpProcesses.shell),
     ...Option.match(containerPoolCap, {
       onNone: () => ({}),
-      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, processes)) }),
+      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, poolShare)) }),
     }),
   });
   yield* Console.log(
-    `[app-host] ${String(cores)} cores: ${String(httpProcesses.owners)} owner and ${String(httpProcesses.shell)} Shell processes`,
+    `[app-host] ${String(cores)} cores: ${String(httpProcesses.owners)} owner, ${String(searchProcesses)} storefront search and ${String(httpProcesses.shell)} Shell processes`,
   );
   const shellEnvironment = processEnvironment([SHELL_ID], ownerSecrets, {
     ...derived,
@@ -2464,12 +2482,12 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const callers = moduleCredentialCallersOf(ownerIds);
   // Recorded before any key is issued, so even a boot that fails right after issuing is named by the next one.
   const earlierBoots = yield* recordHostBoot(HOST_BOOT_RECORD, BOOT_ID);
-  const owners = yield* Effect.forEach(
+  const ownerProcesses = yield* Effect.forEach(
     replicasOf(httpProcesses.owners),
     (replica) =>
       makeCredentialHolder((channel) =>
         startUnitProcess(
-          ownerIds,
+          otherOwnerIds,
           runtime,
           { ...ownersEnvironment.environment, ...replicaEnvironment(replica, httpProcesses.owners) },
           memoryBytes,
@@ -2478,6 +2496,25 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ),
     { concurrency: 1 },
   );
+  const searchSet = yield* Effect.forEach(
+    replicasOf(searchProcesses),
+    (replica) =>
+      makeCredentialHolder((channel) =>
+        startUnitProcess(
+          searchIds,
+          runtime,
+          {
+            ...ownersEnvironment.environment,
+            ...replicaEnvironment(replica, searchProcesses, Math.min(searchProcesses, MAX_OWNER_PROCESSES)),
+          },
+          memoryBytes,
+          channel,
+        ),
+      ),
+    { concurrency: 1 },
+  );
+  // Every owner and storefront search process holds the keys of every hosted caller, as one owner process did.
+  const owners = [...ownerProcesses, ...searchSet];
   // The owners run in the host's scope, as the Shell does, so a stop closes the public port and lets its requests in
   // flight finish before they stop. Raced with the boot instead, they stopped at the stop signal itself (stage
   // 2026-11-27 02:52:24: HANDOVER CHANNEL LOST 0.6 ms after SIGTERM, half a second before the port began to close).
