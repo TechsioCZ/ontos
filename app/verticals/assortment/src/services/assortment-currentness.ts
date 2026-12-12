@@ -4,7 +4,6 @@ import type {
   OperationalScope,
   OwnerAuthorizationDecision,
   OwnerAuthorizationInput,
-  OwnerAuthorizationOutcome,
   OwnerAuthorizationOverlayService,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
@@ -350,23 +349,15 @@ type ProposedCurrentnessCheck = (
   transaction: ScopedTransactionExecutor,
   input: OwnerAuthorizationInput,
   target: AssortmentCurrentnessTarget,
-) => Effect.Effect<OwnerAuthorizationOutcome> | null;
-
-/** The refusal of a Rule or Binding whose Product Catalog decidedly does not hold as an ACTIVE Product. */
-export const PRODUCT_NOT_ACTIVE_REASON = 'deny.owner.product_not_active';
-
-/**
- * The refusal of every proposed Closed Boundary: its Counterparty subject has no owner currentness contract Party
- * Registry publishes, so no Boundary can be proven Current. A decided refusal, not a transient one.
- */
-export const BOUNDARY_SUBJECT_UNPROVABLE_REASON = 'deny.owner.boundary_subject_currentness_unpublished';
+) => Effect.Effect<OwnerAuthorizationDecision> | null;
 
 /** A proposed Product's currentness as the owner decision. */
-const productDecision = (currentness: ProposedProductCurrentness): OwnerAuthorizationOutcome => {
+const productDecision = (currentness: ProposedProductCurrentness): OwnerAuthorizationDecision => {
   if (currentness === 'current') {
     return 'allowed';
   }
-  return currentness === 'not_active' ? { decision: 'denied', reasons: [PRODUCT_NOT_ACTIVE_REASON] } : 'unavailable';
+  // A Product Catalog decidedly does not hold as ACTIVE is a refusal, never a transient unavailability.
+  return currentness === 'not_active' ? 'denied' : 'unavailable';
 };
 
 /** The owner's ordinary Current assessment of a target, used whenever no proposed-owner proof applies. */
@@ -406,10 +397,9 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       target.mode === 'create' &&
       operationKey === 'commerce.assortment.create-closed-assortment-boundary'
     ) {
-      return Effect.succeed<OwnerAuthorizationOutcome>({
-        decision: 'denied',
-        reasons: [BOUNDARY_SUBJECT_UNPROVABLE_REASON],
-      });
+      // No owner publishes the currentness of a Boundary's Counterparty subject, so no Boundary can be proven Current:
+      // a decided refusal, never a transient unavailability.
+      return Effect.succeed<OwnerAuthorizationDecision>('denied');
     }
     if (
       target.kind !== 'assortment_binding' ||
@@ -441,7 +431,7 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
         return 'unavailable' as const;
       }
       return productDecision(yield* product(scope, operationAt, selected.value));
-    }).pipe(Effect.orElseSucceed((): OwnerAuthorizationOutcome => 'unavailable'));
+    }).pipe(Effect.orElseSucceed((): OwnerAuthorizationDecision => 'unavailable'));
   };
   return check;
 });

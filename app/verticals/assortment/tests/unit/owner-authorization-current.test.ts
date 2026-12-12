@@ -13,7 +13,6 @@ import {
   assortmentOwnerAuthorizationOverlayLive,
   assortmentAuthorizationCurrentForTransaction,
   assortmentOwnerAuthorizationOverlay,
-  PRODUCT_NOT_ACTIVE_REASON,
 } from '../../src/services/assortment-currentness.ts';
 import {
   assortmentCurrentnessFacts,
@@ -763,7 +762,7 @@ const notActiveOwner = Layer.provide(
   ),
 );
 
-it.effect('refuses a Rule for a Product Catalog does not hold as ACTIVE, with the reason, never as unavailable', () =>
+it.effect('refuses a Rule for a Product Catalog does not hold as ACTIVE, never as unavailable', () =>
   Effect.gen(function* productNotActive() {
     const { legalEntityId: _, ...tenantScope } = scope;
     const overlay = yield* OwnerAuthorizationOverlay;
@@ -777,10 +776,7 @@ it.effect('refuses a Rule for a Product Catalog does not hold as ACTIVE, with th
     });
     const target = createRuleCurrentnessTarget(payload, tenantScope);
     const request = ownerInput(target, { operationKey: 'commerce.assortment.create-rule', scope: tenantScope });
-    expect(yield* overlay.authorize({ ...transaction([]), scope: tenantScope }, request)).toEqual({
-      decision: 'denied',
-      reasons: [PRODUCT_NOT_ACTIVE_REASON],
-    });
+    expect(yield* overlay.authorize({ ...transaction([]), scope: tenantScope }, request)).toBe('denied');
   }).pipe(Effect.provide(notActiveOwner)),
 );
 
