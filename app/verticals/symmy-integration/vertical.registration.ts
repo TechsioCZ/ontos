@@ -12,11 +12,13 @@ export const symmyIntegrationRegistration = defineVerticalRuntimeRegistration({
       // <generated-module-registration-apis>
       'symmy-company-routes': () => import('./src/api/symmy-company-routes-client.ts'),
       'symmy-company-stock-source': () => import('./src/api/symmy-company-stock-source-client.ts'),
+      'symmy-job-detail': () => import('./src/api/symmy-job-detail-client.ts'),
       'symmy-job-privacy-execution': () => import('./src/api/symmy-job-privacy-execution-client.ts'),
       'symmy-job-status': () => import('./src/api/symmy-job-status-client.ts'),
       'symmy-route-context': () => import('./src/api/symmy-route-context-client.ts'),
       'symmy-source-organization-facts': () => import('./src/api/symmy-source-organization-facts-client.ts'),
       'symmy-sync-admission': () => import('./src/api/symmy-sync-admission-client.ts'),
+      'symmy-sync-admission-detail': () => import('./src/api/symmy-sync-admission-detail-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {

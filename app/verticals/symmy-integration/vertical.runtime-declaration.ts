@@ -15,6 +15,8 @@ import { SymmyCompanyRoutesApi } from './shared/apis/symmy-company-routes.ts';
 import { symmyCompanyRoutesRead } from './src/api/symmy-company-routes.read.ts';
 import { SymmyCompanyStockSourceApi } from './shared/apis/symmy-company-stock-source.ts';
 import { symmyCompanyStockSourceRead } from './src/api/symmy-company-stock-source.read.ts';
+import { SymmyJobDetailApi } from './shared/apis/symmy-job-detail.ts';
+import { symmyJobDetailRead } from './src/api/symmy-job-detail.read.ts';
 import { SymmyJobPrivacyExecutionApi } from './shared/apis/symmy-job-privacy-execution.ts';
 import { symmyJobPrivacyExecutionRead } from './src/api/symmy-job-privacy-execution.read.ts';
 import { SymmyJobStatusApi } from './shared/apis/symmy-job-status.ts';
@@ -24,6 +26,8 @@ import { symmyRouteContextRead } from './src/api/symmy-route-context.read.ts';
 import { SymmySourceOrganizationFactsApi } from './shared/apis/symmy-source-organization-facts.ts';
 import { symmySourceOrganizationFactsRead } from './src/api/symmy-source-organization-facts.read.ts';
 import { SymmySyncAdmissionApi } from './shared/apis/symmy-sync-admission.ts';
+import { SymmySyncAdmissionDetailApi } from './shared/apis/symmy-sync-admission-detail.ts';
+import { symmySyncAdmissionDetailRead } from './src/api/symmy-sync-admission-detail.read.ts';
 import { symmySyncAdmissionRead } from './src/api/symmy-sync-admission.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
@@ -221,11 +225,13 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       // <generated-module-manifest-apis>
       'symmy-company-routes': SymmyCompanyRoutesApi,
       'symmy-company-stock-source': SymmyCompanyStockSourceApi,
+      'symmy-job-detail': SymmyJobDetailApi,
       'symmy-job-privacy-execution': SymmyJobPrivacyExecutionApi,
       'symmy-job-status': SymmyJobStatusApi,
       'symmy-route-context': SymmyRouteContextApi,
       'symmy-source-organization-facts': SymmySourceOrganizationFactsApi,
       'symmy-sync-admission': SymmySyncAdmissionApi,
+      'symmy-sync-admission-detail': SymmySyncAdmissionDetailApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -235,6 +241,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         operationKey: 'symmyCompanyRoutes.execute',
         registration: symmyCompanyRoutesRead,
       },
+      { apiKey: 'symmy-job-detail', operationKey: 'symmyJobDetail.execute', registration: symmyJobDetailRead },
       {
         apiKey: 'symmy-job-privacy-execution',
         operationKey: 'symmyJobPrivacyExecution.execute',
@@ -251,6 +258,11 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         apiKey: 'symmy-source-organization-facts',
         operationKey: 'symmySourceOrganizationFacts.execute',
         registration: symmySourceOrganizationFactsRead,
+      },
+      {
+        apiKey: 'symmy-sync-admission-detail',
+        operationKey: 'symmySyncAdmissionDetail.execute',
+        registration: symmySyncAdmissionDetailRead,
       },
       {
         apiKey: 'symmy-sync-admission',
@@ -373,10 +385,12 @@ export const symmyIntegrationRuntimeDeclaration: VerticalRuntimeRegistrationInpu
     // <generated-module-registration-reads>
     symmyCompanyRoutesRead,
     symmyCompanyStockSourceRead,
+    symmyJobDetailRead,
     symmyJobPrivacyExecutionRead,
     symmyJobStatusRead,
     symmyRouteContextRead,
     symmySourceOrganizationFactsRead,
+    symmySyncAdmissionDetailRead,
     symmySyncAdmissionRead,
     // </generated-module-registration-reads>
   ],

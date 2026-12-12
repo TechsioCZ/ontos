@@ -6,6 +6,7 @@ import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { importJobResourceDescriptor } from './shared/resources/import-job.ts';
 import { IntegrationRoutes } from './src/components/integration-routes.tsx';
+import { symmyIntegrationStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { syncAdmissionResourceDescriptor } from './shared/resources/sync-admission.ts';
 // </generated-module-manifest-imports>
 import { symmyIntegrationRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
@@ -53,38 +54,7 @@ export const symmyIntegrationManifest: OntosModuleManifestInput = defineOntosMod
     ],
     // OntOS Search adoption (F-4): blocked. Import jobs and sync admissions are readable only by the enrolled
     // integration principal that owns them, a visibility Core Access does not evaluate; no staff read exists.
-    staffSearch: [
-      {
-        declaration: {
-          dimensions: ['integration-principal', 'legal-entity', 'record-key'],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'optional',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['route-code', 'fixture-id'], secondary: [], title: 'job-id' },
-        unit: {
-          moduleId: importJobResourceDescriptor.owningModuleId,
-          resourceType: importJobResourceDescriptor.key,
-          writerModuleKey: importJobResourceDescriptor.owningModuleId,
-        },
-      },
-      {
-        declaration: {
-          dimensions: ['integration-principal', 'legal-entity', 'record-key'],
-          exactLookup: false,
-          fieldGrantsInexpressible: false,
-          legalEntityScope: 'optional',
-          searchable: true,
-        },
-        fields: { body: [], identifiers: ['route-key'], secondary: [], title: 'admission-id' },
-        unit: {
-          moduleId: syncAdmissionResourceDescriptor.owningModuleId,
-          resourceType: syncAdmissionResourceDescriptor.key,
-          writerModuleKey: syncAdmissionResourceDescriptor.owningModuleId,
-        },
-      },
-    ],
+    staffSearch: [...symmyIntegrationStaffSearchRegistrations],
   },
   registeredWorkloadCalls: symmyIntegrationRegisteredWorkloadCalls,
   // The Symmy job worker resolves the Tenant's one enrolled system Principal under this key (resolveEnrolled).
