@@ -570,6 +570,28 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
 
         // The same release again changes nothing.
         expect((yield* deploy).report).toEqual([{ followed: 0, tenantId: tenant.tenantId }]);
+        // A rollback to the bootstrap's release keeps the newest one: nothing is published or narrowed.
+        const rollback = yield* deployRelease(tenant, modules);
+        expect(rollback.release.id).toBe(release.id);
+        expect(rollback.report).toEqual([{ followed: 0, tenantId: tenant.tenantId }]);
+        // A new catalog that drops a capability without declaring its lineage is refused and publishes nothing.
+        const dropping: readonly AccessCatalogModule[] = [
+          {
+            descriptors: [
+              { accessDeclaration: noteRead, entrypoint: noteReadEntrypoint },
+              {
+                accessDeclaration: declaration(NOTE_ARCHIVE, 'action'),
+                entrypoint: entrypoint('desk.notes.note-archive', 'write'),
+              },
+            ],
+            moduleId: MODULE,
+          },
+        ];
+        const refused = yield* publishDeployedRelease(dropping).pipe(
+          Effect.provideContext(tenant.context),
+          Effect.flip,
+        );
+        expect(refused.reason).toContain(NOTE_DELETE);
       }),
     ),
   );
