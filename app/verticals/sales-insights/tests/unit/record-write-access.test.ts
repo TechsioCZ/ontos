@@ -1,6 +1,8 @@
 import type { ActionRegistration } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { makeTestBoundAccessGate } from '@app/core-runtime/testing/access-gate';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { SalesInsightsErrorSchema } from '../../shared/actions/apply-command.ts';
@@ -55,7 +57,8 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
     typeof SalesInsightsErrorSchema,
     typeof updateMetricAction.descriptor.domainEvents,
     Owner,
-    NonNullable<typeof updateMetricAction._services>
+    NonNullable<typeof updateMetricAction._services>,
+    CoreSearchStaffWriters
   >,
   command: (typeof SalesInsightsCommandPayloadSchema.Encoded)['command'],
 ) => {
@@ -113,7 +116,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
         expect(writes).toBe(1);
         expect(harness.snapshot().committed).toHaveLength(1);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
   it.effect(`${registration.descriptor.actionKey} never treats approval-only authority as a write`, () =>
     Effect.scoped(
@@ -135,7 +138,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
         expect(harness.snapshot().transactionCount).toBe(0);
         expect(harness.snapshot().committed).toEqual([]);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
   it.effect(`the former scope-wide dispatcher cannot bypass ${registration.descriptor.actionKey}`, () =>
     Effect.scoped(
@@ -156,7 +159,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
         expect(harness.snapshot().transactionCount).toBe(0);
         expect(harness.snapshot().committed).toEqual([]);
       }),
-    ),
+    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 };
 

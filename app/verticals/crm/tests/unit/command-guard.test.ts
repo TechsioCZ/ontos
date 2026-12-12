@@ -1,5 +1,6 @@
 import { crmRegistration } from '../../vertical.registration.ts';
 import { makeTestAccessGateLayers } from '@app/core-runtime/testing/access-gate';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Layer, Predicate, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -49,6 +50,7 @@ const request = {
 // its registered Policy and canonical capability questions before any owner write.
 const unused = () => Effect.die('Unexpected production-factory dependency');
 const unusedProductionServices = Layer.mergeAll(
+  UnrecordedStaffWritersLive,
   makeTestAccessGateLayers({
     spec: {
       answers: {

@@ -1,5 +1,6 @@
 import { bindActionTestServices } from '@app/core-runtime/testing/actions';
 import type { ActionTestHarnessOptions } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { Effect, Layer, Schema } from 'effect';
 import { HttpRouter, HttpServer } from 'effect/http';
 import { HttpApi, HttpApiBuilder } from 'effect/http-api';
@@ -95,7 +96,7 @@ export const makeFixture = (options: Pick<ActionTestHarnessOptions, 'access' | '
         ...options,
       },
     );
-    const requestContext = yield* Layer.build(gateway.requestLayer);
+    const requestContext = yield* Layer.build(Layer.merge(gateway.requestLayer, UnrecordedStaffWritersLive));
     const router = yield* Effect.acquireRelease(
       Effect.sync(() =>
         HttpRouter.toWebHandler(
