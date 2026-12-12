@@ -17,6 +17,26 @@ psqlq() { PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" --no-ps
 # (`zcli service log` of db18, which stays inside the project), for the ontos_runtime sessions opened after it is on
 # (the next deploy's). Statements of 40 ms or more, with buffers and row counts; `off` removes the role settings.
 read -r -a explain_words <<<"$(tail -n 1 "$(cd "$(dirname "$0")" && pwd)/diagnose-search.request")"
+# `staff search typogin`: the typo dictionary of OntOS Demo's staff corpus and the plan of its delete-key lookup, before
+# and after its GIN index's pending list is merged (gin_clean_pending_list, ordinary index maintenance).
+if [[ "${explain_words[2]:-}" == typogin ]]; then
+  psqlq -c "select n_live_tup, n_dead_tup, n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_del, last_autovacuum, last_vacuum,
+      pg_size_pretty(pg_relation_size('core.search_structured_typo_terms')) as heap,
+      pg_size_pretty(pg_relation_size('core.core_search_structured_typo_terms_gin')) as gin
+    from pg_stat_user_tables where schemaname = 'core' and relname = 'search_structured_typo_terms'"
+  typo_plan() {
+    psql "$DB_URL" --no-psqlrc -X -q -c "explain (analyze, buffers) select t.term from core.search_structured_typo_terms t,
+        (select tenant_id, scope_id, delete_keys as probe from core.search_structured_typo_terms
+          where tenant_id = (select tenant_id from core.tenants where slug = 'ontos-demo') and term like 'alfa%' limit 1) p
+        where t.tenant_id = p.tenant_id and t.scope_id = p.scope_id and t.doc_frequency > 0 and t.delete_keys && p.probe" |
+      sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<id>/g; s/\{[-0-9,]{40,}\}/{…}/g' | cut -c1-200
+  }
+  echo '### typo lookup plan (as is)'; typo_plan; typo_plan | tail -n 3
+  echo '### merged pending list pages'
+  psql "$DB_URL" --no-psqlrc -X -At -c "select gin_clean_pending_list('core.core_search_structured_typo_terms_gin'::regclass)"
+  echo '### typo lookup plan (pending list merged)'; typo_plan; typo_plan | tail -n 3
+  exit 0
+fi
 if [[ "${explain_words[2]:-}" == autoexplain ]]; then
   case "${explain_words[3]:-}" in
     on) psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -q \
