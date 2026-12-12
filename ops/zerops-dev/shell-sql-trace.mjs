@@ -48,6 +48,7 @@ const install = `(() => {
   const original = proto.write;
   const records = [];
   const names = new Map();
+  const fulls = new Map();
   const cstring = (buffer, at) => { const end = buffer.indexOf(0, at); return [buffer.toString('utf8', at, end), end + 1]; };
   const shape = (sql) => sql.replace(/\\s+/g, ' ').trim().slice(0, 160);
   proto.write = function tracedWrite(chunk, ...rest) {
@@ -60,16 +61,26 @@ const install = `(() => {
           const kind = String.fromCharCode(buffer[offset]);
           const length = buffer.readInt32BE(offset + 1);
           const body = offset + 5;
-          if (kind === 'Q') records.push([at, this.localPort, 'Q', shape(cstring(buffer, body)[0])]);
+          if (kind === 'Q') { const text = cstring(buffer, body)[0]; records.push([at, this.localPort, 'Q', shape(text), text, []]); }
           else if (kind === 'P') {
             const [name, next] = cstring(buffer, body);
-            const sql = shape(cstring(buffer, next)[0]);
-            if (name !== '') names.set(name, sql);
-            records.push([at, this.localPort, 'P', sql]);
+            const full = cstring(buffer, next)[0];
+            const sql = shape(full);
+            if (name !== '') { names.set(name, sql); fulls.set(name, full); }
+            records.push([at, this.localPort, 'P', sql, full, []]);
           } else if (kind === 'B') {
             const [, next] = cstring(buffer, body);
-            const statement = cstring(buffer, next)[0];
-            records.push([at, this.localPort, 'B', statement === '' ? '' : (names.get(statement) ?? '#' + statement)]);
+            const [statement, afterStatement] = cstring(buffer, next);
+            let at2 = afterStatement;
+            const formats = buffer.readInt16BE(at2); at2 += 2 + 2 * formats;
+            const count = buffer.readInt16BE(at2); at2 += 2;
+            const params = [];
+            for (let i = 0; i < count; i += 1) {
+              const size = buffer.readInt32BE(at2); at2 += 4;
+              params.push(size < 0 ? null : buffer.toString('utf8', at2, at2 + size)); at2 += Math.max(size, 0);
+            }
+            records.push([at, this.localPort, 'B', statement === '' ? '' : (names.get(statement) ?? '#' + statement),
+              statement === '' ? '' : (fulls.get(statement) ?? ''), params]);
           }
           offset += 1 + length;
         }
@@ -99,12 +110,28 @@ socket.close();
 
 // A statement is a Query, or a Bind (whose Parse, when sent, carries the text just before it).
 const statements = [];
-for (const [index, [at, port, kind, text]] of records.entries()) {
-  if (kind === 'Q') statements.push({ at, port, text });
+for (const [index, [at, port, kind, text, full, params]] of records.entries()) {
+  if (kind === 'Q') statements.push({ at, full, params, port, text });
   if (kind === 'B') {
     const previous = records[index - 1];
-    statements.push({ at, port, text: text !== '' ? text : previous?.[2] === 'P' ? previous[3] : '(unnamed)' });
+    const unnamed = previous?.[2] === 'P';
+    statements.push({
+      at,
+      full: full !== '' ? full : unnamed ? previous[4] : '',
+      params,
+      port,
+      text: text !== '' ? text : unnamed ? previous[3] : '(unnamed)',
+    });
   }
+}
+// The last staff search page transaction, whole, for a private EXPLAIN replay (never printed: it carries values).
+const pageAt = statements.findLastIndex(({ full }) => /^\s*with code as/u.test(full));
+if (pageAt >= 0) {
+  const { port } = statements[pageAt];
+  const own = statements.slice(0, pageAt + 1).filter((statement) => statement.port === port);
+  const opened = own.findLastIndex(({ full }) => /^\s*set transaction isolation/iu.test(full));
+  const transaction = own.slice(Math.max(opened, 0), own.length).map(({ full, params }) => ({ full, params }));
+  console.log(`capture ${Buffer.from(JSON.stringify(transaction)).toString('base64')}`);
 }
 const bursts = [];
 for (const statement of statements) {

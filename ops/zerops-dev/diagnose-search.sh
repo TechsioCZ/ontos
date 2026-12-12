@@ -145,6 +145,15 @@ wait "$tracer" || true
 echo '### SQL the Shell sent per traced full search'
 sort -k2 -n "$OUT/times-owner-full-traced.txt" | awk '{t[NR] = $2 * 1000} END {printf "owner-full-traced n=%d p50=%.0f max=%.0f ms\n", NR, t[int((NR + 1) / 2)], t[NR]}'
 sed -n '/^statements /,$p' "$OUT/trace.txt"
+# The plan of the last traced page statement, replayed in its own transaction as ontos_runtime and rolled back. The log
+# shows plan shapes, row counts, buffers and timings; identifiers and literals are masked.
+echo '### Plan of the traced staff search page statement'
+if node "$here/explain-replay.mjs" "$OUT/trace.txt" >"$OUT/replay.sql" 2>"$OUT/replay.err"; then
+  PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" --no-psqlrc -X -q -f "$OUT/replay.sql" 2>&1 |
+    sed -E "s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<id>/g; s/'[^']*'/'…'/g" | cut -c1-220 | head -n 160 || true
+else
+  cat "$OUT/replay.err"
+fi
 { printf "cat >/tmp/ontos-shell-profile.mjs <<'JS'\n"; cat "$here/shell-profile.mjs"; printf 'JS\n'
   printf 'rm -f /tmp/ontos-profile-stop\nnode /tmp/ontos-shell-profile.mjs %s /tmp/ontos-profile-stop /tmp/ontos-shell.cpuprofile\n' "$shell_pid"
 } | remote >"$OUT/profile.txt" 2>&1 &
