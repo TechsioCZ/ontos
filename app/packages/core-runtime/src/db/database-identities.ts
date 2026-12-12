@@ -3,7 +3,9 @@ import { Context, Layer, Option } from 'effect';
 import type { DatabaseIdentityEnrollment } from './database-identity-manifest.ts';
 
 export {
+  APPLICATION_ROLE_SETTINGS,
   BEARER_ASSERTION_ROLE_SETTINGS,
+  databaseRoleSettings,
   ASSORTMENT_REQUEST_IDENTITY,
   DatabaseIdentityEnrollmentError,
   defineDatabaseIdentityEnrollment,
