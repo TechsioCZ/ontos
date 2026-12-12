@@ -27,4 +27,6 @@ export type { UnassignTagActionClientOptions } from './unassign-tag-action-clien
 // <generated-module-api-client-exports>
 export { executeRecords, executeRecordsWithAuthorization } from './records-client.ts';
 export type { RecordsClientOptions } from './records-client.ts';
+export { executeTagDetail, executeTagDetailWithAuthorization } from './tag-detail-client.ts';
+export type { TagDetailClientOptions } from './tag-detail-client.ts';
 // </generated-module-api-client-exports>

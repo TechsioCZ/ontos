@@ -1,4 +1,8 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { tagStaffIndexUnit } from '../src/search/tag.staff-index.ts';
+import { TagStaffFirstBuildLive } from '../src/services/tag-staff-index.service.ts';
+import { taggingStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import {
   OwnerActionApprovalSchemaErrorLive,
   makeOwnerActionApproveHandler,
@@ -55,6 +59,7 @@ import { applyCommandActionApiLive } from './apply-command-action-server.ts';
 import { assignTagActionApiLive } from './assign-tag-action-server.ts';
 import { deleteTagActionApiLive } from './delete-tag-action-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
+import { tagDetailReadApiLive } from './tag-detail-read-server.ts';
 import { unassignTagActionApiLive } from './unassign-tag-action-server.ts';
 import { updateTagActionApiLive } from './update-tag-action-server.ts';
 
@@ -138,6 +143,20 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
   ),
 );
 
+/**
+ * Tagging's OntOS Search staff writers: every tag save writes the entries of the tags it changed in its own
+ * transaction, and the first build fills the unit Core provisioned, each as Tagging's own writer only.
+ */
+const tagStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: taggingStaffSearchDeployment,
+  writerModuleKey: tagStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Tag staff unit for every Tenant Core provisioned it in. */
+const tagStaffFirstBuildLive = TagStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, tagStaffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(taggingApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -152,6 +171,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   assignTagActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   deleteTagActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  tagDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   unassignTagActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   updateTagActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
@@ -164,6 +184,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(tagStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(tagStaffFirstBuildLive),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
 );
 

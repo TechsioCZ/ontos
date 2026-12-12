@@ -28,6 +28,7 @@ import { updateTagActionApiLive } from '../../api/update-tag-action-server.ts';
 import { deleteTagActionApiLive } from '../../api/delete-tag-action-server.ts';
 import { assignTagActionApiLive } from '../../api/assign-tag-action-server.ts';
 import { unassignTagActionApiLive } from '../../api/unassign-tag-action-server.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 export const registrations = [
   applyCommandAction,
@@ -81,7 +82,8 @@ export const makeFixture = (options: Pick<ActionTestHarnessOptions, 'access' | '
         ...options,
       },
     );
-    const requestContext = yield* Layer.build(gateway.requestLayer);
+    // The tag saves write staff entries nowhere: this fixture proves the HTTP boundary, not search.
+    const requestContext = yield* Layer.build(Layer.merge(gateway.requestLayer, UnrecordedStaffWritersLive));
     const router = yield* Effect.acquireRelease(
       Effect.sync(() =>
         HttpRouter.toWebHandler(

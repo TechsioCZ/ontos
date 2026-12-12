@@ -12,6 +12,7 @@ export const taggingRegistration = defineVerticalRuntimeRegistration({
       // <generated-module-registration-apis>
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       records: () => import('./src/api/records-client.ts'),
+      'tag-detail': () => import('./src/api/tag-detail-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {

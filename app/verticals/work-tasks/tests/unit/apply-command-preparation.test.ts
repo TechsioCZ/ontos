@@ -7,6 +7,11 @@ import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { workTasksRegistration } from '../../vertical.registration.ts';
 import { referenceTransportNotUsed } from '../support/reference-transport.ts';
 import { WorkReferenceVerifier, prepareWorkCommand } from '../../src/services/persistence.service.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
+/** One scoped owner run; its saves write staff entries nowhere (this suite proves access, not search). */
+const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 const principal = {
   authBindingId: '10000000-0000-4000-8000-000000000001',
@@ -22,7 +27,7 @@ const payload = Schema.decodeSync(ApplyCommandPayloadSchema)({
 });
 for (const access of ['denied', 'unavailable'] as const) {
   it.effect(`the registered canonical Action refuses ${access} before owner SQL`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const harness = yield* makeActionTestHarness({ access, ownerRegistration: workTasksRegistration });
         const failure = yield* harness.runtime
@@ -43,7 +48,7 @@ for (const access of ['denied', 'unavailable'] as const) {
   );
 }
 it.effect('cross-owner reference failure stops an admitted Action before SQL opens', () =>
-  Effect.scoped(
+  scopedOwnerRun(
     Effect.gen(function* test() {
       const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: workTasksRegistration });
       const withReference = yield* Schema.decodeEffect(ApplyCommandPayloadSchema)({

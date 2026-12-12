@@ -18,7 +18,7 @@ import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
@@ -33,7 +33,7 @@ import { workTasksManifest } from '../../vertical.manifest.ts';
 /*
  * The Task unit of the OntOS Search staff corpus on native PostgreSQL: Core's staff store and the Work row in one
  * database, every Work change made by Work Tasks' own persistence as the runtime role in a company transaction, and
- * every search asked through Core's production staff page. A Task is found by its title, its id prefix and its
+ * every search asked through Core's production staff page. A Task is found by its title and its title prefix, its id and its
  * inquiry's sender in the commit that files it; a change that rolls back leaves nothing to find. A staff member
  * without the Task read, one whose read admits only Tasks assigned to them, or one in another company finds nothing
  * and learns no count. A hidden Task leaves the corpus in the commit that hides it.
@@ -137,7 +137,7 @@ const makeWorkDatabase = Effect.fn('TaskStaffSearchPostgres.database')(function*
             unit: registration.unit,
           })),
   });
-  const request = (text: string, prefix: boolean): CoreSearchStructuredPageRequestInput => ({
+  const lexicalRequest = (text: string, prefix: boolean): CoreSearchStructuredPageRequestInput => ({
     binding: 'task-staff-search-postgres',
     counts: [],
     filters: [],
@@ -156,14 +156,21 @@ const makeWorkDatabase = Effect.fn('TaskStaffSearchPostgres.database')(function*
     profileFingerprint,
     unit: deployment.corpus,
   });
+  /** A typed word or prefix is a lexical request; a whole code is an exact code probe, as the Shell asks both. */
+  const request = (text: string, kind: 'code' | 'prefix' | 'word'): CoreSearchStructuredPageRequestInput => {
+    const lexical = lexicalRequest(text, kind === 'prefix');
+    return kind === 'code'
+      ? { ...Struct.omit(lexical, ['lexical']), codes: { compatibility: 'strict', probes: [text] } }
+      : lexical;
+  };
   /** The Task ids a staff member finds for `text` and the total they are told. */
   const search = (
     text: string,
     authorization: CoreSearchStaffAuthorization,
-    options: { readonly legalEntityId?: string; readonly prefix?: boolean } = {},
+    options: { readonly kind?: 'code' | 'prefix' | 'word'; readonly legalEntityId?: string } = {},
   ) =>
     corpus
-      .queryPage(request(text, options.prefix ?? false), authorization, {
+      .queryPage(request(text, options.kind ?? 'word'), authorization, {
         ...tenant,
         legalEntityId: options.legalEntityId ?? legalEntityId,
       })
@@ -223,7 +230,8 @@ describe('Task staff search on native PostgreSQL', () => {
       const found = { ids: [taskId], total: 1 };
       const nothing = { ids: [], total: 0 };
       expect(yield* database.search('Kryptonit', everyTask)).toEqual(found);
-      expect(yield* database.search(taskId.slice(0, 8), everyTask, { prefix: true })).toEqual(found);
+      expect(yield* database.search('Kryptoni', everyTask, { kind: 'prefix' })).toEqual(found);
+      expect(yield* database.search(taskId, everyTask, { kind: 'code' })).toEqual(found);
       expect(yield* database.search('Nováková', everyTask)).toEqual(found);
       expect(yield* database.search('Ztracené', everyTask)).toEqual(nothing);
 
@@ -232,14 +240,15 @@ describe('Task staff search on native PostgreSQL', () => {
       const assignedElsewhere = database.authorized(
         only({ _tag: 'AssignedTo', holder: { _tag: 'Principal', principalId: yield* nextId } }),
       );
-      for (const [text, prefix] of [
-        ['Kryptonit', false],
-        [taskId.slice(0, 8), true],
-        ['Nováková', false],
+      for (const [text, kind] of [
+        ['Kryptonit', 'word'],
+        ['Kryptoni', 'prefix'],
+        [taskId, 'code'],
+        ['Nováková', 'word'],
       ] as const) {
-        expect(yield* database.search(text, database.authorized(), { prefix })).toEqual(nothing);
-        expect(yield* database.search(text, assignedElsewhere, { prefix })).toEqual(nothing);
-        expect(yield* database.search(text, everyTask, { legalEntityId: database.otherLegalEntityId, prefix })).toEqual(
+        expect(yield* database.search(text, database.authorized(), { kind })).toEqual(nothing);
+        expect(yield* database.search(text, assignedElsewhere, { kind })).toEqual(nothing);
+        expect(yield* database.search(text, everyTask, { kind, legalEntityId: database.otherLegalEntityId })).toEqual(
           nothing,
         );
       }

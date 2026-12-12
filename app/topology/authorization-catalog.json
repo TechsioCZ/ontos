@@ -21860,6 +21860,34 @@
         },
         {
           "accessDeclaration": {
+            "key": "demo.tagging.tag.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "tagging",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.tagging.api.tag-detail",
+            "moduleKey": "demo.tagging",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.tagging.tag.unassign",
             "kind": "action",
             "modes": [

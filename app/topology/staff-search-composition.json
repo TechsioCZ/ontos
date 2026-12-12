@@ -1600,6 +1600,77 @@
       ]
     },
     {
+      "moduleId": "demo.tagging",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [
+              "tag-id"
+            ],
+            "secondary": [
+              "subject-kinds"
+            ],
+            "title": "name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.tagging.tag.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "tagging",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "name",
+                "gates": []
+              },
+              {
+                "field": "subject-kinds",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              },
+              {
+                "field": "tag-id",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.tagging.api.tag-detail"
+          },
+          "unit": {
+            "moduleId": "demo.tagging",
+            "resourceType": "demo.tagging.tag",
+            "writerModuleKey": "demo.tagging"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "demo.workforce",
       "staffSearch": [
         {

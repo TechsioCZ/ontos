@@ -5,6 +5,7 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { RecordsPage } from './src/routes/[lang]/nastaveni/stitky/page.tsx';
 import { TagControls } from './src/components/tag-controls.tsx';
+import { taggingStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { tagResourceDescriptor } from './shared/resources/tag.ts';
 // </generated-module-manifest-imports>
 import { taggingMcpContribution } from './shared/mcp/contribution.ts';
@@ -46,5 +47,6 @@ export const taggingManifest = defineOntosModuleManifest({
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...taggingStaffSearchRegistrations],
   },
 });

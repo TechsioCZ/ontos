@@ -7,6 +7,11 @@ import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { workforceRegistration } from '../../vertical.registration.ts';
 import { updateEmployeeAction } from '../../src/actions/update-employee.action.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
+/** One scoped owner run; its saves write staff entries nowhere (this suite proves access, not search). */
+const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '20000000-0000-4000-8000-000000000001';
@@ -44,7 +49,7 @@ const cases = [
 ] as const;
 for (const { command, registration } of cases) {
   it.effect(`${registration.descriptor.actionKey} authorizes exactly its command record in the trusted scope`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const payload = Schema.decodeSync(WorkforceCommandPayloadSchema)({ command, expectedRevision: 1 });
         const granted = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
@@ -111,7 +116,7 @@ for (const { command, registration } of cases) {
     ),
   );
   it.effect(`${registration.descriptor.actionKey} requires independent governing Read authority before writing`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const granted = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
         const denied = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'DENIED' } });
@@ -158,7 +163,7 @@ for (const { command, registration } of cases) {
     ),
   );
   it.effect(`${registration.descriptor.actionKey} never treats approval-only authority as a write`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const harness = yield* makeActionTestHarness({
           access: 'needs_approval',
@@ -180,7 +185,7 @@ for (const { command, registration } of cases) {
     ),
   );
   it.effect(`the former scope-wide dispatcher cannot bypass ${registration.descriptor.actionKey}`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* test() {
         const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: workforceRegistration });
         const failure = yield* harness.runtime
