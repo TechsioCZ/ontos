@@ -1,4 +1,5 @@
 import { ActionRuntime, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT } from '@app/party-registry-identity-contracts';
 import { DateTime, Effect, Predicate, Schema } from 'effect';
@@ -149,6 +150,7 @@ const fixtureOf = (input: FixtureInput = {}) =>
       ownerRegistration: partyRegistryBackendRegistration,
       services: [
         bindActionTestServices(enrollRetailCustomerAction, {
+          aliasCounterparty: () => Effect.void,
           add: (command) =>
             Effect.suspend((): ReturnType<AddContactPointServices['add']> => {
               calls.push(`add:${command.contactPoint.type}`);
@@ -212,7 +214,7 @@ const fixtureOf = (input: FixtureInput = {}) =>
           registration: enrollRetailCustomerAction,
           transport: { correlationId: 'retail-enrollment-atomic-runtime', idempotencyKey: 'retail-enrollment-once' },
         })
-        .pipe(Effect.provideService(ActionRuntime, harness.runtime));
+        .pipe(Effect.provideService(ActionRuntime, harness.runtime), withStubbedPersistenceStaffWriters);
     return { calls, contacts, harness, onboarding, run };
   });
 
@@ -225,7 +227,7 @@ it.effect('denies invalid native proof before onboarding, contacts or committed 
     expect(fixture.contacts).toEqual([]);
     expect(fixture.onboarding).toEqual([]);
     expect(fixture.harness.snapshot().committed).toEqual([]);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('derives the target from proof and commits onboarding, email and phone through one native Action', () =>
@@ -256,7 +258,7 @@ it.effect('derives the target from proof and commits onboarding, email and phone
       'party.registry.contact-point-added.v1',
     ]);
     expect(committed[0]?.evidence.outboxMessages).toHaveLength(4);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 it.effect('does not repeat onboarding or contacts on an identical idempotent replay', () =>
@@ -267,7 +269,7 @@ it.effect('does not repeat onboarding or contacts on an identical idempotent rep
     expect(Predicate.isTagged(yield* fixture.run().pipe(Effect.flip), 'ActionAlreadyCommitted')).toBe(true);
     expect(fixture.calls).toEqual(before);
     expect(fixture.harness.snapshot().committed).toHaveLength(1);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
 
 const contactFailures: readonly ('EMAIL' | 'PHONE')[] = ['EMAIL', 'PHONE'];
@@ -300,5 +302,5 @@ it.effect('reuses an exact retained contact without publishing another contact-a
       ),
     ).toHaveLength(1);
     expect(committed[0]?.evidence.outboxMessages).toHaveLength(3);
-  }),
+  }).pipe(withStubbedPersistenceStaffWriters),
 );
