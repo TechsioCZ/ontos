@@ -52,7 +52,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
 5. **Storefront search** (`storefront.mts`): a Storefront Client token from the Shell (`/auth/oauth2/token`,
    `client_credentials`); Catalog activates the run Product and Assortment publishes it on the registered storefront;
    then `POST /storefront/v1/product-searches`, `/searches` and `/search-suggestions` (`ontos-channel: B2C`) must name
-   it. A Catalog rename of its `cs-CZ` name must reach the serving lane (new word finds it, old word no longer does).
+   it. Before that, Catalog gives the run Variant a SKU `SKU-00<n>` and a GTIN, both guest lookup keys: while
+   the Product is unpublished no search by their start names it; once it is served, the SKU's start in lower case and past
+   its dash, and the GTIN's leading digits, find it in the listing and the suggestions. A Catalog rename of its `cs-CZ` name must reach the serving lane (new word finds it, old word no longer does).
    Each poll searches every second and reports its attempts, elapsed time and non-200 answers; the rename passes only
    when every answer meanwhile was HTTP 200. Then the run Category (the seed assigns the run Product to it) is renamed,
    a shared Catalog change: the listing must keep answering 200, dropping the affected Product while the runner

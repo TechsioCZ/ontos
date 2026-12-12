@@ -15,7 +15,14 @@ import {
 } from '../../verticals/assortment/shared/actions/policy-administration.ts';
 import { executeCreateApplicabilityBindingWithAuthorization } from '../../verticals/assortment/src/api/create-applicability-binding-action-client.ts';
 import { executeCreateRuleWithAuthorization } from '../../verticals/assortment/src/api/create-rule-action-client.ts';
+import { AssignSkuPayloadSchema } from '../../verticals/catalog/shared/actions/assign-sku.ts';
+import { ConfirmGtinPayloadSchema } from '../../verticals/catalog/shared/actions/confirm-gtin.ts';
+import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../../verticals/catalog/shared/actions/localized-facts.ts';
+import { validateGtin } from '../../verticals/catalog/shared/domain/commercial-code.ts';
+import { executeAssignSkuWithAuthorization } from '../../verticals/catalog/src/api/assign-sku-action-client.ts';
+import { executeConfirmGtinWithAuthorization } from '../../verticals/catalog/src/api/confirm-gtin-action-client.ts';
+import { executeGovernDiscoveryAuthorityWithAuthorization } from '../../verticals/catalog/src/api/govern-discovery-authority-action-client.ts';
 import { executeSetProductLocalizedFactsWithAuthorization } from '../../verticals/catalog/src/api/set-product-localized-facts-action-client.ts';
 import { describeFailure, ownerRefused } from '../search-local/outcomes.mts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
@@ -50,6 +57,7 @@ const CATALOG_MODULE = 'commerce.catalog';
 const CATALOG_PRODUCT = 'commerce.catalog.product';
 const RULE_STEP = 'storefront rule';
 const BINDING_STEP = 'storefront binding';
+const CATALOG = 'catalog';
 const isoNow = Clock.currentTimeMillis.pipe(Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))));
 const POLL_INTERVAL = Duration.seconds(1);
 const ROUTES = {
@@ -283,6 +291,98 @@ const withOwnerApiKey = <A, E, R>(
     return yield* publish(issued.secret).pipe(Effect.ensuring(revoke));
   });
 
+/** The run Variant's codes: a dashed SKU `SKU-00<n>` and a GS1-valid GTIN-13, both unique to the run. */
+interface RunCodes {
+  readonly gtin: string;
+  readonly sku: string;
+}
+
+const runCodes = (millis: number): RunCodes => {
+  const digits = String(millis).padStart(9, '0').slice(-9);
+  const stem = `859${digits}`;
+  const gtin =
+    ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+      .map((digit) => `${stem}${digit}`)
+      .find((code) => validateGtin(code).status === 'VALID') ?? `${stem}0`;
+  return { gtin, sku: `SKU-00${digits.slice(-7)}` };
+};
+
+/**
+ * Catalog: the run Variant gets a SKU and a confirmed GTIN, and both become guest lookup keys. A storefront finds a
+ * Product by a code only when Catalog grants that code LOOKUP for B2C guest discovery.
+ */
+const assignCodes = (runId: string, session: StaffSession, product: SeededProduct, codes: RunCodes) =>
+  Effect.gen(function* assign() {
+    const run = { runId };
+    const evidenceRef = `${OWNER_ACTOR}:${runId}`;
+    const target = { kind: 'VARIANT' as const, tenantId: session.tenantId, variantId: product.variantId };
+    yield* governedAction({
+      audience: CATALOG,
+      candidate: { code: codes.sku, evidenceRefs: [evidenceRef], expectedRevision: 0, reason: reason(run), target },
+      execute: executeAssignSkuWithAuthorization,
+      idempotencyKey: idempotencyKey(run, 'storefront sku'),
+      phase: PHASE,
+      schema: AssignSkuPayloadSchema,
+      session,
+      step: 'storefront sku',
+    });
+    const effectiveAt = yield* isoNow;
+    yield* governedAction({
+      audience: CATALOG,
+      candidate: {
+        attributionEvidenceRef: evidenceRef,
+        code: codes.gtin,
+        effectiveAt,
+        expectedRevision: 0,
+        reason: reason(run),
+        target,
+      },
+      execute: executeConfirmGtinWithAuthorization,
+      idempotencyKey: idempotencyKey(run, 'storefront gtin'),
+      phase: PHASE,
+      schema: ConfirmGtinPayloadSchema,
+      session,
+      step: 'storefront gtin',
+    });
+    return yield* governedAction({
+      audience: CATALOG,
+      candidate: {
+        changes: (['SKU', 'GTIN'] as const).map((field) => ({
+          decision: {
+            effectiveFrom: effectiveAt,
+            revision: 1,
+            state: 'GRANTED' as const,
+            target: {
+              field,
+              memberVariantId: product.variantId,
+              resourceId: product.variantId,
+              resourceType: 'commerce.catalog.variant',
+              scope: 'B2C_GUEST_DISCOVERY' as const,
+              tenantId: session.tenantId,
+            },
+            use: 'LOOKUP' as const,
+          },
+          evidenceRefs: [evidenceRef],
+          expectedRevision: 0,
+          kind: 'FIELD_GRANT' as const,
+        })),
+        reason: reason(run),
+      },
+      execute: executeGovernDiscoveryAuthorityWithAuthorization,
+      idempotencyKey: idempotencyKey(run, 'storefront code lookup'),
+      phase: PHASE,
+      schema: GovernDiscoveryAuthorityPayloadSchema,
+      session,
+      step: 'storefront code lookup',
+    });
+  });
+
+/** The typed starts of the run's codes: the SKU in lower case up to and past its dash, and the GTIN's leading digits. */
+const codePrefixes = (codes: RunCodes) => ({
+  gtin: codes.gtin.slice(0, 10),
+  sku: codes.sku.toLowerCase().slice(0, 11),
+});
+
 interface PollOutcome {
   readonly answer: Exchange;
   readonly attempts: number;
@@ -380,6 +480,72 @@ const recordPoll = (step: string, expected: string, query: string, outcome: Poll
     }),
   );
 
+type CodeSearch = readonly [StorefrontRoute, string];
+const hiddenSearches = (prefixes: ReturnType<typeof codePrefixes>): readonly CodeSearch[] => [
+  ['listing', prefixes.sku],
+  ['suggestions', prefixes.sku],
+  ['listing', prefixes.gtin],
+];
+const foundSearches = (prefixes: ReturnType<typeof codePrefixes>): readonly CodeSearch[] => [
+  ['listing', prefixes.sku],
+  ['suggestions', prefixes.sku],
+  ['full', prefixes.sku],
+  ['listing', prefixes.gtin],
+  ['suggestions', prefixes.gtin],
+];
+
+/** Each search by a code's start: the Product among the answer's products (`present`), or absent with HTTP 200. */
+const codeSearches = (
+  config: DevProofConfig,
+  client: StorefrontClient,
+  productId: string,
+  searches: readonly CodeSearch[],
+  present: boolean,
+  timeout: Duration.Duration,
+) =>
+  Effect.forEach(
+    searches,
+    ([route, query]) =>
+      Effect.gen(function* search() {
+        const holds = (ids: readonly string[]) => ids.includes(productId) === present;
+        const outcome = yield* pollRoute(config, client, route, query, holds, timeout);
+        yield* recordPoll(
+          present
+            ? `${route} finds the run Product by the start of its code "${query}"`
+            : `${route} never names the unpublished Product for "${query}"`,
+          present ? `${productId} among the products` : `${productId} absent, HTTP 200`,
+          query,
+          present ? outcome : { ...outcome, passes: outcome.passes && outcome.answer.status === 200 },
+        );
+      }),
+    { discard: true },
+  );
+
+/**
+ * Catalog gives the active, still unpublished run Variant its codes; no storefront search by their start may name the
+ * Product yet. A lane still catching up on the activation answers 503 meanwhile, so each search waits for its 200.
+ */
+const codesWhileUnpublished = (
+  config: DevProofConfig,
+  client: StorefrontClient,
+  run: { readonly runId: string; readonly session: StaffSession },
+  product: SeededProduct,
+  codes: RunCodes,
+  timeout: Duration.Duration,
+) =>
+  Effect.gen(function* unpublished() {
+    const coded = yield* ownerStep(
+      PHASE,
+      `catalog gives the run Variant SKU ${codes.sku} and GTIN ${codes.gtin}, both guest lookup keys`,
+      assignCodes(run.runId, run.session, product, codes),
+      () => ({ gtin: codes.gtin, sku: codes.sku, variantId: product.variantId }),
+    );
+    if (Option.isSome(coded)) {
+      yield* codeSearches(config, client, product.productId, hiddenSearches(codePrefixes(codes)), false, timeout);
+    }
+    return coded;
+  });
+
 export interface StorefrontProofInput {
   readonly actor: Option.Option<StaffSession>;
   readonly config: DevProofConfig;
@@ -433,6 +599,7 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     }
     const product = input.product.value;
     const session = input.actor.value;
+    const found = (productIds: readonly string[]) => productIds.includes(product.productId);
     const activated = yield* ownerStep(
       PHASE,
       `catalog activates product ${product.productId}`,
@@ -446,6 +613,18 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       }),
       (revision) => ({ revision, variantId: product.variantId }),
     );
+    const codes = runCodes(yield* Clock.currentTimeMillis);
+    // Catalog admits codes only on an active Variant: the Product is active now but not yet published.
+    const coded = Option.isNone(activated)
+      ? Option.none()
+      : yield* codesWhileUnpublished(
+          config,
+          client,
+          { runId: input.runId, session },
+          product,
+          codes,
+          input.freshnessTimeout,
+        );
     const published = Option.isNone(activated)
       ? Option.none()
       : yield* ownerStep(
@@ -461,7 +640,6 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     }
 
     // Freshness: from the publication to the first listing that names the Product by its word.
-    const found = (productIds: readonly string[]) => productIds.includes(product.productId);
     const fresh = yield* pollRoute(config, client, 'listing', product.marker, found, input.freshnessTimeout);
     yield* recordPoll(
       `listing finds the run Product "${product.marker}"`,
@@ -491,6 +669,18 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
       prefix,
       suggested,
     );
+
+    if (Option.isSome(coded)) {
+      // Codes are found by their start as they are typed: the SKU's in any case and up to its dash, the GTIN's digits.
+      yield* codeSearches(
+        config,
+        client,
+        product.productId,
+        foundSearches(codePrefixes(codes)),
+        true,
+        input.freshnessTimeout,
+      );
+    }
 
     // The catch-up window runs from the unapplied change, not from the seal: let the seal age past it first.
     if (Duration.isGreaterThan(input.sealAge, Duration.zero)) {
