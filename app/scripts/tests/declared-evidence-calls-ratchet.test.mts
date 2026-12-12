@@ -18,6 +18,7 @@ import { symmyIntegrationDeclaredEvidenceCalls } from '../../verticals/symmy-int
  */
 const PINNED_DECLARATIONS = [
   'commerce.assortment assortment.proposed-binding-scope-currentness',
+  'commerce.assortment assortment.proposed-counterparty-currentness',
   'commerce.assortment assortment.proposed-product-currentness',
   'commerce.assortment assortment.symmy-rule-fixture-owner-currentness',
   'commerce.customer-context commerce.counterparty-migration-correlation',
@@ -48,6 +49,7 @@ const PINNED_DECLARATIONS = [
 const PINNED_USES = [
   'verticals/assortment/src/adapters/assortment-fixture-owner-currentness.ts assortmentEvidenceCall.symmyRuleFixtureOwnerCurrentness 5',
   'verticals/assortment/src/adapters/assortment-proposed-owner-currentness.ts assortmentEvidenceCall.proposedBindingScopeCurrentness 1',
+  'verticals/assortment/src/adapters/assortment-proposed-owner-currentness.ts assortmentEvidenceCall.proposedCounterpartyCurrentness 1',
   'verticals/assortment/src/adapters/assortment-proposed-owner-currentness.ts assortmentEvidenceCall.proposedProductCurrentness 1',
   'verticals/commerce-customer-context/src/integrations/organization-business-eligibility.ts commerceCustomerContextEvidenceCall.organizationBusinessEligibility 2',
   'verticals/commerce-customer-context/src/integrations/organization-profile-ico-eligibility.ts commerceCustomerContextEvidenceCall.organizationProfileIcoEligibility 2',

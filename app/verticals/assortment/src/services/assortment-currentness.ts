@@ -8,6 +8,7 @@ import type {
   OwnerAuthorizationOverlayService,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
+import type { CreateClosedAssortmentBoundaryPayload } from '../../shared/actions/boundary-administration.ts';
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
 import { ruleRetirementFacts, ruleRevisions } from '../database/schema.ts';
 import { and, eq } from 'drizzle-orm';
@@ -20,6 +21,7 @@ import type {
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { assortmentConfigurationReadSourceForScope } from './governed-configuration-read.service.ts';
 import { AssortmentProposedOwnerCurrentness } from './assortment-proposed-owner-currentness.ts';
+import type { CounterpartyNotCurrentReason } from '@app/party-registry/apis/counterparty-current';
 import type { ProposedProductCurrentness } from './assortment-proposed-owner-currentness.ts';
 import { importSymmyRuleActionKey } from './symmy-rule-fixture-enrollment.ts';
 
@@ -213,8 +215,8 @@ const boundaryReplacementCurrentness = (
   operationAt: DateTime.Utc,
   target: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_boundary'; readonly mode: 'replace' }>,
 ): Effect.Effect<AssortmentAuthorizationCurrentResult> =>
-  // The old Boundary must still be live and the replacement Boundary needs the owner-evidence contract
-  // that does not exist yet, so a replacement stays unavailable exactly as before.
+  // The old Boundary must still be live, and the replacement carries no proposed Boundary for Party Registry and
+  // Catalog to prove, so a replacement stays unavailable exactly as before.
   Effect.all(
     [
       configurationCurrentness(transaction, scope, operationAt, target.boundary),
@@ -356,10 +358,45 @@ type ProposedCurrentnessCheck = (
 export const PRODUCT_NOT_ACTIVE_REASON = 'deny.owner.product_not_active';
 
 /**
- * The refusal of every proposed Closed Boundary: its Counterparty subject has no owner currentness contract Party
- * Registry publishes, so no Boundary can be proven Current. A decided refusal, not a transient one.
+ * The refusal of a Closed Boundary for a Retail Customer Profile: Customer Context publishes no profile currentness, so
+ * such a Boundary can never be proven Current. A decided refusal, not a transient one.
  */
 export const BOUNDARY_SUBJECT_UNPROVABLE_REASON = 'deny.owner.boundary_subject_currentness_unpublished';
+
+/** The refusal of a Closed Boundary whose Counterparty Party Registry decides is not Current, named by its reason. */
+export const boundaryCounterpartyNotCurrentReason = (reason: CounterpartyNotCurrentReason) =>
+  `deny.owner.boundary_counterparty_${reason.toLowerCase()}`;
+
+/** The Boundary a create-boundary Action proposes, when its fingerprinted proposal travelled with the owner facts. */
+const proposedBoundary = (
+  operationKey: string,
+  target: AssortmentCurrentnessTarget,
+): CreateClosedAssortmentBoundaryPayload | undefined =>
+  target.kind === 'assortment_boundary' &&
+  target.mode === 'create' &&
+  operationKey === 'commerce.assortment.create-closed-assortment-boundary'
+    ? target.proposal
+    : undefined;
+
+/** The Boundary names the selected company as seller on an OntOS sales channel. */
+const boundaryScopeIsOwnCompany = (
+  commercialScope: CreateClosedAssortmentBoundaryPayload['commercialScope'],
+  scope: OperationalScope,
+): boolean => {
+  const { channelRef, sellingLegalEntityRef } = commercialScope;
+  return (
+    scope.legalEntityId !== undefined &&
+    sellingLegalEntityRef.resourceId === scope.legalEntityId &&
+    sellingLegalEntityRef.tenantId === scope.tenantId &&
+    ((sellingLegalEntityRef.moduleId === 'core.identity' &&
+      sellingLegalEntityRef.resourceType === 'core.identity.legal-entity') ||
+      (sellingLegalEntityRef.moduleId === 'party.registry' &&
+        sellingLegalEntityRef.resourceType === 'party.registry.legal-entity')) &&
+    channelRef.moduleId === 'commerce.channel' &&
+    channelRef.resourceType === 'commerce.channel.channel' &&
+    channelRef.tenantId === scope.tenantId
+  );
+};
 
 /** A proposed Product's currentness as the owner decision. */
 const productDecision = (currentness: ProposedProductCurrentness): OwnerAuthorizationOutcome => {
@@ -380,7 +417,50 @@ const ordinaryOwnerDecision = (
     .pipe(Effect.map((result) => ownerDecisionFor(result.status)));
 
 const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
-  const { bindingScope, product } = yield* AssortmentProposedOwnerCurrentness;
+  const { bindingScope, counterparty, product } = yield* AssortmentProposedOwnerCurrentness;
+  /**
+   * A Boundary is Current when its Counterparty is a Current Counterparty of the selected company (Party Registry) and
+   * every Product it admits is ACTIVE (Catalog). A decided refusal of either owner refuses the Boundary.
+   */
+  const boundaryDecision = (input: OwnerAuthorizationInput, proposal: CreateClosedAssortmentBoundaryPayload) =>
+    Effect.gen(function* proveProposedBoundary() {
+      const { operationAt, scope } = input;
+      const { commercialScope, subject } = proposal;
+      if (subject.kind !== 'COUNTERPARTY') {
+        return { decision: 'denied', reasons: [BOUNDARY_SUBJECT_UNPROVABLE_REASON] } as const;
+      }
+      // Only Party Registry and Catalog publish what a Boundary names; a Market or storefront scope stays unproven.
+      if (
+        !boundaryScopeIsOwnCompany(commercialScope, scope) ||
+        commercialScope.commerceMarketRef !== undefined ||
+        commercialScope.storefrontRef !== undefined
+      ) {
+        return 'unavailable' as const;
+      }
+      const subjectCurrentness = yield* counterparty(scope, subject.counterpartyRef);
+      if (subjectCurrentness.status !== 'current') {
+        return subjectCurrentness.status === 'not_current'
+          ? ({
+              decision: 'denied',
+              reasons: [boundaryCounterpartyNotCurrentReason(subjectCurrentness.reason)],
+            } as const)
+          : ('unavailable' as const);
+      }
+      // Catalog publishes the currentness of a Product only, never of a Category, Variant or Package Option.
+      const admitted = yield* Effect.forEach(
+        proposal.admissionSet.entries,
+        (entry): Effect.Effect<OwnerAuthorizationOutcome> =>
+          entry.kind === 'PRODUCT'
+            ? product(scope, operationAt, entry.productRef).pipe(Effect.map(productDecision))
+            : Effect.succeed(entry.kind === 'ALL' ? 'allowed' : 'unavailable'),
+        { concurrency: 1 },
+      );
+      return (
+        admitted.find((decision) => decision !== 'allowed' && decision !== 'unavailable') ??
+        admitted.find((decision) => decision !== 'allowed') ??
+        'allowed'
+      );
+    }).pipe(Effect.orElseSucceed((): OwnerAuthorizationOutcome => 'unavailable'));
   const check: ProposedCurrentnessCheck = (transaction, input, target) => {
     const { operation, operationAt, operationKey, scope } = input;
     if (operation !== 'action') {
@@ -401,15 +481,9 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       }
       return product(scope, operationAt, proposal.selector.productRef).pipe(Effect.map(productDecision));
     }
-    if (
-      target.kind === 'assortment_boundary' &&
-      target.mode === 'create' &&
-      operationKey === 'commerce.assortment.create-closed-assortment-boundary'
-    ) {
-      return Effect.succeed<OwnerAuthorizationOutcome>({
-        decision: 'denied',
-        reasons: [BOUNDARY_SUBJECT_UNPROVABLE_REASON],
-      });
+    const boundary = proposedBoundary(operationKey, target);
+    if (boundary !== undefined) {
+      return boundaryDecision(input, boundary);
     }
     if (
       target.kind !== 'assortment_binding' ||
