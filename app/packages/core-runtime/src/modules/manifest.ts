@@ -29,7 +29,12 @@ import { OntosRegisteredWorkloadCallsSchema } from './registered-workload-calls.
 import type { OntosRegisteredWorkloadCallInput } from './registered-workload-calls.ts';
 import type { OntosMcpContributionInput } from './mcp-contribution.ts';
 import { ModuleEntrypointSchema } from './module-entrypoint.ts';
-import { OntosShellContributionsSchema, validateShellContributions } from './shell-contribution.ts';
+import {
+  OntosShellContributionsSchema,
+  ShellRecordPageSchema,
+  shellRecordPageIssue,
+  validateShellContributions,
+} from './shell-contribution.ts';
 import { LEGAL_ENTITY_SCOPES } from '../operations/legal-entity-scope.ts';
 import { CORE_SEARCH_STAFF_OWNER_FUNCTION_PATTERN, CoreSearchStaffUnitSchema } from '../search/foundation/contracts.ts';
 import type { OntosShellContributions } from './shell-contribution.ts';
@@ -148,6 +153,8 @@ export const OntosResourceTypeSchema = Schema.Struct({
   key: OntosModuleIdSchema,
   label: nonEmptyString,
   owningModuleId: OntosModuleIdSchema,
+  /** Where one of its records opens; every type a staff search unit finds declares it. */
+  recordPage: Schema.optionalKey(ShellRecordPageSchema),
 });
 
 export const OntosPublicEventContractSchema = Schema.Struct({
@@ -1266,6 +1273,16 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
     resourceTypeKeys: resourceSet,
     searchKeys: new Set(search.map(({ key }) => key)),
   });
+
+  for (const resource of resources) {
+    const issue =
+      resource.recordPage === undefined
+        ? undefined
+        : shellRecordPageIssue(resource.recordPage, shellContributions.pages);
+    if (issue !== undefined) {
+      throw invalidManifest(`resource type ${resource.key} ${issue}`);
+    }
+  }
 
   const publicSurface = {
     ...input.publicSurface,

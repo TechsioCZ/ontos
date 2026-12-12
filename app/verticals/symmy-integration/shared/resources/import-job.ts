@@ -27,4 +27,5 @@ export const importJobResourceDescriptor = {
   key: 'integration.symmy.import-job',
   label: 'Import Job',
   owningModuleId: 'integration.symmy',
+  recordPage: { none: 'Symmy has no Shell page for an import job yet.' },
 } as const satisfies OntosResourceType;

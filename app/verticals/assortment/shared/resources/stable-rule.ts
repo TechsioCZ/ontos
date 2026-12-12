@@ -18,4 +18,5 @@ export const stableRuleResourceDescriptor = {
   key: 'commerce.assortment.stable-rule',
   label: 'Stable Rule',
   owningModuleId: 'commerce.assortment',
+  recordPage: { none: 'Assortment has no Shell page for a rule yet.' },
 } as const satisfies OntosResourceType;

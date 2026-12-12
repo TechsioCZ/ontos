@@ -29,4 +29,5 @@ export const privacyNoticeVersionResourceDescriptor = {
   key: 'privacy.core.privacy-notice-version',
   label: 'Privacy Notice Version',
   owningModuleId: 'privacy.core',
+  recordPage: { none: 'Privacy has no Shell page for a privacy notice version yet.' },
 } as const satisfies OntosResourceType;
