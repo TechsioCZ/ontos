@@ -1463,6 +1463,7 @@
           "apps/shell-super-app/src/api/vertical-clients.ts",
           "apps/shell-super-app/src/routes/**/*.{ts,tsx}",
           "packages/core-runtime/src/install/action-authorization-provisioning.ts",
+          "packages/storefront-runtime/src/index.ts",
           "verticals/party-registry/src/auth/gateway-assertion-redemption-runtime.ts",
           "verticals/party-registry/api/auth/action-principal.ts",
           "verticals/party-registry/src/db/client.ts",
@@ -1526,6 +1527,86 @@
         "env": null,
         "files": [
           "scripts/scaffolding/action-http/scaffold.mts"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "react-doctor/no-dynamic-import-path": "allow"
+        }
+      },
+      {
+        "env": null,
+        "files": [
+          "verticals/facility-operations/src/ui/pdf-preview.tsx"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "react-doctor/no-ref-current-in-render": "allow"
+        }
+      },
+      {
+        "env": null,
+        "files": [
+          "scripts/**",
+          "verticals/*/scripts/**",
+          "packages/*/scripts/**"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "react-doctor/js-cache-property-access": "allow",
+          "react-doctor/js-combine-iterations": "allow",
+          "react-doctor/js-index-maps": "allow",
+          "react-doctor/no-barrel-import": "allow"
+        }
+      },
+      {
+        "env": null,
+        "files": [
+          "n1-storefront/src/ontos/*-http.ts"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "react-doctor/no-unguarded-throwing-parse-call": "allow"
+        }
+      },
+      {
+        "env": null,
+        "files": [
+          "verticals/crm/src/routes/**/crm/prehled-prodeju/report-format.ts",
+          "verticals/facility-operations/src/ui/documents-kit.tsx",
+          "verticals/facility-operations/src/ui/finance-files.tsx",
+          "verticals/facility-operations/src/ui/ops-agenda/ui-bits.tsx",
+          "verticals/facility-operations/src/ui/use-agenda.ts",
+          "verticals/finance-billing/src/routes/**/finance/finance-ui.tsx",
+          "verticals/finance-billing/src/routes/**/finance/invoice-reminder-form.tsx",
+          "verticals/merchandise/src/routes/**/provoz/produkty/product-image-gallery-draft.ts",
+          "verticals/merchandise/src/routes/**/provoz/produkty/product-image-prepare.ts",
+          "verticals/merchandise/src/routes/**/provoz/produkty/product-image-source.ts"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "react-doctor/no-create-object-url-without-revoke": "allow"
+        }
+      },
+      {
+        "env": null,
+        "files": [
+          "verticals/commerce-customer-context/src/api/pricing-purchase-context-verification.read.ts"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "anti-slop-effect/no-service-constructor-imports": "allow"
+        }
+      },
+      {
+        "env": null,
+        "files": [
+          "scripts/demo/mcp-oauth-e2e/browser.mts"
         ],
         "globals": null,
         "plugins": null,
@@ -1663,18 +1744,6 @@
       {
         "env": null,
         "files": [
-          "packages/core-runtime/tests/integration/search-derived-stamp-sweep.test.ts",
-          "packages/core-runtime/tests/integration/search-indexed-query.test.ts"
-        ],
-        "globals": null,
-        "plugins": null,
-        "rules": {
-          "anti-slop/no-reflect-get": "allow"
-        }
-      },
-      {
-        "env": null,
-        "files": [
           "apps/shell-super-app/api/auth/cimd-transport.workerd.ts",
           "apps/shell-super-app/api/auth/oauth-server/forward.ts"
         ],
@@ -1777,6 +1846,7 @@
             "apps/*/api/index.ts",
             "verticals/*/api/index.ts",
             "packages/core-runtime/src/outbox/process.ts",
+            "packages/shared-contracts/src/page-data.ts",
             "packages/shared-contracts/tooling/modern-config.ts"
           ]
         }
