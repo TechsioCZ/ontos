@@ -29,8 +29,10 @@
  * container's ceiling: three owner processes (about 1.9 GiB each), two Shell processes (about 0.5 GiB each, so staff
  * search gets a second one), the Outbox host and this host took about 7.2 GiB. Two owner processes and four of the
  * storefront search set (below) replaced the three owner processes: about 7.0 GiB (owners 1.7-1.8 GiB each, storefront
- * search about 0.45 GiB each). With the app's 8 dedicated cores (same approval) a fifth storefront search process takes
- * a core of its own, about 7.5 GiB in all.
+ * search about 0.45 GiB each at rest). A fifth storefront search process with the app's 8 dedicated cores (same
+ * approval) was OOM-killed twice within two minutes of 50 storefront searches in flight (2026-12-12 21:37 and 21:39,
+ * 8.00 of 8.00 GiB granted): under load the search processes grow well past their resting size, so the set stays at
+ * four.
  */
 import os from 'node:os';
 
@@ -47,7 +49,7 @@ import { Effect, FileSystem, Option } from 'effect';
 export const SEARCH_UNIT_IDS: readonly string[] = ['commerce-storefront-api', 'commerce-search'];
 /** Owner, storefront search and Shell processes that fit the DEV container's 8 GiB floor (see above). */
 export const MAX_OWNER_PROCESSES = 2;
-export const SEARCH_PROCESSES = 5;
+export const SEARCH_PROCESSES = 4;
 export const SHELL_PROCESSES = 2;
 
 /** cgroup v2 `cpu.max`: `<quota> <period>` in microseconds, or `max <period>` (no quota). */

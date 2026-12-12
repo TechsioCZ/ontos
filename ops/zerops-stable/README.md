@@ -45,8 +45,9 @@ to 4 with `swapEnabled: true` in `../zerops-dev/resources.mjs` and the process c
 **For current testing; revert when capacity work ends.** On 2026-12-12 the owner also approved holding the DEV app at
 its 8 dedicated cores (`minResource.cpuCoreCount` and `startCpuCoreCount` 8, from 4) for storefront search capacity
 testing: at 4 cores the storefront search processes were CPU-starved under 50 searches in flight and autoscaling did not
-add cores. The app now runs two owner processes, five storefront search processes (the Storefront API edge and Commerce
-Search) and two Shell processes (`app/scripts/zerops/http-processes.mts`, about 7.5 GiB of RSS). To revert, set both
+add cores. The app now runs two owner processes, four storefront search processes (the Storefront API edge and Commerce
+Search) and two Shell processes (`app/scripts/zerops/http-processes.mts`, about 7 GiB of RSS at rest; a fifth storefront
+search process was OOM-killed under load). To revert, set both
 core counts back to 4 in `../zerops-dev/resources.mjs`, then the memory floor and process counts as above.
 
 Explicit power operations share the deployment queue (`cancel-in-progress: false`):
