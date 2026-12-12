@@ -1503,6 +1503,7 @@ it.live(
           'contact-point-counterparty-link-read-server.ts',
           'contact-point-original-email-read-server.ts',
           'counterparties-search-server.ts',
+          'counterparty-current-read-server.ts',
           'counterparty-identities-read-server.ts',
           'counterparty-migration-correlation-read-server.ts',
           'counterparty-organization-ico-facts-read-server.ts',
@@ -1542,62 +1543,75 @@ it.live(
           'source-person-admission-read-server.ts',
           'source-profile-export-read-server.ts',
         ]);
-        yield* Effect.all(
-          serverNames.map(
-            Effect.fn(function* compareLiveTransport(serverName) {
-              const search = serverName.endsWith('-search-server.ts');
-              const suffix = search ? 'search' : 'read';
-              const name = serverName.slice(0, -`-${suffix}-server.ts`.length);
-              const camel = name.replaceAll(/-(?<letter>[a-z])/gu, (_, letter: string) => letter.toUpperCase());
-              const pascal = `${camel.charAt(0).toUpperCase()}${camel.slice(1)}`;
-              const fixtureNameValue = search ? 'inventory-items' : 'resource-detail';
-              const fixtureCamel = search ? 'inventoryItems' : 'resourceDetail';
-              const fixturePascal = search ? 'InventoryItems' : 'ResourceDetail';
-              const clientName = `${name}${search ? '-search' : ''}-client.ts`;
-              const normalize = (source: string): string =>
-                compactGovernedSource(
-                  source
-                    .replaceAll(`/${name}`, `/${fixtureNameValue}`)
-                    .replaceAll(pascal, fixturePascal)
-                    .replaceAll(camel, fixtureCamel)
-                    .replaceAll(`${fixturePascal}SearchClientOptions`, `${fixturePascal}ClientOptions`)
-                    .replaceAll('partyRegistryApi', 'fixtureApi')
-                    .replaceAll('/party-registry-api', inventoryApiBaseUrl),
-                );
-              const expectedServer = yield* readFixtureFile(
-                fixture.root,
-                `verticals/inventory-stock/api/${fixtureNameValue}-${suffix}-server.ts`,
-              );
-              const expectedClient = yield* readFixtureFile(
-                fixture.root,
-                `verticals/inventory-stock/src/api/${fixtureNameValue}${search ? '-search' : ''}-client.ts`,
-              );
-              const liveServer = yield* Effect.promise(() => readFile(path.join(owner, 'api', serverName), 'utf-8'));
-              if (name === 'retail-customer-profile') {
-                // Domain mapping is owner-adaptable; the generated authentication, problems,
-                // registration and HTTP handler composition must still match the scaffold.
-                expect(governedProblemsSource(expectedServer)).not.toBe('');
-                expect(normalize(governedProblemsSource(liveServer))).toBe(
-                  compactGovernedSource(governedProblemsSource(expectedServer)),
-                );
-                expect(liveServer).toContain('mapDomainError: mapRetailCustomerProfileDomainError,');
-                expect(
-                  normalize(
-                    liveServer
-                      .slice(liveServer.indexOf('export const '))
-                      .replace('mapDomainError: mapRetailCustomerProfileDomainError,', ''),
-                  ),
-                  serverName,
-                ).toBe(compactGovernedSource(expectedServer.slice(expectedServer.indexOf('export const '))));
-              } else {
-                expect(normalize(liveServer), serverName).toBe(compactGovernedSource(expectedServer));
-              }
-              expect(
-                normalize(yield* Effect.promise(() => readFile(path.join(owner, 'src/api', clientName), 'utf-8'))),
-                clientName,
-              ).toBe(compactGovernedSource(expectedClient));
-            }),
+        // A read Party Registry publishes in its contracts package keeps its contract and client there, as Catalog's do.
+        const publishedApis: unknown = JSON.parse(
+          yield* Effect.promise(() =>
+            readFile(path.join(appRoot, 'packages/party-registry-contracts/package.json'), 'utf-8'),
           ),
+        );
+        const published = new Set(
+          Schema.decodeUnknownSync(
+            Schema.Struct({ ontosContractOwner: Schema.Struct({ moduleApis: Schema.Array(Schema.String) }) }),
+          )(publishedApis).ontosContractOwner.moduleApis.map((api) => `${api}-read-server.ts`),
+        );
+        yield* Effect.all(
+          serverNames
+            .filter((serverName) => !published.has(serverName))
+            .map(
+              Effect.fn(function* compareLiveTransport(serverName) {
+                const search = serverName.endsWith('-search-server.ts');
+                const suffix = search ? 'search' : 'read';
+                const name = serverName.slice(0, -`-${suffix}-server.ts`.length);
+                const camel = name.replaceAll(/-(?<letter>[a-z])/gu, (_, letter: string) => letter.toUpperCase());
+                const pascal = `${camel.charAt(0).toUpperCase()}${camel.slice(1)}`;
+                const fixtureNameValue = search ? 'inventory-items' : 'resource-detail';
+                const fixtureCamel = search ? 'inventoryItems' : 'resourceDetail';
+                const fixturePascal = search ? 'InventoryItems' : 'ResourceDetail';
+                const clientName = `${name}${search ? '-search' : ''}-client.ts`;
+                const normalize = (source: string): string =>
+                  compactGovernedSource(
+                    source
+                      .replaceAll(`/${name}`, `/${fixtureNameValue}`)
+                      .replaceAll(pascal, fixturePascal)
+                      .replaceAll(camel, fixtureCamel)
+                      .replaceAll(`${fixturePascal}SearchClientOptions`, `${fixturePascal}ClientOptions`)
+                      .replaceAll('partyRegistryApi', 'fixtureApi')
+                      .replaceAll('/party-registry-api', inventoryApiBaseUrl),
+                  );
+                const expectedServer = yield* readFixtureFile(
+                  fixture.root,
+                  `verticals/inventory-stock/api/${fixtureNameValue}-${suffix}-server.ts`,
+                );
+                const expectedClient = yield* readFixtureFile(
+                  fixture.root,
+                  `verticals/inventory-stock/src/api/${fixtureNameValue}${search ? '-search' : ''}-client.ts`,
+                );
+                const liveServer = yield* Effect.promise(() => readFile(path.join(owner, 'api', serverName), 'utf-8'));
+                if (name === 'retail-customer-profile') {
+                  // Domain mapping is owner-adaptable; the generated authentication, problems,
+                  // registration and HTTP handler composition must still match the scaffold.
+                  expect(governedProblemsSource(expectedServer)).not.toBe('');
+                  expect(normalize(governedProblemsSource(liveServer))).toBe(
+                    compactGovernedSource(governedProblemsSource(expectedServer)),
+                  );
+                  expect(liveServer).toContain('mapDomainError: mapRetailCustomerProfileDomainError,');
+                  expect(
+                    normalize(
+                      liveServer
+                        .slice(liveServer.indexOf('export const '))
+                        .replace('mapDomainError: mapRetailCustomerProfileDomainError,', ''),
+                    ),
+                    serverName,
+                  ).toBe(compactGovernedSource(expectedServer.slice(expectedServer.indexOf('export const '))));
+                } else {
+                  expect(normalize(liveServer), serverName).toBe(compactGovernedSource(expectedServer));
+                }
+                expect(
+                  normalize(yield* Effect.promise(() => readFile(path.join(owner, 'src/api', clientName), 'utf-8'))),
+                  clientName,
+                ).toBe(compactGovernedSource(expectedClient));
+              }),
+            ),
           { concurrency: 'unbounded' },
         );
         const sharedApi = yield* readFixtureFile(fixture.root, inventorySharedApiFile);

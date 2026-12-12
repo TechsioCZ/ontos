@@ -1568,6 +1568,12 @@ importers:
 
   packages/party-registry-contracts:
     dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
       effect:
         specifier: 4.1.4
         version: 4.1.4
@@ -1799,9 +1805,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
-      '@app/party-registry':
+      '@app/party-registry-contracts':
         specifier: workspace:*
-        version: link:../party-registry
+        version: link:../../packages/party-registry-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

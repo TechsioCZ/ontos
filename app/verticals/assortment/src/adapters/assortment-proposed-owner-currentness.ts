@@ -12,7 +12,7 @@ import {
   CounterpartyCurrentApi,
   CounterpartyCurrentRequestSchema,
   counterpartyCurrentOperation,
-} from '@app/party-registry/apis/counterparty-current';
+} from '@app/party-registry-contracts/counterparty-current';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import {
