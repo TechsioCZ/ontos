@@ -19,6 +19,8 @@ import {
 } from '../../foundation/contracts.ts';
 import type { CoreSearchStaffUnitInput } from '../../foundation/contracts.ts';
 import { STRUCTURED_MEMBER_LEXEME_NAMESPACES } from '../build.ts';
+import { STRUCTURED_CODE_FOLD_SQL } from '../code-prefix.ts';
+import type { StructuredCodePrefixRange } from '../code-prefix.ts';
 import { isCoreSearchPostgresText } from '../contracts.ts';
 import type { CoreSearchWeightClass } from '../contracts.ts';
 import type { StructuredPageWindow } from '../evaluate.ts';
@@ -661,13 +663,43 @@ export const structuredStaffUnitsStatement = (scope: StructuredSqlScope): SQL =>
 
 /* Exact codes and the candidate superset -------------------------------------------------------- */
 
+/** Whether code row `alias` equals one of the probes. */
+export const structuredCodeExactSql = (alias: string, probes: readonly string[]): SQL =>
+  sql`${sql.raw(alias)}.code_value = any(${structuredTextArray(probes)})`;
+
 /**
- * The exact code probe on the covering btree index: probed codes of the scope, grouped per entry
- * and member ordinal (null = product-level code), whether a current and whether a historical code
- * was probed. Columns: `entry_id, member_ordinal, cur, hist`.
+ * Whether code row `alias` starts with one of the prefixes: one range of the folded value per
+ * prefix, each a bounded scan of `core_search_structured_codes_prefix_idx`.
  */
-export const structuredCodeProbesSql = (scope: StructuredSqlScope, probes: readonly string[]): SQL =>
-  sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current') as cur, bool_or(k.state = 'historical') as hist from ${searchStructuredCodes} k where ${structuredScopePredicate(scope, 'k')} and k.code_value = any(${structuredTextArray(probes)}) group by k.entry_id, k.member_ordinal`;
+export const structuredCodePrefixSql = (alias: string, prefixes: readonly StructuredCodePrefixRange[]): SQL => {
+  const folded = sql.raw(STRUCTURED_CODE_FOLD_SQL(`${alias}.code_value`));
+  return structuredSqlAny(
+    prefixes.map(({ from, to }) =>
+      to === undefined
+        ? sql`${folded} >= ${from}::text`
+        : sql`(${folded} >= ${from}::text and ${folded} < ${to}::text)`,
+    ),
+  );
+};
+
+/**
+ * The code probe: the probed codes of the scope on the covering btree index and, with prefixes,
+ * the codes a probe starts on the prefix index, grouped per entry and member ordinal (null =
+ * product-level code): whether a current and whether a historical code equals a probe, and
+ * whether a code starts with one. Columns: `entry_id, member_ordinal, cur, hist, pre`.
+ */
+export const structuredCodeProbesSql = (
+  scope: StructuredSqlScope,
+  codes: NonNullable<CompiledStructuredQuery['codes']>,
+): SQL => {
+  const exact = structuredCodeExactSql('k', codes.probes);
+  const where = structuredScopePredicate(scope, 'k');
+  if (codes.prefixes.length === 0) {
+    return sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current') as cur, bool_or(k.state = 'historical') as hist, false as pre from ${searchStructuredCodes} k where ${where} and ${exact} group by k.entry_id, k.member_ordinal`;
+  }
+  const prefix = structuredCodePrefixSql('k', codes.prefixes);
+  return sql`select k.entry_id, k.member_ordinal, bool_or(k.state = 'current' and ${exact}) as cur, bool_or(k.state = 'historical' and ${exact}) as hist, bool_or(${prefix}) as pre from ${searchStructuredCodes} k where ${where} and (${exact} or ${prefix}) group by k.entry_id, k.member_ordinal`;
+};
 
 /**
  * The segmented entries that can satisfy `query` (column `entry_id`), a superset planned from the

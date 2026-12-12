@@ -1095,7 +1095,9 @@ describe('commerce discovery groups', () => {
       expect(detectCodes(`a\u0000b`)).toEqual([]);
       const { context, listingOptions, provide, requests } = yield* fixture();
       yield* Effect.exit(provide(runProductListing({ ...query, query: text }, listingOptions, context)));
-      expect(requests.map(({ codes }) => codes)).toEqual([{ compatibility: 'strict', probes: ['SS'.repeat(110)] }]);
+      expect(requests.map(({ codes }) => codes)).toEqual([
+        { compatibility: 'strict', prefix: true, probes: ['SS'.repeat(110)] },
+      ]);
     }),
   );
 
@@ -1608,7 +1610,7 @@ describe('commerce discovery groups', () => {
           laneId,
           coreSearchStableDigest({ seal: `v1-${'a'.repeat(64)}`, sealRevision: '1' }),
         ]),
-        codes: { compatibility: 'strict', probes: ['TABLE'] },
+        codes: { compatibility: 'strict', prefix: true, probes: ['TABLE'] },
         counts: [],
         filters: [],
         include: { matchedMembers: 50, total: false },

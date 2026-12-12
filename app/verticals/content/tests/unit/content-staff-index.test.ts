@@ -155,7 +155,7 @@ const pageRequest = (query: Query): CoreSearchStructuredPageRequestInput => ({
   profileFingerprint,
   unit: corpusInput,
   ...('code' in query
-    ? { codes: { compatibility: 'strict', probes: [query.code] } }
+    ? { codes: { compatibility: 'strict', prefix: false, probes: [query.code] } }
     : {
         lexical: {
           query: query.text,
