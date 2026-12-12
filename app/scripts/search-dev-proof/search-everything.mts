@@ -78,7 +78,7 @@ import type { DevProofConfig, ProofAccountKey } from './config.mts';
 import { decodeAnswer, shellPost } from './http.mts';
 import { ProofRecorder, ProofRecorderLive, check, record } from './report.mts';
 import { seedRun } from './seed.mts';
-import { signInAll } from './staff.mts';
+import { explainedReaders, signInAll } from './staff.mts';
 import type { StaffBrowser } from './staff.mts';
 
 const PHASE = 'staff-search';
@@ -448,9 +448,15 @@ const currentRevision = <Failure, Requirements>(
     return answer.revision;
   });
 
-/** Who must find a record of `module`: demo-owner, plus the accounts whose roles hold its read (`SEARCH_EVERYTHING_<MODULE>`). */
-const visibleFor = (module: string) =>
-  Config.String(`SEARCH_EVERYTHING_${module}`).pipe(Config.withDefault('owner'), Effect.map(accountKeys));
+const OWNER_SIGNED_IN = 'demo-owner signed in';
+const METER = 'facility.operations.meter';
+
+/** Who must find the record `resourceId`: the Shell's own access explanation of its read, never a guess from roles. */
+const readersOf = (config: ProofRun['config'], signed: Signed, resourceType: string, resourceId: string) =>
+  Effect.gen(function* readers() {
+    const owner = yield* required(Option.fromUndefinedOr(signed.owner), OWNER_SIGNED_IN);
+    return yield* explainedReaders(config, owner, { resourceId, resourceType });
+  });
 
 /** demo-owner creates a Task titled by the run word through Work Tasks' own Action; its id, empty when none came back. */
 const createTask = (session: StaffSession, taskWord: string) =>
@@ -488,14 +494,10 @@ const byId =
 
 const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
   Effect.gen(function* work() {
-    const tasks = yield* visibleFor('WORK_TASKS');
-    const workforce = yield* visibleFor('WORKFORCE');
-    const tagging = yield* visibleFor('TAGGING');
-    const facility = yield* visibleFor('FACILITY');
-
     // A Task, found by its title and its id.
     const taskWord = word('ukol');
     const taskId = yield* createTask(session, taskWord);
+    const tasks = yield* readersOf(config, signed, 'work.tasks.task', taskId);
     yield* visibility(signed, fallback, 'Task', taskWord, byId(taskId), tasks);
     yield* visibility(signed, fallback, 'Task by id', taskId, byId(taskId), tasks, taskId, true);
 
@@ -525,6 +527,7 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
       step: 'create employee',
     });
     yield* record(check(SEED, `create employee "${employeeWord}"`, 'PASS', { fields: { employeeId } }));
+    const workforce = yield* readersOf(config, signed, 'demo.workforce.employee', employeeId);
     yield* visibility(signed, fallback, 'Employee', employeeWord, byId(employeeId), workforce);
     yield* visibility(signed, fallback, 'Employee by e-mail', email, byId(employeeId), workforce, email, true);
 
@@ -544,6 +547,7 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
       step: 'create tag',
     });
     yield* record(check(SEED, `create tag "${tagWord}"`, 'PASS', { fields: { tagId: tag.tagId } }));
+    const tagging = yield* readersOf(config, signed, 'demo.tagging.tag', tag.tagId);
     yield* visibility(signed, fallback, 'Tag', tagWord, byId(tag.tagId), tagging);
     yield* visibility(signed, fallback, 'Tag by id', tag.tagId, byId(tag.tagId), tagging, tag.tagId, true);
 
@@ -572,8 +576,9 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
       kind: 'equipment',
       name: `Proof ${assetWord}`,
     });
-    yield* visibility(signed, fallback, 'Asset', assetWord, byId(asset), facility);
-    yield* visibility(signed, fallback, 'Asset by inventory number', inventory, byId(asset), facility);
+    const assets = yield* readersOf(config, signed, 'facility.operations.asset', asset);
+    yield* visibility(signed, fallback, 'Asset', assetWord, byId(asset), assets);
+    yield* visibility(signed, fallback, 'Asset by inventory number', inventory, byId(asset), assets);
     const deviceWord = word('kamera');
     const serial = `CAM-${word('').toUpperCase()}-7`;
     const device = yield* facilityRecord(`create device ${deviceWord}`, {
@@ -582,15 +587,17 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
       name: `Proof ${deviceWord}`,
       serialNumber: serial,
     });
-    yield* visibility(signed, fallback, 'Security device', deviceWord, byId(device), facility);
-    yield* visibility(signed, fallback, 'Security device by serial number', serial, byId(device), facility);
+    const devices = yield* readersOf(config, signed, 'facility.operations.device', device);
+    yield* visibility(signed, fallback, 'Security device', deviceWord, byId(device), devices);
+    yield* visibility(signed, fallback, 'Security device by serial number', serial, byId(device), devices);
     const documentWord = word('dokument');
     const document = yield* facilityRecord(`create document ${documentWord}`, {
       _tag: 'DocumentCreate',
       category: 'other',
       title: `Proof ${documentWord}`,
     });
-    yield* visibility(signed, fallback, 'Document', documentWord, byId(document), facility);
+    const documents = yield* readersOf(config, signed, 'facility.operations.document', document);
+    yield* visibility(signed, fallback, 'Document', documentWord, byId(document), documents);
     const meterSerial = `EL-${word('').toUpperCase()}-42`;
     const supplyPoint = `EAN${String(DateTime.toEpochMillis(yield* DateTime.now))}`;
     const meter = yield* facilityRecord(`create meter ${meterSerial}`, {
@@ -600,8 +607,9 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
       supplyPoint,
       unit: 'kWh',
     });
-    yield* visibility(signed, fallback, 'Meter', meterSerial, byId(meter), facility);
-    yield* visibility(signed, fallback, 'Meter by supply point', supplyPoint, byId(meter), facility, supplyPoint, true);
+    const meters = yield* readersOf(config, signed, METER, meter);
+    yield* visibility(signed, fallback, 'Meter', meterSerial, byId(meter), meters);
+    yield* visibility(signed, fallback, 'Meter by supply point', supplyPoint, byId(meter), meters, supplyPoint, true);
   });
 
 /**
@@ -612,8 +620,6 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
  */
 const codesProof = ({ config, fallback, session, signed, word }: ProofRun) =>
   Effect.gen(function* codes() {
-    const tasks = yield* visibleFor('WORK_TASKS');
-    const facility = yield* visibleFor('FACILITY');
     const millis = String(DateTime.toEpochMillis(yield* DateTime.now));
     const serial = `KVX2025-${millis.slice(-6)}`;
     const supplyPoint = `EAN${millis}`;
@@ -632,6 +638,7 @@ const codesProof = ({ config, fallback, session, signed, word }: ProofRun) =>
       step: `create meter ${serial}`,
     }).pipe(Effect.map(({ entityIds }) => `${config.demoTenant.legalEntityId}.${entityIds[0] ?? ''}`));
     yield* record(check(SEED, `create meter ${serial}`, 'PASS', { fields: { resourceId: meter } }));
+    const facility = yield* readersOf(config, signed, METER, meter);
     yield* visibility(signed, fallback, 'Meter by serial typed KVX20', serial, byId(meter), facility, 'KVX20');
     yield* visibility(
       signed,
@@ -644,6 +651,7 @@ const codesProof = ({ config, fallback, session, signed, word }: ProofRun) =>
     );
     const taskWord = word('kod');
     const taskId = yield* createTask(session, taskWord);
+    const tasks = yield* readersOf(config, signed, 'work.tasks.task', taskId);
     yield* visibility(
       signed,
       fallback,
@@ -930,7 +938,7 @@ export const proofRun = Effect.gen(function* prepare() {
   const signed = yield* signInAll(config);
   const fallback = yield* required(
     Option.flatMap(Option.fromUndefinedOr(signed.owner), ({ compositionRevision }) => compositionRevision),
-    'demo-owner signed in',
+    OWNER_SIGNED_IN,
   );
   const session = yield* signIn(SEED, config.shellOrigin, {
     email: config.accounts.owner.email,
@@ -946,7 +954,7 @@ export const proofRun = Effect.gen(function* prepare() {
 const discover = (query: string) =>
   Effect.gen(function* discoverOne() {
     const { fallback, signed } = yield* proofRun;
-    const owner = yield* required(Option.fromUndefinedOr(signed.owner), 'demo-owner signed in');
+    const owner = yield* required(Option.fromUndefinedOr(signed.owner), OWNER_SIGNED_IN);
     const { hits, total } = yield* ask(owner, revisionOf(owner, fallback), query, () => true);
     return yield* Console.log(`${query}: total ${String(total)} ${hits.slice(0, 12).join(' | ')}`);
   });

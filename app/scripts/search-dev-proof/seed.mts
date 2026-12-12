@@ -53,6 +53,8 @@ export interface ListAccess {
   readonly scope: 'company' | 'tenant';
 }
 
+const FACILITY = 'facility.operations';
+
 /** Staff search units the proof knows, by resource type: the list read each one is decided on. */
 export const LIST_ACCESS = new Map<string, ListAccess>([
   ['commerce.catalog.product', { capabilityKey: 'commerce.catalog.product.list', scope: 'tenant' }],
@@ -63,6 +65,28 @@ export const LIST_ACCESS = new Map<string, ListAccess>([
   ],
   ['projects.project', { capabilityKey: 'projects.core.project.list', scope: 'company' }],
   ['integration.symmy.import-job', { capabilityKey: 'integration.symmy.import-job.read', scope: 'company' }],
+  ['work.tasks.task', { capabilityKey: 'work.tasks.task.read', recordModuleKey: 'work.tasks', scope: 'company' }],
+  [
+    'demo.workforce.employee',
+    { capabilityKey: 'demo.workforce.employee.read', recordModuleKey: 'demo.workforce', scope: 'company' },
+  ],
+  ['demo.tagging.tag', { capabilityKey: 'demo.tagging.tag.read', recordModuleKey: 'demo.tagging', scope: 'company' }],
+  [
+    'facility.operations.asset',
+    { capabilityKey: 'facility.operations.asset.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
+  [
+    'facility.operations.device',
+    { capabilityKey: 'facility.operations.device.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
+  [
+    'facility.operations.document',
+    { capabilityKey: 'facility.operations.document.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
+  [
+    'facility.operations.meter',
+    { capabilityKey: 'facility.operations.meter.read', recordModuleKey: FACILITY, scope: 'company' },
+  ],
 ]);
 
 export interface ProofRecord {
