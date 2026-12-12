@@ -86,7 +86,11 @@ const ReportSchema = Schema.Struct({
   windowInvoiceIds: Schema.Array(InvoiceIdSchema),
 });
 type Report = typeof ReportSchema.Type;
-const RowSchema = Schema.Struct({ revision: Schema.Number, state: Schema.toEncoded(FinanceStateSchema) });
+const RowSchema = Schema.Struct({
+  revision: Schema.Number,
+  staffIndexedRevision: Schema.Number,
+  state: Schema.toEncoded(FinanceStateSchema),
+});
 
 /** The migration's mapping: products 21 -> standard, 12 and 10 -> reduced; order and Finance lines 21 and 12 only. */
 const productClassification = (rate: number) => (rate === 21 ? STANDARD : REDUCED);
@@ -261,8 +265,13 @@ const checkLongRunLedger = (
 
 /** The ledger it rewrote four times: every 21 % and 12 % entry classified, every amount as stored. */
 const checkLedger = Effect.fn('VatWindow.ledger')(function* checkLedger(report: Report, adminPg: PgClient.PgClient) {
-  const [row] = yield* adminPg.unsafe<{ readonly revision: number; readonly state: unknown }>(
-    `select revision, state from finance_billing.finance_states where tenant_id = $1 and legal_entity_id = $2`,
+  const [row] = yield* adminPg.unsafe<{
+    readonly revision: number;
+    readonly staffIndexedRevision: number;
+    readonly state: unknown;
+  }>(
+    `select revision, staff_indexed_revision as "staffIndexedRevision", state
+       from finance_billing.finance_states where tenant_id = $1 and legal_entity_id = $2`,
     [report.tenantId, report.companyId],
   );
   const { revision, state } = yield* decodeFinanceState(Schema.decodeUnknownSync(RowSchema)(row));

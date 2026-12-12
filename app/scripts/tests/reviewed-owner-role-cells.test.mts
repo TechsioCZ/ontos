@@ -131,9 +131,7 @@ const expectedDemoTargetCells = expectedDemoSourceRows
     ),
   )
   .toSorted();
-const unreviewedMaintenance = [
-  'demo.merchandise.bootstrap-playground-catalog.write',
-] as const;
+const unreviewedMaintenance = ['demo.merchandise.bootstrap-playground-catalog.write'] as const;
 const isUnreviewedMaintenance = ({ capabilityKey }: PolicyCellRow): boolean =>
   unreviewedMaintenance.some((key) => capabilityKey === key);
 const release = Effect.gen(function* publishedRelease() {

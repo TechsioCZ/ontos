@@ -33,9 +33,7 @@ const tagging = 'demo.tagging';
 const insights = 'demo.sales-insights';
 const recovered = Object.values(recoveredRecordActions).flat();
 const recoveredSet = new Set<string>(recovered);
-const maintenance = new Set([
-  'demo.merchandise.bootstrap-playground-catalog.write',
-]);
+const maintenance = new Set(['demo.merchandise.bootstrap-playground-catalog.write']);
 const release = Effect.gen(function* sourceCatalog() {
   const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
   return { entries: yield* Effect.fromResult(policyReleaseEntries(modules, demoModuleIds)), modules };
