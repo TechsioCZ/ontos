@@ -1600,6 +1600,83 @@
       ]
     },
     {
+      "moduleId": "demo.workforce",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [
+              "email",
+              "phone"
+            ],
+            "secondary": [
+              "role",
+              "department"
+            ],
+            "title": "full-name"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "demo.workforce.employee.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "workforce",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "full-name",
+                "gates": []
+              },
+              {
+                "field": "role",
+                "gates": []
+              },
+              {
+                "field": "department",
+                "gates": []
+              },
+              {
+                "field": "email",
+                "gates": []
+              },
+              {
+                "field": "phone",
+                "gates": []
+              }
+            ],
+            "readKey": "demo.workforce.api.employee-detail"
+          },
+          "unit": {
+            "moduleId": "demo.workforce",
+            "resourceType": "demo.workforce.employee",
+            "writerModuleKey": "demo.workforce"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "integration.symmy",
       "staffSearch": [
         {

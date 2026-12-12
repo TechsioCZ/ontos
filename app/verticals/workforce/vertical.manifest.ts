@@ -7,6 +7,7 @@ import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { employeeCollectionResourceDescriptor } from './shared/resources/employee-collection.ts';
 import { employeeResourceDescriptor } from './shared/resources/employee.ts';
 import { RecordsPage } from './src/routes/[lang]/prodej/zamestnanci/page.tsx';
+import { workforceStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 import { workforceMcpContribution } from './shared/mcp/contribution.ts';
 
@@ -55,5 +56,6 @@ export const workforceManifest: OntosModuleManifestInput = defineOntosModuleMani
       },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...workforceStaffSearchRegistrations],
   },
 });

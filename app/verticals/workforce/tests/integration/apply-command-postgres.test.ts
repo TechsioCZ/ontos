@@ -9,8 +9,9 @@ import {
 import type { ActionServicePreparationContext, ActionTargetSetAdmission, OperationalScope } from '@app/core-runtime';
 import { ModuleKeySchema, RecordKeySchema } from '@app/core-runtime/access/ids';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -21,7 +22,8 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import { prepareApplyCommandServices } from '../../src/actions/apply-command.action.ts';
 import { workforceRelations } from '../../src/database/schema.ts';
-import { persistenceService, workforceSearchMetadataService } from '../../src/services/persistence.service.ts';
+import { loadCompanyWorkforceState } from '../../src/services/company-workforce-state.ts';
+import { persistenceService } from '../../src/services/persistence.service.ts';
 
 const nativeWorkforceCommands = Effect.scoped(
   Effect.gen(function* nativeWorkforceCommands() {
@@ -143,18 +145,16 @@ const nativeWorkforceCommands = Effect.scoped(
       )
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
-    // Verify native SQL rollback, not just the failed Effect: neither create nor update may
-    // survive as current source evidence for a later post-commit Search refresh.
+    // Verify native SQL rollback, not just the failed Effect: neither create nor update survives.
     const afterRollback = yield* database.transaction(
-      Effect.fn('WorkforceCommandsTest.sourceAfterRollback')(function* sourceAfterRollback(tx) {
+      Effect.fn('WorkforceCommandsTest.stateAfterRollback')(function* stateAfterRollback(tx) {
         const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
-        const source = yield* workforceSearchMetadataService(scoped, scope);
-        return yield* source.loadSearchMetadata({ groups: [] });
+        return yield* loadCompanyWorkforceState(scoped);
       }),
     );
-    expect(afterRollback).toEqual([]);
+    expect(Option.isNone(afterRollback)).toBe(true);
   }),
-);
+).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('native workforce commands', (suite) => {
   suite.effect(

@@ -10,7 +10,6 @@ import { outboxWorkerEntry as privacyOutboxWorkerEntry } from '@app/privacy/outb
 import { outboxWorkerEntry as propertyPortfolioOutboxWorkerEntry } from '@app/property-portfolio/outbox-worker-host';
 import { outboxWorkerEntry as propertyLeasingOutboxWorkerEntry } from '@app/property-leasing/outbox-worker-host';
 import { outboxWorkerEntry as legalAgreementsOutboxWorkerEntry } from '@app/legal-agreements/outbox-worker-host';
-import { outboxWorkerEntry as workforceOutboxWorkerEntry } from '@app/workforce/outbox-worker-host';
 import { outboxWorkerEntry as salesPipelineOutboxWorkerEntry } from '@app/sales-pipeline/outbox-worker-host';
 import { outboxWorkerEntry as merchandiseOutboxWorkerEntry } from '@app/merchandise/outbox-worker-host';
 import { outboxWorkerEntry as facilityOperationsOutboxWorkerEntry } from '@app/facility-operations/outbox-worker-host';
@@ -34,7 +33,6 @@ startOutboxWorkerHost({
     propertyPortfolioOutboxWorkerEntry,
     propertyLeasingOutboxWorkerEntry,
     legalAgreementsOutboxWorkerEntry,
-    workforceOutboxWorkerEntry,
     salesPipelineOutboxWorkerEntry,
     merchandiseOutboxWorkerEntry,
     facilityOperationsOutboxWorkerEntry,

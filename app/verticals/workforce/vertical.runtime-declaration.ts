@@ -15,12 +15,11 @@ import { Result, Schema } from 'effect';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
+import { EmployeeDetailApi } from './shared/apis/employee-detail.ts';
+import { employeeDetailRead } from './src/api/employee-detail.read.ts';
 import { updateEmployeeAction } from './src/actions/update-employee.action.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from './src/workers/refresh-search.worker.ts';
 // </generated-module-registration-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -63,18 +62,23 @@ export const workforceRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       updateEmployeeAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
+      'employee-detail': EmployeeDetailApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       records: RecordsApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'employee-detail',
+        operationKey: 'employeeDetail.execute',
+        registration: employeeDetailRead,
+      },
       {
         apiKey: 'records',
         operationKey: 'records.execute',
@@ -190,12 +194,11 @@ export const workforceRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   manifest: workforceRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    rebuildSearchWorker,
-    refreshSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
+    employeeDetailRead,
     recordsRead,
     // </generated-module-registration-reads>
   ],

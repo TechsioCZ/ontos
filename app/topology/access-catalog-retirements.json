@@ -24,6 +24,12 @@
       "moduleKey": "work.tasks",
       "reason": "Tasks are written to the OntOS Search staff corpus in the Work save's own transaction and built by the owner's first build; the old Task search projection and its rebuild Action are removed.",
       "retiredIn": "demo/sales-crm sd/work-demo-index"
+    },
+    {
+      "key": "demo.workforce.request-search-rebuild.write",
+      "moduleKey": "demo.workforce",
+      "reason": "Employees are written to the OntOS Search staff corpus in the Workforce save's own transaction and built by the owner's first build; the old employee search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm sd/work-demo-index"
     }
   ]
 }

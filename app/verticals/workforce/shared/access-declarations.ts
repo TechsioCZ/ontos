@@ -39,21 +39,3 @@ export const applyCommandCarrier = {
     },
   ),
 };
-export const searchCarrier = {
-  accessDeclaration: decodeAccessDeclarationOrThrow(
-    {
-      key: 'demo.workforce.search-employees.read',
-      kind: 'read',
-      modes: ['run'],
-      placement: { group: 'workforce', level: 'basic' },
-      risk: 'sensitive',
-      selectors: ['all', 'assigned'],
-    },
-    {
-      access: 'read',
-      authorization: { kind: 'protected' },
-      moduleKey,
-      role: 'search',
-    },
-  ),
-};

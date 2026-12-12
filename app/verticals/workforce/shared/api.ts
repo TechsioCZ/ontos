@@ -10,9 +10,8 @@ import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
 import { ApplyCommandActionApi } from './apis/apply-command-action.ts';
-import { EmployeesSearchApi } from './apis/employees-search.ts';
+import { EmployeeDetailApi } from './apis/employee-detail.ts';
 import { RecordsApi } from './apis/records.ts';
-import { RequestSearchRebuildActionApi } from './apis/request-search-rebuild-action.ts';
 import { UpdateEmployeeActionApi } from './apis/update-employee-action.ts';
 // </generated-governed-http-api-imports>
 
@@ -40,9 +39,8 @@ export const workforceApi = HttpApi.make('WorkforceApi')
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ApplyCommandActionApi)
-  .addHttpApi(EmployeesSearchApi)
+  .addHttpApi(EmployeeDetailApi)
   .addHttpApi(RecordsApi)
-  .addHttpApi(RequestSearchRebuildActionApi)
   .addHttpApi(UpdateEmployeeActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

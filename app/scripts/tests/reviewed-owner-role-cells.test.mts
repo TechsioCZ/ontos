@@ -132,7 +132,6 @@ const expectedDemoTargetCells = expectedDemoSourceRows
   )
   .toSorted();
 const unreviewedMaintenance = [
-  'demo.workforce.request-search-rebuild.write',
   'demo.merchandise.request-search-rebuild.write',
   'demo.merchandise.bootstrap-playground-catalog.write',
 ] as const;

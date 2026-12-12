@@ -14,16 +14,13 @@ export const getWorkforceReadiness = Effect.fn('Workforce.readiness')(function* 
 // <generated-action-http-client-exports>
 export { executeApplyCommand, executeApplyCommandWithAuthorization } from './apply-command-action-client.ts';
 export type { ApplyCommandActionClientOptions } from './apply-command-action-client.ts';
-export {
-  executeRequestSearchRebuild,
-  executeRequestSearchRebuildWithAuthorization,
-} from './request-search-rebuild-action-client.ts';
-export type { RequestSearchRebuildActionClientOptions } from './request-search-rebuild-action-client.ts';
 export { executeUpdateEmployee, executeUpdateEmployeeWithAuthorization } from './update-employee-action-client.ts';
 export type { UpdateEmployeeActionClientOptions } from './update-employee-action-client.ts';
 // </generated-action-http-client-exports>
 
 // <generated-module-api-client-exports>
+export { executeEmployeeDetail, executeEmployeeDetailWithAuthorization } from './employee-detail-client.ts';
+export type { EmployeeDetailClientOptions } from './employee-detail-client.ts';
 export { executeRecords, executeRecordsWithAuthorization } from './records-client.ts';
 export type { RecordsClientOptions } from './records-client.ts';
 // </generated-module-api-client-exports>

@@ -21982,6 +21982,35 @@
         },
         {
           "accessDeclaration": {
+            "key": "demo.workforce.employee.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "workforce",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "assigned"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.workforce.api.employee-detail",
+            "moduleKey": "demo.workforce",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.workforce.employee.update",
             "kind": "action",
             "modes": [
@@ -22090,34 +22119,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "demo.workforce.request-search-rebuild.write",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "workforce",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.workforce.request-search-rebuild",
-            "moduleKey": "demo.workforce",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "demo.workforce.search-employees.read",
             "kind": "read",
             "modes": [
@@ -22127,11 +22128,8 @@
               "group": "workforce",
               "level": "basic"
             },
-            "risk": "sensitive",
-            "selectors": [
-              "all",
-              "assigned"
-            ]
+            "risk": "routine",
+            "selectors": []
           },
           "accessFieldGroups": [],
           "entrypoint": {

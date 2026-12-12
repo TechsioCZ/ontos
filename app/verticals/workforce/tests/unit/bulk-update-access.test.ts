@@ -33,7 +33,12 @@ import { recordsRead } from '../../src/api/records.read.ts';
 import { evolveEmployeeState } from '../../src/services/persistence.service.ts';
 import { workforceRegistration } from '../../vertical.registration.ts';
 import { recordsCarrier } from '../../shared/access-declarations.ts';
-import { employee, employeeId, otherEmployeeId, scope } from './workforce-search-fixtures.ts';
+import { employee, employeeId, otherEmployeeId, scope } from './fixtures.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+
+/** One scoped owner run; its employee saves write staff entries nowhere (this suite proves access, not search). */
+const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
 
 const thirdId = '50000000-0000-4000-8000-000000000003';
 const payload = Schema.decodeUnknownSync(UpdateEmployeePayloadSchema)({
@@ -257,7 +262,7 @@ it('the published employee.update owns bulk mutation and apply-command publishes
 const noTransactions = (): number => 0;
 for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
   it.effect(`the original owner records Read independently refuses every bulk target: ${outcome}`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* governingReadRefusal() {
         const gate = makeTestBoundAccessGate({
           answers: {
@@ -305,7 +310,7 @@ for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
 }
 for (const refuseMiddle of [false, true]) {
   it.effect(`every supplied employee target is checked before one atomic handler, middle refusal=${refuseMiddle}`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* completeSet() {
         const asked: string[] = [];
         const readTargets: string[] = [];
@@ -388,7 +393,7 @@ for (const refuseMiddle of [false, true]) {
 }
 for (const ids of [[], [employeeId, employeeId]]) {
   it.effect(`an empty or duplicate bulk set (${ids.length} entries) fails before owner SQL`, () =>
-    Effect.scoped(
+    scopedOwnerRun(
       Effect.gen(function* invalidSet() {
         const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: workforceRegistration });
         const failure = yield* harness.runtime
@@ -410,7 +415,7 @@ for (const ids of [[], [employeeId, employeeId]]) {
   );
 }
 it.effect('the retired apply-command cannot execute even an otherwise allowed bulk payload', () =>
-  Effect.scoped(
+  scopedOwnerRun(
     Effect.gen(function* noAlias() {
       const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: workforceRegistration });
       const failure = yield* harness.runtime
@@ -435,7 +440,7 @@ it.effect('one missing employee prevents the entire owner state transition', () 
 );
 
 it.effect('expired admission and Changing or missing company fences never reach the employee handler', () =>
-  Effect.scoped(
+  scopedOwnerRun(
     Effect.gen(function* expiredAdmission() {
       const gate = makeTestBoundAccessGate({ defaultAnswer: { admissionDeadline: new Date(0), outcome: 'ALLOWED' } });
       const harness = yield* makeActionTestHarness({
