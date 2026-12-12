@@ -8,6 +8,12 @@ import { TestClock, TestConsole } from 'effect/testing';
 import { hostApplication, hostControlApplication } from '../zerops/app-host.mts';
 import { loggableRoute, makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
+import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.mts';
+
+/** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
+const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
+/** One process in each set, as on a host with one core. */
+const oneProcessEach = () => ({ owners: balanceProcesses(1), shell: balanceProcesses(1) });
 
 /** A loopback port nothing listens on: bound once by the OS, then released. */
 const closedPort = Effect.scoped(NodeSocketServer.make({ host: '127.0.0.1', port: 0 })).pipe(
@@ -33,11 +39,12 @@ it.effect('a relay to a unit that does not listen answers 502 and logs one WARN 
     const port = yield* closedPort;
     const published = yield* Ref.make(true);
     const app = hostApplication(
-      new Map([['crm', port]]),
+      new Map([['crm', unitServedOn(port)]]),
       published,
       Effect.succeed(Option.none()),
       makeHostRefusalLog(),
       makeSupersedeDrain(),
+      oneProcessEach(),
     );
     const response = yield* app.pipe(
       at(`https://stage.test/_m/crm/crm-api/records${SECRET_QUERY}`),
@@ -72,11 +79,12 @@ it.effect('a burst of 50 refusals writes one line at once and one summary after 
     const published = yield* Ref.make(true);
     const refusals = makeHostRefusalLog();
     const app = hostApplication(
-      new Map([['crm', port]]),
+      new Map([['crm', unitServedOn(port)]]),
       published,
       Effect.succeed(Option.none()),
       refusals,
       makeSupersedeDrain(),
+      oneProcessEach(),
     );
     for (let request = 0; request < 50; request += 1) {
       const response = yield* app.pipe(
@@ -139,6 +147,7 @@ it.effect(
         Effect.succeed(Option.none<string>()),
         refusals,
         makeSupersedeDrain(),
+        oneProcessEach(),
       );
       for (let request = 0; request < 1000; request += 1) {
         const response = yield* host.pipe(at(`https://stage.test/_m/probe-${String(request)}/remoteEntry.js`));
@@ -203,11 +212,12 @@ it.effect('a refused password-reset link never puts its token into the log', () 
     const port = yield* closedPort;
     const published = yield* Ref.make(true);
     const app = hostApplication(
-      new Map([['commerce-customer-context', port]]),
+      new Map([['commerce-customer-context', unitServedOn(port)]]),
       published,
       Effect.succeed(Option.none()),
       makeHostRefusalLog(),
       makeSupersedeDrain(),
+      oneProcessEach(),
     );
     const token = 'Q7mXk2vN9pLr4TzA8bWcE1sY';
     const response = yield* app.pipe(

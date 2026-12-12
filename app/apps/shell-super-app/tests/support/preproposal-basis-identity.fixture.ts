@@ -12,6 +12,8 @@ import {
   makeActionRuntimeLive,
   makeDatabaseIdentityEnrollmentLive,
   parseDatabaseConfig,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import type {
   ActionRuntimeService,
@@ -541,7 +543,10 @@ export const serve = Effect.scoped(
       connectionString: authConfiguration.connectionString,
       expectedRole: databaseConfig.expectedRole,
     });
-    const persistence = CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfig)));
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+      Layer.provide(Layer.succeed(DatabaseConfig, databaseConfig)),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));

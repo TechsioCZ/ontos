@@ -14,6 +14,8 @@ import {
   runAction,
   TrustedPrincipalContextSchema,
   validateActiveApplicationCompositionSnapshot,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -244,11 +246,19 @@ const serve = Effect.scoped(
     const resolver = yield* Layer.build(
       PrincipalResolverLive({
         authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      }).pipe(Layer.provide(CorePersistenceLive), Layer.provide(DatabaseConfigLive)),
+      }).pipe(
+        Layer.provide(
+          CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+        ),
+        Layer.provide(DatabaseConfigLive),
+      ),
     );
     // The same framework, OAuth endpoint guards and native adapter layers as the Shell, with fixture sign-up enabled.
     const persistence = Layer.mergeAll(
-      CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive)),
+      CorePersistenceLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.shellRuntime)),
+        Layer.provide(DatabaseConfigLive),
+      ),
       Layer.succeed(AuthDatabase, database),
     );
     const oauthAuthentication = Layer.mergeAll(

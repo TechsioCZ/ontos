@@ -30,6 +30,12 @@ import {
 import { withKeepAlive } from '../../zerops/http-keep-alive.mts';
 import { HostRefusals, HostRefusalsLive } from '../../zerops/host-refusal-log.mts';
 import { SupersedeDrains, SupersedeDrainsLive } from '../../zerops/supersede-drain.mts';
+import { PROCESS_PORT_STRIDE, balanceProcesses } from '../../zerops/http-processes.mts';
+
+/** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
+const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
+/** One process in each set, as on a host with one core. */
+const oneProcessEach = () => ({ owners: balanceProcesses(1), shell: balanceProcesses(1) });
 
 const unit = Effect.gen(function* unitAnswer() {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -78,11 +84,12 @@ const program = Effect.gen(function* stopSignalHost() {
   const published = yield* Ref.make(true);
   const drain = yield* SupersedeDrains;
   const app = hostApplication(
-    new Map([['crm', unitPort]]),
+    new Map([['crm', unitServedOn(unitPort)]]),
     published,
     Effect.succeed(Option.none<string>()),
     yield* HostRefusals,
     drain,
+    oneProcessEach(),
   );
   // The public server exactly as the host makes it: kept-alive connections and its stop bounds included.
   const publicServer = withKeepAlive(createServer)();

@@ -47,6 +47,12 @@ import {
   restartMayPublish,
 } from '../zerops/supersede-drain.mts';
 import type { DrainPeer, SupersedeDrain } from '../zerops/supersede-drain.mts';
+import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.mts';
+
+/** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
+const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
+/** One process in each set, as on a host with one core. */
+const oneProcessEach = () => ({ owners: balanceProcesses(1), shell: balanceProcesses(1) });
 
 /**
  * Two real hosts on loopback, each the real `hostApplication` on its own socket with its own `crm` unit, so a
@@ -204,13 +210,21 @@ const twoHosts = (console?: TestConsole.TestConsole) =>
     const published = yield* Ref.make(true);
     const none = Effect.succeed(Option.none<string>());
     const drain = makeSupersedeDrain();
-    const oldHost = hostApplication(new Map([['crm', oldUnit]]), published, none, makeHostRefusalLog(), drain);
+    const oldHost = hostApplication(
+      new Map([['crm', unitServedOn(oldUnit)]]),
+      published,
+      none,
+      makeHostRefusalLog(),
+      drain,
+      oneProcessEach(),
+    );
     const newHost = hostApplication(
-      new Map([['crm', newUnit]]),
+      new Map([['crm', unitServedOn(newUnit)]]),
       published,
       none,
       makeHostRefusalLog(),
       makeSupersedeDrain(),
+      oneProcessEach(),
     );
     const oldPort = yield* serveOn(
       console === undefined ? oldHost : oldHost.pipe(Effect.provideService(Console.Console, console)),
@@ -244,11 +258,12 @@ const standingHost = (release: string) =>
     const published = yield* Ref.make(true);
     const drain = makeSupersedeDrain();
     const app = hostApplication(
-      new Map([['crm', unit]]),
+      new Map([['crm', unitServedOn(unit)]]),
       published,
       Effect.succeed(Option.none<string>()),
       makeHostRefusalLog(),
       drain,
+      oneProcessEach(),
     );
     const port = yield* serveOn(app, publicScope);
     const supersede = (peers: Effect.Effect<readonly DrainPeer[]>, duration = Duration.seconds(10)) =>

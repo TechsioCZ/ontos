@@ -9,6 +9,8 @@ import {
   OAuthGrantRegistryLive,
   PrincipalResolver,
   SHARED_RUNTIME_IDENTITY,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '../../../../packages/core-runtime/src/access/enforcement/contract.ts';
 import { makeScriptedBoundAccessGate } from '../../../../packages/core-runtime/src/testing/access-gate.ts';
@@ -214,7 +216,12 @@ const shellAuthentication = Effect.fnUntraced(function* shellAuthentication() {
     OAuthConnectionHooksLive.pipe(Layer.provide(OAuthGrantRegistryLive)),
   ).pipe(
     Layer.provide(Layer.mergeAll(OAuthGrantRegistryLive, OAuthCredentialsLive, testAgentConnectionStoreLive)),
-    Layer.provide(CorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)))),
+    Layer.provide(
+      CorePersistenceLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+        Layer.provide(Layer.succeed(DatabaseConfig, databaseConfiguration)),
+      ),
+    ),
     Layer.provideMerge(
       Layer.mergeAll(
         ShellCryptoLive,

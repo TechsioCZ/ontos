@@ -20,6 +20,8 @@ import {
   OwnerAuthorizationOverlay,
   makeActionRuntimeLive,
   makeReadRuntimeLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -119,7 +121,9 @@ export const makeCurrentStorefrontNativeFixture = Effect.fn('CurrentStorefrontNa
     const overlay = Option.isSome(inheritedOverlay)
       ? Layer.succeed(OwnerAuthorizationOverlay, inheritedOverlay.value)
       : Layer.empty;
-    const persistence = CorePersistenceLive;
+    const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    );
     const states = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
     const gate = ModuleStateGateLive.pipe(Layer.provide(states));
     const gateway = ModuleEntrypointGatewayLive.pipe(Layer.provide(gate));

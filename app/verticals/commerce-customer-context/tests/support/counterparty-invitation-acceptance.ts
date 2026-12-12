@@ -41,6 +41,7 @@ import {
   CoreDatabase,
   // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- The writers run as the admin role over the environment database, as Core's own access test support does; expires: 2027-03-31.
   makeCoreDatabase,
+  DATABASE_POOLS,
 } from '../../../../packages/core-runtime/src/db/client.ts';
 import { loadDatabaseConnectionPair, parseDatabaseConfig } from '../../../../packages/core-runtime/src/db/config.ts';
 import { stageScopeOf } from '../../../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
@@ -122,6 +123,7 @@ const recipientAccessWriters = Effect.fnUntraced(function* recipientAccessWriter
     CoreDatabase,
     yield* makeCoreDatabase(
       yield* parseDatabaseConfig({ DATABASE_URL: Redacted.value(target.writerConnectionString) }).pipe(Effect.orDie),
+      DATABASE_POOLS.ownerRequest,
     ),
   );
   const transport = yield* Effect.acquireRelease(

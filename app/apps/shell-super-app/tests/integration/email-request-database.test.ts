@@ -1,4 +1,4 @@
-import { DatabaseConfigLive, configureDatabasePool } from '@app/core-runtime';
+import { DATABASE_POOLS, DatabaseConfigLive, configureDatabasePool } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { Config, ConfigProvider, Context, Effect, Layer } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -35,7 +35,9 @@ it.effect('consecutive email operations reuse the host process pool when pools a
         DatabasePools,
       );
       // The Shell's long-lived runtime database holds the same pool for the life of the process.
-      yield* registry.acquire(yield* configureDatabasePool(yield* Config.Redacted('DATABASE_URL')));
+      yield* registry.acquire(
+        yield* configureDatabasePool(yield* Config.Redacted('DATABASE_URL'), DATABASE_POOLS.shellRuntime),
+      );
       const first = yield* operationBackend.pipe(Effect.provideService(DatabasePools, registry));
       const second = yield* operationBackend.pipe(Effect.provideService(DatabasePools, registry));
       expect(first).toBeDefined();

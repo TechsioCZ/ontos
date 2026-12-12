@@ -26,6 +26,8 @@ import {
   validateActiveApplicationCompositionSnapshot,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermission,
@@ -388,7 +390,10 @@ const serveCatalog = Effect.fn('MediaOrdering.serveCatalog')(function* serveCata
     DATABASE_URL: Redacted.value(bootstrap.database.runtimeUrl),
   });
   const database = Layer.succeed(DatabaseConfig, pair.runtime);
-  const persistence = CorePersistenceLive.pipe(Layer.provide(database));
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+    Layer.provide(database),
+  );
   const stateGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
   );

@@ -26,6 +26,8 @@ import {
   TrustedPrincipalContextSchema,
   OntosModuleDeploymentContractSchema,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermission,
@@ -456,6 +458,7 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
       Layer.succeed(LegalEntityCandidates, candidates),
     );
     const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       Layer.provide(
         Layer.effect(
           DatabaseConfig,

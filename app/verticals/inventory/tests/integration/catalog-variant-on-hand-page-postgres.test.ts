@@ -10,6 +10,8 @@ import {
   makeActiveApplicationCompositionService,
   parseDatabaseConfig,
   TrustedPrincipalContextSchema,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import {
@@ -767,7 +769,7 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       tenantId,
       writerConnectionString: Redacted.make(connections.runtime.connectionString),
     });
-    const admin = yield* makeCoreDatabase(connections.admin);
+    const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
     const seedStorefront = Effect.fn('CatalogVariantOnHandPageTest.seedStorefront')(function* seedStorefront(
       label: string,
       registeredCompanies?: readonly string[],
@@ -807,7 +809,9 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
     const gateLayer = AccessDecisionLive.pipe(
       Layer.provideMerge(AccessEnforcementPortsLive),
       Layer.provide(TenantIntentLoaderLive),
-      Layer.provide(CorePersistenceLive),
+      Layer.provide(
+        CorePersistenceLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest))),
+      ),
       Layer.provide(
         Layer.succeed(
           DatabaseConfig,
