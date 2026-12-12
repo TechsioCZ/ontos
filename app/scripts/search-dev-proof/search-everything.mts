@@ -6,6 +6,7 @@
  *   node scripts/search-dev-proof/search-everything.mts brand
  *   node scripts/search-dev-proof/search-everything.mts assortment
  *   node scripts/search-dev-proof/search-everything.mts work
+ *   node scripts/search-dev-proof/search-everything.mts codes
  *   node scripts/search-dev-proof/search-everything.mts existing <label> <query> <resourceId> <visible account keys>
  *   node scripts/search-dev-proof/search-everything.mts discover <query>…
  *
@@ -439,6 +440,28 @@ const currentRevision = <Failure, Requirements>(
 const visibleFor = (module: string) =>
   Config.String(`SEARCH_EVERYTHING_${module}`).pipe(Config.withDefault('owner'), Effect.map(accountKeys));
 
+/** demo-owner creates a Task titled by the run word through Work Tasks' own Action; its id, empty when none came back. */
+const createTask = (session: StaffSession, taskWord: string) =>
+  Effect.gen(function* task() {
+    const work = 'work-tasks';
+    const created = yield* governedAction({
+      audience: work,
+      candidate: {
+        command: { _tag: 'CreateTask', description: `Search DEV proof ${taskWord}`, title: `Proof ${taskWord}` },
+        expectedRevision: yield* currentRevision(session, work, executeWorkRecords),
+      },
+      execute: executeWorkCommand,
+      idempotencyKey: `search-everything-${taskWord}`,
+      phase: SEED,
+      schema: WorkCommandPayloadSchema,
+      session,
+      step: 'create task',
+    });
+    const taskId = created.task?.ref.resourceId ?? '';
+    yield* record(check(SEED, `create task "${taskWord}"`, taskId === '' ? 'FAIL' : 'PASS', { fields: { taskId } }));
+    return taskId;
+  });
+
 /**
  * Work Tasks, Workforce, Tagging and Facility Operations: demo-owner creates one record of each unit through the owner's
  * own Action, named by run words, and every proof account searches it by its title word and its code: an account whose
@@ -460,21 +483,7 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
 
     // A Task, found by its title and its id.
     const taskWord = word('ukol');
-    const task = yield* governedAction({
-      audience: 'work-tasks',
-      candidate: {
-        command: { _tag: 'CreateTask', description: `Search DEV proof ${taskWord}`, title: `Proof ${taskWord}` },
-        expectedRevision: yield* currentRevision(session, 'work-tasks', executeWorkRecords),
-      },
-      execute: executeWorkCommand,
-      idempotencyKey: `search-everything-${taskWord}`,
-      phase: SEED,
-      schema: WorkCommandPayloadSchema,
-      session,
-      step: 'create task',
-    });
-    const taskId = task.task?.ref.resourceId ?? '';
-    yield* record(check(SEED, `create task "${taskWord}"`, taskId === '' ? 'FAIL' : 'PASS', { fields: { taskId } }));
+    const taskId = yield* createTask(session, taskWord);
     yield* visibility(signed, fallback, 'Task', taskWord, byId(taskId), tasks);
     yield* visibility(signed, fallback, 'Task by id', taskId, byId(taskId), tasks, taskId, true);
 
@@ -583,6 +592,57 @@ const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
     yield* visibility(signed, fallback, 'Meter by supply point', supplyPoint, byId(meter), facility, supplyPoint, true);
   });
 
+/**
+ * Codes are found by their start as they are typed (#1599): demo-owner creates a meter whose serial is `KVX2025-<n>` and
+ * a Task, and every proof account types `KVX20`, the start of the meter's supply point and the first characters of the
+ * Task's id. The id is a code only, never text, so only the code prefix can find it. An account without the unit's read,
+ * demo-norole and the other tenant find nothing and get no count.
+ */
+const codesProof = ({ config, fallback, session, signed, word }: ProofRun) =>
+  Effect.gen(function* codes() {
+    const tasks = yield* visibleFor('WORK_TASKS');
+    const facility = yield* visibleFor('FACILITY');
+    const millis = String(DateTime.toEpochMillis(yield* DateTime.now));
+    const serial = `KVX2025-${millis.slice(-6)}`;
+    const supplyPoint = `EAN${millis}`;
+    const meter = yield* governedAction({
+      audience: 'facility-operations',
+      candidate: {
+        baseUpdatedAt: DateTime.formatIso(yield* DateTime.now),
+        command: { _tag: 'MeterCreate', medium: 'ELECTRICITY', serialNumber: serial, supplyPoint, unit: 'kWh' },
+        expectedRevision: 0,
+      },
+      execute: executeFacilityCommand,
+      idempotencyKey: `search-everything-${serial}`,
+      phase: SEED,
+      schema: FacilityCommandPayloadSchema,
+      session,
+      step: `create meter ${serial}`,
+    }).pipe(Effect.map(({ entityIds }) => `${config.demoTenant.legalEntityId}.${entityIds[0] ?? ''}`));
+    yield* record(check(SEED, `create meter ${serial}`, 'PASS', { fields: { resourceId: meter } }));
+    yield* visibility(signed, fallback, 'Meter by serial typed KVX20', serial, byId(meter), facility, 'KVX20');
+    yield* visibility(
+      signed,
+      fallback,
+      'Meter by supply point prefix',
+      supplyPoint.slice(0, 11),
+      byId(meter),
+      facility,
+      supplyPoint.slice(0, 8),
+    );
+    const taskWord = word('kod');
+    const taskId = yield* createTask(session, taskWord);
+    yield* visibility(
+      signed,
+      fallback,
+      'Task by id prefix',
+      taskId.slice(0, 13),
+      byId(taskId),
+      tasks,
+      taskId.slice(0, 8),
+    );
+  });
+
 export const proofRun = Effect.gen(function* prepare() {
   const home = yield* Config.String('HOME');
   const config = yield* required(
@@ -624,6 +684,7 @@ const cli = Command.make('search-everything').pipe(
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
     Command.make('assortment', {}, () => proofRun.pipe(Effect.flatMap(assortmentProof))),
     Command.make('work', {}, () => proofRun.pipe(Effect.flatMap(workProof))),
+    Command.make('codes', {}, () => proofRun.pipe(Effect.flatMap(codesProof))),
     Command.make(
       'existing',
       {
