@@ -179,16 +179,16 @@ const sameValues = (resolved: readonly DiscoveryFacetValue[], requested: readonl
 const sameBound = (left: FacetDecimal | undefined, right: FacetDecimal | undefined) =>
   left === undefined || right === undefined ? left === right : compareFacetDecimals(left, right) === 0;
 
+/** Built once: a schema made per request is compiled again for every request. */
+const decodeDiscoveryFilters = Schema.decodeUnknownEffect(Schema.Array(DiscoveryFilterSchema), QUERY_PARSE_OPTIONS);
+
 const resolveListingFilters = Effect.fn('CommerceSearch.resolveListingFilters')(function* resolveListingFilters(
   listing: ListingIntent,
   terms: DiscoveryListingTerms,
   { options, scope }: BuildCoreQueryInput['policy'],
 ) {
   const { tenantId } = scope;
-  const resolved = yield* Schema.decodeUnknownEffect(
-    Schema.Array(DiscoveryFilterSchema),
-    QUERY_PARSE_OPTIONS,
-  )(terms.filters).pipe(Effect.mapError(invalidCoreQuery));
+  const resolved = yield* decodeDiscoveryFilters(terms.filters).pipe(Effect.mapError(invalidCoreQuery));
   const allowed = (key: DiscoveryFacetKey) => facetEnabled(options.facetSelections, selectionKey(key));
   if (
     resolved.some(
