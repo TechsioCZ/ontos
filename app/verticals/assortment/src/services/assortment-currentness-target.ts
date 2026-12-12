@@ -1,5 +1,7 @@
 import type { OwnerAccessFacts } from '@app/core-runtime';
 import { Match, Option, Result, Schema } from 'effect';
+import { CreateClosedAssortmentBoundaryPayloadSchema } from '../../shared/actions/boundary-administration.ts';
+import type { CreateClosedAssortmentBoundaryPayload } from '../../shared/actions/boundary-administration.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
@@ -60,7 +62,11 @@ export type AssortmentCurrentnessTarget =
       readonly mode: 'replace';
       readonly ruleRevision: AssortmentRecordRef;
     }>
-  | Readonly<{ readonly kind: 'assortment_boundary'; readonly mode: 'create' }>
+  | Readonly<{
+      readonly kind: 'assortment_boundary';
+      readonly mode: 'create';
+      readonly proposal?: CreateClosedAssortmentBoundaryPayload;
+    }>
   | Readonly<{ readonly boundary: AssortmentRecordRef; readonly kind: 'assortment_boundary'; readonly mode: 'end' }>
   | Readonly<{
       readonly boundary: AssortmentRecordRef;
@@ -95,6 +101,7 @@ const proposedPayloadKey = `${CURRENTNESS}.proposedPayload`;
 const proposedFingerprintKey = `${CURRENTNESS}.proposedFingerprint`;
 const RuleProposal = Schema.fromJsonString(CreateRulePayloadSchema);
 const BindingProposal = Schema.fromJsonString(CreateApplicabilityBindingPayloadSchema);
+const BoundaryProposal = Schema.fromJsonString(CreateClosedAssortmentBoundaryPayloadSchema);
 
 const appendProposalFacts = (
   facts: OwnerAccessFacts,
@@ -137,10 +144,15 @@ const bindingFacts = (
 
 const boundaryFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_boundary' }>,
-): OwnerAccessFacts =>
-  value.mode === 'create'
-    ? { [kindKey]: value.kind, [modeKey]: value.mode }
-    : { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.boundary) };
+): OwnerAccessFacts => {
+  if (value.mode !== 'create') {
+    return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.boundary) };
+  }
+  const facts = { [kindKey]: value.kind, [modeKey]: value.mode };
+  return value.proposal === undefined
+    ? facts
+    : appendProposalFacts(facts, Schema.encodeResult(BoundaryProposal)(value.proposal));
+};
 
 const ruleFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_rule' }>,
@@ -235,7 +247,14 @@ const boundaryTargetFromFacts = (
   mode: string | undefined,
 ): AssortmentCurrentnessTarget | undefined => {
   if (mode === 'create') {
-    return { kind: 'assortment_boundary', mode };
+    const encoded = verifiedProposalBytes(facts);
+    const proposal =
+      encoded === undefined
+        ? Option.none()
+        : Schema.decodeUnknownOption(BoundaryProposal, { onExcessProperty: 'error' })(encoded);
+    return Option.isSome(proposal)
+      ? { kind: 'assortment_boundary', mode, proposal: proposal.value }
+      : { kind: 'assortment_boundary', mode };
   }
   const boundary = recordFromFacts(facts);
   if (boundary === undefined) {

@@ -41,6 +41,8 @@ import { ContactPointOriginalEmailApi } from './shared/apis/contact-point-origin
 import { contactPointOriginalEmailRead } from './src/api/contact-point-original-email.read.ts';
 import { correctPartyFactAction } from './src/actions/correct-party-fact.action.ts';
 import { counterpartyCreateAction } from './src/actions/counterparty-create.action.ts';
+import { CounterpartyCurrentApi } from './shared/apis/counterparty-current.ts';
+import { counterpartyCurrentRead } from './src/api/counterparty-current.read.ts';
 import { counterpartyCustomerOnboardAction } from './src/actions/counterparty-customer-onboard.action.ts';
 import { CounterpartyIdentitiesApi } from './shared/apis/counterparty-identities.ts';
 import { counterpartyIdentitiesRead } from './src/api/counterparty-identities.read.ts';
@@ -243,6 +245,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'ares-lookup': AresLookupApi,
       'contact-point-counterparty-link': ContactPointCounterpartyLinkApi,
       'contact-point-original-email': ContactPointOriginalEmailApi,
+      'counterparty-current': CounterpartyCurrentApi,
       'counterparty-identities': CounterpartyIdentitiesApi,
       'counterparty-migration-correlation': CounterpartyMigrationCorrelationApi,
       'counterparty-organization-ico-facts': CounterpartyOrganizationIcoFactsApi,
@@ -328,6 +331,11 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         apiKey: 'contact-point-original-email',
         operationKey: 'contactPointOriginalEmail.execute',
         registration: contactPointOriginalEmailRead,
+      },
+      {
+        apiKey: 'counterparty-current',
+        operationKey: 'counterpartyCurrent.execute',
+        registration: counterpartyCurrentRead,
       },
       {
         apiKey: 'counterparty-identities',
@@ -942,6 +950,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     // <generated-module-registration-reads>
     contactPointCounterpartyLinkRead,
     contactPointOriginalEmailRead,
+    counterpartyCurrentRead,
     counterpartyIdentitiesRead,
     counterpartyMigrationCorrelationRead,
     counterpartyOrganizationIcoFactsRead,
