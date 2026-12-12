@@ -27,6 +27,11 @@ import type {
   CoreSearchStructuredCursorInput,
   CoreSearchStructuredProfileInput,
 } from '../../src/search/structured/contracts.ts';
+import {
+  STRUCTURED_CODE_FOLD_SQL,
+  structuredCodeHasPrefix,
+  structuredCodePrefixRanges,
+} from '../../src/search/structured/code-prefix.ts';
 import type { StructuredPageWindow } from '../../src/search/structured/evaluate.ts';
 import { structuredFacetUnitKey, structuredValueKey } from '../../src/search/structured/model.ts';
 import type {
@@ -254,7 +259,7 @@ describe('candidates and lookups', () => {
   });
 
   it('unites the probed codes and skips the routines when the prefilter is constantly false', () => {
-    const codes = { compatibility: 'strict', probes: ['TR-001'] } as const;
+    const codes = { compatibility: 'strict', prefixes: [], probes: ['TR-001'] } as const;
     const withCodes = render(
       structuredCandidatesSql(planOf({ ...textQuery, codes })) ?? expect.fail('code read has candidates'),
     );
@@ -268,11 +273,34 @@ describe('candidates and lookups', () => {
   });
 
   it('groups the probed codes per entry and member, the probes bound as one array', () => {
-    const query = render(structuredCodeProbesSql(scope, ['TR-001', 'a"b']));
+    const query = render(
+      structuredCodeProbesSql(scope, { compatibility: 'strict', prefixes: [], probes: ['TR-001', 'a"b'] }),
+    );
     expect(query.sql).toBe(
-      'select k.entry_id, k.member_ordinal, bool_or(k.state = \'current\') as cur, bool_or(k.state = \'historical\') as hist from "core"."search_structured_codes" k where k.tenant_id = $1::uuid and k.scope_id = $2::bigint and k.code_value = any($3::text[]) group by k.entry_id, k.member_ordinal',
+      'select k.entry_id, k.member_ordinal, bool_or(k.state = \'current\') as cur, bool_or(k.state = \'historical\') as hist, false as pre from "core"."search_structured_codes" k where k.tenant_id = $1::uuid and k.scope_id = $2::bigint and k.code_value = any($3::text[]) group by k.entry_id, k.member_ordinal',
     );
     expect(query.params).toEqual([...SCOPE_PARAMS, String.raw`{"TR-001","a\"b"}`]);
+  });
+
+  it('probes the codes a probe starts as one folded range each, on the prefix index expression', () => {
+    const prefixes = structuredCodePrefixRanges(['KVX20', '859400', 'z\u{10FFFF}', 'a\uD7FF']);
+    expect(prefixes).toEqual([
+      { from: 'kvx20', to: 'kvx21' },
+      { from: '859400', to: '859401' },
+      { from: 'z\u{10FFFF}', to: '{' },
+      { from: 'a\uD7FF', to: 'a\uE000' },
+    ]);
+    expect(
+      ['KVX2025-0001', 'kvx2', 'KVX21', '8594001234567'].map((code) => structuredCodeHasPrefix(prefixes, code)),
+    ).toEqual([true, false, false, true]);
+    const query = render(
+      structuredCodeProbesSql(scope, { compatibility: 'strict', prefixes: prefixes.slice(0, 1), probes: ['KVX20'] }),
+    );
+    const folded = STRUCTURED_CODE_FOLD_SQL('k.code_value');
+    expect(query.sql).toBe(
+      `select k.entry_id, k.member_ordinal, bool_or(k.state = 'current' and k.code_value = any($1::text[])) as cur, bool_or(k.state = 'historical' and k.code_value = any($2::text[])) as hist, bool_or(((${folded} >= $3::text and ${folded} < $4::text))) as pre from "core"."search_structured_codes" k where k.tenant_id = $5::uuid and k.scope_id = $6::bigint and (k.code_value = any($7::text[]) or ((${folded} >= $8::text and ${folded} < $9::text))) group by k.entry_id, k.member_ordinal`,
+    );
+    expect(query.params.slice(2, 4)).toEqual(['kvx20', 'kvx21']);
   });
 
   it('quotes every array element, so separators, quotes, backslashes and NULL stay data', () => {
@@ -350,14 +378,14 @@ describe('entry-level decisions and member paths', () => {
     const query = render(structuredPathsSql(planOf(textQuery), PAGE_MODE));
     // An entry nothing can tell members apart in is one virtual path, evaluated on its document row.
     expect(query.sql).toContain(
-      'case when (d.l0 and d.l1) then 0 when (d.l0 and (d.l1 or d.l2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d where not d.needs_members union all ',
+      'case when (d.l0 and d.l1) then 0 when (d.l0 and (d.l1 or d.l2)) then 1 end as text_tier, false as code_current, false as code_historical, false as code_prefix, 0 as fails from doc d where not d.needs_members union all ',
     );
     // Every other entry has one path per member: a leaf holds on the document or on that member.
     expect(query.sql).toContain(
       'cross join lateral (select (d.l0 or (case when m.segmented then exists (select 1 from "core"."search_structured_text_segments" s where s.entry_id = m.entry_id and s.vector_kind = 3 and s.member_ordinal = m.ordinal and s.lexemes @@ $3::tsquery) else coalesce(m.lexemes @@ $4::tsquery, false) end)) as b0, ',
     );
     expect(query.sql).toContain(
-      'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, 0 as fails from doc d cross join lateral (select m.* from "core"."search_structured_members" m where d.needs_members and m.entry_id = d.entry_id and m.tenant_id = $1::uuid and m.scope_id = $2::bigint offset 0) m cross join lateral',
+      'case when (b.b0 and b.b1) then 0 when (b.b0 and (b.b1 or b.b2)) then 1 end as text_tier, false as code_current, false as code_historical, false as code_prefix, 0 as fails from doc d cross join lateral (select m.* from "core"."search_structured_members" m where d.needs_members and m.entry_id = d.entry_id and m.tenant_id = $1::uuid and m.scope_id = $2::bigint offset 0) m cross join lateral',
     );
     expect(query.params).toEqual([
       ...SCOPE_PARAMS,
@@ -402,19 +430,32 @@ describe('entry-level decisions and member paths', () => {
   });
 
   it('binds a strict code to the member of the path and a broad code to the entry', () => {
-    const strict = planOf({ ...browseQuery, codes: { compatibility: 'strict', probes: ['TR-001'] } });
+    const strict = planOf({ ...browseQuery, codes: { compatibility: 'strict', prefixes: [], probes: ['TR-001'] } });
     const strictPaths = render(structuredPathsSql(strict, PAGE_MODE)).sql;
     expect(strictPaths).toContain(
       'exists (select 1 from code c where c.entry_id = m.entry_id and c.cur and (c.member_ordinal is null or c.member_ordinal = m.ordinal)) as code_current, exists (select 1 from code c where c.entry_id = m.entry_id and c.hist and (c.member_ordinal is null or c.member_ordinal = m.ordinal)) as code_historical',
     );
     // A virtual path takes the product-level codes only: a member-level code makes the entry take member paths.
     expect(strictPaths).toContain(
-      'd.pc as code_current, d.ph as code_historical, 0 as fails from doc d where not d.needs_members',
+      'd.pc as code_current, d.ph as code_historical, false as code_prefix, 0 as fails from doc d where not d.needs_members',
+    );
+    // With prefix lookup a path also holds by a code a probe starts, under the same compatibility.
+    const prefixed = planOf({
+      ...browseQuery,
+      codes: { compatibility: 'strict', prefixes: [{ from: 'tr-0', to: 'tr-1' }], probes: ['TR-0'] },
+    });
+    const prefixedPaths = render(structuredPathsSql(prefixed, PAGE_MODE)).sql;
+    expect(prefixedPaths).toContain('d.pp as code_prefix, 0 as fails from doc d where not d.needs_members');
+    expect(prefixedPaths).toContain(
+      'exists (select 1 from code c where c.entry_id = m.entry_id and c.pre and (c.member_ordinal is null or c.member_ordinal = m.ordinal)) as code_prefix',
+    );
+    expect(prefixedPaths).toContain(
+      '(q.text_tier is not null or q.code_current or q.code_historical or q.code_prefix)',
     );
     expect(render(structuredDocSql(strict, sql`true`)).sql.startsWith('select r0.*, (r0.mc) as needs_members')).toBe(
       true,
     );
-    const broad = planOf({ ...browseQuery, codes: { compatibility: 'broad', probes: ['TR-001'] } });
+    const broad = planOf({ ...browseQuery, codes: { compatibility: 'broad', prefixes: [], probes: ['TR-001'] } });
     const broadPaths = render(structuredPathsSql(broad, PAGE_MODE)).sql;
     expect(broadPaths.split('d.ac as code_current, d.ah as code_historical').length).toBe(3);
     expect(broadPaths).not.toContain('c.member_ordinal = m.ordinal');
@@ -689,7 +730,7 @@ describe('ordering and keyset', () => {
     };
     const compiled: CompiledStructuredQuery = {
       ...textQuery,
-      codes: { compatibility: 'strict', probes: ['TR-001'] },
+      codes: { compatibility: 'strict', prefixes: [], probes: ['TR-001'] },
       order,
     };
     expect(structuredTierPriorities(compiled)).toEqual(order.priorities);
@@ -756,7 +797,7 @@ const undeclaredColumns = (table: PgTable, statement: SQL): readonly string[] =>
 describe('page statement', () => {
   const compiled: CompiledStructuredQuery = {
     ...textQuery,
-    codes: { compatibility: 'strict', probes: ['TR-001'] },
+    codes: { compatibility: 'strict', prefixes: [], probes: ['TR-001'] },
     counts: [{ facet: 'color', filterIndex: 0, kind: 'terms', limit: 20 }],
     filters: [{ facet: 'color', kind: 'terms', valueKeys: [RED] }],
   };
@@ -922,7 +963,7 @@ describe('page statement', () => {
         { ...browseQuery, counts: [{ facet: 'color', filterIndex: null, kind: 'terms', limit: 20 }] },
         { window: lean },
       ),
-      planOf({ ...browseQuery, codes: { compatibility: 'broad', probes: ['TR-001'] } }, { window: lean }),
+      planOf({ ...browseQuery, codes: { compatibility: 'broad', prefixes: [], probes: ['TR-001'] } }, { window: lean }),
       planOf(withoutText(TRIKO), { window: lean }),
       planOf(textQuery, { window: lean }),
     ];
@@ -944,7 +985,7 @@ describe('page statement', () => {
     const hostile = "x'); drop table core.tenants; --";
     const injected: CompiledStructuredQuery = {
       ...compiled,
-      codes: { compatibility: 'broad', probes: [hostile] },
+      codes: { compatibility: 'broad', prefixes: [], probes: [hostile] },
       counts: [
         {
           facet: hostile,
@@ -1650,8 +1691,8 @@ describe('statement grammar', () => {
   const requestCases: readonly (readonly [string, CompiledStructuredQuery])[] = [
     ['text', textQuery],
     ['phrase and exclusion', positional],
-    ['strict code', { ...textQuery, codes: { compatibility: 'strict', probes: ['TR-001'] } }],
-    ['broad code browse', { ...browseQuery, codes: { compatibility: 'broad', probes: ['TR-001'] } }],
+    ['strict code', { ...textQuery, codes: { compatibility: 'strict', prefixes: [], probes: ['TR-001'] } }],
+    ['broad code browse', { ...browseQuery, codes: { compatibility: 'broad', prefixes: [], probes: ['TR-001'] } }],
     ['filters and counts', filtersAndCounts],
     ['filtered text', { ...positional, counts: filtersAndCounts.counts, filters: filtersAndCounts.filters }],
     ['browse', browseQuery],

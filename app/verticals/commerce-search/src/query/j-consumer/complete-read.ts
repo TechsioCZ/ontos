@@ -2,6 +2,7 @@ import { MAX_GUEST_COVERAGE_PAGE_PRODUCTS } from '@app/assortment-contracts/gues
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
+  CODE_PREFIX,
   CURRENT_EXACT_CODE,
   HISTORICAL_CODE,
   RetrievalCompleteSetEvidenceSchema,
@@ -162,7 +163,7 @@ const grantsPath = (proof: MemberProof, path: RetrievalProofPath, read: Retrieva
     path.evidence.every(
       (evidence) =>
         evidence.basis.ref.tenantId === request.tenantId &&
-        ((evidence.kind !== CURRENT_EXACT_CODE && evidence.kind !== HISTORICAL_CODE) ||
+        ((evidence.kind !== CURRENT_EXACT_CODE && evidence.kind !== HISTORICAL_CODE && evidence.kind !== CODE_PREFIX) ||
           evidence.attributedRef.tenantId === request.tenantId) &&
         read.evidenceGrants.some(({ evidence: granted }) => sameEvidence(evidence, granted)) &&
         matchesSource(proof, path, evidence),
@@ -172,7 +173,7 @@ const grantsPath = (proof: MemberProof, path: RetrievalProofPath, read: Retrieva
 
 const lexical = 'lexical';
 const matchesAggregate = (member: Member): boolean => {
-  const membership = [CURRENT_EXACT_CODE, lexical, HISTORICAL_CODE].find((kind) =>
+  const membership = [CURRENT_EXACT_CODE, lexical, HISTORICAL_CODE, CODE_PREFIX].find((kind) =>
     member.paths.some((path) => path.membership === kind),
   );
   const evidence = member.paths.flatMap((path) => path.evidence);
@@ -194,7 +195,10 @@ const provedMembership = (evidence: readonly RetrievalEvidence[], requiredSlots:
   if (slots.size > 0 && requiredSlots.every((slot) => slots.has(slot))) {
     return lexical;
   }
-  return evidence.some(({ kind }) => kind === HISTORICAL_CODE) ? HISTORICAL_CODE : undefined;
+  if (evidence.some(({ kind }) => kind === HISTORICAL_CODE)) {
+    return HISTORICAL_CODE;
+  }
+  return evidence.some(({ kind }) => kind === CODE_PREFIX) ? CODE_PREFIX : undefined;
 };
 
 const resultKey = ({ group, ref }: Pick<RetrievalCurrentRead, 'group' | 'ref'>) =>

@@ -15,6 +15,7 @@ import {
 } from '../../src/db/schema.ts';
 
 import { RepresentationIdentitySchema } from '../../src/search/representations/contracts.ts';
+import { STRUCTURED_CODE_FOLD_SQL } from '../../src/search/structured/code-prefix.ts';
 import { RepresentationAttemptLimitSchema } from '../../src/search/representations/lifecycle.ts';
 import { representationStoreStatements } from '../../src/search/representations/store-sql.ts';
 
@@ -315,4 +316,19 @@ it('deduplicates inserts by canonical RepresentationIdentity, not the abbreviate
   ]) {
     expect(query(variant).params[0]).not.toBe(baseline.params[0]);
   }
+});
+
+const codePrefixPath = fileURLToPath(
+  new URL('../../drizzle/20261212021812_search-structured-code-prefix/migration.sql', import.meta.url),
+);
+
+it.layer(NodeFileSystem.layer)('code prefix migration', (suite) => {
+  suite.effect('creates the prefix index on exactly the expression the code prefix probe compares', () =>
+    Effect.gen(function* codePrefixIndex() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const migration = yield* fileSystem.readFileString(codePrefixPath);
+      // PostgreSQL uses an expression index only for the same expression, literals and collation included.
+      expect(migration).toContain(`("tenant_id","scope_id",${STRUCTURED_CODE_FOLD_SQL('"code_value"')})`);
+    }),
+  );
 });
