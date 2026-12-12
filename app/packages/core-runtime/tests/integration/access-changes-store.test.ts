@@ -53,6 +53,11 @@ const migrationPath = new URL(
   '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
   import.meta.url,
 ).pathname;
+/** The release's retirement column (`retired_json`), which the store reads and writes with every release. */
+const retirementMigrationPath = new URL(
+  '../../drizzle/20261212150000_access-capability-retirement/migration.sql',
+  import.meta.url,
+).pathname;
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantA = uid(1);
@@ -319,6 +324,13 @@ const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }
+  }
+  // Only the column: the rest of that migration extends the release actor's trigger, which this database lacks.
+  const [retirementColumn] = (yield* fileSystem.readFileString(retirementMigrationPath)).split(
+    '--> statement-breakpoint',
+  );
+  if (retirementColumn !== undefined) {
+    yield* admin.unsafe(retirementColumn);
   }
   // The runtime role's Core privileges, exactly what `db:bootstrap-runtime-role` grants after a migrate.
   for (const statement of [
