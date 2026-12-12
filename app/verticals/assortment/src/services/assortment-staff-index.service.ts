@@ -1,7 +1,10 @@
 import { defineScopedRoutine } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import type { CoreSearchStaffEpochState } from '@app/core-runtime/search/foundation/contracts';
+import type {
+  CoreSearchStaffEpochState,
+  CoreSearchStaffWriterTransaction,
+} from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import { withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
 import { and, eq } from 'drizzle-orm';
@@ -17,6 +20,7 @@ import {
   ruleRevisions,
   stableRules,
 } from '../database/schema.ts';
+import type { AssortmentStaffSearchTransaction } from '../database/types.ts';
 import {
   backfillApplicabilityBindingStaffIndexEntry,
   beginApplicabilityBindingStaffIndexRebuild,
@@ -45,6 +49,12 @@ import {
   upsertStableRuleStaffIndexEntry,
 } from '../search/stable-rule.staff-index.ts';
 import type { StableRuleStaffIndexEntry } from '../search/stable-rule.staff-index.ts';
+
+/** The narrow part of an owner transaction a staff write needs: its routine invoker and its scope. */
+const writerTransaction = ({ invoke, scope }: CoreSearchStaffWriterTransaction): CoreSearchStaffWriterTransaction => ({
+  invoke,
+  scope,
+});
 
 /*
  * The Assortment units of the OntOS Search staff corpus, each decided under its staff detail read
@@ -195,7 +205,7 @@ const unavailable = (cause: unknown): PersistenceUnavailable =>
 
 /** The stored facts of Rule `stableRuleId` of the session's Tenant. */
 const stableRuleFacts = Effect.fn('AssortmentStaffIndex.ruleFacts')(function* stableRuleFacts(
-  transaction: ScopedTransactionExecutor,
+  transaction: AssortmentStaffSearchTransaction,
   stableRuleId: string,
 ) {
   const { tenantId } = transaction.scope;
@@ -223,7 +233,7 @@ const stableRuleFacts = Effect.fn('AssortmentStaffIndex.ruleFacts')(function* st
 
 /** The stored facts of Rule Revision `ruleRevisionId` of the session's Tenant. */
 const ruleRevisionFacts = Effect.fn('AssortmentStaffIndex.revisionFacts')(function* ruleRevisionFacts(
-  transaction: ScopedTransactionExecutor,
+  transaction: AssortmentStaffSearchTransaction,
   ruleRevisionId: string,
 ) {
   const [revision] = yield* transaction
@@ -253,7 +263,7 @@ const ruleRevisionFacts = Effect.fn('AssortmentStaffIndex.revisionFacts')(functi
 
 /** The stored facts of Applicability Binding `bindingId` of the session's Tenant and company. */
 const applicabilityBindingFacts = Effect.fn('AssortmentStaffIndex.bindingFacts')(function* applicabilityBindingFacts(
-  transaction: ScopedTransactionExecutor,
+  transaction: AssortmentStaffSearchTransaction,
   bindingId: string,
 ) {
   const { tenantId } = transaction.scope;
@@ -317,7 +327,7 @@ const applicabilityBindingFacts = Effect.fn('AssortmentStaffIndex.bindingFacts')
 
 /** The stored facts of Closed Assortment Boundary `boundaryId` of the session's Tenant and company. */
 const closedAssortmentBoundaryFacts = Effect.fn('AssortmentStaffIndex.boundaryFacts')(
-  function* closedAssortmentBoundaryFacts(transaction: ScopedTransactionExecutor, boundaryId: string) {
+  function* closedAssortmentBoundaryFacts(transaction: AssortmentStaffSearchTransaction, boundaryId: string) {
     const { tenantId } = transaction.scope;
     const [[boundary], [end]] = yield* Effect.all(
       [
@@ -363,7 +373,7 @@ export interface AssortmentStaffChanges {
 
 /** Rewrites the staff entries of the records `changes` names from what the transaction stored. */
 const writeEntries = Effect.fn('AssortmentStaffIndex.writeEntries')(function* writeEntries(
-  transaction: ScopedTransactionExecutor,
+  transaction: AssortmentStaffSearchTransaction,
   scope: OperationalScope,
   changes: AssortmentStaffChanges,
 ) {
@@ -371,7 +381,10 @@ const writeEntries = Effect.fn('AssortmentStaffIndex.writeEntries')(function* wr
     changes.rules ?? [],
     (id) =>
       Effect.flatMap(stableRuleFacts(transaction, id), (facts) =>
-        withStaffWriterOf(transaction, upsertStableRuleStaffIndexEntry(stableRuleStaffIndexEntry(facts), scope)),
+        withStaffWriterOf(
+          writerTransaction(transaction),
+          upsertStableRuleStaffIndexEntry(stableRuleStaffIndexEntry(facts), scope),
+        ),
       ),
     { concurrency: 1, discard: true },
   );
@@ -379,7 +392,10 @@ const writeEntries = Effect.fn('AssortmentStaffIndex.writeEntries')(function* wr
     changes.revisions ?? [],
     (id) =>
       Effect.flatMap(ruleRevisionFacts(transaction, id), (facts) =>
-        withStaffWriterOf(transaction, upsertRuleRevisionStaffIndexEntry(ruleRevisionStaffIndexEntry(facts), scope)),
+        withStaffWriterOf(
+          writerTransaction(transaction),
+          upsertRuleRevisionStaffIndexEntry(ruleRevisionStaffIndexEntry(facts), scope),
+        ),
       ),
     { concurrency: 1, discard: true },
   );
@@ -388,7 +404,7 @@ const writeEntries = Effect.fn('AssortmentStaffIndex.writeEntries')(function* wr
     (id) =>
       Effect.flatMap(applicabilityBindingFacts(transaction, id), (facts) =>
         withStaffWriterOf(
-          transaction,
+          writerTransaction(transaction),
           upsertApplicabilityBindingStaffIndexEntry(applicabilityBindingStaffIndexEntry(facts), scope),
         ),
       ),
@@ -399,7 +415,7 @@ const writeEntries = Effect.fn('AssortmentStaffIndex.writeEntries')(function* wr
     (id) =>
       Effect.flatMap(closedAssortmentBoundaryFacts(transaction, id), (facts) =>
         withStaffWriterOf(
-          transaction,
+          writerTransaction(transaction),
           upsertClosedAssortmentBoundaryStaffIndexEntry(closedAssortmentBoundaryStaffIndexEntry(facts), scope),
         ),
       ),
@@ -417,7 +433,7 @@ export type AssortmentStaffEntryWriter = (
  * write fails the Assortment write that caused it, so a record and its entry commit or roll back together.
  */
 export const assortmentStaffEntryWriter = Effect.fn('AssortmentStaffIndex.writer')(function* assortmentStaffEntryWriter(
-  transaction: ScopedTransactionExecutor,
+  transaction: AssortmentStaffSearchTransaction,
   scope: OperationalScope,
 ): Effect.fn.Return<AssortmentStaffEntryWriter, never, CoreSearchStaffWriters> {
   const writers = Context.make(CoreSearchStaffWriters, yield* CoreSearchStaffWriters);
@@ -477,7 +493,7 @@ const companyBoundaries = defineScopedRoutine({
 });
 
 /** Every Rule of the session's Tenant with its retirement. */
-const tenantRules = (transaction: ScopedTransactionExecutor) =>
+const tenantRules = (transaction: AssortmentStaffSearchTransaction) =>
   Effect.all(
     [
       transaction
@@ -498,7 +514,7 @@ const tenantRules = (transaction: ScopedTransactionExecutor) =>
   );
 
 /** Every Rule Revision of the session's Tenant with its Rule's code. */
-const tenantRevisions = (transaction: ScopedTransactionExecutor) =>
+const tenantRevisions = (transaction: AssortmentStaffSearchTransaction) =>
   transaction
     .select({
       effect: ruleRevisions.effect,
@@ -516,7 +532,7 @@ const tenantRevisions = (transaction: ScopedTransactionExecutor) =>
     .where(eq(ruleRevisions.tenantId, transaction.scope.tenantId));
 
 /** Every Binding of every company of the session's Tenant. */
-const tenantBindings = (transaction: ScopedTransactionExecutor) =>
+const tenantBindings = (transaction: AssortmentStaffSearchTransaction) =>
   transaction.invoke(companyBindings, []).pipe(
     Effect.map((rows) =>
       rows.map((row): ApplicabilityBindingStaffFacts => ({
@@ -537,7 +553,7 @@ const tenantBindings = (transaction: ScopedTransactionExecutor) =>
   );
 
 /** Every Boundary of every company of the session's Tenant. */
-const tenantBoundaries = (transaction: ScopedTransactionExecutor) =>
+const tenantBoundaries = (transaction: AssortmentStaffSearchTransaction) =>
   transaction.invoke(companyBoundaries, []).pipe(
     Effect.map((rows) =>
       rows.map((row): ClosedAssortmentBoundaryStaffFacts => ({
@@ -586,7 +602,7 @@ const rebuildUnit = Effect.fn('AssortmentStaffIndex.rebuildUnit')(function* rebu
  * records written before the units were provisioned are found too. Answers how many records it indexed.
  */
 export const rebuildAssortmentStaffSearch = Effect.fn('AssortmentStaffIndex.rebuild')(
-  function* rebuildAssortmentStaffSearch(transaction: ScopedTransactionExecutor, scope: OperationalScope) {
+  function* rebuildAssortmentStaffSearch(transaction: AssortmentStaffSearchTransaction, scope: OperationalScope) {
     const counts = yield* Effect.all(
       [
         rebuildUnit(tenantRules(transaction), {
@@ -619,7 +635,7 @@ export const rebuildAssortmentStaffSearch = Effect.fn('AssortmentStaffIndex.rebu
       ],
       { concurrency: 1 },
     ).pipe(
-      (rebuild) => withStaffWriterOf(transaction, rebuild),
+      (rebuild) => withStaffWriterOf(writerTransaction(transaction), rebuild),
       Effect.tapError((failure) =>
         Effect.logWarning('The Assortment staff search rebuild failed').pipe(
           Effect.annotateLogs({ staffSearchFailure: failure._tag }),

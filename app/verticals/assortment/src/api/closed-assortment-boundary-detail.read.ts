@@ -8,6 +8,7 @@ import {
 } from '../../shared/apis/closed-assortment-boundary-detail.ts';
 import type { ClosedAssortmentBoundaryDetailRequest } from '../../shared/apis/closed-assortment-boundary-detail.ts';
 import { readAssortmentStaffRecord } from '../services/assortment-staff-record-read.ts';
+import { assortmentConfigurationReadSourceForScope } from '../services/governed-configuration-read.service.ts';
 import type { AssortmentStaffRecordServices } from '../services/assortment-staff-record-read.ts';
 
 /** The staff detail read of one Assortment Closed Assortment Boundary (`readAssortmentStaffRecord`). */
@@ -19,6 +20,15 @@ const closedAssortmentBoundaryDetailEntrypoint = defineTenantModuleEntrypoint({
   moduleKey: 'commerce.assortment',
   role: 'api',
 });
+
+export const readClosedAssortmentBoundaryDetail = Effect.fn('ClosedAssortmentBoundaryDetailRead.read')(
+  function* readClosedAssortmentBoundaryDetail(
+    input: ClosedAssortmentBoundaryDetailRequest,
+    context: ReadLoadContext<AssortmentStaffRecordServices>,
+  ) {
+    return yield* readAssortmentStaffRecord(input.ref, context);
+  },
+);
 
 export const closedAssortmentBoundaryDetailRead = defineRead(
   {
@@ -44,9 +54,7 @@ export const closedAssortmentBoundaryDetailRead = defineRead(
     resultSchema: ClosedAssortmentBoundaryDetailResponseSchema,
     schemaVersion: '1',
   },
-  {
-    load: (input: ClosedAssortmentBoundaryDetailRequest, context: ReadLoadContext<AssortmentStaffRecordServices>) =>
-      readAssortmentStaffRecord(input.ref, context),
-  },
-  (transaction) => Effect.succeed({ transaction }),
+  { load: readClosedAssortmentBoundaryDetail },
+  (transaction, scope) =>
+    Effect.succeed({ resolve: assortmentConfigurationReadSourceForScope(transaction, scope).resolve }),
 );
