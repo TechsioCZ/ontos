@@ -3,6 +3,7 @@ import type { SQL } from 'drizzle-orm';
 
 import {
   searchStructuredMembers,
+  searchStructuredStaffAliases,
   searchStructuredValueSegments,
   searchStructuredValueSummaries,
   STRUCTURED_SUMMARY_KINDS,
@@ -682,11 +683,13 @@ const docCodesSql = (plan: StructuredSqlPlan): { readonly columns: SQL; readonly
  * entry counts only when the caller may see it, with what its own unit hides hidden, so an entry is never found
  * through text the caller could not find on the related entry itself; nothing of the related entry is returned.
  */
-const relatedLeavesSql = (count: number, decided: SQL): SQL => {
+const relatedLeavesSql = (scope: StructuredSqlScope, count: number, decided: SQL): SQL => {
+  // The related entry's own key, or an alias key of its record (one probe of the alias index).
+  const named = sql`(t.unit_key || chr(31) || t.record_key = any(b.related_refs) or exists (select 1 from ${searchStructuredStaffAliases} a where ${structuredScopePredicate(scope, 'a')} and a.unit_id = t.unit_id and a.record_key = t.record_key and t.unit_key || chr(31) || a.alias_key = any(b.related_refs)))`;
   const leaves = Array.from({ length: count }, (_, index) => {
     const own = sql`b.${structuredSqlName(OWN_LEAF, index)}`;
     const target = sql`t.${structuredSqlName(OWN_LEAF, index)}`;
-    return sql`(${own} or (b.related_refs is not null and exists (select 1 from base t where ${target} and t.unit_key is not null and t.unit_key || chr(31) || t.record_key = any(b.related_refs)))) as ${structuredSqlName(LEAF, index)}`;
+    return sql`(${own} or (b.related_refs is not null and exists (select 1 from base t where ${target} and t.unit_key is not null and ${named}))) as ${structuredSqlName(LEAF, index)}`;
   });
   return sql`with base as (${decided}) select b.*, ${structuredSqlList(leaves)} from base b`;
 };
@@ -735,7 +738,7 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
     sql`x.member_count, x.has_member_text, x.source_revision, x.hidden, x.unit_key, x.module_key, x.resource_type`,
     sql`x.values_segmented, x.product_value_ids, x.product_num_ids, x.product_num_values`,
     sql`${virtualMetricsSql(keys)} as virtual_metrics`,
-    ...(related ? [sql`x.record_key, x.related_refs`] : []),
+    ...(related ? [sql`x.record_key, x.related_refs, x.unit_id`] : []),
     codes.columns,
     ...carriedSummaryColumns(keys),
     ...leaves,
@@ -744,7 +747,7 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
   const visibleColumns = structuredSqlList([ENTRY_COLUMNS, population.columns, ...summaryColumns(keys)]);
   const visible = sql`select ${visibleColumns} from ${population.from} where ${population.where}`;
   const decided = sql`select ${columns} from (${visible}) x${codes.join}`;
-  const withLeaves = related ? relatedLeavesSql(compiled.leaves.length, decided) : decided;
+  const withLeaves = related ? relatedLeavesSql(scope, compiled.leaves.length, decided) : decided;
   return sql`select ${sql.raw(DOC_ROW)}.*, ${needsMembersSql(plan, keys, DOC_ROW)} as needs_members from (${withLeaves}) ${sql.raw(DOC_ROW)}`;
 };
 

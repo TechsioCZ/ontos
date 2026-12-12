@@ -141,6 +141,7 @@ const STRUCTURED_SEARCH_OWNER_TABLES = [
   'search_structured_keys',
   'search_structured_members',
   'search_structured_occurrences',
+  'search_structured_staff_aliases',
   'search_structured_staff_versions',
   'search_structured_text_segments',
   'search_structured_typo_terms',
@@ -414,6 +415,7 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
     search_structured_members: sharedSearchPolicies('search_structured_members', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_occurrences: sharedSearchPolicies('search_structured_occurrences', STRUCTURED_SEARCH_OPERATIONS),
     search_structured_scopes: sharedSearchPolicies('search_structured_scopes', STRUCTURED_SEARCH_OPERATIONS),
+    search_structured_staff_aliases: sharedSearchPolicies('search_structured_staff_aliases', ['select']),
     search_structured_staff_versions: sharedSearchPolicies('search_structured_staff_versions', ['select', 'delete']),
     search_structured_text_segments: sharedSearchPolicies(
       'search_structured_text_segments',
@@ -731,6 +733,10 @@ const STRUCTURED_SEARCH_ROUTINES: readonly StructuredSearchRoutine[] = [
     'v',
   ),
   staffRoutine('core.search_structured_staff_change_epoch(uuid,bigint,text,text,text,text,text,bigint,bigint)', 'v'),
+  staffRoutine(
+    'core.search_structured_staff_alias(uuid,bigint,text,text,text,text,text[],text[],text,text,boolean)',
+    'v',
+  ),
   internalStaffRoutine('core.search_structured_staff_admit(uuid,text)', 's'),
   internalStaffRoutine(
     'core.search_structured_staff_judge(uuid,bigint,text,text,text,text,text,bigint,text,bigint,text,uuid)',
@@ -1214,6 +1220,7 @@ const STRUCTURED_CODES_TABLE = 'search_structured_codes';
 const STRUCTURED_TYPO_TERMS_TABLE = 'search_structured_typo_terms';
 const STRUCTURED_UNITS_TABLE = 'search_structured_units';
 const STRUCTURED_STAFF_VERSIONS_TABLE = 'search_structured_staff_versions';
+const STRUCTURED_STAFF_ALIASES_TABLE = 'search_structured_staff_aliases';
 const STRUCTURED_TEXT_SEGMENTS_TABLE = 'search_structured_text_segments';
 const STRUCTURED_OCCURRENCES_TABLE = 'search_structured_occurrences';
 const STRUCTURED_VALUE_SUMMARIES_TABLE = 'search_structured_value_summaries';
@@ -1433,6 +1440,22 @@ const STRUCTURED_INDEXES = [
     name: 'core_search_structured_entries_lex_gin',
     predicate: null,
     table: STRUCTURED_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: ['related_refs'],
+    method: GIN,
+    name: 'core_search_structured_entries_related_gin',
+    predicate: 'related_refs IS NOT NULL',
+    table: STRUCTURED_ENTRIES_TABLE,
+    unique: false,
+  },
+  {
+    columns: [...TENANT_SCOPE_UNIT_COLUMNS, 'record_key'],
+    method: BTREE,
+    name: 'core_search_structured_staff_aliases_record_idx',
+    predicate: null,
+    table: STRUCTURED_STAFF_ALIASES_TABLE,
     unique: false,
   },
   {
@@ -1738,6 +1761,14 @@ const STRUCTURED_FOREIGN_KEYS = [
     parent: LEGAL_ENTITIES_TABLE,
     parentColumns: [TENANT_COLUMN, LEGAL_ENTITY_COLUMN],
     table: STRUCTURED_STAFF_VERSIONS_TABLE,
+  },
+  {
+    columns: TENANT_SCOPE_UNIT_COLUMNS,
+    deleteAction: FOREIGN_KEY_CASCADE,
+    name: 'core_search_structured_staff_aliases_unit_fk',
+    parent: STRUCTURED_UNITS_TABLE,
+    parentColumns: TENANT_SCOPE_UNIT_COLUMNS,
+    table: STRUCTURED_STAFF_ALIASES_TABLE,
   },
   {
     columns: TENANT_SCOPE_UNIT_COLUMNS,

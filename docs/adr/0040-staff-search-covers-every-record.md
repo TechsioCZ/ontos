@@ -52,9 +52,15 @@ staff member could open such a record but never find it.
   `integration.symmy.sync-admission.read`; every execution transition and retention purge rewrites the entry).
 - Tax finalization is found through its Order: its only searchable fact, the tax total, is in the Order's entry, and
   its own read stays the Order's actor read.
+- An entry may name related entries of other owners' units its registration declares (`relations`): it also matches
+  what an admitted related entry matches, decided in the same page statement under the related unit's own grants and
+  field gates, so nothing is found or counted through text the caller could not find on the related entry. A related
+  entry may be named by an alias key its owner writes (`core.search_structured_staff_alias`): an Order names its
+  buyer's Counterparty, which Party Registry writes as an alias of the Counterparty's Party when the Counterparty is
+  created (and moves on a merge, and fills once per unit incarnation). Staff with the Order read and the Party name
+  find the Order by the buyer's name, and a rename is searched in the Party's own commit; the name is never copied.
 - Not yet indexed, with the reason: the Customer Context profiles (no text of their own; their name is the Party's,
-  which is indexed), the buyer's name on an Order (the Order freezes only the Counterparty reference; indexing the
-  name needs a Party Registry read in the commit).
+  which is indexed).
 - An owner visibility read is a governed read with its own declaration; roles that search owner-checked units need
   its grant.
 - Latency of a page with owner-checked hits includes one owner round trip per owning module per Core page.

@@ -924,6 +924,7 @@ describe('Inventory Reservation create result', () => {
         Effect.provideService(CoreSearchStaffWriters, {
           forTransaction: () =>
             Effect.succeed({
+              alias: () => Effect.die('no staff alias is written here'),
               changeEpoch: () => Effect.die('the worker changes no staff epoch'),
               write: (write: CoreSearchStaffEntryWriteInput) =>
                 Effect.sync(() => {
