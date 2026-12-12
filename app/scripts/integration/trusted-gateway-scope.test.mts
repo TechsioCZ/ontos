@@ -783,7 +783,7 @@ it.live('trust state is unreachable and its routines are hardened', () =>
         [role],
       );
       expect(settings.map(({ setting }) => setting)).toEqual(
-        EffectArray.sort(BEARER_ASSERTION_ROLE_SETTINGS, Order.String),
+        EffectArray.sort(['jit=off', ...BEARER_ASSERTION_ROLE_SETTINGS], Order.String),
       );
     }
   }).pipe(Effect.scoped),

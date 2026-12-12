@@ -2,8 +2,8 @@
 
 import { ASSORTMENT_REQUEST_DATABASE_GRANTS } from '../../verticals/assortment/src/db/database-grants.ts';
 import {
-  BEARER_ASSERTION_ROLE_SETTINGS,
   ASSORTMENT_REQUEST_IDENTITY,
+  databaseRoleSettings,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
@@ -59,7 +59,7 @@ export const DATABASE_ROLE_GRANT_MANIFEST: readonly DatabaseRoleGrantManifestEnt
     identity: SHARED_RUNTIME_IDENTITY,
     kind: 'legacy_shared',
     revokedSchemas: ['party', 'contacts'],
-    roleSettings: [],
+    roleSettings: databaseRoleSettings(SHARED_RUNTIME_IDENTITY),
     tableGrantExceptions: SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS,
   },
   {
@@ -73,28 +73,28 @@ export const DATABASE_ROLE_GRANT_MANIFEST: readonly DatabaseRoleGrantManifestEnt
     },
     identity: SHELL_GATEWAY_ISSUER_IDENTITY,
     kind: 'explicit',
-    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+    roleSettings: databaseRoleSettings(SHELL_GATEWAY_ISSUER_IDENTITY),
   },
   {
     databaseTemporary: false,
     grants: ASSORTMENT_REQUEST_DATABASE_GRANTS,
     identity: ASSORTMENT_REQUEST_IDENTITY,
     kind: 'explicit',
-    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+    roleSettings: databaseRoleSettings(ASSORTMENT_REQUEST_IDENTITY),
   },
   {
     databaseTemporary: false,
     grants: PARTY_REGISTRY_REQUEST_DATABASE_GRANTS,
     identity: PARTY_REGISTRY_REQUEST_IDENTITY,
     kind: 'explicit',
-    roleSettings: BEARER_ASSERTION_ROLE_SETTINGS,
+    roleSettings: databaseRoleSettings(PARTY_REGISTRY_REQUEST_IDENTITY),
   },
   {
     databaseTemporary: false,
     grants: PARTY_REGISTRY_WORKER_DATABASE_GRANTS,
     identity: PARTY_REGISTRY_WORKER_IDENTITY,
     kind: 'explicit',
-    roleSettings: [],
+    roleSettings: databaseRoleSettings(PARTY_REGISTRY_WORKER_IDENTITY),
   },
 ];
 

@@ -58,7 +58,7 @@ The earlier baseline in this file (27 DML tables, 2 RLS tables, no executable SE
 Every runtime login is `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS NOREPLICATION`. On every bootstrap pass, a runtime login:
 
 - loses every membership in either direction;
-- has its role settings reset;
+- has its role settings reset to exactly its declared ones: `jit=off` on every login (its statements are short OLTP statements whose JIT compilation costs more than their execution), plus the bearer-assertion logging settings on the logins that handle bearer assertions;
 - must own nothing and must not hold `CREATE` anywhere.
 
 | Identity id              | PostgreSQL role                                    | Used by                                                                                                                                                             | URL key / Cloudflare binding (build variable)                                                                            | Scope authority                            | Stage secret                                 |
