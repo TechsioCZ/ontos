@@ -121,6 +121,11 @@ const sessionScopeRows = Effect.fn('ReadTestHarness.sessionScopeRows')(function*
     : Option.none<readonly object[]>();
 });
 const readCommittedIsolation = 'read committed';
+const GOVERNED_FENCE_SQL =
+  "select current_setting('transaction_isolation') as isolation, current_user::text as role from pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) as composition_fence";
+const GOVERNED_AUTHORITY_SQL =
+  'select "core"."application_composition_authority"."phase" as phase, "core"."application_composition_authority"."revision" as revision, "core"."application_composition_authority"."valid_until" > clock_timestamp() as unexpired from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = \'active\'';
+const GOVERNED_SESSION_READ_BACK_SQL = `${SESSION_READ_SCOPE_SQL}, statement_timestamp() as operation_at`;
 const fencedScopeValuesSchema = Schema.Tuple([Schema.String, Schema.String, Schema.Literal(readCommittedIsolation)]);
 const installReadScopeSql =
   "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id, transaction_timestamp() as operation_at";
@@ -149,6 +154,38 @@ const compositionPublicationLockRows = (
           Effect.as([{ isolation: readCommittedIsolation, publication_lock: null }]),
         ),
       )
+    : Option.none();
+};
+
+/**
+ * The governed opener's statements a session-setting connection answers (`enterGovernedTransaction`): the fence (shared
+ * composition lock, isolation and connected role), the post-lock authority read, and the scope read-back with the
+ * trusted statement time. None for any other statement.
+ */
+const governedOpenerRows = (
+  text: string,
+  connection: {
+    readonly compositionRevision: string | undefined;
+    readonly operationTime: Date;
+    readonly role: string;
+    readonly scope: { readonly legalEntityId: string; readonly tenantId: string };
+  },
+): Option.Option<readonly object[]> => {
+  if (text === GOVERNED_FENCE_SQL) {
+    return Option.some([{ isolation: readCommittedIsolation, role: connection.role }]);
+  }
+  if (text === GOVERNED_AUTHORITY_SQL) {
+    return Option.some([{ phase: 'active', revision: connection.compositionRevision, unexpired: true }]);
+  }
+  return text === GOVERNED_SESSION_READ_BACK_SQL
+    ? Option.some([
+        {
+          legal_entity_id: connection.scope.legalEntityId,
+          operation_at: connection.operationTime,
+          role: connection.role,
+          tenant_id: connection.scope.tenantId,
+        },
+      ])
     : Option.none();
 };
 
@@ -224,7 +261,18 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       if (text === 'select current_user::text as role') {
         return [{ role: connection.role }];
       }
-      const publicationLock = compositionPublicationLockRows(text, params);
+      const publicationLock = Option.orElse(
+        Option.map(
+          governedOpenerRows(text, {
+            compositionRevision: options.compositionRevision,
+            operationTime: options.operationTime,
+            role: connection.role,
+            scope,
+          }),
+          (rows) => Effect.succeed(rows),
+        ),
+        () => compositionPublicationLockRows(text, params),
+      );
       if (Option.isSome(publicationLock)) {
         return yield* publicationLock.value;
       }
