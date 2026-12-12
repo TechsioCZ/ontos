@@ -14,7 +14,7 @@ import { TenantIntentLoader } from '../access/intent/tenant-intent-loader.ts';
 import type { CatalogSnapshot } from '../access/model.ts';
 import type { AccessCatalogModule } from '../authorization/access-declaration.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { principals } from '../db/schema.ts';
+import { accessCatalogSnapshots, principals } from '../db/schema.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
@@ -25,7 +25,8 @@ import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
  * permission, including the new ones. The migrator runs this step after every migration, against the access catalog
  * the deployed artifact ships (`topology/authorization-catalog.json`):
  *
- *   1. The catalog of the deployed modules becomes the newest published release when it is new. A catalog that drops
+ *   1. The catalog of the deployed modules becomes the newest published release when it is new. A catalog that is
+ *      already a published release (a rollback) publishes nothing: the newest release stays. A new catalog that drops
  *      a capability of the newest release without declaring its lineage is refused and publishes nothing, so no role
  *      is ever pinned to a release that cannot express what it holds.
  *   2. In every active Tenant, every role whose current revision is the full-access template unchanged (provenance
@@ -77,9 +78,21 @@ export const droppedCapabilities = (newest: CatalogSnapshot, candidate: CatalogS
   return newest.entries.flatMap(({ key }) => (kept.has(key) ? [] : [key]));
 };
 
+/** Whether release `id` was ever published; a release's id derives from its entries. */
+const releasePublished = Effect.fn('ReleaseFullAccess.published')(function* releasePublished(id: string) {
+  const database = yield* CoreDatabase;
+  const rows = yield* database.executor
+    .select({ id: accessCatalogSnapshots.catalogSnapshotId })
+    .from(accessCatalogSnapshots)
+    .where(eq(accessCatalogSnapshots.catalogSnapshotId, id))
+    .limit(1);
+  return rows.length > 0;
+});
+
 /**
- * Publishes the deployed catalog as the newest release unless it already is; refuses a catalog that drops a
- * capability of the newest release. Answers the newest release.
+ * Publishes the deployed catalog as the newest release unless it already is or was published before (a rollback keeps
+ * the newest release); refuses a new catalog that drops a capability of the newest release. Answers the newest
+ * release.
  */
 export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(function* publishDeployedRelease(
   modules: readonly AccessCatalogModule[],
@@ -99,7 +112,10 @@ export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(fun
     .loadPublishedCatalog()
     .pipe(Effect.mapError((cause) => refusal('the newest release could not be read', cause)));
   if (Option.isSome(newest)) {
-    if (newest.value.digest === candidate.digest) {
+    const known = yield* releasePublished(candidate.id).pipe(
+      Effect.mapError((cause) => refusal('the published releases could not be read', cause)),
+    );
+    if (known) {
       return newest.value;
     }
     const dropped = droppedCapabilities(newest.value, candidate);
