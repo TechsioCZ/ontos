@@ -79,6 +79,8 @@ zerops:
         ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:${ASSORTMENT_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:${PARTY_REGISTRY_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:${PARTY_REGISTRY_WORKER_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
+        # The migrator's release step builds Assortment's staff search units as the Assortment worker.
+        ASSORTMENT_WORKER_DATABASE_URL: postgresql://assortment_worker:${ASSORTMENT_WORKER_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         SHELL_GATEWAY_ISSUER_DATABASE_URL: postgresql://shell_gateway_issuer:${SHELL_GATEWAY_ISSUER_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         SPICEDB_CA_CERT: ${spicedb_SPICEDB_GRPC_TLS_CERT}
         SPICEDB_ENDPOINT: 'spicedb:50051'

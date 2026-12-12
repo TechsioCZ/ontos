@@ -68,6 +68,7 @@ Every runtime login is `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBY
 | `shell_gateway_issuer`   | `shell_gateway_issuer`                             | The Shell gateway-grant registrar only                                                                                                                              | `SHELL_GATEWAY_ISSUER_DATABASE_URL`; `GATEWAY_ISSUER_HYPERDRIVE` (`ULTRAMODERN_CLOUDFLARE_GATEWAY_ISSUER_HYPERDRIVE_ID`) | `none` (issuer)                            | `migrator_SHELL_GATEWAY_ISSUER_DB_PASSWORD`  |
 | `party_registry_request` | `party_registry_runtime`                           | Party Registry BFF (Worker or Node)                                                                                                                                 | `PARTY_REGISTRY_DATABASE_URL`; `PARTY_REGISTRY_HYPERDRIVE` (`ULTRAMODERN_CLOUDFLARE_PARTY_REGISTRY_HYPERDRIVE_ID`)       | `gateway_grant`, audience `party-registry` | `migrator_PARTY_REGISTRY_DB_PASSWORD`        |
 | `party_registry_worker`  | `party_registry_worker`                            | The Party Outbox worker entry, either in the dedicated `party-registry-worker` service or in the combined `outbox-worker-host`                                      | `PARTY_REGISTRY_WORKER_DATABASE_URL`; no Worker binding                                                                  | `session_setting` (excluded)               | `migrator_PARTY_REGISTRY_WORKER_DB_PASSWORD` |
+| `assortment_worker`      | `assortment_worker`                                | The migrator's release step (`scripts/release-staff-search.mts`), for the first build of Assortment's OntOS Search staff units                                      | `ASSORTMENT_WORKER_DATABASE_URL`; no Worker binding                                                                      | `session_setting`                          | `ASSORTMENT_WORKER_DB_PASSWORD` (migrator)   |
 
 Credentials each process holds:
 
@@ -75,7 +76,7 @@ Credentials each process holds:
 - Party BFF: `PARTY_REGISTRY_DATABASE_URL` only.
 - Dedicated `party-registry-worker`: `PARTY_REGISTRY_WORKER_DATABASE_URL` only.
 - `outbox-worker-host`: `DATABASE_URL` and `PARTY_REGISTRY_WORKER_DATABASE_URL`. Each entry builds its own pool from its own identity, so this works without changing `outbox/process.ts` (VERIFIED: every `worker-host/entry.ts` provides its own `DatabaseConfig`).
-- Migrator: every credential.
+- Migrator: every credential. Only the migrator holds `ASSORTMENT_WORKER_DATABASE_URL`.
 
 Separation rules:
 
@@ -132,6 +133,18 @@ Consumers:
 | database                                                                                              | CONNECT only                                                                                                                                                 |                                                                                                                                                                           | No `CREATE`, no `TEMPORARY`                                                         |
 
 The column lists are a starting point, derived from `operations/context.ts`, `actions/repository.ts` and `modules/module-state-gate.ts`. The Party lane narrows or extends them, and each change names the statement behind it.
+
+### `assortment_worker`
+
+Assortment has no worker process. The migrator's release step builds Assortment's OntOS Search staff units as this
+login, for every Tenant whose Assortment units the release left unbuilt. It holds no table. It reads the Tenant's Rules,
+Rule Revisions, Applicability Bindings and Closed Assortment Boundaries only through the paged `SECURITY DEFINER`
+routines `assortment.staff_search_stable_rules`, `staff_search_rule_revisions`, `staff_search_applicability_bindings`
+and `staff_search_closed_boundaries` (`(uuid, uuid, integer)`). Each routine answers only the Tenant the session set,
+and only without a selected company. It writes through Core's five staff routines, which
+`core.search_structured_staff_admit` binds to `commerce.assortment` for this login. Grants:
+`ASSORTMENT_WORKER_DATABASE_GRANTS` in `app/verticals/assortment/src/db/database-grants.ts` (schemas `assortment` and
+`core`, those nine routines, nothing else).
 
 ### `party_registry_worker`
 

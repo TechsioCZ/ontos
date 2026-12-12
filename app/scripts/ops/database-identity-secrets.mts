@@ -1,5 +1,6 @@
 import {
   ASSORTMENT_REQUEST_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
 } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -30,6 +31,10 @@ export const PARTY_REGISTRY_REQUEST_SECRET: DatabaseIdentitySecret = {
 export const PARTY_REGISTRY_WORKER_SECRET: DatabaseIdentitySecret = {
   identity: PARTY_REGISTRY_WORKER_IDENTITY,
   secretKey: 'PARTY_REGISTRY_WORKER_DB_PASSWORD',
+};
+export const ASSORTMENT_WORKER_SECRET: DatabaseIdentitySecret = {
+  identity: ASSORTMENT_WORKER_IDENTITY,
+  secretKey: 'ASSORTMENT_WORKER_DB_PASSWORD',
 };
 /** The `migrator_<KEY>` name that `${migrator_<KEY>}` references and `readZeropsValue` reads. */
 export const migratorSecretReference = (secretKey: string) => `${MIGRATOR_SERVICE_HOSTNAME}_${secretKey}`;

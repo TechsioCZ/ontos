@@ -117,6 +117,9 @@ const RUNTIME_LOGINS = `do $$
     if not exists (select 1 from pg_roles where rolname = 'assortment_runtime') then
       create role assortment_runtime login nosuperuser nobypassrls;
     end if;
+    if not exists (select 1 from pg_roles where rolname = 'assortment_worker') then
+      create role assortment_worker login nosuperuser nobypassrls;
+    end if;
   end $$`;
 
 /**

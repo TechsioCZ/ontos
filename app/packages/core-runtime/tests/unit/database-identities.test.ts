@@ -29,6 +29,7 @@ it('declares unique roles, URL keys, and Hyperdrive bindings', () => {
     'party_registry_runtime',
     'party_registry_worker',
     'assortment_runtime',
+    'assortment_worker',
   ]);
 });
 

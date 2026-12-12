@@ -47,9 +47,15 @@ staff member could open such a record but never find it.
   Assortment Rules and Rule Revisions (Tenant records, `unrecorded-legal-entity`; a retired Rule stays findable) and
   Applicability Bindings and Closed Assortment Boundaries (owner-checked by `assortment.staff_search_visible_*`,
   scheduled, current or ended alike: dates are shown, never a visibility rule), each under a new staff
-  detail read `commerce.assortment.<record>.read`, with a Tenant-wide rebuild Action for records written before; Symmy
+  detail read `commerce.assortment.<record>.read`; records written before are filled by the first build the migrator's
+  release step runs as the `assortment_worker` login, as Assortment has no worker process of its own; Symmy
   jobs and synchronous admissions (new staff detail reads `integration.symmy.import-job.read` and
   `integration.symmy.sync-admission.read`; every execution transition and retention purge rewrites the entry).
+- Every deploy provisions the staff units of the release it deploys: the migrator's release step
+  (`app/scripts/release-staff-search.mts`, after every migration) reconciles every active Tenant's staff corpus with the
+  module contracts of that release, then runs the first build of an owner that has no worker process of its own
+  (Assortment, as `assortment_worker`). It is idempotent, prints one line per Tenant and fails the deploy on a Tenant
+  it could not reconcile or build; no per-Tenant step is left to an operator.
 - Tax finalization is found through its Order: its only searchable fact, the tax total, is in the Order's entry, and
   its own read stays the Order's actor read.
 - Not yet indexed, with the reason: the Customer Context profiles (no text of their own; their name is the Party's,

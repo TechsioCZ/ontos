@@ -5,25 +5,37 @@
  * The migrator runs it after every migration (`run-zerops-migrator.mjs`). The composition is the release's own: each
  * module the release intent names is read from this artifact, and its staff search registrations are derived exactly
  * as the module contract the pipeline publishes derives them (`deriveOntosModuleStaffSearch`), never from the live
- * published value, which may still be the previous release. It needs only `DATABASE_URL` (the shared runtime login).
- * It prints one line per Tenant and exits 1 when a Tenant could not be reconciled, which fails the deploy. Running it
- * again changes nothing: unchanged units keep their epochs and entries.
+ * published value, which may still be the previous release. It reconciles as the shared runtime login (`DATABASE_URL`),
+ * then builds the Assortment units it left unbuilt as the Assortment worker login (`ASSORTMENT_WORKER_DATABASE_URL`):
+ * Assortment has no worker process of its own to build them. It prints one line per Tenant and exits 1 when a Tenant
+ * could not be reconciled or built, which fails the deploy. Running it again changes nothing: unchanged units keep
+ * their epochs and entries, and a built unit is never built again.
  *
  *   node scripts/release-staff-search.mts
  */
+import { makeDatabaseConfigLive } from '@app/core-runtime';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Console, Effect, FileSystem, Layer, Path, Schema } from 'effect';
 
 import { CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
 import { DatabaseConfigLive } from '../packages/core-runtime/src/db/config.ts';
+import type { DatabaseConfig } from '../packages/core-runtime/src/db/config.ts';
+import { ASSORTMENT_WORKER_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
 import { CoreDatabasePool, DATABASE_POOLS } from '../packages/core-runtime/src/db/pool-configuration.ts';
 import {
+  buildReleaseStaffSearch,
   reconcileReleaseStaffSearch,
   ReleaseStaffSearchError,
   releaseStaffSearchFailures,
   releaseStaffSearchLines,
 } from '../packages/core-runtime/src/install/release-staff-search.ts';
+import type { ReleaseStaffSearchTenant } from '../packages/core-runtime/src/install/release-staff-search.ts';
+import {
+  assortmentStaffFirstBuildWritersLive,
+  firstBuildAssortmentStaffSearch,
+} from '../verticals/assortment/src/services/assortment-staff-index.service.ts';
 import { deriveOntosModuleStaffSearch } from './generate-ontos-module-contract.mts';
+import type { TenantStaffSearchComposition } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
 
 import { OntosDeploymentAppIdSchema } from '../packages/core-runtime/src/modules/manifest.ts';
 
@@ -48,11 +60,48 @@ export const releaseStaffSearchComposition = Effect.fn('ReleaseStaffSearch.compo
   return { contracts };
 });
 
+/** A Core database on `config`'s login with the migrator's operator pool. */
+const operatorDatabase = <Failure,>(config: Layer.Layer<DatabaseConfig, Failure>) =>
+  CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)), Layer.provide(config));
+
+/** Assortment's first build on the Assortment worker login, with the staff writers bound to Assortment. */
+const assortmentWorker = Layer.merge(
+  operatorDatabase(makeDatabaseConfigLive(ASSORTMENT_WORKER_IDENTITY)),
+  assortmentStaffFirstBuildWritersLive,
+);
+
+/**
+ * Each phase holds its own login only while it runs, so the step never holds more than one operator pool: the
+ * reconciliation on the shared runtime login, then the Assortment first builds on the Assortment worker login.
+ */
+const reconcileOnSharedRuntime = (composition: TenantStaffSearchComposition) =>
+  Layer.build(operatorDatabase(DatabaseConfigLive)).pipe(
+    Effect.flatMap((runtime) => reconcileReleaseStaffSearch(composition).pipe(Effect.provideContext(runtime))),
+    Effect.scoped,
+  );
+
+/** Builds the Assortment units the reconciliation left unbuilt, on the Assortment worker login. */
+const buildOnAssortmentWorker = (report: readonly ReleaseStaffSearchTenant[]) =>
+  Layer.build(assortmentWorker).pipe(
+    Effect.flatMap((worker) =>
+      buildReleaseStaffSearch(report, [
+        {
+          build: (tenantId) => firstBuildAssortmentStaffSearch(tenantId).pipe(Effect.provideContext(worker)),
+          moduleKey: 'commerce.assortment',
+        },
+      ]),
+    ),
+    Effect.scoped,
+  );
+
 const program = Effect.gen(function* releaseStaffSearch() {
   const path = yield* Path.Path;
   const workspaceRoot = path.resolve(import.meta.dirname, '..');
   const composition = yield* releaseStaffSearchComposition(workspaceRoot);
-  const report = yield* reconcileReleaseStaffSearch(composition);
+  const reconciled = yield* reconcileOnSharedRuntime(composition);
+  const report = reconciled.some(({ unbuilt }) => unbuilt.includes('commerce.assortment'))
+    ? yield* buildOnAssortmentWorker(reconciled)
+    : reconciled;
   yield* Effect.forEach(releaseStaffSearchLines(report), (line) => Console.log(line), { discard: true });
   const failures = releaseStaffSearchFailures(report);
   if (failures.length > 0) {
@@ -63,11 +112,6 @@ const program = Effect.gen(function* releaseStaffSearch() {
   return yield* Console.log(`[release-staff-search] ${String(report.length)} Tenant(s) reconciled`);
 });
 
-const runtime = CoreDatabaseLive.pipe(
-  Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
-  Layer.provide(DatabaseConfigLive),
-);
-
 if (import.meta.main) {
-  NodeRuntime.runMain(program.pipe(Effect.provide(runtime), Effect.provide(NodeServices.layer)));
+  NodeRuntime.runMain(program.pipe(Effect.provide(NodeServices.layer)));
 }

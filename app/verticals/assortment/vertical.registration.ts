@@ -18,7 +18,6 @@ import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-asso
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
 import { purchaseRead } from './src/api/purchase.read.ts';
-import { rebuildStaffSearchAction } from './src/actions/rebuild-staff-search.action.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
@@ -42,7 +41,6 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     endClosedAssortmentBoundaryAction,
     importSymmyRuleAction,
     issueAssortmentCommitmentConfirmationAction,
-    rebuildStaffSearchAction,
     replaceApplicabilityBindingAction,
     replaceClosedAssortmentBoundaryAction,
     retireRuleAction,

@@ -988,6 +988,7 @@ jobs:
       ONTOS_CI_MINIO_ROOT_USER: ontos-ci-core-media
       # One login per runtime database identity, each with its own development-only password.
       ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:assortment_runtime@localhost:5433/ontos_ci
+      ASSORTMENT_WORKER_DATABASE_URL: postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci
       PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:party_registry_runtime@localhost:5433/ontos_ci
       PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:party_registry_worker@localhost:5433/ontos_ci
       POSTGRES_DB: ontos_ci

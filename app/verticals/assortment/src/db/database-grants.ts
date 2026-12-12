@@ -58,9 +58,6 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     'assortment.read_guest_visibility_candidates(uuid,uuid,jsonb)',
     'assortment.record_guest_browse_context(uuid,uuid,jsonb)',
     'assortment.record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
-    // The Tenant-wide staff search rebuild reads every company's Bindings and Boundaries through these alone.
-    'assortment.staff_search_applicability_bindings(uuid)',
-    'assortment.staff_search_closed_boundaries(uuid)',
   ],
   schemas: ['assortment', 'core', 'trust', 'public'],
   sequences: [
@@ -175,4 +172,24 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
       table: 'core.outbox_messages',
     },
   ],
+};
+
+/**
+ * The Assortment worker login (`assortment_worker`): the migrator's release step builds Assortment's OntOS Search staff
+ * units with it, under a session-set Tenant scope. It holds no table: it reads the Tenant's Assortment records only
+ * through the paged staff search build routines and writes only Assortment's staff units through Core's staff routines,
+ * which bind this login to `commerce.assortment`.
+ */
+export const ASSORTMENT_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
+  acceptedFindings: [],
+  routines: [
+    ...STRUCTURED_SEARCH_STAFF_ROUTINES,
+    'assortment.staff_search_stable_rules(uuid,uuid,integer)',
+    'assortment.staff_search_rule_revisions(uuid,uuid,integer)',
+    'assortment.staff_search_applicability_bindings(uuid,uuid,integer)',
+    'assortment.staff_search_closed_boundaries(uuid,uuid,integer)',
+  ],
+  schemas: ['assortment', 'core'],
+  sequences: [],
+  tables: [],
 };
