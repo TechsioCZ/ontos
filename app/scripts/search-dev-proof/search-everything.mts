@@ -65,9 +65,6 @@ import { ApplyCommandPayloadSchema as PipelineCommandPayloadSchema } from '../..
 import { executeApplyCommandWithAuthorization as executePipelineCommand } from '../../verticals/sales-pipeline/src/api/apply-command-action-client.ts';
 import { executeRecordsWithAuthorization as executePipelineRecords } from '../../verticals/sales-pipeline/src/api/records-client.ts';
 import { loadCounterpartiesClientWithAuthorization } from '../../verticals/party-registry/src/api/counterparties-search-client.ts';
-import { ApplyCommandPayloadSchema as CrmCommandPayloadSchema } from '../../verticals/crm/shared/actions/apply-command.ts';
-import { executeApplyCommandWithAuthorization as executeCrmCommand } from '../../verticals/crm/src/api/apply-command-action-client.ts';
-import { executeRecordsWithAuthorization as executeCrmRecords } from '../../verticals/crm/src/api/records-client.ts';
 import { ApplyCommandPayloadSchema as FacilityCommandPayloadSchema } from '../../verticals/facility-operations/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executeFacilityCommand } from '../../verticals/facility-operations/src/api/apply-command-action-client.ts';
 import { ApplyCommandPayloadSchema as TagCreatePayloadSchema } from '../../verticals/tagging/shared/actions/apply-command.ts';
@@ -488,6 +485,16 @@ const currentRevision = <Failure, Requirements>(
     }).pipe(Effect.orDie);
     return answer.revision;
   });
+
+/** DEV grants the CRM, Activity, Opportunity and Metric list reads to demo-owner and the Obchod role (demo-sales). */
+const CRM_READERS = 'owner,sales';
+
+/**
+ * Who must find a record of `module` whose read the Shell explains only per record id the proof cannot name up front:
+ * the accounts in `SEARCH_EVERYTHING_<MODULE>`, by default the roles DEV grants that read.
+ */
+const visibleFor = (module: string, granted = 'owner') =>
+  Config.String(`SEARCH_EVERYTHING_${module}`).pipe(Config.withDefault(granted), Effect.map(accountKeys));
 
 const OWNER_SIGNED_IN = 'demo-owner signed in';
 const METER = 'facility.operations.meter';
@@ -935,7 +942,7 @@ const codesProof = ({ config, fallback, session, signed, word }: ProofRun) =>
     );
 
     // A CRM client found by the start of its VAT number (DIČ), a code its readers type.
-    const crm = yield* visibleFor('CRM');
+    const crm = yield* visibleFor('CRM', CRM_READERS);
     const vatNo = `CZ${millis.slice(-8)}`;
     const client = yield* governedAction({
       audience: 'crm',
@@ -1273,10 +1280,7 @@ const crmParty = Config.String('SEARCH_EVERYTHING_CRM_PARTY').pipe(
  */
 const crmProof = ({ fallback, session, signed, word }: ProofRun) =>
   Effect.gen(function* crm() {
-    const visible = yield* Config.String('SEARCH_EVERYTHING_CRM').pipe(
-      Config.withDefault('owner,sales'),
-      Effect.map(accountKeys),
-    );
+    const visible = yield* visibleFor('CRM', CRM_READERS);
     const party = yield* crmParty;
     const clientWord = word('klient');
     const contactWord = word('osoba');
@@ -1351,6 +1355,7 @@ const crmProof = ({ fallback, session, signed, word }: ProofRun) =>
       execute: executeActivityCommand,
       idempotencyKey: `search-everything-${activityWord}`,
       phase: SEED,
+      referenceAudiences: ['party-registry'],
       schema: ActivityCommandPayloadSchema,
       session,
       step: 'record Activity',
