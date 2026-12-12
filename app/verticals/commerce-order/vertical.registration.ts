@@ -9,6 +9,7 @@ import { commitOrderAction } from './src/actions/commit-order.action.ts';
 import { completeOrderApprovalConsumptionAction } from './src/actions/complete-order-approval-consumption.action.ts';
 import { completeOrderPreparationAction } from './src/actions/complete-order-preparation.action.ts';
 import { finalizeOrderWorkWorker } from './src/workers/finalize-order-work.worker.ts';
+import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
 import { reconcileOrderApprovalAction } from './src/actions/reconcile-order-approval.action.ts';
 import { recordOrderProofSetAction } from './src/actions/record-order-proof-set.action.ts';
@@ -36,6 +37,7 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
       'committed-order-approval-evidence': () =>
         import('@app/commerce-order-contracts/committed-order-approval-evidence/client'),
       'order-commitment-state': () => import('./src/api/order-commitment-state-client.ts'),
+      'order-detail': () => import('./src/api/order-detail-client.ts'),
       'order-finalization-work': () => import('./src/api/order-finalization-work-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'prepared-order-approval-binding': () =>
@@ -68,6 +70,11 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
     // <generated-module-registration-workers>
     finalizeOrderWorkWorker,
     // </generated-module-registration-workers>
+  ],
+  reads: [
+    // <generated-module-registration-reads>
+    orderDetailRead,
+    // </generated-module-registration-reads>
   ],
 });
 
