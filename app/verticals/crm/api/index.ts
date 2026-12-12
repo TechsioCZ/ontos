@@ -6,9 +6,11 @@ import {
 } from '@app/core-runtime/access/approvals/owner-http';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { crmBackendRegistration } from '../vertical.runtime-declaration.ts';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { clientStaffIndexUnit } from '../src/search/client.staff-index.ts';
+import { ClientStaffFirstBuildLive, ContactStaffFirstBuildLive } from '../src/services/crm-staff-index.service.ts';
+import { crmStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import {
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -62,12 +64,9 @@ import {
 // <generated-governed-http-handler-imports>
 import { agentReviewReadApiLive } from './agent-review-read-server.ts';
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
-import { clientsReadApiLive } from './clients-search-server.ts';
-import { contactsReadApiLive } from './contacts-search-server.ts';
 import { intakeClientPartyActionApiLive } from './intake-client-party-action-server.ts';
 import { pendingClientIntakeReadApiLive } from './pending-client-intake-read-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
@@ -76,6 +75,20 @@ const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
 // </generated-governed-http-handler-imports>
 
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
+
+/**
+ * CRM's OntOS Search staff writers: every CRM write writes the changed client and contact entries in its own
+ * transaction, and the first builds fill the units Core provisioned, each as this module's own writer only.
+ */
+const crmStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: crmStaffSearchDeployment,
+  writerModuleKey: clientStaffIndexUnit.writerModuleKey,
+});
+
+/** The first builds of the client and contact staff units for every Tenant Core provisioned them in. */
+const crmStaffFirstBuildLive = GovernedReadLayer.mergeAll(ClientStaffFirstBuildLive, ContactStaffFirstBuildLive).pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, crmStaffWritersLive)),
+);
 
 const governedCompositionHttpClientLive = GovernedFetchHttpClient.layer.pipe(
   GovernedReadLayer.provide(
@@ -161,12 +174,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
   agentReviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  clientsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  contactsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   intakeClientPartyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   pendingClientIntakeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
@@ -181,7 +191,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(PartyIntakeLive, GovernedFetchHttpClient.layer, nodeFileSystemLayer, nodePathLayer),
   ),
-  GovernedReadLayer.provide(CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive))),
+  GovernedReadLayer.provide(crmStaffWritersLive),
+  // The first builds of the staff units run for the lifetime of the handler layer; they serve no route.
+  GovernedReadLayer.provide(crmStaffFirstBuildLive),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
 );
 

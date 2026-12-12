@@ -7,6 +7,7 @@ import { AiApprovalsPage } from './src/routes/[lang]/crm/schvalovani-ai/page.tsx
 import { clientResourceDescriptor } from './shared/resources/client.ts';
 import { ClientsPage } from './src/routes/[lang]/crm/klienti/page.tsx';
 import { contactResourceDescriptor } from './shared/resources/contact.ts';
+import { crmStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { HomeSummary } from './src/components/home-summary.tsx';
 import { ImportsPage } from './src/routes/[lang]/crm/importy/page.tsx';
 import { PairingPage } from './src/routes/[lang]/crm/parovani/page.tsx';
@@ -55,19 +56,8 @@ export const crmManifest = defineOntosModuleManifest({
     ],
     search: [
       // <generated-module-manifest-search>
-      {
-        accessFiltering: 'legal_entity_scope',
-        key: 'demo.crm.clients',
-        owningModuleId: 'demo.crm',
-        resourceType: 'demo.crm.client',
-      },
-      {
-        accessFiltering: 'legal_entity_scope',
-        key: 'demo.crm.contacts',
-        owningModuleId: 'demo.crm',
-        resourceType: 'demo.crm.contact',
-      },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...crmStaffSearchRegistrations],
   },
 });

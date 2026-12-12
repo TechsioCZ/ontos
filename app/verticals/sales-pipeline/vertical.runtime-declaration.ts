@@ -14,10 +14,10 @@ import { Result, Schema } from 'effect';
 import { RecordsApi } from './shared/apis/records.ts';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { opportunityListRead } from './src/search/opportunity-list.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
+import { opportunityListRead } from './src/search/opportunity-list.read.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;

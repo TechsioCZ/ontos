@@ -20,6 +20,24 @@
       "retiredIn": "feat/search-everything-1599 db601cee3d"
     },
     {
+      "key": "demo.crm.request-search-rebuild.write",
+      "moduleKey": "demo.crm",
+      "reason": "CRM clients and contacts are found through the OntOS Search staff corpus, written with each CRM write; no legacy search projection is rebuilt any more.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.crm.search-clients.read",
+      "moduleKey": "demo.crm",
+      "reason": "Staff search finds CRM clients through the OntOS Search staff unit under demo.crm.client.list; the legacy client search provider is removed.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
+      "key": "demo.crm.search-contacts.read",
+      "moduleKey": "demo.crm",
+      "reason": "Staff search finds CRM contact persons through the OntOS Search staff unit under demo.crm.contact.list; the legacy contact search provider is removed.",
+      "retiredIn": "demo/sales-crm sd/crm-demo-index"
+    },
+    {
       "key": "demo.sales-pipeline.request-search-rebuild.write",
       "moduleKey": "demo.sales-pipeline",
       "reason": "Opportunities are found through the OntOS Search staff corpus, written with each pipeline command; no legacy search projection is rebuilt any more.",

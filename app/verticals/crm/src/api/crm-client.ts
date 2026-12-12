@@ -13,11 +13,6 @@ export const getCrmReadiness = Effect.fn('Crm.readiness')(function* readiness() 
 export { executeApplyCommand, executeApplyCommandWithAuthorization } from './apply-command-action-client.ts';
 export type { ApplyCommandActionClientOptions } from './apply-command-action-client.ts';
 export {
-  executeRequestSearchRebuild,
-  executeRequestSearchRebuildWithAuthorization,
-} from './request-search-rebuild-action-client.ts';
-export type { RequestSearchRebuildActionClientOptions } from './request-search-rebuild-action-client.ts';
-export {
   executeIntakeClientParty,
   executeIntakeClientPartyWithAuthorization,
 } from './intake-client-party-action-client.ts';

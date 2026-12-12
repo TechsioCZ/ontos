@@ -1,3 +1,4 @@
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   ActiveApplicationCompositionService,
   DatabaseIdentityEnrollmentContext,
@@ -25,7 +26,7 @@ import { CrmStateSchema } from '../../shared/domain/state.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { assignmentPolicy } from '../../src/services/assignment-policy.ts';
 import { crmRegistration } from '../../vertical.registration.ts';
-import { scope, state } from './search-fixtures.ts';
+import { scope, state } from './crm-fixtures.ts';
 
 const assignee = '30000000-0000-4000-8000-000000000002';
 const principal = {
@@ -214,6 +215,6 @@ const registeredAssignment = (scenario: Scenario) =>
 
 for (const scenario of scenarios) {
   it.effect(`actual CRM preparation preserves assignment policy and ordering: ${scenario}`, () =>
-    registeredAssignment(scenario),
+    registeredAssignment(scenario).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 }

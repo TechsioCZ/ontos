@@ -1,3 +1,4 @@
+import { writeCrmStaffEntries } from './crm-staff-index.service.ts';
 import { activeAssignmentMember, loadAssignablePrincipalDirectory } from '@app/core-runtime/auth/assignable-principals';
 import { assignmentPrincipalIds } from './assignment-policy.ts';
 // CRM persistence + ACL (owned by crm-scaffold). One JSONB document per (tenant, legal entity), optimistic
@@ -452,6 +453,8 @@ export const persistenceService = Effect.fn('Crm.persistenceService')(
       }
       const change = yield* dispatchCrmCommand(snapshot.state, command, context);
       const revision = yield* save(expectedRevision, change.state);
+      // The changed clients' and contacts' staff search entries commit with the document revision that changes them.
+      yield* writeCrmStaffEntries(transaction, scope, legalEntityId, snapshot.state, change.state, revision);
       return { entityIds: [...change.entityIds], revision };
     });
     /** Ordinary records, bounded history, or only the clients needed by the owner review. */

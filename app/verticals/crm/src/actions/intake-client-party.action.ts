@@ -8,6 +8,7 @@ import {
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { IntakeClientPartyPayload, IntakeClientPartyResult } from '../../shared/actions/client-party-intake.ts';
 import type { CrmErrorSchema } from '../../shared/actions/apply-command.ts';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -19,15 +20,12 @@ import {
 import { CrmRevisionConflict, CrmReferenceUnavailable } from '../../shared/actions/apply-command.ts';
 import { clientIntakeRepository, requireIntakeClient } from '../services/client-party-intake.ts';
 import { PartyIntake } from '../services/party-intake.ts';
-import { OutboxPayloadSchema } from '../../shared/outbox/demo-crm-search-changed-v1.ts';
-import { createApplyCommandDemoCrmSearchChangedV1OutboxMessage } from './apply-command-demo-crm-search-changed-v1.outbox-message.ts';
 
-const domainEvents = { 'demo.crm.search-changed.v1': OutboxPayloadSchema } as const;
 export interface IntakeClientPartyServices {
   readonly link: (
     payload: IntakeClientPartyPayload,
     invocationId: string,
-  ) => Effect.Effect<IntakeClientPartyResult, typeof CrmErrorSchema.Type>;
+  ) => Effect.Effect<IntakeClientPartyResult, typeof CrmErrorSchema.Type, CoreSearchStaffWriters>;
 }
 const unpreparedServices: ActionServiceFactory<IntakeClientPartyServices> = () =>
   Effect.fail(
@@ -47,7 +45,7 @@ export const intakeClientPartyAction = defineAction(
     actionKey: 'demo.crm.intake-client-party',
     auditProfile: 'standard',
     domainErrorSchema: IntakeClientPartyErrorSchema,
-    domainEvents,
+    domainEvents: {},
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },
@@ -63,24 +61,11 @@ export const intakeClientPartyAction = defineAction(
     resultSchema: IntakeClientPartyResultSchema,
     schemaVersion: '1',
   },
-  Effect.fn('Crm.linkIntakeClientAndPublish')(function* linkAndPublish(
+  Effect.fn('Crm.linkIntakeClient')(function* linkIntakeClient(
     payload: IntakeClientPartyPayload,
-    context: ActionHandlerContext<typeof domainEvents, IntakeClientPartyServices>,
+    context: ActionHandlerContext<Readonly<Record<string, never>>, IntakeClientPartyServices>,
   ) {
-    const result = yield* context.services.link(payload, context.actionInvocationId);
-    if (result.status === 'linked') {
-      const eventPayload = { entityIds: result.entityIds };
-      const event = yield* context.addDomainEvent({
-        eventType: 'demo.crm.search-changed.v1',
-        payloadJson: eventPayload,
-        producerModuleKey: 'demo.crm',
-        subjectModuleKey: 'demo.crm',
-        subjectResourceId: context.scope.legalEntityId ?? context.scope.tenantId,
-        subjectResourceType: 'demo.crm.state',
-      });
-      yield* context.addOutboxMessage(event, createApplyCommandDemoCrmSearchChangedV1OutboxMessage(eventPayload));
-    }
-    return result;
+    return yield* context.services.link(payload, context.actionInvocationId);
   }),
   unpreparedServices,
   {
