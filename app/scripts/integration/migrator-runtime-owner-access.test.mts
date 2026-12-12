@@ -272,7 +272,7 @@ it.live('D1 owner migrations alone grant exact runtime access, and readiness rej
       [partyRole],
     );
     expect(settings.map(({ setting }) => setting)).toEqual(
-      EffectArray.sort(BEARER_ASSERTION_ROLE_SETTINGS, Order.String),
+      EffectArray.sort(['jit=off', ...BEARER_ASSERTION_ROLE_SETTINGS], Order.String),
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

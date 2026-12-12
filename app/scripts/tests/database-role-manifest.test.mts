@@ -294,10 +294,10 @@ it('never accepts findings for all objects on an explicit identity', () => {
   }
 });
 
-it('pins the bearer-assertion logging settings exactly on the roles that handle bearer assertions', () => {
+it('pins no JIT on every login and the bearer-assertion logging settings exactly where bearer assertions are handled', () => {
   for (const entry of DATABASE_ROLE_GRANT_MANIFEST) {
     expect(entry.roleSettings, entry.identity.role).toEqual(
-      entry.identity.handlesBearerAssertions ? [...BEARER_ASSERTION_ROLE_SETTINGS] : [],
+      entry.identity.handlesBearerAssertions ? ['jit=off', ...BEARER_ASSERTION_ROLE_SETTINGS] : ['jit=off'],
     );
     expect(entry.databaseTemporary, entry.identity.role).toBe(entry.kind === 'legacy_shared');
   }
