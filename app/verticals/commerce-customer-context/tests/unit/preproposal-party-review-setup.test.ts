@@ -349,7 +349,9 @@ it.effect('keeps review execution authority in manager setup and out of service 
     );
     expect(nativeKeys).not.toContain('party.registry.resolve-duplicate-candidate-create');
     expect(source).toContain("const partySetupActionKeys = ['party.registry.resolve-duplicate-candidate-create']");
-    expect(source).toContain('actionKeys: [...nativeActionKeys, ...identitySetupActionKeys, ...partySetupActionKeys]');
+    expect(source).toContain(
+      'actionKeys: [...nativeActionKeys, ...identitySetupActionKeys, ...partySetupActionKeys, ...world.actionKeys]',
+    );
     expect(source).toContain('authorize: (legalEntity) => signBuyer(partyAudience, legalEntity, false)');
   }),
 );
