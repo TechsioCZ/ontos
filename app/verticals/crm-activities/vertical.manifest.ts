@@ -4,6 +4,7 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { activityResourceDescriptor } from './shared/resources/activity.ts';
+import { crmActivitiesStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { RecordsPage } from './src/routes/[lang]/aktivity/page.tsx';
 // </generated-module-manifest-imports>
 import { crmActivitiesMcpContribution } from './shared/mcp/contribution.ts';
@@ -44,5 +45,6 @@ export const crmActivitiesManifest = defineOntosModuleManifest({
       // <generated-module-manifest-search>
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...crmActivitiesStaffSearchRegistrations],
   },
 });
