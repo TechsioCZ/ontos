@@ -118,7 +118,7 @@ export const makePrivacyStaffCorpus = Effect.fn('PrivacyStaffCorpus.make')(funct
       .queryPage(
         {
           binding: 'privacy-staff-search',
-          codes: { compatibility: 'strict', probes: [query] as const },
+          codes: { compatibility: 'strict', prefix: false, probes: [query] as const },
           counts: [],
           filters: [],
           include: { matchedMembers: 0, total: true },
