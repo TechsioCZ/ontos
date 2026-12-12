@@ -2,12 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import {
-  ContextAccessLive,
-  DatabaseConfigLive,
-  GatewayAssertionReplayError,
-  loadDatabaseConnectionPair,
-} from '@app/core-runtime';
+import { GatewayAssertionReplayError, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -23,7 +18,6 @@ import { decodeJwt, SignJWT } from 'jose';
 import { defineRelations, eq, sql } from 'drizzle-orm';
 import {
   Config,
-  ConfigProvider,
   Context,
   Deferred,
   Effect,
@@ -38,17 +32,11 @@ import {
   Stream,
 } from 'effect';
 import { ChildProcess } from 'effect/process';
-import { expect, it } from 'effect-rstest';
+import { expect, it, rs } from 'effect-rstest';
 
 import { makeGatewayAssertionRedemption } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 import { gatewayAssertionRedemptions } from '../../src/database/schema.ts';
-import {
-  configuredGatewayAssertionRedemptionLive,
-  deploymentPortalAuthRuntimeLive,
-  makeCommerceCustomerContextApiRuntime,
-  productionActionRuntimeLive,
-  productionReadRuntimeLive,
-} from '../../api/index.ts';
+import defaultApi from '../../api/index.ts';
 import { executeCounterpartyCommerceAccessListWithAuthorization } from '../../src/api/counterparty-commerce-access-list-client.ts';
 import { CounterpartyCommerceAccessListRequestSchema } from '../../shared/apis/counterparty-commerce-access-list.ts';
 import { makeEnrollmentAcceptanceFixture } from '../support/enrollment-acceptance-fixture.ts';
@@ -74,7 +62,7 @@ import {
 } from '../support/gateway-redemption-restart-child.ts';
 
 const issuer = 'https://commerce_customer_context-gateway-postgres.ontos.test';
-const audience = 'commerce_customer_context-gateway-postgres';
+const audience = 'commerce-customer-context';
 const jti = '79700000-0000-4000-8000-000000000001';
 const relations = defineRelations({ gatewayAssertionRedemptions });
 const DatabaseEpochRowSchema = Schema.Struct({ nowEpochSeconds: Schema.FiniteFromString });
@@ -107,10 +95,7 @@ it.live('durably rejects replay through the exact global least-privilege table',
   Effect.scoped(
     Effect.gen(function* gatewayAssertionPostgresProof() {
       const { admin: adminClient, runtime: runtimeClient } = yield* redemptionClients;
-      const executor = yield* makeWithDefaults({ relations }).pipe(
-        Effect.provideService(PgClient.PgClient, runtimeClient),
-      );
-      const redemption = makeGatewayAssertionRedemption(executor);
+      const redemption = makeGatewayAssertionRedemption(runtimeClient);
       const cleanup = adminClient.unsafe(
         'delete from commerce_customer_context.gateway_assertion_redemptions where issuer = $1',
         [issuer],
@@ -141,13 +126,12 @@ it.live('durably rejects replay through the exact global least-privilege table',
       }
       // A different native pool proves cross-instance persistence; the separate-process case below proves restart.
       const secondClients = yield* redemptionClients;
-      const restartedExecutor = yield* makeWithDefaults({ relations }).pipe(
-        Effect.provideService(PgClient.PgClient, secondClients.runtime),
-      );
-      const replay = yield* makeGatewayAssertionRedemption(restartedExecutor).consume(assertion).pipe(Effect.flip);
+      const replay = yield* makeGatewayAssertionRedemption(secondClients.runtime).consume(assertion).pipe(Effect.flip);
       expect(Schema.is(GatewayAssertionReplayError)(replay)).toBe(true);
 
-      yield* redemption.consume({ ...assertion, audience: `${audience}-other` });
+      // Another audience's assertion is never redeemed here: the owner redeems only its own audience.
+      const foreign = yield* redemption.consume({ ...assertion, audience: `${audience}-other` }).pipe(Effect.flip);
+      expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
 
       const [grant] = yield* adminClient.unsafe<GrantRow>(
         `select
@@ -175,9 +159,7 @@ it.live('durably rejects replay through the exact global least-privilege table',
 const tenantAccessServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 // Exercise the exported deployment root, with only its external configuration/source transport
-// supplied by the fixture. No receiving, redemption, Core, or owner layer is replaced. The gateway
-// trust configuration is handed to the root explicitly: the process configuration is read once per
-// process, before this case exists, so an environment variable set here would never reach it.
+// supplied by the fixture. No receiving, redemption, Core, or owner layer is replaced.
 it.live('serves an authorized owner Read through the unchanged default API and rejects replay', () =>
   Effect.scoped(
     Effect.gen(function* defaultReceivingProof() {
@@ -185,6 +167,8 @@ it.live('serves an authorized owner Read through the unchanged default API and r
       const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId: randomUUID() }, snapshot.composition.revision);
       const realm = yield* makeCounterpartyInvitationRealm(fixture);
       const gateway = yield* makeAcceptanceGatewayIssuer('https://ccc-default-redemption.ontos.test', 'ccc-redemption');
+      rs.stubEnv('ONTOS_GATEWAY_ISSUER', gateway.issuer);
+      rs.stubEnv('ONTOS_GATEWAY_PUBLIC_JWKS', JSON.stringify({ keys: [gateway.publicJwk] }));
       // The default API reads its active composition over its actual fetch transport from a loopback
       // source owned by this case's scope.
       const snapshotDocument = yield* Schema.encodeEffect(
@@ -196,15 +180,14 @@ it.live('serves an authorized owner Read through the unchanged default API and r
         Effect.succeed(HttpServerResponse.text(snapshotDocument, { contentType: 'application/json' })),
       );
       const sourceAddress = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(source.address);
-      const gatewayTrust = ConfigProvider.layer(
-        ConfigProvider.orElse(
-          ConfigProvider.fromUnknown({
-            ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `http://127.0.0.1:${sourceAddress.port}/active-composition`,
-            ONTOS_GATEWAY_ISSUER: gateway.issuer,
-            ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [gateway.publicJwk] }),
-          }),
-          ConfigProvider.fromEnv(),
-        ),
+      rs.stubEnv(
+        'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL',
+        `http://127.0.0.1:${sourceAddress.port}/active-composition`,
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          rs.unstubAllEnvs();
+        }),
       );
       yield* fixture.admin.execute(
         sql`insert into commerce_customer_context.counterparty_commerce_access_grants
@@ -212,16 +195,7 @@ it.live('serves an authorized owner Read through the unchanged default API and r
       values (${realm.tenantId}::uuid, ${realm.legalEntityId}::uuid, ${realm.counterpartyPurchasingProfileId}::uuid, 'ACTIVE', 'counterparty.access.read', ${realm.recipientPrincipalId}::uuid, 1, ${randomUUID()}::uuid, ${realm.inviterPrincipalId}::uuid)`,
         'objects',
       );
-      // The default export's own layers, with the gateway trust supplied as this deployment's input.
-      const runtime = makeCommerceCustomerContextApiRuntime(
-        productionReadRuntimeLive,
-        productionActionRuntimeLive,
-        configuredGatewayAssertionRedemptionLive,
-        deploymentPortalAuthRuntimeLive,
-        gatewayTrust,
-        DatabaseConfigLive,
-        ContextAccessLive,
-      ).createHandler();
+      const runtime = defaultApi.createHandler();
       yield* Effect.addFinalizer(() => Effect.promise(async () => await runtime.dispose()));
       const principal = {
         authBindingId: realm.recipientAuthBindingId,

@@ -15,9 +15,6 @@ import { ActionPrincipalScopeErrorSchema, bindGatewayPrincipalVerifier } from '@
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS, GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { defineRelations } from 'drizzle-orm';
-import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { gatewayAssertionRedemptions } from '../../src/database/schema.ts';
 import { Context, DateTime, Effect, Layer, Redacted, Result, Schema, Stream } from 'effect';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
@@ -27,7 +24,9 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive,
   GatewayAssertionRedemptionLive,
-  pruneExpiredGatewayAssertionRedemptions,
+  gatewayAssertionRedemptionPgClient,
+  makeGatewayAssertionRedemption,
+  sweepExpiredGatewayAssertionRedemptions,
 } from '../../src/auth/gateway-assertion-redemption-runtime.ts';
 
 class RedemptionNativeSetupFailed extends Schema.TaggedError<RedemptionNativeSetupFailed>()(
@@ -71,20 +70,21 @@ const fixture = Effect.fn('catalog.RedemptionNative.fixture')(function* fixture(
     const services = yield* Layer.build(
       GatewayAssertionRedemptionLive.pipe(
         Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+        Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
+        Layer.provide(Reactivity.layer),
         Layer.provide(Layer.succeed(DatabaseConfig, isolated.connections.runtime)),
       ),
     );
     return Context.get(services, GatewayAssertionRedemptionService);
   });
-  const executor = yield* makeWithDefaults({ relations: defineRelations({ gatewayAssertionRedemptions }) }).pipe(
-    Effect.provideService(PgClient.PgClient, runtime),
-  );
   return {
     admin,
+    // The bare ledger over the runtime login: the production layer's background sweep would race the sweep asserted.
+    ledger: makeGatewayAssertionRedemption(runtime),
     migrate,
-    prune: (cutoff: Date) => pruneExpiredGatewayAssertionRedemptions(executor, cutoff),
     redemption,
     runtime,
+    sweep: sweepExpiredGatewayAssertionRedemptions(runtime),
   };
 });
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -178,11 +178,13 @@ it.layer(services, { excludeTestServices: true })('Catalog durable gateway redem
             if (Result.isFailure(replay)) {
               expect(Schema.is(GatewayAssertionReplayError)(replay.failure)).toBe(true);
             }
-            yield* restarted.consume({ ...input, audience: 'other-owned-audience' });
+            // Another audience's assertion is never redeemed by this owner and leaves no ledger row.
+            const foreign = yield* restarted.consume({ ...input, audience: 'other-owned-audience' }).pipe(Effect.flip);
+            expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
             const rows = yield* test.runtime.unsafe(
               'select audience from catalog.gateway_assertion_redemptions order by audience',
             );
-            expect(rows).toHaveLength(2);
+            expect(rows).toHaveLength(1);
           }),
         ),
         Effect.scoped,
@@ -193,11 +195,12 @@ it.layer(services, { excludeTestServices: true })('Catalog durable gateway redem
     fixture().pipe(
       Effect.flatMap((test) =>
         Effect.gen(function* expiryAndUnavailableStorage() {
-          const redemption = yield* test.redemption;
+          const redemption = test.ledger;
           const now = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 1000);
+          // Past the clock skew and the longest in-flight redemption: the expiry sweep removes it.
           const expired = assertion(
             '22222222-2222-4222-8222-222222222222',
-            now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 1,
+            now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 60,
           );
           yield* test.admin.unsafe(
             'insert into catalog.gateway_assertion_redemptions(issuer,audience,jti,expires_at) values($1,$2,$3,$4)',
@@ -215,11 +218,9 @@ it.layer(services, { excludeTestServices: true })('Catalog durable gateway redem
           }
           expect(yield* test.runtime.unsafe('select jti from catalog.gateway_assertion_redemptions')).toHaveLength(1);
           yield* redemption.consume(assertion('33333333-3333-4333-8333-333333333333', now + 300));
-          // Consumption only inserts. Owner cleanup runs independently once a minute.
+          // Consumption only inserts. The owner's expiry sweep runs independently once a minute.
           expect(yield* test.runtime.unsafe('select jti from catalog.gateway_assertion_redemptions')).toHaveLength(2);
-          yield* test.prune(
-            DateTime.toDateUtc(DateTime.makeUnsafe((now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS) * 1000)),
-          );
+          expect(yield* test.sweep).toBe(1);
           expect(yield* test.runtime.unsafe('select jti::text from catalog.gateway_assertion_redemptions')).toEqual([
             { jti: '33333333-3333-4333-8333-333333333333' },
           ]);
