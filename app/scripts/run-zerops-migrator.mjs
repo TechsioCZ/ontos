@@ -316,6 +316,9 @@ const main = (requirementsPath, verifyOnly) =>
           verification: owner.verify ? 'verified' : owner.verification,
         })),
       });
+      // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its
+      // owners take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled.
+      yield* runAppScript('scripts/release-staff-search.mts');
       return yield* serveReadiness(yield* migratorPort);
     }).pipe(Effect.tapCause((cause) => Effect.logError(Cause.pretty(cause)))),
   );

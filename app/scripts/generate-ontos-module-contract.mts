@@ -561,6 +561,25 @@ export const deriveOntosModuleRelease = (input: DeriveOntosModuleContractInput) 
     return yield* deriveContract(workspaceRoot, vertical, owner);
   });
 
+/**
+ * The staff search registrations one module's contract publishes, derived from the same owner values as the contract
+ * (`deriveOntosModuleRelease`), without a release identity: the input of the release step that provisions them.
+ */
+export const deriveOntosModuleStaffSearch = (input: DeriveOntosModuleContractInput) =>
+  Effect.gen(function* deriveModuleStaffSearchProgram() {
+    const platformPath = yield* Path.Path;
+    const workspaceRoot = platformPath.resolve(input.workspaceRoot ?? platformPath.join(import.meta.dirname, '..'));
+    const vertical = yield* assertPlainTarget(input.vertical, 'vertical', canonicalSlugPattern);
+    const verticalDirectory = platformPath.join(workspaceRoot, 'verticals', vertical);
+    const owner = yield* loadOwnerValues(workspaceRoot, verticalDirectory, vertical);
+    return {
+      manifest: {
+        module: { id: owner.manifest.module.id },
+        publicSurface: { staffSearch: projectOntosStaffSearchRegistrations(owner.manifest) },
+      },
+    };
+  });
+
 export const deriveOntosModuleDeploymentContract = (input: DeriveOntosModuleContractInput) =>
   deriveOntosModuleRelease(input).pipe(Effect.map(({ contract }) => contract));
 
