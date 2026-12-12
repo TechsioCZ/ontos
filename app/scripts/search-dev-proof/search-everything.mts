@@ -70,6 +70,26 @@ import { executeRecordsWithAuthorization as executeWorkRecords } from '../../ver
 import { ApplyCommandPayloadSchema as EmployeeCreatePayloadSchema } from '../../verticals/workforce/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executeWorkforceCommand } from '../../verticals/workforce/src/api/apply-command-action-client.ts';
 import { executeRecordsWithAuthorization as executeWorkforceRecords } from '../../verticals/workforce/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as FinanceCommandPayloadSchema } from '../../verticals/finance-billing/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeFinanceCommand } from '../../verticals/finance-billing/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeFinanceRecords } from '../../verticals/finance-billing/src/api/records-client.ts';
+import {
+  ApplyCommandPayloadSchema as MerchandiseCommandPayloadSchema,
+  ManageCatalogPayloadSchema,
+  RecordStockMovementPayloadSchema,
+} from '../../verticals/merchandise/shared/actions/apply-command.ts';
+import { executeRecordStockMovementWithAuthorization as executeRecordStockMovement } from '../../verticals/merchandise/src/api/record-stock-movement-action-client.ts';
+import {
+  OrderIdSchema,
+  PartyIdSchema,
+  ProductIdSchema,
+} from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
+import { executeManageCatalogWithAuthorization as executeManageCatalog } from '../../verticals/merchandise/src/api/manage-catalog-action-client.ts';
+import { executeApplyCommandWithAuthorization as executeMerchandiseCommand } from '../../verticals/merchandise/src/api/apply-command-action-client.ts';
+import { executeOrderDetailWithAuthorization } from '../../verticals/merchandise/src/api/order-detail-client.ts';
+import { executeRecordsWithAuthorization as executeMerchandiseRecords } from '../../verticals/merchandise/src/api/records-client.ts';
+import { CreatePartyPayloadSchema } from '../../verticals/party-registry/shared/command-api.ts';
+import { createPartyWithAuthorization } from '../../verticals/party-registry/src/api/party-command-client.ts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { runToken } from '../search-local/seed-data.mts';
@@ -87,6 +107,7 @@ import type { StaffBrowser } from './staff.mts';
 const PHASE = 'staff-search';
 const CATALOG_MODULE = 'commerce.catalog';
 const SEED = 'seed';
+const PARTY_AUDIENCE = 'party-registry';
 const PRODUCT_NOT_ACTIVE = 'deny.owner.product_not_active';
 const BOUNDARY_UNPROVABLE = 'deny.owner.boundary_subject_currentness_unpublished';
 
@@ -384,7 +405,7 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     yield* record(check(SEED, `create binding effective ${tomorrow}`, 'PASS', { fields: { bindingId } }));
 
     // A Closed Boundary for a fixture customer of the demo company is refused at once, with its reason.
-    const partyContext = yield* ownerCallContext(session, SEED, 'counterparty', 'party-registry');
+    const partyContext = yield* ownerCallContext(session, SEED, 'counterparty', PARTY_AUDIENCE);
     const counterpartyQuery = yield* Config.String('SEARCH_EVERYTHING_COUNTERPARTY').pipe(
       Config.withDefault('adrp3p99m5'),
     );
@@ -488,6 +509,237 @@ const byId =
   (id: string): HitMatch =>
   (_, resourceId) =>
     resourceId === id;
+
+/** The owner credential, base URL and release of one audience for a run step. */
+const ownerOptions = (session: StaffSession, step: string, audience: string) =>
+  ownerCallContext(session, SEED, step, audience).pipe(
+    Effect.map((context) => ({
+      credential: Redacted.value(context.credential),
+      options: { baseUrl: context.baseUrl, compositionRevision: context.compositionRevision },
+    })),
+  );
+
+/**
+ * Merchandise and Finance (#1599 demo modules): demo-owner creates, through the owners' own Actions, a customer Party,
+ * a product with a run code, a staff order of that product for that customer and an incoming invoice with an
+ * uploaded document. The order is found by its number, a prefix of its number and its customer's name; the product
+ * by its name and a prefix of its code; the invoice by its supplier's name and a prefix of its number; the document
+ * by its file name. Accounts without the module's read find nothing and count nothing.
+ */
+const MERCHANDISE_AUDIENCE = 'merchandise';
+const PROOF_SOURCE = 'search-dev-proof';
+const PROOF_CATEGORY = 'Staff search DEV proof';
+
+const merchandiseProof = ({ fallback, session, signed, word }: ProofRun) =>
+  Effect.gen(function* merchandise() {
+    const orders = yield* visibleFor('MERCHANDISE');
+    const ordersByCustomer = yield* visibleFor('MERCHANDISE_CUSTOMER');
+    const finance = yield* visibleFor('FINANCE');
+
+    // The customer: a Party of Party Registry, named by the run word.
+    const customerWord = word('zakaznik');
+    const party = yield* governedAction({
+      audience: PARTY_AUDIENCE,
+      candidate: {
+        candidate: {
+          businessName: `Proof ${customerWord} s.r.o.`,
+          evidenceRefs: [],
+          officialIdentifiers: [],
+          partyType: 'ORGANIZATION',
+          provenance: { method: 'manual', source: PROOF_SOURCE },
+          subjectEvidence: [
+            {
+              basis: 'REVIEWED_DOCUMENT',
+              evidenceRef: `${PROOF_SOURCE}/${customerWord}`,
+              kind: 'ACTOR_ATTESTATION',
+              observedSubject: 'ORGANIZATION',
+              statement: 'Reviewed by the search DEV proof',
+              subjectKey: `${PROOF_SOURCE}-${customerWord}`,
+            },
+          ],
+          validFrom: DateTime.formatIso(yield* DateTime.now),
+        },
+      },
+      execute: (payload, header, requestCorrelation, options) =>
+        createPartyWithAuthorization(payload, header, { ...options, correlationId: requestCorrelation }),
+      idempotencyKey: `search-everything-${customerWord}`,
+      phase: SEED,
+      schema: CreatePartyPayloadSchema,
+      session,
+      step: 'create customer party',
+    });
+    const partyId = party.outcome === 'AMBIGUOUS' ? '' : party.partyRef.resourceId;
+    yield* record(
+      check(SEED, `create customer "${customerWord}"`, partyId === '' ? 'FAIL' : 'PASS', { fields: { partyId } }),
+    );
+
+    const merchandiseRevision = Effect.gen(function* revision() {
+      const owner = yield* ownerOptions(session, 'merchandise records', MERCHANDISE_AUDIENCE);
+      const answer = yield* executeMerchandiseRecords(
+        { view: { limit: 0, ordersLimit: 0 } },
+        owner.credential,
+        yield* newId,
+        owner.options,
+      ).pipe(Effect.orDie);
+      return answer.revision;
+    });
+    // A product with a run code, found by its name and a prefix of its code.
+    const productWord = word('produkt');
+    const sku = `PRF-${productWord.toUpperCase()}`;
+    const product = yield* governedAction({
+      audience: MERCHANDISE_AUDIENCE,
+      candidate: {
+        command: {
+          _tag: 'CreateProduct',
+          active: true,
+          category: PROOF_CATEGORY,
+          lowStockThreshold: 0,
+          name: `Proof ${productWord}`,
+          priceMinor: 10_000,
+          sku,
+          taxClassificationCode: 'cz.vat.standard',
+          unit: 'ks',
+        },
+        expectedRevision: yield* merchandiseRevision,
+      },
+      execute: executeMerchandiseCommand,
+      idempotencyKey: `search-everything-${productWord}-product`,
+      phase: SEED,
+      schema: MerchandiseCommandPayloadSchema,
+      session,
+      step: 'create product',
+    });
+    const productId = product.entityIds[0] ?? '';
+    yield* record(
+      check(SEED, `create product "${productWord}"`, productId === '' ? 'FAIL' : 'PASS', { fields: { productId } }),
+    );
+    yield* visibility(signed, fallback, 'Product', productWord, byId(productId), orders);
+    yield* visibility(signed, fallback, 'Product by code prefix', sku, byId(productId), orders, sku.slice(0, -3));
+
+    // A staff order of that product for the customer, found by its number, a number prefix and the customer's name.
+    // The order prices its line at the company's VAT rates: Merchandise takes them from Tax first.
+    yield* governedAction({
+      audience: MERCHANDISE_AUDIENCE,
+      candidate: { command: { _tag: 'SyncTaxRates' }, expectedRevision: yield* merchandiseRevision },
+      execute: executeManageCatalog,
+      idempotencyKey: `search-everything-${productWord}-tax`,
+      phase: SEED,
+      schema: ManageCatalogPayloadSchema,
+      session,
+      step: 'sync tax rates',
+    });
+    // The order takes stock: the product is received first, as the warehouse does.
+    const brandedProduct = yield* Schema.decodeEffect(ProductIdSchema)(productId).pipe(Effect.orDie);
+    yield* governedAction({
+      audience: MERCHANDISE_AUDIENCE,
+      candidate: {
+        command: { _tag: 'RecordStockMovement', delta: 5, productId: brandedProduct, reason: 'RECEIPT' },
+        expectedRevision: yield* merchandiseRevision,
+      },
+      execute: executeRecordStockMovement,
+      idempotencyKey: `search-everything-${productWord}-receipt`,
+      phase: SEED,
+      schema: RecordStockMovementPayloadSchema,
+      session,
+      step: 'receive product',
+    });
+    const orderId = `ord-${productWord}`;
+    const order = yield* governedAction({
+      audience: MERCHANDISE_AUDIENCE,
+      candidate: {
+        command: {
+          _tag: 'CreateOrder',
+          id: yield* Schema.decodeEffect(OrderIdSchema)(orderId).pipe(Effect.orDie),
+          lines: [
+            { productId: yield* Schema.decodeEffect(ProductIdSchema)(productId).pipe(Effect.orDie), quantity: 1 },
+          ],
+          partyId: yield* Schema.decodeEffect(PartyIdSchema)(partyId).pipe(Effect.orDie),
+        },
+        expectedRevision: yield* merchandiseRevision,
+      },
+      execute: executeManageCatalog,
+      idempotencyKey: `search-everything-${productWord}-order`,
+      phase: SEED,
+      schema: ManageCatalogPayloadSchema,
+      session,
+      step: 'create order',
+    });
+    const createdOrder = order.entityIds[0] ?? orderId;
+    const reader = yield* ownerOptions(session, 'order detail', MERCHANDISE_AUDIENCE);
+    const detail = yield* executeOrderDetailWithAuthorization(
+      { orderId: yield* Schema.decodeEffect(OrderIdSchema)(createdOrder).pipe(Effect.orDie) },
+      reader.credential,
+      yield* newId,
+      reader.options,
+    ).pipe(Effect.orDie);
+    const { number } = detail.order;
+    yield* record(check(SEED, `create order "${number}"`, 'PASS', { fields: { number, orderId: createdOrder } }));
+    yield* visibility(signed, fallback, 'Order by number', number, byId(createdOrder), orders);
+    yield* visibility(
+      signed,
+      fallback,
+      'Order by number prefix',
+      number,
+      byId(createdOrder),
+      orders,
+      number.slice(0, -2),
+    );
+    yield* visibility(signed, fallback, 'Order by customer name', customerWord, byId(createdOrder), ordersByCustomer);
+
+    // An incoming invoice with an uploaded document, found by supplier, a number prefix and the file name.
+    const supplierWord = word('dodavatel');
+    const documentNumber = `PF-${supplierWord.toUpperCase()}`;
+    const fileWord = word('doklad');
+    const financeOwner = yield* ownerOptions(session, 'finance records', 'finance-billing');
+    const ledger = yield* executeFinanceRecords({}, financeOwner.credential, yield* newId, financeOwner.options).pipe(
+      Effect.orDie,
+    );
+    const today = DateTime.formatIsoDateUtc(yield* DateTime.now);
+    const invoice = yield* governedAction({
+      audience: 'finance-billing',
+      candidate: {
+        command: {
+          _tag: 'RecordIncomingInvoice',
+          actorLabel: PROOF_CATEGORY,
+          document: { contentBase64: 'JVBERi0xLjQK', fileName: `${fileWord}.pdf`, mimeType: 'application/pdf' },
+          documentNumber,
+          dueDate: today,
+          issueDate: today,
+          supplierName: `Proof ${supplierWord} s.r.o.`,
+          totalMinor: 12_100,
+        },
+        expectedRevision: ledger.revision,
+      },
+      execute: executeFinanceCommand,
+      idempotencyKey: `search-everything-${supplierWord}`,
+      phase: SEED,
+      schema: FinanceCommandPayloadSchema,
+      session,
+      step: 'record incoming invoice',
+    });
+    const invoiceId = invoice.invoice?.ref.resourceId ?? '';
+    yield* record(
+      check(SEED, `record invoice "${documentNumber}"`, invoiceId === '' ? 'FAIL' : 'PASS', { fields: { invoiceId } }),
+    );
+    yield* visibility(signed, fallback, 'Invoice by supplier', supplierWord, byId(invoiceId), finance);
+    yield* visibility(
+      signed,
+      fallback,
+      'Invoice by number prefix',
+      documentNumber,
+      byId(invoiceId),
+      finance,
+      documentNumber.slice(0, -3),
+    );
+    yield* visibility(
+      signed,
+      fallback,
+      'Document by file name',
+      fileWord,
+      (title) => title.includes(fileWord),
+      finance,
+    );
+  });
 
 const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
   Effect.gen(function* work() {
@@ -793,7 +1045,7 @@ const propertyProof = ({ fallback, session, signed, word }: ProofRun) =>
     }
 
     // A fixture customer of the demo company is the tenant of the lease and the Counterparty of the Contract.
-    const partyContext = yield* ownerCallContext(session, SEED, 'counterparty', 'party-registry');
+    const partyContext = yield* ownerCallContext(session, SEED, 'counterparty', PARTY_AUDIENCE);
     const counterpartyQuery = yield* Config.String('SEARCH_EVERYTHING_COUNTERPARTY').pipe(
       Config.withDefault('adrp3p99m5'),
     );
@@ -988,6 +1240,7 @@ const cli = Command.make('search-everything').pipe(
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
     Command.make('assortment', {}, () => proofRun.pipe(Effect.flatMap(assortmentProof))),
     Command.make('work', {}, () => proofRun.pipe(Effect.flatMap(workProof))),
+    Command.make('merchandise', {}, () => proofRun.pipe(Effect.flatMap(merchandiseProof))),
     Command.make('codes', {}, () => proofRun.pipe(Effect.flatMap(codesProof))),
     Command.make('property', {}, () => proofRun.pipe(Effect.flatMap(propertyProof))),
     Command.make(
