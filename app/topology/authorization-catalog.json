@@ -30514,34 +30514,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "work.tasks.request-search-rebuild.write",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "work-tasks",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "work.tasks.request-search-rebuild",
-            "moduleKey": "work.tasks",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "work.tasks.search-tasks.read",
             "kind": "read",
             "modes": [
@@ -30566,6 +30538,35 @@
             "entrypointKey": "work.tasks.search.tasks",
             "moduleKey": "work.tasks",
             "role": "search",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "work.tasks.task.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "work-tasks",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all",
+              "assigned"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "work.tasks.api.task-detail",
+            "moduleKey": "work.tasks",
+            "role": "api",
             "scope": "tenant"
           }
         }

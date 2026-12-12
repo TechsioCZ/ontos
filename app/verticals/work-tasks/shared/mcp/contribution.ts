@@ -3,7 +3,7 @@ import { OntosMcpHidden, defineOntosMcpContribution } from '@app/core-runtime';
 
 export const workTasksMcpContribution = defineOntosMcpContribution({
   // A storefront workload files inquiries; no agent or person may run it, so it is never a tool.
-  actions: { 'request-search-rebuild': 'hidden', 'submit-storefront-inquiry': 'hidden' },
+  actions: { 'submit-storefront-inquiry': 'hidden' },
   approvalReview: { read: 'agent-review' },
   approvals: true,
   commandFieldLabels: {

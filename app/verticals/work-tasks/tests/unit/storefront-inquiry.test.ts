@@ -21,7 +21,8 @@ import { workTasksMcpContribution } from '../../shared/mcp/contribution.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { submitStorefrontInquiryAction } from '../../src/actions/submit-storefront-inquiry.action.ts';
 import { workTasksRegistration } from '../../vertical.registration.ts';
-import { company, otherCompany, tenantId } from './search-fixtures.ts';
+import { company, otherCompany, tenantId } from './fixtures.ts';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 
 /*
  * The storefront inquiry Action is a workload carrier: Core's own decision service admits a storefront key only while
@@ -203,6 +204,7 @@ const runtimeDependencies = Layer.mergeAll(
     HttpServerRequest.HttpServerRequest,
     HttpServerRequest.fromWeb(new Request('https://ontos.test/inquiry')),
   ),
+  Layer.succeed(CoreSearchStaffWriters, { forTransaction: unused }),
   Layer.succeed(ContextAccess, {
     contextPermissions: unused,
     legalEntities: unused,
@@ -213,7 +215,7 @@ const runtimeDependencies = Layer.mergeAll(
 );
 
 it.layer(runtimeDependencies)('storefront inquiry Action', (suite) => {
-  suite.effect('files one task, answers only its identity, queues one search refresh and replays nothing', () =>
+  suite.effect('files one task, answers only its identity, queues no message and replays nothing', () =>
     Effect.gen(function* fileInquiry() {
       const filed: unknown[] = [];
       const task = Schema.decodeSync(TaskSchema)({
@@ -258,9 +260,7 @@ it.layer(runtimeDependencies)('storefront inquiry Action', (suite) => {
       expect(yield* harness.runtime.runAction(input)).toEqual({ requestId: inquiry.requestId, taskRef: task.ref });
       // The owner receives a plain CreateTask with the inquiry: no assignee, priority or other field is invented.
       expect(filed).toEqual([{ _tag: 'CreateTask', ...payload }]);
-      expect(harness.snapshot().committed[0]?.evidence.outboxMessages).toMatchObject([
-        { message: { producerModuleKey: 'work.tasks', topic: 'work.tasks.search-refresh-requested.v1' } },
-      ]);
+      expect(harness.snapshot().committed[0]?.evidence.outboxMessages ?? []).toEqual([]);
       const replay = yield* harness.runtime.runAction(input).pipe(Effect.flip);
       expect(Schema.is(ActionAlreadyCommitted)(replay)).toBe(true);
       expect(filed).toHaveLength(1);

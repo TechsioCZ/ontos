@@ -16,7 +16,7 @@ import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { finishWorkRecords, visibleWorkTasks, workRecordsGrants } from '../../src/services/persistence.service.ts';
 import { taskReachSql } from '../../src/services/record-reach.ts';
 import { lookupCatalog } from '../support/lookup-catalog.ts';
-import { scope as baseScope, ref, company } from './search-fixtures.ts';
+import { scope as baseScope, ref, company } from './fixtures.ts';
 
 const scope = {
   ...baseScope,

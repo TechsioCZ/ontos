@@ -3,9 +3,10 @@
 // @ontos-module-id work.tasks
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { RecordsPage } from './src/routes/[lang]/ukoly/page.tsx';
 import { taskCollectionResourceDescriptor } from './shared/resources/task-collection.ts';
 import { taskResourceDescriptor } from './shared/resources/task.ts';
-import { RecordsPage } from './src/routes/[lang]/ukoly/page.tsx';
+import { workTasksStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
 import { workTasksMcpContribution } from './shared/mcp/contribution.ts';
 
@@ -54,5 +55,6 @@ export const workTasksManifest = defineOntosModuleManifest({
       },
       // </generated-module-manifest-search>
     ],
+    staffSearch: [...workTasksStaffSearchRegistrations],
   },
 });

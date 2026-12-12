@@ -11,9 +11,6 @@
     "./contracts/apply-command": "./shared/actions/apply-command.ts",
     "./contracts/records": "./shared/apis/records.ts",
     "./contracts/submit-storefront-inquiry": "./shared/actions/submit-storefront-inquiry.ts",
-    "./outbox-worker-host": "./src/worker-host/entry.ts",
-    "./outbox/work-tasks-search-rebuild-requested-v1": "./shared/outbox/work-tasks-search-rebuild-requested-v1.ts",
-    "./outbox/work-tasks-search-refresh-requested-v1": "./shared/outbox/work-tasks-search-refresh-requested-v1.ts",
     "./resources/task": "./shared/resources/task.ts",
     "./resources/task-collection": "./shared/resources/task-collection.ts",
     "./Route": "./src/federation-entry.tsx"
@@ -28,8 +25,7 @@
     "serve": "modern serve",
     "test:integration": "node --import ../../scripts/ci/integration-worker-setup.mts ../../node_modules/@rstest/core/bin/rstest.js --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
-    "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
     "@app/admin-ui": "workspace:*",

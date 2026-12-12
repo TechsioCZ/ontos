@@ -12,36 +12,30 @@ import {
   workTasksRuntimeDeclaration as declaration,
 } from '../../vertical.runtime-declaration.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
-import { requestSearchRebuildAction } from '../../src/actions/request-search-rebuild.action.ts';
 import { submitStorefrontInquiryAction } from '../../src/actions/submit-storefront-inquiry.action.ts';
 import { agentReviewRead } from '../../src/api/agent-review.read.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
+import { taskDetailRead } from '../../src/api/task-detail.read.ts';
 import { taskCollectionResourceDescriptor } from '../../shared/resources/task-collection.ts';
 import { taskResourceDescriptor } from '../../shared/resources/task.ts';
-import { rebuildSearchWorker } from '../../src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from '../../src/workers/refresh-search.worker.ts';
 import { workTasksMcpContribution } from '../../shared/mcp/contribution.ts';
 
 describe('work.tasks backend and full publication boundary', () => {
   it('shares genuine Action, Read and Worker registrations across both views', () => {
-    const expectedActions = [applyCommandAction, requestSearchRebuildAction, submitStorefrontInquiryAction];
+    const expectedActions = [applyCommandAction, submitStorefrontInquiryAction];
     expect(getVerticalRuntimeActions(backendRegistration)).toEqual(expectedActions);
     expect(getVerticalRuntimeActions(registration)).toEqual(expectedActions);
     for (const [index, action] of getVerticalRuntimeActions(backendRegistration).entries()) {
       expect(action).toBe(getVerticalRuntimeActions(registration)[index]);
       expect(action).toBe(manifest.publicSurface.actions[index]);
     }
-    const expectedReads = [agentReviewRead, recordsRead];
+    const expectedReads = [agentReviewRead, recordsRead, taskDetailRead];
     expect(declaration.reads).toEqual(expectedReads);
     for (const [index, read] of expectedReads.entries()) {
       expect(declaration.reads?.[index]).toBe(read);
     }
-    const expectedWorkers = [rebuildSearchWorker, refreshSearchWorker];
-    expect(getVerticalRuntimeOutboxWorkers(backendRegistration)).toEqual(expectedWorkers);
-    expect(getVerticalRuntimeOutboxWorkers(registration)).toEqual(expectedWorkers);
-    for (const [index, worker] of getVerticalRuntimeOutboxWorkers(backendRegistration).entries()) {
-      expect(worker).toBe(getVerticalRuntimeOutboxWorkers(registration)[index]);
-    }
+    expect(getVerticalRuntimeOutboxWorkers(backendRegistration)).toEqual([]);
+    expect(getVerticalRuntimeOutboxWorkers(registration)).toEqual([]);
     for (const binding of declaration.manifest.publicSurface.operationContracts ?? []) {
       expect([...declaration.actions, ...(declaration.reads ?? [])]).toContain(binding.registration);
     }
@@ -73,6 +67,7 @@ describe('work.tasks backend and full publication boundary', () => {
         'resourceTypes',
         'search',
         'shellContributions',
+        'staffSearch',
       ]),
     );
     expect(manifest.publicSurface.resourceTypes).toEqual([taskCollectionResourceDescriptor, taskResourceDescriptor]);

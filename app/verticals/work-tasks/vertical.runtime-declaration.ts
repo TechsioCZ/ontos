@@ -17,12 +17,11 @@ import { agentReviewRead } from './src/api/agent-review.read.ts';
 import { applyCommandAction } from './src/actions/apply-command.action.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { submitStorefrontInquiryAction } from './src/actions/submit-storefront-inquiry.action.ts';
+import { TaskDetailApi } from './shared/apis/task-detail.ts';
+import { taskDetailRead } from './src/api/task-detail.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
-import { rebuildSearchWorker } from './src/workers/rebuild-search.worker.ts';
-import { refreshSearchWorker } from './src/workers/refresh-search.worker.ts';
 // </generated-module-registration-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -66,7 +65,6 @@ export const workTasksRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
     actions: [
       // <generated-module-manifest-actions>
       applyCommandAction,
-      requestSearchRebuildAction,
       submitStorefrontInquiryAction,
       // </generated-module-manifest-actions>
     ],
@@ -75,6 +73,7 @@ export const workTasksRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
       'agent-review': AgentReviewApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       records: RecordsApi,
+      'task-detail': TaskDetailApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -88,6 +87,11 @@ export const workTasksRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
         apiKey: 'records',
         operationKey: 'records.execute',
         registration: recordsRead,
+      },
+      {
+        apiKey: 'task-detail',
+        operationKey: 'taskDetail.execute',
+        registration: taskDetailRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -205,14 +209,13 @@ export const workTasksRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   manifest: workTasksRuntimeManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
-    rebuildSearchWorker,
-    refreshSearchWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
     agentReviewRead,
     recordsRead,
+    taskDetailRead,
     // </generated-module-registration-reads>
   ],
 };

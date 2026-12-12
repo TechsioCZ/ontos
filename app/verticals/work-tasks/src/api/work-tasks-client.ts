@@ -15,11 +15,6 @@ export const getWorkTasksReadiness = Effect.fn('WorkTasks.readiness')(function* 
 export { executeApplyCommand, executeApplyCommandWithAuthorization } from './apply-command-action-client.ts';
 export type { ApplyCommandActionClientOptions } from './apply-command-action-client.ts';
 export {
-  executeRequestSearchRebuild,
-  executeRequestSearchRebuildWithAuthorization,
-} from './request-search-rebuild-action-client.ts';
-export type { RequestSearchRebuildActionClientOptions } from './request-search-rebuild-action-client.ts';
-export {
   executeSubmitStorefrontInquiry,
   executeSubmitStorefrontInquiryWithAuthorization,
 } from './submit-storefront-inquiry-action-client.ts';
@@ -29,4 +24,6 @@ export type { SubmitStorefrontInquiryActionClientOptions } from './submit-storef
 // <generated-module-api-client-exports>
 export { executeRecords, executeRecordsWithAuthorization } from './records-client.ts';
 export type { RecordsClientOptions } from './records-client.ts';
+export { executeTaskDetail, executeTaskDetailWithAuthorization } from './task-detail-client.ts';
+export type { TaskDetailClientOptions } from './task-detail-client.ts';
 // </generated-module-api-client-exports>

@@ -18,6 +18,12 @@
       "moduleKey": "commerce.customer-context",
       "reason": "The Saved Address owner rule is decided by Core's staff page statement as an owner SQL conjunct; no governed read decides staff search visibility any more.",
       "retiredIn": "feat/search-everything-1599 db601cee3d"
+    },
+    {
+      "key": "work.tasks.request-search-rebuild.write",
+      "moduleKey": "work.tasks",
+      "reason": "Tasks are written to the OntOS Search staff corpus in the Work save's own transaction and built by the owner's first build; the old Task search projection and its rebuild Action are removed.",
+      "retiredIn": "demo/sales-crm sd/work-demo-index"
     }
   ]
 }

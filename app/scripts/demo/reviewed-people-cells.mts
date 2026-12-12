@@ -28,9 +28,6 @@ const roleAccountCells = [
   'work.tasks.navigation-records.read run all',
   'work.tasks.page-records.read run all',
   'work.tasks.page-work-tasks-home.read run all',
-  'work.tasks.request-search-rebuild.write approve all',
-  'work.tasks.request-search-rebuild.write propose all',
-  'work.tasks.request-search-rebuild.write run all',
   'work.tasks.search-tasks.read run all',
 ] as const;
 

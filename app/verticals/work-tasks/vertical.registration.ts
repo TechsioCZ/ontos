@@ -13,6 +13,7 @@ export const workTasksRegistration = defineVerticalRuntimeRegistration({
       'agent-review': () => import('./src/api/agent-review-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       records: () => import('./src/api/records-client.ts'),
+      'task-detail': () => import('./src/api/task-detail-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -30,7 +31,6 @@ export const workTasksRegistration = defineVerticalRuntimeRegistration({
     },
     search: {
       // <generated-module-registration-search>
-      tasks: () => import('./src/api/tasks-search-client.ts'),
       // </generated-module-registration-search>
     },
   },

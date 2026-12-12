@@ -1,4 +1,8 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { taskStaffIndexUnit } from '../src/search/task.staff-index.ts';
+import { TaskStaffFirstBuildLive } from '../src/services/task-staff-index.service.ts';
+import { workTasksStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import {
   OwnerActionApprovalSchemaErrorLive,
   makeOwnerActionApproveHandler,
@@ -10,8 +14,6 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import {
   AccessEnforcementPortsLive as readAssignmentPorts,
   AssignablePrincipals,
-  CoreSearchQueryRuntimeLive,
-  CoreSearchProjectionStoreLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -59,9 +61,8 @@ import {
 import { agentReviewReadApiLive } from './agent-review-read-server.ts';
 import { applyCommandActionApiLive } from './apply-command-action-server.ts';
 import { recordsReadApiLive } from './records-read-server.ts';
-import { requestSearchRebuildActionApiLive } from './request-search-rebuild-action-server.ts';
 import { submitStorefrontInquiryActionApiLive } from './submit-storefront-inquiry-action-server.ts';
-import { tasksReadApiLive } from './tasks-search-server.ts';
+import { taskDetailReadApiLive } from './task-detail-read-server.ts';
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
 const governedCorePersistenceLive = GovernedCorePersistenceLive.pipe(
@@ -153,6 +154,20 @@ const governedActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit,
   ),
 );
 
+/**
+ * Work Tasks' OntOS Search staff writers: every Work save writes the entries of the Tasks it changed in its own
+ * transaction, and the first build fills the unit Core provisioned, each as Work Tasks' own writer only.
+ */
+const taskStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: workTasksStaffSearchDeployment,
+  writerModuleKey: taskStaffIndexUnit.writerModuleKey,
+});
+
+/** The first build of the Task staff unit for every Tenant Core provisioned it in. */
+const taskStaffFirstBuildLive = TaskStaffFirstBuildLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, taskStaffWritersLive)),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   HttpApiBuilder.group(workTasksApi, 'ownerActionApprovals', (handlers) =>
     handlers
@@ -166,14 +181,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   agentReviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   applyCommandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  requestSearchRebuildActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   submitStorefrontInquiryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  tasksReadApiLive.pipe(
-    GovernedReadLayer.provide(governedReadRuntimeLive),
-    GovernedReadLayer.provide(
-      CoreSearchQueryRuntimeLive.pipe(GovernedReadLayer.provide(CoreSearchProjectionStoreLive)),
-    ),
-  ),
+  taskDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
@@ -184,6 +193,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(taskStaffWritersLive),
+  // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
+  GovernedReadLayer.provide(taskStaffFirstBuildLive),
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
 );
 

@@ -2515,6 +2515,91 @@
           }
         }
       ]
+    },
+    {
+      "moduleId": "work.tasks",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "assigned",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "description"
+            ],
+            "identifiers": [
+              "task-id"
+            ],
+            "secondary": [
+              "state",
+              "inquiry"
+            ],
+            "title": "title"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "work.tasks.task.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "work-tasks",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": [
+                "all",
+                "assigned"
+              ]
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "title",
+                "gates": []
+              },
+              {
+                "field": "state",
+                "gates": []
+              },
+              {
+                "field": "inquiry",
+                "gates": []
+              },
+              {
+                "field": "description",
+                "gates": []
+              },
+              {
+                "field": "task-id",
+                "gates": []
+              }
+            ],
+            "readKey": "work.tasks.api.task-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "work.tasks",
+            "resourceType": "work.tasks.task",
+            "writerModuleKey": "work.tasks"
+          }
+        }
+      ]
     }
   ],
   "schemaVersion": 1
