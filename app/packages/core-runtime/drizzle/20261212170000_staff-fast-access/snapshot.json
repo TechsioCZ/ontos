@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "43fd56e1-ba74-4db5-a0fb-3fac26f98359",
+  "id": "0ac9680c-4263-458b-8bfe-1bc7eab8029f",
   "prevIds": [
-    "e0149d09-c01d-4dbb-91db-57437212a32f"
+    "5ecf6312-4fee-43a8-bc63-8598926557eb"
   ],
   "ddl": [
     {
@@ -12626,6 +12626,41 @@
       "method": "btree",
       "concurrently": false,
       "name": "core_search_structured_codes_lookup_idx",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "search_structured_codes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "scope_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "(translate(\"code_value\", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') collate \"C\")",
+          "isExpression": true,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_search_structured_codes_prefix_idx",
       "entityType": "indexes",
       "schema": "core",
       "table": "search_structured_codes"
