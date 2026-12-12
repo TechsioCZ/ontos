@@ -9,7 +9,7 @@ import type {
 import { CoreSearchStaffNotProvisioned } from '@app/core-runtime/search/foundation/staff-not-provisioned';
 import { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import { and, asc, eq, gt, inArray, notExists, sql } from 'drizzle-orm';
-import { Context, Effect, Schema } from 'effect';
+import { Context, Effect, Option, Schema } from 'effect';
 
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
@@ -322,6 +322,18 @@ const changeEpoch = Effect.fn('PartyStaffIndex.changeEpoch')(function* changeEpo
   );
 });
 
+/** The tag and reason of the staff failure a Party failure carries, for the log; never its record data. */
+const staffFailureOf = (failure: PartyPersistenceUnavailableError): string => {
+  const cause: unknown = Object.getOwnPropertyDescriptor(failure, 'cause')?.value;
+  const tagged = Schema.decodeUnknownOption(
+    Schema.Struct({ _tag: Schema.String, reason: Schema.optional(Schema.String) }),
+  )(cause);
+  return Option.match(tagged, {
+    onNone: () => failure.reason,
+    onSome: ({ _tag, reason }) => `${_tag}: ${reason ?? ''}`,
+  });
+};
+
 /** One alias write of the Party unit on the writer of the owner transaction. */
 const aliasWrite = (input: CoreSearchStaffAliasWriteInput, scope: OperationalScope) =>
   CoreSearchStaffWriter.pipe(Effect.flatMap((writer) => writer.alias(input, scope)));
@@ -385,18 +397,14 @@ const aliasCounterparty = Effect.fn('PartyStaffIndex.aliasCounterparty')(functio
 ) {
   yield* requireScope(transaction, scope);
   const canonicalId = yield* resolveCanonicalPartyId(transaction, scope.tenantId, partyId);
-  const writers = yield* CoreSearchStaffWriters;
-  yield* writers.forTransaction(transaction).pipe(
-    Effect.flatMap((writer) =>
-      writer.alias(
-        { aliases: [{ aliasKey: counterpartyId, recordKey: canonicalId }], unit: partyStaffIndexUnit },
-        scope,
+  yield* writeEntries(transaction, [
+    aliasWrite({ aliases: [{ aliasKey: counterpartyId, recordKey: canonicalId }], unit: partyStaffIndexUnit }, scope),
+  ]).pipe(
+    Effect.tapError((failure) =>
+      Effect.logWarning('A Counterparty staff search alias failed').pipe(
+        Effect.annotateLogs({ staffSearchFailure: staffFailureOf(failure) }),
       ),
     ),
-    // Aliases belong to a provisioned unit: the first build of a unit provisioned later names every Counterparty.
-    Effect.catchTag('CoreSearchStaffNotProvisioned', () => Effect.void),
-    Effect.mapError(staffWriteUnavailable),
-    Effect.asVoid,
   );
 });
 
