@@ -24,7 +24,7 @@ import type {
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { discoveryFieldRole } from '../../src/configuration/policy/profile.ts';
@@ -32,6 +32,7 @@ import { facetKeyOf } from '../../src/facets/model.ts';
 import { buildDiscoveryDocument, decodeDiscoveryDirectCategoryIds } from '../../src/projection/document/build.ts';
 import type { DiscoveryDocumentInput } from '../../src/projection/document/build.ts';
 import { decodeDiscoveryCodeMatch, decodeDiscoveryOccurrence } from '../../src/projection/document/evidence.ts';
+import { structuredHitObservations, structuredMatchEvidence } from '../../src/query/j-consumer/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 
 /*
@@ -292,6 +293,14 @@ const scope = trustVerifiedGatewayPrincipalContext(
 );
 
 /** Stages and activates `document` in an in-memory slice and returns its page reader. */
+/** Relevance as a storefront orders a code read. */
+const relevance = {
+  adjustments: [],
+  classWeights: { A: 1000, B: 400, C: 200, D: 100 },
+  kind: 'relevance',
+  priorities: ['exact_title', 'historical_code', 'direct', 'morphology', 'synonym', 'typo'],
+} as const;
+
 const serve = Effect.fnUntraced(function* serve(document: CoreSearchProjectionDocument) {
   const binding = bindingOf('cs');
   const unit = yield* discoveryProjectionUnit({ laneId, tenantId });
@@ -367,8 +376,15 @@ const serve = Effect.fnUntraced(function* serve(document: CoreSearchProjectionDo
     },
   });
   return {
-    code: (probe: string) =>
-      memory.structuredStore.queryPage({ ...base, codes: { compatibility: 'strict', probes: [probe] } }, scope),
+    code: (probe: string, prefix = false) =>
+      memory.structuredStore.queryPage(
+        {
+          ...base,
+          codes: { compatibility: 'strict', prefix, probes: [probe] },
+          order: prefix ? relevance : base.order,
+        },
+        scope,
+      ),
     text: (text: string) => memory.structuredStore.queryPage(lexical(text), scope),
   };
 });
@@ -555,6 +571,52 @@ describe('discovery document evidence', () => {
         ).toStrictEqual(historical);
         const current = yield* read.code(gtin(0));
         expect(decoded(current.hits[0]?.codeOccurrence)).toMatchObject({ code: 'CONFIRMED_GTIN', display: true });
+      }),
+    { timeout: 30_000 },
+  );
+
+  it.effect(
+    'finds a SKU and a GTIN by their prefix as one code whose occurrence and evidence are unique',
+    () =>
+      Effect.gen(function* codePrefixEvidence() {
+        const member = memberOf('cs-CZ', 0);
+        // The member's SKU and GTIN with their own MATCH grant, so each is a witness when found.
+        const matched = {
+          ...member,
+          codes: member.codes.map((code) =>
+            Predicate.isTagged(code, 'HISTORICAL_SKU') ? code : { ...code, uses: [LOOKUP, MATCH, DISPLAY] },
+          ),
+        };
+        const read = yield* serve(yield* build('cs-CZ', { ...rowOf('cs-CZ'), variants: [matched] }));
+        // The SKU typed up to its dash in another case, and a GTIN by its leading digits.
+        for (const [probe, kind, code] of [
+          ['sku-', 'sku', 'CURRENT_SKU'],
+          [gtin(0).slice(0, 6), 'gtin', 'CONFIRMED_GTIN'],
+        ] as const) {
+          const [hit, other] = (yield* read.code(probe, true)).hits;
+          expect([hit?.codePrefix, hit?.protected, hit?.tier, other]).toStrictEqual([
+            true,
+            false,
+            undefined,
+            undefined,
+          ]);
+          expect(hit?.codeMatches.map((match) => [match.kind, match.state])).toStrictEqual([[kind, 'current']]);
+          expect(decoded(hit?.codeOccurrence)).toMatchObject({
+            code,
+            display: true,
+            kind: 'code',
+            reasonEligible: true,
+          });
+          const [witness] = (hit === undefined ? [] : structuredHitObservations(hit)).flatMap((observation) =>
+            Option.isSome(observation) ? [observation.value.witness] : [],
+          );
+          // A prefix is its own evidence: never the current exact code that would protect the hit.
+          expect(
+            hit === undefined || witness === undefined ? undefined : structuredMatchEvidence(hit, witness, []),
+          ).toMatchObject({ codeKind: kind, kind: 'code-prefix' });
+        }
+        // Without prefix lookup the same probes find nothing.
+        expect((yield* read.code('sku-')).hits).toStrictEqual([]);
       }),
     { timeout: 30_000 },
   );

@@ -38,6 +38,8 @@ import {
   structuredCallerColumns,
   structuredCallerVectorSql,
   structuredCandidatesSql,
+  structuredCodeExactSql,
+  structuredCodePrefixSql,
   structuredCodeProbesSql,
   structuredScopeParam,
   structuredScopePredicate,
@@ -115,7 +117,10 @@ const SQL_NULL_INTEGER = sql`null::integer`;
 const SQL_EMPTY_JSON = sql`'[]'::jsonb`;
 const SQL_NULL_INTEGER_COLUMN = sql`null::integer as anchored`;
 const SEGMENT_LEXEMES = sql`s.lexemes`;
+const SQL_FALSE = sql`false`;
 const CODE_MEMBER_ORDINAL = sql`k.member_ordinal`;
+const CODE_RELATION_MEMBER_ORDINAL = sql`c.member_ordinal`;
+const PREFIX_CODE_MEMBER_ORDINAL = sql`pk.member_ordinal`;
 const OCCURRENCE_MEMBER = sql`o.member_from`;
 const MEMBER_ORDINAL = sql`m.ordinal`;
 const CODE_ORDER = sql`k.code_kind collate "C", k.code_value collate "C", k.state collate "C", k.target collate "C"`;
@@ -513,9 +518,7 @@ const sourceRelations = (plan: StructuredSqlPlan) => {
   return {
     candidates: candidates !== undefined,
     relations: [
-      ...(compiled.codes === undefined
-        ? []
-        : [relation('code', structuredCodeProbesSql(scope, compiled.codes.probes))]),
+      ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes))]),
       ...(candidates === undefined ? [] : [relation('cand', candidates)]),
     ],
   };
@@ -623,12 +626,47 @@ const hitCodesCondition = (plan: StructuredSqlPlan): SQL =>
     ? sql.empty()
     : sql` and (k.member_ordinal is null or ${matchedOrdinalSql(CODE_MEMBER_ORDINAL)})`;
 
+type CompiledCodes = NonNullable<StructuredSqlPlan['compiled']['codes']>;
+
+/** Whether the page entry `d` has a code equal to a probe on the product or a matched path (any under broad). */
+const exactHitCodeSql = (plan: StructuredSqlPlan): SQL => {
+  const incident =
+    plan.compiled.codes?.compatibility === BROAD
+      ? sql.empty()
+      : sql` and (c.member_ordinal is null or ${matchedOrdinalSql(CODE_RELATION_MEMBER_ORDINAL)})`;
+  return sql`exists (select 1 from code c where c.entry_id = d.entry_id and (c.cur or c.hist)${incident})`;
+};
+
+/** Whether the page entry's hit lists the codes a probe starts: it has no code equal to one. */
+const prefixHitSql = (plan: StructuredSqlPlan): SQL => {
+  const { codes } = plan.compiled;
+  return codes === undefined || codes.prefixes.length === 0 ? SQL_FALSE : sql`not ${exactHitCodeSql(plan)}`;
+};
+
+/** The ordinal of the least code a probe starts on the product or a matched path (any under broad), in code order. */
+const leastPrefixCodeSql = (plan: StructuredSqlPlan, codes: CompiledCodes): SQL => {
+  const incident =
+    codes.compatibility === BROAD
+      ? sql.empty()
+      : sql` and (pk.member_ordinal is null or ${matchedOrdinalSql(PREFIX_CODE_MEMBER_ORDINAL)})`;
+  return sql`(select pk.code_ordinal from ${searchStructuredCodes} pk where pk.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'pk')} and ${structuredCodePrefixSql('pk', codes.prefixes)}${incident} order by pk.code_kind collate "C", pk.code_value collate "C", pk.state collate "C", pk.target collate "C" limit 1)`;
+};
+
+/**
+ * Whether code row `k` is one of the hit's codes by value: equal to a probe, or, for a hit without
+ * one, the least code a probe starts (one code, so its occurrence evidence can be unique).
+ */
+const hitCodeValueSql = (plan: StructuredSqlPlan, codes: CompiledCodes): SQL =>
+  codes.prefixes.length === 0
+    ? structuredCodeExactSql('k', codes.probes)
+    : sql`(case when ${exactHitCodeSql(plan)} then ${structuredCodeExactSql('k', codes.probes)} else k.code_ordinal = ${leastPrefixCodeSql(plan, codes)} end)`;
+
 const detailCodesSql = (plan: StructuredSqlPlan): SQL => {
   const { codes } = plan.compiled;
   if (codes === undefined) {
     return SQL_EMPTY_JSON;
   }
-  return sql`(select coalesce(jsonb_agg(jsonb_build_array(k.code_kind, x.member_key, k.state, k.target) order by ${CODE_ORDER}), ${SQL_EMPTY_JSON}) from ${searchStructuredCodes} k left join lateral (select x.member_key from ${searchStructuredMembers} x where x.entry_id = k.entry_id and x.ordinal = k.member_ordinal offset 0) x on true where k.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'k')} and k.code_value = any(${structuredTextArray(codes.probes)})${hitCodesCondition(plan)})`;
+  return sql`(select coalesce(jsonb_agg(jsonb_build_array(k.code_kind, x.member_key, k.state, k.target) order by ${CODE_ORDER}), ${SQL_EMPTY_JSON}) from ${searchStructuredCodes} k left join lateral (select x.member_key from ${searchStructuredMembers} x where x.entry_id = k.entry_id and x.ordinal = k.member_ordinal offset 0) x on true where k.entry_id = d.entry_id and ${structuredScopePredicate(plan.scope, 'k')} and ${hitCodeValueSql(plan, codes)}${hitCodesCondition(plan)})`;
 };
 
 const OCCURRENCE_OBJECT = sql`jsonb_build_object('codeKind', k.code_kind, 'codeState', k.state, 'codeTarget', k.target, 'codeValue', k.code_value, 'displayGranted', o.display_granted, 'fact', o.fact, 'factRevision', o.fact_revision, 'fieldLevel', o.field_level, 'fieldRole', o.field_role, 'fieldSlot', o.field_slot, 'locale', o.locale, 'locus', o.locus, 'matchGranted', o.match_granted, 'memberFrom', o.member_from, 'memberTo', o.member_to, 'ordinal', o.occurrence_ordinal, 'positionFrom', o.position_from, 'positionTo', o.position_to, 'targetKind', o.target_kind)`;
@@ -645,9 +683,7 @@ const detailOccurrencesSql = (plan: StructuredSqlPlan): SQL => {
       : []),
     ...(compiled.codes === undefined
       ? []
-      : [
-          sql`(o.target_kind = 'code' and k.code_value = any(${structuredTextArray(compiled.codes.probes)})${hitCodesCondition(plan)})`,
-        ]),
+      : [sql`(o.target_kind = 'code' and ${hitCodeValueSql(plan, compiled.codes)}${hitCodesCondition(plan)})`]),
   ];
   if (kinds.length === 0) {
     return SQL_EMPTY_JSON;
@@ -699,7 +735,7 @@ const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
         segmented: sql`e.segmented`,
       })
     : SQL_EMPTY_JSON;
-  return sql`jsonb_build_object('codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(e.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
+  return sql`jsonb_build_object('codePrefix', ${prefixHitSql(plan)}, 'codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(e.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
 };
 
 /**
@@ -710,7 +746,7 @@ const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
 export const structuredPageDetailsStatement = (plan: StructuredSqlPlan, entryIds: readonly string[]): SQL => {
   const { compiled, scope } = plan;
   const relations = [
-    ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes.probes))]),
+    ...(compiled.codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, compiled.codes))]),
     relation('doc', structuredDocSql(plan, sql`true`, entryIds)),
     relation('paths', structuredPathsSql(plan, { details: true })),
   ];

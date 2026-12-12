@@ -199,6 +199,7 @@ const OccurrenceRowSchema = Schema.Struct({
 });
 const DetailsRowSchema = Schema.Struct({
   codeOccurrences: Schema.Boolean,
+  codePrefix: Schema.Boolean,
   codes: Schema.Array(
     Schema.Tuple([Schema.String, Schema.OptionFromNullOr(Schema.String), CodeStateSchema, Schema.String]),
   ),
@@ -582,6 +583,9 @@ const structuredHit = (
     pinned: row.pinned,
     protected: row.protected,
   };
+  if (details?.codePrefix === true && hit.codeMatches.length > 0) {
+    hit.codePrefix = true;
+  }
   const use = structuredHitMetric(compiled);
   if (use !== undefined) {
     hit.metric = Option.match(row.metric, {

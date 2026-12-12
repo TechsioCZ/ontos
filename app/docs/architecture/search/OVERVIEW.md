@@ -22,6 +22,15 @@ than eight text fields per member, deep category ancestry and long text. Storage
 and position vectors into bounded physical segments. Each segment keeps the logical slot, position and phrase
 identity, so evaluating the segments gives the same result as evaluating the logical document.
 
+**Codes.** A code probe is the whole query. It finds a code equal to it (the protected current-code and the
+historical-code tiers), and, with `codes.prefix`, the codes it starts while they are typed: `KVX20` finds
+`KVX2025-0001`, `859400` a GTIN starting with it. The prefix compares ASCII letters case-insensitively, keeps every
+other character (a dash is part of the code, as in exact lookup) and needs two characters. It is one range per probe
+on the btree index `core_search_structured_codes_prefix_idx` over the folded value, so its cost does not depend on
+how many codes a Product has. A hit found only by a prefix lists the least code it starts (`codePrefix`), is never
+protected and ranks after every tiered hit; Commerce Search records it as `code-prefix` evidence and gives it no
+public match reason. Code: `search/structured/code-prefix.ts`.
+
 **Evidence.** Every indexed value or code is an occurrence with these fields:
 
 - entry and member range;

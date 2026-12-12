@@ -18,6 +18,7 @@ import {
   structuredPrefixProbe,
   structuredTitleKey,
 } from './build.ts';
+import { structuredCodePrefixRanges } from './code-prefix.ts';
 import {
   canonicalCoreSearchDecimal,
   CORE_SEARCH_LEXICAL_TIER_MECHANISMS,
@@ -892,6 +893,7 @@ export const compileStructuredQuery = Effect.fn('CoreSearch.structured.compileSt
     const { profile, request, scope } = input;
     const resolved = yield* Effect.fromResult(resolveRequest(request, profile));
     const lexical = request.lexical === undefined ? withoutLexical() : yield* compileLexical(request.lexical, input);
+    const { codes } = request;
     return withOptional(
       {
         ...lexical,
@@ -901,7 +903,13 @@ export const compileStructuredQuery = Effect.fn('CoreSearch.structured.compileSt
         order: resolved.order,
       },
       'codes',
-      request.codes,
+      codes === undefined
+        ? undefined
+        : {
+            compatibility: codes.compatibility,
+            prefixes: codes.prefix ? structuredCodePrefixRanges(codes.probes) : [],
+            probes: codes.probes,
+          },
     );
   },
 );
