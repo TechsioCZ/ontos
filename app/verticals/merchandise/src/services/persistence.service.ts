@@ -153,7 +153,7 @@ import {
   decideTaxRates,
   heldRateOf,
   knownTaxRateBook,
-  staffTaxRateBook,
+  readTaxRateBook,
   NO_SELLABLE_RATES,
   notSellableMessage,
   refreshedTaxRateBook,
@@ -4125,36 +4125,38 @@ export const staffTaxFields = (state: CompanyTaxRates | undefined, now: DateTime
   taxRatesSource: Option.fromNullishOr(state?.source),
 });
 
-/** What the records read prepares outside its transaction: the caller's rights and, for staff reads, Tax's answer. */
+/** What the records read prepares outside its transaction: the caller's rights and, for catalog reads, Tax's answer. */
 export interface RecordsPrepared {
   readonly grants: MerchandiseRecordsGrants;
   readonly tax?: PreparedTax;
 }
 
 /**
- * Tax's answer for a staff read: a fresh one as this process knows it; a stale or missing one is asked for now, waiting
- * at most a few seconds ({@link staffTaxRateBook}), so this read takes Tax's answer over when it prices the company.
+ * Tax's answer for a staff or storefront read: a fresh one as this process knows it; a stale or missing one is asked
+ * for now, waiting at most a few seconds ({@link readTaxRateBook}), so this read takes Tax's answer over when it prices
+ * the company.
  */
-export const prepareStaffTaxRates = Effect.fn('Merchandise.prepareStaffTaxRates')(function* prepareStaffTaxRates(
+export const prepareReadTaxRates = Effect.fn('Merchandise.prepareReadTaxRates')(function* prepareReadTaxRates(
   scope: OperationalScope,
 ) {
-  const known = yield* staffTaxRateBook(scope);
+  const known = yield* readTaxRateBook(scope);
   return { fetched: known.fetched, refused: known.refused } satisfies PreparedTax;
 });
 
 /**
- * What a records read prepares outside its transaction: the caller's rights and, for a staff read (not the storefront's,
- * not agent history), the company's rates as this process knows them from Tax. Storefront reads stay local.
+ * What a records read prepares outside its transaction: the caller's rights and, for a staff or storefront read (not
+ * agent history), the company's rates as this process knows them from Tax. A storefront read syncs like a staff read:
+ * a company whose rates no staff read ever stored still sells from its first guest's visit.
  */
 export const merchandiseRecordsPreparation = Effect.fn('Merchandise.recordsPreparation')(function* recordsPreparation(
   scope: OperationalScope,
   request: RecordsRequest,
 ) {
   const grants = yield* merchandiseRecordsGrants(scope, request);
-  if (request.view?.storefront === true || request.agentHistory !== undefined) {
+  if (request.agentHistory !== undefined) {
     return { grants } satisfies RecordsPrepared;
   }
-  return { grants, tax: yield* prepareStaffTaxRates(scope) } satisfies RecordsPrepared;
+  return { grants, tax: yield* prepareReadTaxRates(scope) } satisfies RecordsPrepared;
 });
 
 /** Cross-owner reference verification happens after Core admission but before the owner transaction opens. */
@@ -4737,7 +4739,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       return metadata;
     });
     /**
-     * A staff read's backfill of prices stored without their gross, at the rates the read shows when they are usable
+     * A records read's backfill of prices stored without their gross, at the rates the read shows when they are usable
      * now: under the head lock this read already holds (it stored the rates), else only when no writer holds the
      * head. Advances the revision when it filled anything; returns the new revision, or undefined when nothing ran.
      */
@@ -4768,12 +4770,11 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         : yield* advanceHeadRevision(transaction, store, head.revision, now).pipe(Effect.mapError(unavailable));
     });
     /**
-     * A staff read's sync with Tax: when Tax's answer takes over or confirms the rates again, its materialisation on
-     * the head row (rates, a new revision when they changed, first gross prices of what had none), and the rates the
-     * read shows ({@link shownTaxRates}: one whole state with its source). Storefront reads never call it: they read
-     * the stored state only.
+     * A records read's sync with Tax (staff and storefront alike): when Tax's answer takes over or confirms the rates
+     * again, its materialisation on the head row (rates, a new revision when they changed, first gross prices of what
+     * had none), and the rates a staff read shows ({@link shownTaxRates}: one whole state with its source).
      */
-    const staffTaxSync = Effect.fn('Merchandise.staffTaxSync')(function* staffTaxSync(
+    const readTaxSync = Effect.fn('Merchandise.readTaxSync')(function* readTaxSync(
       loaded: CatalogHead | undefined,
       tax: PreparedTax,
     ) {
@@ -4799,14 +4800,28 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           : yield* fillMissingGrossPrices(head, shown, decision, materialised !== undefined, now);
       return { head: filled === undefined || head === undefined ? head : { ...head, revision: filled }, shown };
     });
-    /** The head a records read answers from: synced with Tax first for a staff read that prepared Tax's answer. */
+    /** The head a records read answers from: synced with Tax first when the read prepared Tax's answer. */
     const readHead = Effect.fn('Merchandise.readHead')(function* readHead(
       options: HeadReadOptions,
       tax: PreparedTax | undefined,
     ) {
       const loaded = yield* loadHead(transaction, store, options).pipe(Effect.mapError(unavailable));
-      const synced = tax === undefined ? undefined : yield* staffTaxSync(loaded, tax);
+      const synced = tax === undefined ? undefined : yield* readTaxSync(loaded, tax);
       return { head: synced?.head ?? loaded ?? EMPTY_CATALOG_HEAD, synced };
+    });
+    /**
+     * The storefront catalog read. Its prices come from the head's rates, so Tax's answer, when this process has one,
+     * is stored first: a company whose rates nobody synced yet sells from this read on instead of showing every price
+     * as unavailable. Without an answer there is nothing new to store, and the read stays on the stored rates.
+     */
+    const storefrontCatalog = Effect.fn('Merchandise.storefrontCatalog')(function* storefrontCatalog(
+      view: RecordsView,
+      tax: PreparedTax | undefined,
+    ) {
+      if (tax?.fetched !== undefined) {
+        yield* readHead({ aiChanges: false }, tax);
+      }
+      return yield* storefrontRecords(view).pipe(Effect.mapError(unavailable));
     });
     /** Staff rows with the storefront's own filter facts and the link to the product on the company's e-shop. */
     const withStorefrontVisibility = Effect.fn('Merchandise.withStorefrontVisibility')(
@@ -4844,7 +4859,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
     );
     /**
      * The records read's transaction step: database queries only; rights come from {@link merchandiseRecordsGrants}
-     * and, for staff, the company's rates from Tax ({@link prepareStaffTaxRates}), both prepared before it.
+     * and the company's rates from Tax ({@link prepareReadTaxRates}), both prepared before it.
      * `detailLimit` lifts the 2-product cap of variant-carrying pages for in-process callers (agent review).
      */
     const records = Effect.fn('Merchandise.records')(function* records(
@@ -4857,7 +4872,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const storefront = view.storefront === true;
       const staff = !storefront;
       if (storefrontCatalogView(request)) {
-        return yield* storefrontRecords(view).pipe(Effect.mapError(unavailable));
+        return yield* storefrontCatalog(view, tax);
       }
       // A read-only or approval-only MCP connection cannot change the catalog directly.
       const canWrite = grants.writeAll;
@@ -4866,7 +4881,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         request.agentHistory === undefined
           ? { aiChanges: canRead }
           : { aiChanges: canRead, history: request.agentHistory };
-      const { head, synced } = yield* readHead(headOptions, staff ? tax : undefined);
+      const { head, synced } = yield* readHead(headOptions, tax);
       if (request.agentHistory !== undefined) {
         const history = {
           actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
@@ -4931,7 +4946,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const withTotalOrders =
         orderList.total === undefined ? withAiChanges : { ...withAiChanges, totalOrders: orderList.total };
       const response: RecordsResponse =
-        synced === undefined
+        synced === undefined || !staff
           ? withTotalOrders
           : { ...withTotalOrders, ...staffTaxFields(synced.shown, yield* DateTime.now) };
       const withCuttingCapability =
