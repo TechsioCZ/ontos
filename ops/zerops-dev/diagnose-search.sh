@@ -13,6 +13,30 @@ mkdir -p "$OUT"
 
 psqlq() { PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -At -F $'\t' "$@"; }
 
+# `staff search autoexplain on|off`: the plans of the Shell's slow statements, logged by auto_explain in the db18 log
+# (`zcli service log` of db18, which stays inside the project), for the ontos_runtime sessions opened after it is on
+# (the next deploy's). Statements of 40 ms or more, with buffers and row counts; `off` removes the role settings.
+read -r -a explain_words <<<"$(tail -n 1 "$(cd "$(dirname "$0")" && pwd)/diagnose-search.request")"
+if [[ "${explain_words[2]:-}" == autoexplain ]]; then
+  case "${explain_words[3]:-}" in
+    on) psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -q \
+        -c "alter role ontos_runtime set session_preload_libraries = 'auto_explain'" \
+        -c "alter role ontos_runtime set auto_explain.log_min_duration = '40ms'" \
+        -c "alter role ontos_runtime set auto_explain.log_analyze = on" \
+        -c "alter role ontos_runtime set auto_explain.log_timing = off" \
+        -c "alter role ontos_runtime set auto_explain.log_buffers = on" ;;
+    off) psql "$DB_URL" --no-psqlrc --set ON_ERROR_STOP=1 -q \
+        -c "alter role ontos_runtime reset session_preload_libraries" \
+        -c "alter role ontos_runtime reset auto_explain.log_min_duration" \
+        -c "alter role ontos_runtime reset auto_explain.log_analyze" \
+        -c "alter role ontos_runtime reset auto_explain.log_timing" \
+        -c "alter role ontos_runtime reset auto_explain.log_buffers" ;;
+    *) echo 'autoexplain takes on or off' >&2; exit 1 ;;
+  esac
+  psqlq -c "select setconfig from pg_db_role_setting s join pg_roles r on r.oid = s.setrole where r.rolname = 'ontos_runtime'"
+  exit 0
+fi
+
 ssh_key="$OUT/ssh/id_ed25519"
 mkdir -p "$OUT/ssh"
 ssh-keygen -q -t ed25519 -N '' -C ontos-dev-diagnose -f "$ssh_key"
