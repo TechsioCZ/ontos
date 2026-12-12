@@ -470,7 +470,7 @@ const authContextRefColumns = () => ({
 /**
  * The access intent generation of each tenant: one counter that every statement writing the tenant's
  * access intent advances in the writer's own transaction (the statement triggers of migration
- * `access-intent-generations`, over every table of `ACCESS_INTENT_GENERATION_TABLES`). A decision
+ * `staff-fast-access`, over every table of `ACCESS_INTENT_GENERATION_TABLES`). A decision
  * memoized from that intent (the staff search admission) is current exactly while the counter is
  * unchanged; a write moves it before the writer commits, so the next reader after the commit sees it.
  */
