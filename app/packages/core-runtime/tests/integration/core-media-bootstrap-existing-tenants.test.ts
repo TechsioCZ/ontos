@@ -655,7 +655,7 @@ const withSalaryGroup = (build: readonly AccessCatalogModule[], fields: readonly
 /** The paths the gate's redaction governs for a group the deployed code declares with these paths (T1-2). */
 const governedPathsOf = (stage: Stage, declaredFields: readonly string[]) =>
   stage.releasedFieldPaths
-    .governed([decodeSalaryGroup(salaryGroupInput(declaredFields))])
+    .governed(PARTY_READ, [decodeSalaryGroup(salaryGroupInput(declaredFields))])
     .pipe(Effect.map((result) => result.map(({ fields }) => [...fields].toSorted())));
 
 const releaseCarrierOf = (value: Declared) => ({

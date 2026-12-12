@@ -1541,10 +1541,10 @@ const readRuntimeFromDependencies = <
     ): Effect.fn.Return<readonly (readonly string[])[], ReadPermissionUnavailable> {
       const declaredGroups = descriptor.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
       const parent = descriptor.accessDeclaration;
-      if (declaredGroups.length === 0) {
-        return NO_FIELD_PATHS;
-      }
       if (accessDecision === undefined || parent === undefined) {
+        if (declaredGroups.length === 0) {
+          return NO_FIELD_PATHS;
+        }
         // Definition time refuses a field group without its parent declaration (O58); a registration
         // that lost one is a Core defect, so the read answers a retryable 503, never a projection.
         return yield* new ReadPermissionUnavailable({
@@ -1553,11 +1553,11 @@ const readRuntimeFromDependencies = <
         });
       }
       // The published release also governs what it named before this deploy (T1-2): a path the code
-      // dropped or moved stays projected out until a release without it is published.
+      // dropped or moved, or a whole group it deleted, stays projected out until a release without it is published.
       const groups =
         options.releasedFieldPaths === undefined
           ? declaredGroups
-          : yield* options.releasedFieldPaths.governed(declaredGroups, ownedTransaction).pipe(
+          : yield* options.releasedFieldPaths.governed(parent.key, declaredGroups, ownedTransaction).pipe(
               Effect.mapError((cause) =>
                 preserveFailureCause(
                   new ReadPermissionUnavailable({
@@ -1568,6 +1568,9 @@ const readRuntimeFromDependencies = <
                 ),
               ),
             );
+      if (groups.length === 0) {
+        return NO_FIELD_PATHS;
+      }
       const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
       const parentRead = parentReadOf(readTarget, parent);
       const answers = yield* Effect.forEach(
@@ -2451,8 +2454,8 @@ const readRuntimeDependencies = Effect.gen(function* readRuntimeDependencies() {
       ? ownerAuthorizationOverlay.value
       : failClosedOwnerAuthorizationOverlay,
     releasedFieldPaths: {
-      governed: (groups: readonly AccessFieldGroup[], transaction?: CoreDbExecutor) =>
-        governByRelease(transaction ?? database.executor, groups),
+      governed: (parentKey: string, groups: readonly AccessFieldGroup[], transaction?: CoreDbExecutor) =>
+        governByRelease(transaction ?? database.executor, parentKey, groups),
     } satisfies ReleasedFieldPathsService,
     scopeResolver,
   };

@@ -7,10 +7,13 @@ import { evaluateListAccessPredicate } from '../../src/access/decision/list-acce
 import type { ListAccessPredicate, ListRowProjection } from '../../src/access/decision/list-access.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
 import { governedFieldGroups } from '../../src/access/enforcement/released-field-paths.ts';
-import type { ReleasedFieldPathsService } from '../../src/access/enforcement/released-field-paths.ts';
+import type {
+  ReleasedFieldEntry,
+  ReleasedFieldPathsService,
+} from '../../src/access/enforcement/released-field-paths.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import type { TestGateAnswer } from '../../src/access/enforcement/testing.ts';
-import { RecordKeySchema } from '../../src/access/ids.ts';
+import { CapabilityKeySchema, RecordKeySchema } from '../../src/access/ids.ts';
 import {
   preserveSystemPrincipalContextTrust,
   trustVerifiedGatewayPrincipalContext,
@@ -460,9 +463,30 @@ it.effect('projects out the fields of a field group the caller lacks, keeping th
   }),
 );
 
+/** One field group as the newest release holds it. */
+const releasedEntry = (
+  key: string,
+  parentKey: string,
+  fields: readonly string[],
+  kind: 'field_read' | 'field_write' = 'field_read',
+): ReleasedFieldEntry => {
+  const [first = '', ...rest] = fields;
+  return {
+    fieldClass: 'compensation',
+    fields: [first, ...rest],
+    key: CapabilityKeySchema.make(key),
+    kind,
+    modes: ['run'],
+    parentKey: CapabilityKeySchema.make(parentKey),
+    placement: { group: 'people', level: 'extended' },
+    risk: 'sensitive',
+  };
+};
+
 /** A published release that names these paths for the salary group, as the runtime reads it (T1-2). */
 const releaseNaming = (...paths: readonly string[]): ReleasedFieldPathsService => ({
-  governed: (groups) => Effect.succeed(governedFieldGroups(groups, new Map([[SALARY_KEY, paths]]))),
+  governed: (parentKey, groups) =>
+    Effect.succeed(governedFieldGroups(parentKey, groups, [releasedEntry(SALARY_KEY, parentKey, paths)])),
 });
 
 it.effect(
@@ -522,6 +546,35 @@ it.effect('withholds a path the deploy added to a group from its holders until a
     expect(yield* runRead(afterPublication, read)).toEqual({ bonus: 5000, name: 'Ada', salary: 120_000 });
   }),
 );
+
+it.effect('keeps a group the deploy deleted dark until a release without it is published (T1-2)', () =>
+  Effect.gen(function* deletedFieldGroup() {
+    const holderGate = liveGate({
+      cells: [
+        cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
+        cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+      ],
+    });
+    // The new build declares no field group at all; the release the tenants hold governs `salary`.
+    const read = personRead({});
+
+    const noRelease = yield* makeRuntime(holderGate, evidenceCapture());
+    expect(yield* runRead(noRelease, read)).toEqual({ name: 'Ada', salary: 120_000 });
+
+    const beforePublication = yield* makeRuntime(holderGate, evidenceCapture(), scope, releaseNaming('salary'));
+    expect(yield* runRead(beforePublication, read)).toEqual({ name: 'Ada' });
+  }),
+);
+
+it('governs a deleted write group under its own parent declaration only (T1-2)', () => {
+  const released = [
+    releasedEntry(SALARY_KEY, PERSON_KEY, ['salary'], 'field_write'),
+    releasedEntry('core.shell.invoice.write-total', 'core.shell.invoice.update', ['total'], 'field_write'),
+  ];
+  expect(governedFieldGroups(PERSON_KEY, [], released).map(({ fields, key, kind }) => ({ fields, key, kind }))).toEqual(
+    [{ fields: ['salary'], key: `${SALARY_KEY}.pending-release`, kind: 'field_write' }],
+  );
+});
 
 it.effect('answers a retryable 503 when the published field groups cannot be read (T1-2)', () =>
   Effect.gen(function* releasedFieldGovernanceUnavailable() {
