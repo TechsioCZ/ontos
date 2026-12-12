@@ -54,7 +54,7 @@ import type {
   TsQueryNode,
   WeightClass,
 } from './model.ts';
-import { evaluateTsQuery } from './tsquery.ts';
+import { evaluateNormalTsQuery, evaluateTsQuery } from './tsquery.ts';
 
 /*
  * The executable specification of a structured page read. The SQL path must return exactly what
@@ -237,7 +237,7 @@ const isBrowse = (compiled: CompiledStructuredQuery): boolean =>
 
 /** The leaves of a document's own text, as the caller sees it. */
 const ownLeafBits = (document: StructuredIndexDocument, compiled: CompiledStructuredQuery): readonly boolean[] =>
-  compiled.leaves.map((leaf) => evaluateTsQuery(leaf, document.full));
+  compiled.leaves.map((leaf) => evaluateNormalTsQuery(leaf, document.full));
 
 /**
  * The leaves of every document of a staff population: its own, or those of a document of the same population its
@@ -290,7 +290,7 @@ const pathStates = (
   const paths = document.members.map((member): PathState => {
     const { lexemes } = member;
     const leafBits = compiled.leaves.map(
-      (leaf, index) => documentBits[index] === true || (lexemes !== null && evaluateTsQuery(leaf, lexemes)),
+      (leaf, index) => documentBits[index] === true || (lexemes !== null && evaluateNormalTsQuery(leaf, lexemes)),
     );
     const level = compiled.tierFormulas.findIndex(({ formula }) => evaluateFormula(formula, leafBits));
     const textLevel = level === -1 ? null : level;
@@ -904,12 +904,12 @@ const occurrenceHolds = (
 ): boolean => {
   if (target.level === 'product') {
     const span = targetSpan(document.roleSpans, target);
-    return span !== undefined && evaluateTsQuery(leaf, withinSpan(document.full, span));
+    return span !== undefined && evaluateNormalTsQuery(leaf, withinSpan(document.full, span));
   }
   const member = matched.get(occurrence.members.from);
   const span = member === undefined ? undefined : targetSpan(member.roleSpans, target);
   const lexemes = member?.lexemes ?? null;
-  return span !== undefined && lexemes !== null && evaluateTsQuery(leaf, withinSpan(lexemes, span));
+  return span !== undefined && lexemes !== null && evaluateNormalTsQuery(leaf, withinSpan(lexemes, span));
 };
 
 /**
@@ -951,12 +951,12 @@ const edgeEvidence = (
   const { lexemes } = path.member;
   const satisfied = new Set<string>();
   for (const span of document.roleSpans) {
-    if (evaluateTsQuery(leaf, withinSpan(document.full, span))) {
+    if (evaluateNormalTsQuery(leaf, withinSpan(document.full, span))) {
       satisfied.add(span.role);
     }
   }
   for (const span of lexemes === null ? [] : path.member.roleSpans) {
-    if (lexemes !== null && evaluateTsQuery(leaf, withinSpan(lexemes, span))) {
+    if (lexemes !== null && evaluateNormalTsQuery(leaf, withinSpan(lexemes, span))) {
       satisfied.add(span.role);
     }
   }
