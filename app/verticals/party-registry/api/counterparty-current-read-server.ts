@@ -12,7 +12,7 @@ import {
   CounterpartyCurrentPolicyConflictProblemSchema,
   CounterpartyCurrentPolicyProblemSchema,
   CounterpartyCurrentUnavailableProblemSchema,
-} from '../shared/apis/counterparty-current.ts';
+} from '@app/party-registry-contracts/counterparty-current';
 import { counterpartyCurrentRead } from '../src/api/counterparty-current.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

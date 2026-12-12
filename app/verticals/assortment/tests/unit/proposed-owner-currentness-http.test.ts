@@ -5,7 +5,7 @@ import type {
 } from '@app/catalog-selection-contracts/assortment-product-current';
 import type { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-catalog/api/current-market-catalog';
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
-import type { CounterpartyCurrentResponseSchema } from '@app/party-registry/apis/counterparty-current';
+import type { CounterpartyCurrentResponseSchema } from '@app/party-registry-contracts/counterparty-current';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
 import type { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { ConfigProvider, DateTime, Effect, Redacted, Schema } from 'effect';

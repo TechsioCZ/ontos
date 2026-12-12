@@ -4,9 +4,24 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
-import { LegalEntityRefSchema } from '../domain/counterparty-contract.ts';
-import { PartyRefSchema } from '../resources/party.ts';
+import { CounterpartyRefSchema } from '../resources/counterparty.ts';
+import {
+  PartyRegistryResourceIdJsonSchema,
+  PartyRegistryTenantIdJsonSchema,
+} from '../resources/resource-ref-identifiers.ts';
+
+const LegalEntityRefSchema = Schema.Struct({
+  moduleId: Schema.Literal('core.identity'),
+  resourceId: PartyRegistryResourceIdJsonSchema,
+  resourceType: Schema.Literal('core.identity.legal-entity'),
+  tenantId: PartyRegistryTenantIdJsonSchema,
+});
+const PartyRefSchema = Schema.Struct({
+  moduleId: Schema.Literal('party.registry'),
+  resourceId: PartyRegistryResourceIdJsonSchema,
+  resourceType: Schema.Literal('party.registry.party'),
+  tenantId: PartyRegistryTenantIdJsonSchema,
+});
 
 /**
  * Whether one Counterparty of the selected Legal Entity is Current: the Counterparty is not archived and its Party is
