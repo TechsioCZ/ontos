@@ -211,7 +211,7 @@ it.effect('gives the unchanged full-access role exactly the installed new capabi
     const follow = followReleaseFullAccess(newest, [TENANT]).pipe(Effect.provideContext(context));
     const report = yield* follow;
 
-    expect(report).toEqual([{ followed: 1, tenantId: TENANT }]);
+    expect(report).toEqual([{ followed: 1, retired: 0, tenantId: TENANT }]);
     expect(revisions).toHaveLength(1);
     const [revision] = revisions;
     expect(revision?.edit.roleId).toBe(fullAccess.role.id);
@@ -225,11 +225,11 @@ it.effect('gives the unchanged full-access role exactly the installed new capabi
     expect(revision?.scope.authMethod).toBe('system');
     expect(reconciled).toEqual([TENANT]);
     expect(releaseFullAccessLines(newest, report)).toEqual([
-      `[release-full-access] tenant ${TENANT}: release ${newest.id}, 1 full-access role(s) gained capabilities, access projection reconciled`,
+      `[release-full-access] tenant ${TENANT}: release ${newest.id}, 1 full-access role(s) gained capabilities, 0 other role(s) lost retired capabilities, access projection reconciled`,
     ]);
 
     // Idempotent: the role already holds the release's cells, so a second run writes no revision.
-    expect(yield* follow).toEqual([{ followed: 0, tenantId: TENANT }]);
+    expect(yield* follow).toEqual([{ followed: 0, retired: 0, tenantId: TENANT }]);
     expect(revisions).toHaveLength(1);
     expect(reconciled).toEqual([TENANT, TENANT]);
   }),
@@ -249,4 +249,28 @@ it('refuses a release that drops a capability of the newest one unless it declar
   );
   expect(droppedCapabilities(newest, renaming)).toEqual([]);
   expect(droppedCapabilities(previous, newest)).toEqual([]);
+});
+
+it('accepts a release that drops a capability only when it declares the capability retired', () => {
+  const retiring = decodeWith('catalog snapshot', CatalogSnapshotSchema, {
+    digest: 'e'.repeat(64),
+    entries: [
+      entry({ key: NEW_KEY, moduleKey: installed, selectors: ['assigned', 'all'] }),
+      entry({ key: NOT_INSTALLED_KEY, moduleKey: 'test.other' }),
+    ],
+    id: fixedId(905),
+    publishedAt: instant(5),
+    retired: [{ key: OLD_KEY, moduleKey: installed, reason: 'Invoices are exported, not read', retiredIn: 'test' }],
+  });
+  expect(droppedCapabilities(newest, retiring)).toEqual([]);
+  // A release may not both declare and retire a key.
+  expect(() =>
+    decodeWith('catalog snapshot', CatalogSnapshotSchema, {
+      digest: 'f'.repeat(64),
+      entries: [entry({ key: OLD_KEY, moduleKey: installed })],
+      id: fixedId(906),
+      publishedAt: instant(6),
+      retired: [{ key: OLD_KEY, moduleKey: installed, reason: 'Both at once', retiredIn: 'test' }],
+    }),
+  ).toThrow();
 });

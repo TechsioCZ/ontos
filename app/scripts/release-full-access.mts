@@ -26,6 +26,7 @@ import { AccessMembershipStoreLive } from '../packages/core-runtime/src/access/i
 import { AccessProjectionCompiler } from '../packages/core-runtime/src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriterLive } from '../packages/core-runtime/src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
+import { CatalogRetirementSchema } from '../packages/core-runtime/src/access/model.ts';
 import { AccessWriteJournalStoreLive } from '../packages/core-runtime/src/access/lifecycle/persistence/journal-store.ts';
 import { CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
 import { DatabaseConfigLive } from '../packages/core-runtime/src/db/config.ts';
@@ -50,6 +51,24 @@ const deployedAccessModules = Effect.gen(function* deployedAccessModules() {
     Schema.fromJsonString(Schema.Struct({ modules: AccessCatalogModulesSchema })),
   )(source);
   return artifact.modules;
+});
+
+/**
+ * The capabilities this artifact retires (`topology/access-catalog-retirements.json`): removed on purpose, reviewed in
+ * code, and published with the release, so the release succeeds the one that still declared them.
+ */
+const deployedRetirements = Effect.gen(function* deployedRetirements() {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const source = yield* fileSystem.readFileString(
+    path.resolve(import.meta.dirname, '..', 'topology', 'access-catalog-retirements.json'),
+  );
+  const declared = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.Struct({ retired: Schema.Array(CatalogRetirementSchema), schemaVersion: Schema.Literal(1) }),
+    ),
+  )(source);
+  return declared.retired;
 });
 
 /**
@@ -82,7 +101,7 @@ const releaseAccessRuntime = Effect.gen(function* releaseAccessRuntime() {
 
 const program = Effect.gen(function* releaseFullAccess() {
   const modules = yield* deployedAccessModules;
-  const release = yield* publishDeployedRelease(modules);
+  const release = yield* publishDeployedRelease(modules, yield* deployedRetirements);
   const tenantIds = yield* releaseTenants();
   const report = yield* followReleaseFullAccess(release, tenantIds);
   yield* Effect.forEach(releaseFullAccessLines(release, report), (line) => Console.log(line), { discard: true });

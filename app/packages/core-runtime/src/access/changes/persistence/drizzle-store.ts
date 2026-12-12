@@ -522,6 +522,8 @@ interface RoleRevisionWrite {
   /** The successor is the role's template over a newer release, so it stays `template` (`RecordRoleRevisionInput`). */
   readonly followsTemplate?: true;
   readonly grantorCover?: readonly { readonly incarnationId: string; readonly roleRevisionId: string }[];
+  /** The successor only drops cells of retired capabilities, so it keeps the role's provenance (`RecordRoleRevisionInput`). */
+  readonly retiresCapabilities?: true;
   readonly tenantId: string;
 }
 
@@ -532,7 +534,15 @@ interface RoleRevisionWrite {
 const successorProvenance = (
   current: { readonly provenance: string; readonly templateKey: string | null },
   followsTemplate: boolean,
+  retiresCapabilities: boolean,
 ): Option.Option<{ readonly provenance: RoleProvenance; readonly templateKey: string | null }> => {
+  if (retiresCapabilities) {
+    // Retiring a capability is the platform's, not a person's change: the role stays what it was.
+    return Option.map(decodeProvenance(current.provenance), (provenance) => ({
+      provenance,
+      templateKey: current.templateKey,
+    }));
+  }
   if (!followsTemplate) {
     return derivedProvenance(current);
   }
@@ -638,7 +648,7 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
   if (successorIssue !== null) {
     return yield* storeConflict('access_changes_record_conflict', successorIssue);
   }
-  const derived = successorProvenance(current, write.followsTemplate === true);
+  const derived = successorProvenance(current, write.followsTemplate === true, write.retiresCapabilities === true);
   if (Option.isNone(derived)) {
     return yield* storeConflict(
       'access_changes_record_conflict',
@@ -899,6 +909,7 @@ const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog'
       catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
       digest: accessCatalogSnapshots.digest,
       publishedAt: accessCatalogSnapshots.publishedAt,
+      retiredJson: accessCatalogSnapshots.retiredJson,
     })
     .from(accessCatalogSnapshots)
     .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
@@ -913,17 +924,15 @@ const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog'
     .where(eq(accessCatalogEntries.catalogSnapshotId, snapshot.catalogSnapshotId))
     .orderBy(asc(accessCatalogEntries.capabilityKey));
   const entries = yield* Effect.forEach(entryRows, decodeEntryRow, { concurrency: 1 });
-  return Option.some(
-    yield* decodeStored(
-      decodeSnapshot({
-        digest: snapshot.digest,
-        entries,
-        id: snapshot.catalogSnapshotId,
-        publishedAt: asDate(snapshot.publishedAt),
-      }),
-      `catalog snapshot ${snapshot.catalogSnapshotId}`,
-    ),
-  );
+  const release = {
+    digest: snapshot.digest,
+    entries,
+    id: snapshot.catalogSnapshotId,
+    publishedAt: asDate(snapshot.publishedAt),
+  };
+  // A release that retires nothing carries no retirement field.
+  const stored = snapshot.retiredJson.length === 0 ? release : { ...release, retired: snapshot.retiredJson };
+  return Option.some(yield* decodeStored(decodeSnapshot(stored), `catalog snapshot ${snapshot.catalogSnapshotId}`));
 });
 
 /**
@@ -937,7 +946,12 @@ const publishRelease = Effect.fn('AccessChangesStore.publishRelease')(function* 
 ) {
   const insertedRows = yield* transaction
     .insert(accessCatalogSnapshots)
-    .values({ catalogSnapshotId: snapshot.id, digest: snapshot.digest, publishedAt: snapshot.publishedAt })
+    .values({
+      catalogSnapshotId: snapshot.id,
+      digest: snapshot.digest,
+      publishedAt: snapshot.publishedAt,
+      retiredJson: snapshot.retired ?? [],
+    })
     .onConflictDoNothing()
     .returning({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId });
   const inserted = insertedRows.at(0);
@@ -1183,12 +1197,16 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
         transaction,
         withOptional(
           withOptional(
-            withOptional(write, 'expectedHolders', input.expectedHolders),
-            'grantorCover',
-            input.grantorCover,
+            withOptional(
+              withOptional(write, 'expectedHolders', input.expectedHolders),
+              'grantorCover',
+              input.grantorCover,
+            ),
+            'followsTemplate',
+            input.followsTemplate,
           ),
-          'followsTemplate',
-          input.followsTemplate,
+          'retiresCapabilities',
+          input.retiresCapabilities,
         ),
       ),
     );

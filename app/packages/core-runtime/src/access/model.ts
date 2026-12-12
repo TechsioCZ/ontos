@@ -184,19 +184,61 @@ const catalogParentIssue = ({ entries }: { readonly entries: readonly CatalogSna
   return undefined;
 };
 
+/**
+ * A capability the release deliberately retires: declared, reviewed in code and published with the release, so a
+ * release that no longer declares it still succeeds the one that did. Activation then removes its cells from every
+ * role (`access/release/activation.ts`), so it grants nothing anywhere.
+ */
+export const CatalogRetirementSchema = Schema.Struct({
+  key: CapabilityKeySchema,
+  moduleKey: ModuleKeySchema,
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  /** The change that retired it (a commit, a release tag), for the audit trail. */
+  retiredIn: LabelSchema,
+}).check(
+  Schema.makeFilter(
+    ({ key, moduleKey }) => key.startsWith(`${moduleKey}.`) || `${key} is not a capability of module ${moduleKey}`,
+  ),
+);
+export type CatalogRetirement = typeof CatalogRetirementSchema.Type;
+
+/** A release retires only what it no longer declares, and each key once. */
+const catalogRetirementIssue = ({
+  entries,
+  retired,
+}: {
+  readonly entries: readonly CatalogSnapshotEntry[];
+  readonly retired?: readonly CatalogRetirement[];
+}): string | undefined => {
+  const declared = new Set(entries.map(({ key }) => key));
+  const keys = (retired ?? []).map(({ key }) => key);
+  const redeclared = keys.find((key) => declared.has(key));
+  if (redeclared !== undefined) {
+    return `${redeclared} is both declared and retired by this release`;
+  }
+  return new Set(keys).size === keys.length ? undefined : 'A capability is retired once';
+};
+
 /** Immutable release catalog. Role revisions pin one snapshot; new keys never join a level silently. */
 export const CatalogSnapshotSchema = Schema.Struct({
   digest: CatalogDigestSchema,
   entries: Schema.Array(CatalogSnapshotEntrySchema),
   id: CatalogSnapshotIdSchema,
   publishedAt: Schema.Date,
+  /** The capabilities this release retires (`CatalogRetirementSchema`); absent when it retires none. */
+  retired: Schema.optionalKey(Schema.Array(CatalogRetirementSchema)),
 }).check(
   Schema.makeFilter(
     (snapshot: { readonly entries: readonly CatalogSnapshotEntry[] }) =>
       new Set(snapshot.entries.map(({ key }) => key)).size === snapshot.entries.length || 'Catalog keys are unique',
   ),
   Schema.makeFilter(catalogParentIssue),
+  Schema.makeFilter(catalogRetirementIssue),
 );
+
+/** The capability keys a release retires. */
+export const retiredKeysOf = (snapshot: Pick<CatalogSnapshot, 'retired'>): ReadonlySet<string> =>
+  new Set((snapshot.retired ?? []).map(({ key }) => key));
 export type CatalogSnapshot = typeof CatalogSnapshotSchema.Type;
 
 /** Exactly one context. A tenant context is explicit, never a missing legal entity. */
