@@ -2,6 +2,7 @@ import { Option, Schema } from 'effect';
 
 import { CapabilityKeySchema } from '../ids.ts';
 import type { CapabilityKey } from '../ids.ts';
+import { retiredKeysOf } from '../model.ts';
 import type { CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
 
 /**
@@ -9,19 +10,18 @@ import type { CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
  * platform can trust (no build sequence reaches the running release, and a restarted older container activates
  * again), so the order is decided by content, conservatively: a candidate becomes the newest release only when it
  * is new and *covers* the newest release — every capability the newest release declares is still declared with at
- * least the same modes and record selectors, or is claimed by the candidate's own declared lineage (`renamedFrom`,
- * `splitFrom`). Published releases therefore only ever widen or move capabilities along declared lineage:
+ * least the same modes and record selectors, is claimed by the candidate's own declared lineage (`renamedFrom`,
+ * `splitFrom`), or is declared retired by the candidate (`retired`, a reviewed removal). Published releases therefore only ever widen or move capabilities along declared lineage:
  *
  * - `Publish`: unpublished, and it covers the newest release; it becomes the newest release.
  * - `Current`: it is the newest release already; nothing is published and the tenants still follow it.
  * - `PublishedBefore`: it was a release once and another one followed it (an older deployment started again);
  *   nothing changes.
- * - `NotASuccessor`: it drops or narrows something the newest release declares without lineage — the catalog of a
- *   deployment that never published (a side branch, an older build) or one that removes capabilities. Nothing is
- *   published and no tenant changes, and it names what it lacks (`uncoveredKeys`): until an operator resolves it
- *   (`docs/architecture/AUTHORIZATION.md`), no later deployment that also lacks those capabilities publishes either.
- *   A removed entry stays in the newest release and is inert, because the gate only ever decides a declaration the
- *   running code presents.
+ * - `NotASuccessor`: it drops or narrows something the newest release declares without lineage or a declared
+ *   retirement — the catalog of a deployment that never published (a side branch, an older build). Nothing is
+ *   published and no tenant changes, and it names what it lacks (`uncoveredKeys`): until a deployment declares their
+ *   lineage or retirement (`docs/architecture/AUTHORIZATION.md`), no later deployment that also lacks those
+ *   capabilities publishes either.
  *
  * The rule cannot tell an older deployment that only adds capabilities from a newer one; such a catalog may be
  * published, and then it only adds capabilities, which no running code can use unless it declares them.
@@ -71,10 +71,11 @@ export const retiredByLineage = (entries: readonly CatalogSnapshotEntry[]): Read
   return new Set([...claimedByLineage(entries)].filter((key) => !declared.has(key)));
 };
 
-/** Every capability of the newest release the candidate drops or narrows without lineage, sorted. */
+/** Every capability of the newest release the candidate drops or narrows without lineage or retirement, sorted. */
 const uncoveredKeysOf = (candidate: CatalogSnapshot, newest: CatalogSnapshot): readonly CapabilityKey[] => {
   const byKey = new Map(candidate.entries.map((entry) => [entry.key, entry] as const));
-  const claimed = claimedByLineage(candidate.entries);
+  // A capability the candidate declares retired is dropped on purpose; a narrowing is never a retirement.
+  const claimed = new Set([...claimedByLineage(candidate.entries), ...retiredKeysOf(candidate)]);
   const uncovered: CapabilityKey[] = [];
   for (const entry of newest.entries) {
     const successor = byKey.get(entry.key);

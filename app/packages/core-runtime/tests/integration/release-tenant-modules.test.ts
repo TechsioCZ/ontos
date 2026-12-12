@@ -227,7 +227,7 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
       Effect.gen(function* installsOnce() {
         yield* bootstrapOwner(tenantId);
         // Every deploy's migrator first activates the deployed catalog: "Plný přístup" follows it, tax rights included.
-        const activation = yield* activateCatalogRelease({ modules: deployment }).pipe(Effect.orDie);
+        const activation = yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(Effect.orDie);
         expect(activation.tenants.find((entry) => entry.tenantId === tenantId)?.outcome).not.toBe('failed');
         const before = yield* decide(tenantId);
 
@@ -340,7 +340,7 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
       yield* withProjectionTenant({ activeModules: [SELLING], wrapCompiler: failingFirst(left) }, (tenantId) =>
         Effect.gen(function* failedThenRepaired() {
           yield* bootstrapOwner(tenantId);
-          yield* activateCatalogRelease({ modules: deployment }).pipe(Effect.orDie);
+          yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(Effect.orDie);
           // The engine refuses the first projection and every retry: the module is installed, its rights are not.
           yield* Ref.set(left, 100);
           const first = yield* install([{ moduleKey: TAX, sellingModuleKeys: [SELLING], tenantId }]);
@@ -651,7 +651,7 @@ it.layer(nativeServices, { excludeTestServices: true })('release-time installati
           (tenantId, admin) =>
             Effect.gen(function* sweptAfterRelease() {
               yield* bootstrapOwner(tenantId);
-              yield* activateCatalogRelease({ modules: deployment }).pipe(Effect.orDie);
+              yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(Effect.orDie);
               yield* Ref.set(failing, true);
               const run = yield* install([{ moduleKey: TAX, sellingModuleKeys: [SELLING], tenantId }]);
               expect(run.modules[0]).toMatchObject({ outcome: 'installed' });

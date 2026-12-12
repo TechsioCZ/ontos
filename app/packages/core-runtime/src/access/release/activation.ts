@@ -30,8 +30,8 @@ import type { RoleCellEdit, RoleWithRevision } from '../changes/role-edits.ts';
 import type { CapabilityKey, CatalogSnapshotId } from '../ids.ts';
 import { AccessProjectionWriter, isFenceBusy } from '../intent/projection-writer.ts';
 import type { TenantProjectionWrite } from '../intent/projection-writer.ts';
-import type { AccessChangeItem, CatalogSnapshot } from '../model.ts';
-import { ACCESS_MODEL_PARSE_OPTIONS } from '../model.ts';
+import type { AccessChangeItem, CatalogRetirement, CatalogSnapshot } from '../model.ts';
+import { ACCESS_MODEL_PARSE_OPTIONS, retiredKeysOf } from '../model.ts';
 
 /*
  * Release activation (ADR-0030, "Novinky"): what a deployment's access catalog does to every tenant when the
@@ -79,6 +79,10 @@ export const releaseActorId = (tenantId: string): string => stableUuid(`ontos.ac
 /** The preset successor a release follow writes: one per role and release, so a retry names the same one. */
 const presetFollowRevisionId = (tenantId: string, roleId: string, catalogSnapshotId: string): string =>
   stableUuid(['ontos.access.release-follow.revision', tenantId, roleId, catalogSnapshotId].join(':'));
+
+/** A role's successor without the capabilities a release retired: one per role and release, so a retry names it. */
+const retirementRevisionId = (tenantId: string, roleId: string, catalogSnapshotId: string): string =>
+  stableUuid(['ontos.access.release-retirement.revision', tenantId, roleId, catalogSnapshotId].join(':'));
 
 /** One Novinky item per change, release and tenant: a retried activation records the same item. */
 const releaseItemId = (tenantId: string, catalogSnapshotId: string, identity: string): string =>
@@ -128,8 +132,14 @@ export interface TenantReleaseFollowInput {
   readonly tenantId: string;
 }
 
+/** A role's successor that drops only the cells of capabilities the newest release retires, pinned where it was. */
+export interface RetirementEdit {
+  readonly catalogSnapshotId: CatalogSnapshotId;
+  readonly edit: RoleCellEdit;
+}
+
 export interface TenantReleaseFollowPlan {
-  /** Capabilities the preset still holds that the newest release no longer declares: inert, reported. */
+  /** Capabilities the preset still holds that the newest release neither declares nor retires: inert, reported. */
   readonly inertKeys: readonly CapabilityKey[];
   /** Pending Novinky items for the tenant's other roles; empty when it has no other role behind the release. */
   readonly items: readonly AccessChangeItem[];
@@ -137,7 +147,13 @@ export interface TenantReleaseFollowPlan {
   readonly presetEdit: Option.Option<RoleCellEdit>;
   /** Whether the tenant has an untouched preset to follow at all (`fullAccessPresetOf`). */
   readonly presetFound: boolean;
+  /** Every other role that still holds a capability the newest release retires, without those cells. */
+  readonly retirementEdits: readonly RetirementEdit[];
 }
+
+/** The cells of `role` whose capability the release retires. */
+const retiredCellsOf = (role: RoleWithRevision, retired: ReadonlySet<string>) =>
+  role.revision.cells.filter(({ capabilityKey }) => retired.has(capabilityKey));
 
 const decodeEdit = Schema.decodeUnknownResult(RoleCellEditSchema, ACCESS_MODEL_PARSE_OPTIONS);
 
@@ -151,11 +167,11 @@ const presetEditOf = (
     const reasons = compiled.failure.map(({ reason }) => reason).join('; ');
     return Result.fail(refusal(`"Plný přístup" cannot be compiled over release ${input.newest.id}: ${reasons}`));
   }
-  // Additions only: a release follow never removes a cell, so it can never narrow what the preset grants.
+  // Additions only, except a capability the release retires: it grants nothing anywhere any more.
   const draft = planRoleCellEdit(
     preset,
     compiled.success.cells,
-    [],
+    retiredCellsOf(preset, retiredKeysOf(input.newest)),
     presetFollowRevisionId(input.tenantId, preset.role.id, input.newest.id),
   );
   if (draft === undefined) {
@@ -177,7 +193,12 @@ const blueprintsSince = (
   if (Result.isFailure(drafts)) {
     return Result.fail(refusal(`${drafts.failure.code}: ${drafts.failure.reason}`, drafts.failure));
   }
-  const blueprints = blueprintChangeItems({ drafts: drafts.success, entries: newest.entries, roles });
+  // A retired capability is removed from every role by the activation itself, so there is nothing to adopt.
+  const retired = retiredKeysOf(newest);
+  const adoptable = drafts.success.filter(
+    ({ capabilityKey, kind }) => !(kind === 'removed' && retired.has(capabilityKey)),
+  );
+  const blueprints = blueprintChangeItems({ drafts: adoptable, entries: newest.entries, roles });
   return Result.isSuccess(blueprints)
     ? Result.succeed(blueprints.success)
     : Result.fail(refusal(`${blueprints.failure.code}: ${blueprints.failure.reason}`, blueprints.failure));
@@ -263,9 +284,9 @@ const itemsOf = (
   );
 };
 
-/** Capabilities the preset holds that the newest release no longer declares: inert, kept, reported. */
+/** Capabilities the preset holds that the newest release neither declares nor retires: inert, kept, reported. */
 const inertKeysOf = (preset: Option.Option<RoleWithRevision>, newest: CatalogSnapshot): readonly CapabilityKey[] => {
-  const declared = new Set<string>(newest.entries.map(({ key }) => key));
+  const declared = new Set<string>([...newest.entries.map(({ key }) => key), ...retiredKeysOf(newest)]);
   const inert = new Set<CapabilityKey>();
   for (const { capabilityKey } of Option.match(preset, {
     onNone: () => [],
@@ -276,6 +297,36 @@ const inertKeysOf = (preset: Option.Option<RoleWithRevision>, newest: CatalogSna
     }
   }
   return [...inert].toSorted();
+};
+
+/**
+ * Every role other than the followed preset that still holds a cell of a capability the newest release retires: its
+ * successor drops exactly those cells and stays pinned to its release, so a custom role loses nothing else and
+ * adopts nothing it did not choose.
+ */
+const retirementEditsOf = (
+  roles: readonly RoleWithRevision[],
+  input: TenantReleaseFollowInput,
+): Result.Result<readonly RetirementEdit[], AccessReleaseActivationError> => {
+  const retired = retiredKeysOf(input.newest);
+  const edits: RetirementEdit[] = [];
+  for (const role of roles) {
+    const draft = planRoleCellEdit(
+      role,
+      [],
+      retiredCellsOf(role, retired),
+      retirementRevisionId(input.tenantId, role.role.id, input.newest.id),
+    );
+    if (draft === undefined) {
+      continue;
+    }
+    const decoded = decodeEdit(draft);
+    if (Result.isFailure(decoded)) {
+      return Result.fail(refusal(`the retirement successor of role ${role.role.id} is invalid`, decoded.failure));
+    }
+    edits.push({ catalogSnapshotId: role.revision.catalogSnapshotId, edit: decoded.success });
+  }
+  return Result.succeed(edits);
 };
 
 /**
@@ -299,11 +350,16 @@ export const planTenantReleaseFollow = (
   if (Result.isFailure(items)) {
     return Result.fail(items.failure);
   }
+  const retirementEdits = retirementEditsOf(others, input);
+  if (Result.isFailure(retirementEdits)) {
+    return Result.fail(retirementEdits.failure);
+  }
   return Result.succeed({
     inertKeys: inertKeysOf(preset, input.newest),
     items: items.success,
     presetEdit: presetEdit.success,
     presetFound: Option.isSome(preset),
+    retirementEdits: retirementEdits.success,
   });
 };
 
@@ -325,6 +381,8 @@ export interface TenantReleaseReport {
   /** The SpiceDB relationships the reconcile touched and deleted; 0 for a plan. */
   readonly relationshipDeletions: number;
   readonly relationshipTouches: number;
+  /** The roles whose cells of a retired capability this follow removed (or a plan would remove). */
+  readonly retiredRoles: number;
   readonly tenantId: string;
 }
 
@@ -346,6 +404,8 @@ export interface ActivateCatalogReleaseInput {
   readonly busyFenceBudget?: Duration.Duration;
   /** Every module the deployed catalog declares (`topology/authorization-catalog.json`). */
   readonly modules: readonly AccessCatalogModule[];
+  /** The capabilities the deployment retires (`topology/access-catalog-retirements.json`). */
+  readonly retired: readonly CatalogRetirement[];
 }
 
 interface FollowedRelease {
@@ -407,7 +467,13 @@ const followInputOf = (
   plan: TenantReleaseFollowPlan,
   decidedAt: Date,
 ): RecordReleaseFollowInput => {
-  const base = { catalogSnapshotId: release.newest.id, decidedAt, items: plan.items, scope };
+  const base = {
+    catalogSnapshotId: release.newest.id,
+    decidedAt,
+    items: plan.items,
+    retirementEdits: plan.retirementEdits,
+    scope,
+  };
   return Option.match(plan.presetEdit, { onNone: () => base, onSome: (presetEdit) => ({ ...base, presetEdit }) });
 };
 
@@ -423,6 +489,7 @@ const reportOf = (
   outcome,
   presetCellsAdded: Option.match(plan.presetEdit, { onNone: () => 0, onSome: ({ addedCells }) => addedCells.length }),
   presetFound: plan.presetFound,
+  retiredRoles: plan.retirementEdits.length,
   tenantId,
 });
 
@@ -515,6 +582,7 @@ const deferredTenant = (tenantId: string): TenantReleaseReport => ({
   reason: NOT_FOLLOWED,
   relationshipDeletions: 0,
   relationshipTouches: 0,
+  retiredRoles: 0,
   tenantId,
 });
 
@@ -548,7 +616,7 @@ const followTenant = Effect.fn('AccessReleaseActivation.followTenant')(function*
     .pipe(Effect.mapError((failure) => refusal(`the roles could not be read: ${failure.reason}`, failure)));
   const decidedAt = yield* DateTime.nowAsDate;
   const plan = yield* planFor(tenantId, release, state, decidedAt);
-  const changed = Option.isSome(plan.presetEdit) || plan.items.length > 0;
+  const changed = Option.isSome(plan.presetEdit) || plan.items.length > 0 || plan.retirementEdits.length > 0;
   if (!changed) {
     return reportOf(tenantId, plan, 'unchanged', {
       elapsedMillis: (yield* Clock.currentTimeMillis) - startedAt,
@@ -583,6 +651,7 @@ const skippedTenant = (tenantId: string): TenantReleaseReport => ({
   reason: 'no access scope; nothing to follow',
   relationshipDeletions: 0,
   relationshipTouches: 0,
+  retiredRoles: 0,
   tenantId,
 });
 
@@ -596,6 +665,7 @@ const failedTenant = (tenantId: string, failure: AccessReleaseActivationError): 
   reason: failure.reason,
   relationshipDeletions: 0,
   relationshipTouches: 0,
+  retiredRoles: 0,
   tenantId,
 });
 
@@ -605,7 +675,11 @@ const orderedRelease = Effect.fn('AccessReleaseActivation.order')(function* orde
   publish: boolean,
 ) {
   const releases = yield* AccessReleaseStore;
-  const candidate = buildDeploymentCatalogRelease({ modules: input.modules, publishedAt: yield* DateTime.nowAsDate });
+  const candidate = buildDeploymentCatalogRelease({
+    modules: input.modules,
+    publishedAt: yield* DateTime.nowAsDate,
+    retired: input.retired,
+  });
   if (Result.isFailure(candidate)) {
     return yield* refusal(`${candidate.failure.code}: ${candidate.failure.reason}`, candidate.failure);
   }

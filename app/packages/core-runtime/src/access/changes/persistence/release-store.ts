@@ -34,8 +34,13 @@ export interface RecordReleaseFollowInput {
   readonly catalogSnapshotId: CatalogSnapshotId;
   readonly decidedAt: Date;
   readonly items: readonly AccessChangeItem[];
-  /** The preset's additions-only successor; absent when the preset already holds the whole release. */
+  /**
+   * The preset's successor: additions only, except the cells of capabilities the release retires; absent when the
+   * preset already holds the whole release.
+   */
   readonly presetEdit?: RoleCellEdit;
+  /** Every other role's successor without the cells of retired capabilities, each pinned where the role was. */
+  readonly retirementEdits: readonly { readonly catalogSnapshotId: CatalogSnapshotId; readonly edit: RoleCellEdit }[];
   /** The trusted system scope of the tenant's release actor, which authors the successor revision. */
   readonly scope: OperationalScope;
 }

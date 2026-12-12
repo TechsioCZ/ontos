@@ -49,6 +49,7 @@ import {
   AccessReleaseStoreLive,
 } from '../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { AccessProjectionCompiler } from '../packages/core-runtime/src/access/intent/projection-compiler.ts';
+import { CatalogRetirementSchema } from '../packages/core-runtime/src/access/model.ts';
 import {
   AccessProjectionWriter,
   AccessProjectionWriterLive,
@@ -63,6 +64,8 @@ import { DatabaseIdentityEnrollmentContext } from '../packages/core-runtime/src/
 import { loadSpiceDbConfig } from '../packages/core-runtime/src/permissions/config.ts';
 
 const AUTHORIZATION_CATALOG_ARTIFACT_PATH = 'topology/authorization-catalog.json';
+/** The capabilities the deployment deliberately retires: reviewed in code, published with its release. */
+const ACCESS_CATALOG_RETIREMENTS_PATH = 'topology/access-catalog-retirements.json';
 
 export class AccessCatalogReleaseActivationFailure extends Schema.TaggedError<AccessCatalogReleaseActivationFailure>()(
   'AccessCatalogReleaseActivationFailure',
@@ -87,6 +90,24 @@ const deployedModules = Effect.gen(function* readDeployedCatalog() {
     Effect.mapError(() => failure(`${AUTHORIZATION_CATALOG_ARTIFACT_PATH} does not match the descriptor contract`)),
   );
   return artifact.modules;
+});
+
+const RetirementsSchema = Schema.Struct({
+  retired: Schema.Array(CatalogRetirementSchema),
+  schemaVersion: Schema.Literal(1),
+});
+
+/** The deployment's declared retirements (`topology/access-catalog-retirements.json`). */
+const deployedRetirements = Effect.gen(function* readDeployedRetirements() {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const source = yield* fileSystem
+    .readFileString(path.resolve(import.meta.dirname, '..', ACCESS_CATALOG_RETIREMENTS_PATH))
+    .pipe(Effect.mapError(() => failure(`${ACCESS_CATALOG_RETIREMENTS_PATH} could not be read`)));
+  const declared = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RetirementsSchema))(source).pipe(
+    Effect.mapError((issue) => failure(`${ACCESS_CATALOG_RETIREMENTS_PATH} is not valid: ${issue.message}`)),
+  );
+  return declared.retired;
 });
 
 /** The runtime identity: the one database connection both the plan and the activation use. */
@@ -153,6 +174,7 @@ const tenantLine = (tenant: CatalogReleaseActivationReport['tenants'][number]): 
       ? `"Plný přístup" found, +${String(tenant.presetCellsAdded)} cells`
       : '"Plný přístup" none to follow',
     `Novinky ${String(tenant.items)}`,
+    `retired from ${String(tenant.retiredRoles)} other role(s)`,
     `${String(tenant.elapsedMillis)} ms`,
   ];
   if (tenant.outcome !== 'planned') {
@@ -185,7 +207,7 @@ const supersededReason = (report: CatalogReleaseActivationReport): Option.Option
             `the deployed catalog ${report.deployedReleaseId} is not a successor of the newest release ${report.releaseId}:`,
             `it lacks or narrows ${String(uncoveredKeys.length)} of its capabilities (${shown}${more}).`,
             'Nothing was published and no tenant changed; every later deployment lacking them is refused the same way',
-            'until an operator resolves it (docs/architecture/AUTHORIZATION.md, "Release activation").',
+            'until the deployment declares their lineage or retirement (docs/architecture/AUTHORIZATION.md, "Release activation").',
           ].join(' '),
         );
       },
@@ -235,9 +257,10 @@ const DryRunRuntimeLive = Layer.merge(
 
 const run = Effect.fn('AccessCatalogReleaseActivation.run')(function* runDeployedCatalog(dryRun: boolean) {
   const modules = yield* deployedModules;
-  const report = yield* (dryRun ? planCatalogRelease({ modules }) : activateCatalogRelease({ modules })).pipe(
-    Effect.mapError((cause) => failure(cause.reason)),
-  );
+  const retired = yield* deployedRetirements;
+  const report = yield* (
+    dryRun ? planCatalogRelease({ modules, retired }) : activateCatalogRelease({ modules, retired })
+  ).pipe(Effect.mapError((cause) => failure(cause.reason)));
   return yield* printReport(report, dryRun);
 });
 

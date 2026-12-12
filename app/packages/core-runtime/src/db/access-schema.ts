@@ -27,6 +27,7 @@ import type {
   AccessRisk,
   ActorContext,
   AuthorityWitness,
+  CatalogRetirement,
   CatalogSnapshotEntry,
   Cell,
   ConsentCeiling,
@@ -113,6 +114,8 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
       createdAt: createdAt(),
       digest: text('digest').notNull(),
       publishedAt: timestamp('published_at', { withTimezone: true }).notNull(),
+      /** The capabilities the release retires (`CatalogRetirement`), each with its reason and origin; usually none. */
+      retiredJson: jsonb('retired_json').$type<readonly CatalogRetirement[]>().default([]).notNull(),
     },
     (t) => [
       uniqueIndex('access_catalog_snapshot_digest_uk').on(t.digest),
