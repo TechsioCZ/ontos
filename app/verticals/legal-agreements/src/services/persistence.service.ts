@@ -584,9 +584,34 @@ export type AgreementsPersistence = Readonly<{
     expectedRevision: number,
   ) => Effect.Effect<number, AgreementsPersistenceUnavailable | AgreementsConflict>;
 }>;
+/** The company's aggregate at its revision, read in the transaction's company session. */
+export const loadAgreementsState = (
+  transaction: ScopedTransaction,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) =>
+  transaction
+    .select()
+    .from(agreementsState)
+    .where(and(eq(agreementsState.tenantId, scope.tenantId), eq(agreementsState.legalEntityId, scope.legalEntityId)))
+    .limit(1)
+    .pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap(([row]) =>
+        row === undefined
+          ? Effect.succeed<{ readonly revision: number; readonly snapshot: AgreementsState }>({
+              revision: 0,
+              snapshot: { contracts: [], documents: [] } satisfies AgreementsState,
+            })
+          : Schema.decodeEffect(AgreementsStateSchema)(row.snapshot).pipe(
+              Effect.mapError(unavailable),
+              Effect.map((snapshot) => ({ revision: row.revision, snapshot })),
+            ),
+      ),
+    );
+
 export const persistenceService = (
   transaction: ScopedTransaction,
-  scope: Pick<OperationalScope, 'legalEntityId' | 'tenantId'>,
+  scope: OperationalScope,
 ): Effect.Effect<AgreementsPersistence, AgreementsPersistenceUnavailable> => {
   if (scope.legalEntityId === undefined) {
     return Effect.fail(unavailable());
@@ -594,26 +619,7 @@ export const persistenceService = (
   const { legalEntityId, tenantId } = scope;
   const scopeWhere = and(eq(agreementsState.tenantId, tenantId), eq(agreementsState.legalEntityId, legalEntityId));
   return Effect.succeed({
-    load: () =>
-      transaction
-        .select()
-        .from(agreementsState)
-        .where(scopeWhere)
-        .limit(1)
-        .pipe(
-          Effect.mapError(unavailable),
-          Effect.flatMap(([row]) =>
-            row === undefined
-              ? Effect.succeed({
-                  revision: 0,
-                  snapshot: { contracts: [], documents: [] } satisfies AgreementsState,
-                })
-              : Schema.decodeEffect(AgreementsStateSchema)(row.snapshot).pipe(
-                  Effect.mapError(unavailable),
-                  Effect.map((snapshot) => ({ revision: row.revision, snapshot })),
-                ),
-          ),
-        ),
+    load: () => loadAgreementsState(transaction, { legalEntityId, tenantId }),
     save: (snapshot: AgreementsState, expectedRevision: number) => {
       const values = { revision: expectedRevision + 1, snapshot };
       const write =

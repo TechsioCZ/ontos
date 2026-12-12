@@ -748,9 +748,34 @@ export type OccupancyPersistence = Readonly<{
     expectedRevision: number,
   ) => Effect.Effect<number, OccupancyPersistenceUnavailable | OccupancyConflict>;
 }>;
+/** The company's aggregate at its revision, read in the transaction's company session. */
+export const loadOccupancyState = (
+  transaction: ScopedTransaction,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) =>
+  transaction
+    .select()
+    .from(occupancyState)
+    .where(and(eq(occupancyState.tenantId, scope.tenantId), eq(occupancyState.legalEntityId, scope.legalEntityId)))
+    .limit(1)
+    .pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap(([row]) =>
+        row === undefined
+          ? Effect.succeed<{ readonly revision: number; readonly snapshot: OccupancyState }>({
+              revision: 0,
+              snapshot: { occupancies: [] } satisfies OccupancyState,
+            })
+          : Schema.decodeEffect(OccupancyStateSchema)(row.snapshot).pipe(
+              Effect.mapError(unavailable),
+              Effect.map((snapshot) => ({ revision: row.revision, snapshot })),
+            ),
+      ),
+    );
+
 export const persistenceService = (
   transaction: ScopedTransaction,
-  scope: Pick<OperationalScope, 'legalEntityId' | 'tenantId'>,
+  scope: OperationalScope,
 ): Effect.Effect<OccupancyPersistence, OccupancyPersistenceUnavailable> => {
   if (scope.legalEntityId === undefined) {
     return Effect.fail(unavailable());
@@ -758,26 +783,7 @@ export const persistenceService = (
   const { legalEntityId, tenantId } = scope;
   const scopeWhere = and(eq(occupancyState.tenantId, tenantId), eq(occupancyState.legalEntityId, legalEntityId));
   return Effect.succeed({
-    load: () =>
-      transaction
-        .select()
-        .from(occupancyState)
-        .where(scopeWhere)
-        .limit(1)
-        .pipe(
-          Effect.mapError(unavailable),
-          Effect.flatMap(([row]) =>
-            row === undefined
-              ? Effect.succeed<{ readonly revision: number; readonly snapshot: OccupancyState }>({
-                  revision: 0,
-                  snapshot: { occupancies: [] } satisfies OccupancyState,
-                })
-              : Schema.decodeEffect(OccupancyStateSchema)(row.snapshot).pipe(
-                  Effect.mapError(unavailable),
-                  Effect.map((snapshot) => ({ revision: row.revision, snapshot })),
-                ),
-          ),
-        ),
+    load: () => loadOccupancyState(transaction, { legalEntityId, tenantId }),
     save: Effect.fn('OccupancyPersistence.save')(function* save(snapshot: OccupancyState, expectedRevision: number) {
       const storedSnapshot = yield* Schema.encodeEffect(OccupancyStateSchema)(snapshot).pipe(
         Effect.mapError(unavailable),

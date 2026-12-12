@@ -18,7 +18,7 @@ import type {
   OccupancyStaffIndexContradictoryGrants,
   OccupancyStaffIndexEntry,
 } from '../search/occupancy.staff-index.ts';
-import { persistenceService } from './persistence.service.ts';
+import { loadOccupancyState } from './persistence.service.ts';
 
 /*
  * The Occupancy unit (`property.leasing.occupancy`) of the OntOS Search staff corpus: every lease and every short stay
@@ -161,8 +161,10 @@ const occupancyPage = Effect.fn('LeasingStaffIndex.occupancyPage')(function* occ
   if (legalEntityId === undefined) {
     return yield* unavailable('A company-scoped first build page needs its company');
   }
-  const persistence = yield* persistenceService(transaction, transaction.scope);
-  const { revision, snapshot } = yield* persistence.load();
+  const { revision, snapshot } = yield* loadOccupancyState(transaction, {
+    legalEntityId,
+    tenantId: transaction.scope.tenantId,
+  });
   return [...leasingStaffEntries(snapshot, legalEntityId).values()]
     .filter(({ resourceId }) => afterResourceId === undefined || resourceId > afterResourceId)
     .toSorted((left, right) => (left.resourceId < right.resourceId ? -1 : 1))
