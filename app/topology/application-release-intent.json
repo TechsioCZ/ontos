@@ -37,6 +37,12 @@
       "appId": "tax"
     },
     {
+      "appId": "commerce-cart"
+    },
+    {
+      "appId": "commerce-order"
+    },
+    {
       "appId": "privacy"
     },
     {
