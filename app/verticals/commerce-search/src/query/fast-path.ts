@@ -422,7 +422,10 @@ const observeStorefrontFence = Effect.fnUntraced(function* observeStorefrontFenc
   });
 });
 
-const fenceUnavailable = (scope: FastContext['scope']) => queryUnavailable(scope, 'QueryProjectionUnavailable');
+const fenceUnavailable = (
+  scope: FastContext['scope'],
+  stage: 'FastAdmissionMoved' | 'FastLaneMoved' | 'FastUndecided',
+) => queryUnavailable(scope, stage);
 
 /** The serving lane (or the staged successor Core already holds) the fence observed for the planned page. */
 const servedLane = (
@@ -455,8 +458,11 @@ const makeHandle = ({
 }): StorefrontFastHandle => {
   const { scope } = context;
   const moved = (part: MemoPart) =>
-    Ref.set(signal, 'moved').pipe(Effect.andThen(forget(slot, part)), Effect.andThen(fenceUnavailable(scope)));
-  const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope)));
+    Ref.set(signal, 'moved').pipe(
+      Effect.andThen(forget(slot, part)),
+      Effect.andThen(fenceUnavailable(scope, part === 'lane' ? 'FastLaneMoved' : 'FastAdmissionMoved')),
+    );
+  const undecided = Ref.set(signal, 'undecided').pipe(Effect.andThen(fenceUnavailable(scope, 'FastUndecided')));
   const release = Effect.fnUntraced(function* releaseFromFence<RR>(
     evidence: DiscoveryReleaseEvidence,
     groupReads: DiscoveryReleaseContext['groupReads'],
