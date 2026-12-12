@@ -607,7 +607,8 @@ const mebibytes = (bytes: number) => String(Math.floor(bytes / 1024 / 1024));
 /**
  * Only the single-unit Shell process can use the packaged Bun binary. Every other unit process uses Node. The Shell on
  * Node gets its heap share of the container (heap-limits.mts); Bun has no V8 heap flag. The owners keep Node's own
- * old-space limit and get a larger young generation, so request garbage dies young (heap-limits.mts).
+ * old-space limit and get a larger young generation, so request garbage dies young; the storefront search processes
+ * get that young generation and their own old-space share (heap-limits.mts).
  */
 export const startUnitProcess = (
   ids: readonly string[],
@@ -619,6 +620,7 @@ export const startUnitProcess = (
   const name = ids.length === 1 ? (ids[0] ?? 'owners') : 'owners';
   const shell = ids.length === 1 && ids[0] === SHELL_ID;
   const bun = runtime === 'bun' && shell;
+  const search = ids.length === SEARCH_UNIT_IDS.length && ids.every((id) => SEARCH_UNIT_IDS.includes(id));
   let heap: readonly string[] = shell ? [] : OWNERS_YOUNG_GENERATION_ARGUMENTS;
   let limit = `Node default, semi-space ${String(OWNERS_SEMI_SPACE_MIB)} MiB`;
   if (bun) {
@@ -626,6 +628,9 @@ export const startUnitProcess = (
   } else if (shell) {
     heap = heapLimitArguments('shell', memoryBytes);
     limit = `${String(heapLimitMiB('shell', memoryBytes))} MiB`;
+  } else if (search) {
+    heap = [...OWNERS_YOUNG_GENERATION_ARGUMENTS, ...heapLimitArguments('search', memoryBytes)];
+    limit = `${String(heapLimitMiB('search', memoryBytes))} MiB, semi-space ${String(OWNERS_SEMI_SPACE_MIB)} MiB`;
   }
   return Console.log(`[app-host] ${name} heap limit: ${limit} (container ${mebibytes(memoryBytes)} MiB)`).pipe(
     Effect.andThen(

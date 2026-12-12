@@ -18,6 +18,11 @@
  *   allocate about 14 MiB each; with eight overlapping, the default young generation promoted 1.06 MiB per read to old
  *   space, 64 MiB promoted 0.60 MiB (minor collections 102 → 51, GC time 296 → 150 ms per 240 reads). It costs at most
  *   2 × 64 MiB of RSS while busy. 32 MiB measured no different from the default.
+ * - Storefront search processes (the two search units alone) 5 %, 256..384 → 384 at 8 GiB, plus the owners' semi-space.
+ *   They hold about 140 MB at idle, yet under storefront load each grew 140 → 490 MB of heap in 40 s on DEV
+ *   (2026-12-12): with Node's own 2.2 GiB limit V8 defers major collections, and four or five such processes next to
+ *   the two owner processes (1.8 GB RSS each) took the 8 GiB container past its limit and OOM-killed the whole app.
+ *   384 MiB is more than twice their live data and keeps four of them under about 2.5 GB together.
  */
 import os from 'node:os';
 
@@ -27,7 +32,7 @@ const MIB = 1024 * 1024;
 /** Whole 16 MiB steps: a limit a few bytes off does not change the flag. */
 const STEP_MIB = 16;
 
-export const HeapLimitedRole = Schema.Literals(['outbox', 'shell']);
+export const HeapLimitedRole = Schema.Literals(['outbox', 'search', 'shell']);
 
 interface HeapShare {
   readonly maximumMiB: number;
@@ -37,6 +42,7 @@ interface HeapShare {
 
 export const HEAP_SHARES: Readonly<Record<typeof HeapLimitedRole.Type, HeapShare>> = Object.freeze({
   outbox: Object.freeze({ maximumMiB: 1024, minimumMiB: 512, share: 0.25 }),
+  search: Object.freeze({ maximumMiB: 384, minimumMiB: 256, share: 0.05 }),
   shell: Object.freeze({ maximumMiB: 1024, minimumMiB: 512, share: 0.25 }),
 });
 
