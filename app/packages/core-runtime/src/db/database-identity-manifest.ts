@@ -177,15 +177,28 @@ export const BEARER_ASSERTION_ROLE_SETTINGS = Object.freeze([
  *
  * Every entry is reached by `access/enforcement/**` or `access/intent/**` on the request path only:
  * the acting principal's kind (actor.ts), the scope, membership, live cells, connection and teams the
- * decision is taken from (tenant-intent-loader.ts), the tenant's companies (legal-entities.ts) and the
- * one evidence row a denial, an approval request or sensitive work appends (decision-log.ts). The
- * projection writer's catalog reads and the approval store's proposal, mandate and journal writes are
- * the worker's and the admin BFF's, never the request path's, so no request identity gets them here.
+ * decision is taken from (tenant-intent-loader.ts), the tenant's companies (legal-entities.ts), the
+ * field paths the newest release governs (released-field-paths.ts; a release is global and holds no
+ * tenant data) and the one evidence row a denial, an approval request or sensitive work appends
+ * (decision-log.ts). The approval store's proposal, mandate and journal writes are the worker's and
+ * the admin BFF's, never the request path's, so no request identity gets them here.
  *
  * This is a declaration, not authority: a composing role only ever receives the union of these
  * columns, and PostgreSQL row security still decides which tenant's rows the request may see.
  */
 export const ACCESS_DECISION_REQUEST_GRANTS: readonly DatabaseTableGrant[] = Object.freeze([
+  {
+    columns: { select: ['catalog_snapshot_id', 'published_at'] },
+    privileges: ['select'],
+    reason: 'Core access/enforcement/released-field-paths.ts picks the newest release',
+    table: 'core.access_catalog_snapshots',
+  },
+  {
+    columns: { select: ['capability_key', 'catalog_snapshot_id', 'entry_json'] },
+    privileges: ['select'],
+    reason: 'Core access/enforcement/released-field-paths.ts reads the field groups that release names',
+    table: 'core.access_catalog_entries',
+  },
   {
     columns: { select: ['kind', 'principal_id', 'tenant_id'] },
     privileges: ['select'],
