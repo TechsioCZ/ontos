@@ -19,6 +19,7 @@ import {
   publishApplicationCompositionAuthority,
   readVerifiedGatewayCompositionRevision,
   makeActiveApplicationCompositionService,
+  makeDatabaseIdentityEnrollmentLive,
 } from '@app/core-runtime';
 import type {
   ActiveApplicationCompositionService,
@@ -55,7 +56,7 @@ import {
 } from '../../../../packages/core-runtime/src/auth/external-identity/verifier.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
-import { CoreDatabase, makeCoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../../../packages/core-runtime/src/db/client.ts';
 import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
 import { applicationCompositionAuthority } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { makeModuleEntrypointGateway } from '../../../../packages/core-runtime/src/modules/module-entrypoint-gateway.ts';
@@ -102,6 +103,8 @@ import {
   createShellGovernedReadDefinitionsLayer,
   createShellGovernedReadsLayer,
 } from '../../api/modules/shell-governed-reads.ts';
+import { OntosSearchCorpusLive, OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
+import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 import {
   ResourceRefSchema,
   ShellProviderUnavailableError,
@@ -598,14 +601,14 @@ it.live(
     const admin = yield* makeTestPgClient(connections.admin.connectionString);
     // Probes runtime-role reads outside any request scope after the owner paths have run.
     const runtimeClient = yield* makeTestPgClient(connections.runtime.connectionString);
-    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime);
+    const runtimeDatabase = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
     const fixture = yield* createGeneratedOwnerFixture(schemaName).pipe(Effect.provide(NodeServices.layer));
     const contract = yield* deriveOntosModuleDeploymentContract({
       vertical: GENERATED_OWNER.slug,
       workspaceRoot: fixture.root,
     }).pipe(Effect.provide(NodeServices.layer));
     yield* materializeOwnerRelease(fixture.verticalRoot, contract);
-    const adminDatabase = yield* makeCoreDatabase(connections.admin);
+    const adminDatabase = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
     const approvedSnapshot = yield* adminDatabase.executor.transaction((transaction) =>
       Effect.gen(function* publishGeneratedOwnerComposition() {
         yield* lockApplicationCompositionPublication(transaction);
@@ -1231,6 +1234,16 @@ it.live(
           }),
           ShellCompositionFactoryLive,
           ShellResourceServicesFactoryLive,
+          // OntOS Search reads the tenant's staff corpus in-process over the same Core database.
+          OntosSearchFactoryLive.pipe(
+            Layer.provide(OntosSearchCorpusLive),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(CoreDatabase, runtimeDatabase),
+                makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1239,6 +1252,7 @@ it.live(
       .search({
         compositionRevision: catalog.composition.revision,
         correlationId: randomUUID(),
+        decide: Effect.succeed(principalA1),
         principal: principalA1,
         query: 'searchable',
       })
@@ -1254,6 +1268,7 @@ it.live(
       .search({
         compositionRevision: catalog.composition.revision,
         correlationId: randomUUID(),
+        decide: Effect.succeed(principalB1),
         principal: principalB1,
         query: 'searchable',
       })
@@ -1265,18 +1280,23 @@ it.live(
         ref: resourceRef,
       })
       .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog));
-    expect(searchA.results.map(({ title }) => title)).toEqual(['A1 searchable']);
+    // The generated owner registers no staff search unit: Shell search matches none of its records for
+    // either tenant, never searching them as visible to everyone. Without a list read of its own no
+    // caller's visibility of the unit is established, so it is no coverage these callers lack.
+    for (const search of [searchA, searchB]) {
+      expect(search).toEqual({ partial: false, reports: [], results: [], total: 0 });
+    }
     if (!('detail' in detailA) || !('detail' in detailB)) {
       yield* Effect.die('Expected actual resource detail responses');
       return;
     }
     expect(detailA.detail.title).toBe('A1 searchable');
     expect(detailA.timeline.map(({ summary }) => summary)).toEqual(['Tenant A list']);
-    expect(searchB.results.map(({ title }) => title)).toEqual(['B1 searchable']);
     expect(detailB.detail.title).toBe('B1 searchable');
     expect(detailB.timeline.map(({ summary }) => summary)).toEqual(['Tenant B list']);
-    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(9);
-    expect(providerRevisions).toEqual(Array.from({ length: 7 }, () => catalog.composition.revision));
+    // The owner search probe and the four provider calls of the two Shell resource reads; search calls no owner.
+    expect(assertionCount, 'every provider attempt must receive a fresh assertion').toBe(5);
+    expect(providerRevisions).toEqual(Array.from({ length: 4 }, () => catalog.composition.revision));
     capturedLogs.length = 0;
     const beforeForgedShell = { ...generated.counts };
     expect(

@@ -34,6 +34,8 @@ import {
   parseDatabaseConfig,
   trustVerifiedGatewayPrincipalContext,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   AccessDecisionGate,
@@ -42,6 +44,7 @@ import {
   AccessPrincipalKindSource,
   LegalEntityCandidates,
   seamRefusal,
+  unitListAccessOf,
 } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, GateInput, ListGateInput } from '@app/core-runtime/access/enforcement';
 import {
@@ -73,6 +76,9 @@ import { applicableTaxRuleSetRead } from '../../verticals/tax/src/api/applicable
 import { sellerVatRegimeAtInstantRead } from '../../verticals/tax/src/api/seller-vat-regime-at-instant.read.ts';
 import { publishedTaxComposition } from '../../verticals/tax/tests/support/published-tax-composition.ts';
 import { taxRegistration } from '../../verticals/tax/vertical.registration.ts';
+import { taxRuleStaffIndexUnit } from '../../verticals/tax/src/search/tax-rule.staff-index.ts';
+import { taxStaffSearchDeployment } from '../../verticals/tax/src/staff-search.registrations.ts';
+import { CoreSearchStaffWritersLive } from '../../packages/core-runtime/src/search/structured/persistence-write.ts';
 import {
   refused,
   runTaxBaseline,
@@ -146,7 +152,9 @@ const makeCapabilityGate = (companyIds: readonly string[], grants: Set<string>) 
     decide: (input) => Effect.succeed(answer(input)),
     decideMany: (input) => Effect.succeed(input.map(answer)),
     list: (input) => Effect.succeed(listed(input)),
-    listMany: (inputs) => Effect.succeed(inputs.map(listed)),
+    listMany: (inputs) =>
+      Effect.succeed(inputs.map((input) => unitListAccessOf(listed(input), input.projectedDimensions))),
+    listResolutions: (inputs) => Effect.succeed(inputs.map(listed)),
     selectableLegalEntities: () => Effect.succeed(companyIds.map((id) => LegalEntityIdSchema.make(id))),
   };
   const ports = inertAccessEnforcementPorts();
@@ -293,7 +301,9 @@ const fixture = Effect.fn('TaxBaselineSeed.fixture')(function* fixtureEffect() {
   grants.delete(grantKey(third.legalEntityId, taxBaselineRights.createRule));
   const gate = makeCapabilityGate(companyIds, grants);
 
-  const persistence = CorePersistenceLive;
+  const persistence = CorePersistenceLive.pipe(
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+  );
   const contextAccess = Layer.succeed(ContextAccess, allowTenantPermissions);
   const stateGate = ModuleStateGateLive.pipe(
     Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
@@ -316,6 +326,11 @@ const fixture = Effect.fn('TaxBaselineSeed.fixture')(function* fixtureEffect() {
     ActionRepositoryLive,
     Layer.succeed(ActionPermission, allowedPermission),
     compositionSource,
+    // Tax Rule Actions write the rule's staff search entry in their own transaction, as the Tax API host binds them.
+    CoreSearchStaffWritersLive({
+      registrations: taxStaffSearchDeployment,
+      writerModuleKey: taxRuleStaffIndexUnit.writerModuleKey,
+    }),
   ).pipe(
     Layer.provide(Layer.succeed(DatabaseConfig, yield* parseDatabaseConfig({ DATABASE_URL: runtimeUrl }))),
     Layer.provideMerge(staffAuthenticationNamespaceRegistryLayer(['tax'])),
