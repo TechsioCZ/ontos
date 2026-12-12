@@ -50,6 +50,12 @@ export const noticeSubjectOwnerFixture = (input: {
     resourceType: 'core.identity.legal-entity',
     tenantId: scope.tenantId,
   };
+  const principalRef = {
+    moduleId: 'core.identity',
+    resourceId: scope.principalId,
+    resourceType: 'core.identity.principal',
+    tenantId: scope.tenantId,
+  };
   const bindingRef = {
     moduleId: customerContextModule,
     resourceId: 'binding:notice-unit',
@@ -61,6 +67,19 @@ export const noticeSubjectOwnerFixture = (input: {
     return revision === undefined ? value : { ...value, revision };
   };
   const responses = new Map<string, object>([
+    [
+      'retail-consent-binding',
+      {
+        bindingRef,
+        bindingRevision: 2,
+        enrollmentEvidenceRef: 'enrollment:notice-unit',
+        freshness: freshness(customerContextModule, '2'),
+        partyRef,
+        principalRef,
+        profileRef,
+        sellingLegalEntityRef,
+      },
+    ],
     [
       'customer-profile-read',
       {
@@ -102,12 +121,7 @@ export const noticeSubjectOwnerFixture = (input: {
           enrollmentAuthorityGroup: 'RETAIL_PORTAL_SELF_SERVICE',
           enrollmentEvidenceRef: 'enrollment:notice-unit',
           lastTransitionReason: 'Original unit owner binding',
-          principalRef: {
-            moduleId: 'core.identity',
-            resourceId: scope.principalId,
-            resourceType: 'core.identity.principal',
-            tenantId: scope.tenantId,
-          },
+          principalRef,
           profileRef,
           revision: 2,
           sellingLegalEntityRef,
@@ -172,6 +186,8 @@ export const noticeSubjectOwnerFixture = (input: {
     ],
   ]);
   const expectedRequests = new Map<string, object>([
+    // Privacy names the Subject's Party; Commerce confirms the profile is that Party's.
+    ['retail-consent-binding', { partyRef, profileRef }],
     ['party-detail', { partyRef }],
     [
       'customer-profile-read',
