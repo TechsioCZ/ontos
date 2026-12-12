@@ -92,7 +92,7 @@ import {
 } from './sql/order.ts';
 import { structuredSelectorValueKeys } from './sql/paths.ts';
 import { structuredRoleSpansOf } from './sql/write.ts';
-import { evaluateTsQuery } from './tsquery.ts';
+import { evaluateNormalTsQuery } from './tsquery.ts';
 
 /*
  * The read half of the structured index: one page of a scope inside the caller's REPEATABLE READ
@@ -422,7 +422,7 @@ const occurrenceHolds = (
 ): boolean => {
   const text = target.level === 'product' ? evidence.document : evidence.members.get(occurrence.members.from);
   const span = text === undefined ? undefined : targetSpan(text.spans, target);
-  return text !== undefined && span !== undefined && evaluateTsQuery(leaf, withinSpan(text.vector, span));
+  return text !== undefined && span !== undefined && evaluateNormalTsQuery(leaf, withinSpan(text.vector, span));
 };
 
 /**
@@ -459,9 +459,11 @@ const edgeEvidence = (
     return undefined;
   }
   const satisfied = new Set<string>([
-    ...document.spans.flatMap((span) => (evaluateTsQuery(leaf, withinSpan(document.vector, span)) ? [span.role] : [])),
+    ...document.spans.flatMap((span) =>
+      evaluateNormalTsQuery(leaf, withinSpan(document.vector, span)) ? [span.role] : [],
+    ),
     ...(path.member?.spans ?? []).flatMap((span) =>
-      path.member !== undefined && evaluateTsQuery(leaf, withinSpan(path.member.vector, span)) ? [span.role] : [],
+      path.member !== undefined && evaluateNormalTsQuery(leaf, withinSpan(path.member.vector, span)) ? [span.role] : [],
     ),
   ]);
   const roles = evidence.roles.filter((role) => satisfied.has(role));
