@@ -149,6 +149,8 @@ for (const { handle, kind, registration } of workers) {
               writes += 1;
               return store.apply(input, claim);
             },
+            applyChange: store.applyChange,
+            invalidate: store.invalidate,
           },
           projectSearchIngestionRegistrations,
         );

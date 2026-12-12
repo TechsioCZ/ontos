@@ -27,6 +27,9 @@ import { ProductsProviderRequestSchema, ProductsProviderResponseSchema } from '.
 import { OrdersProviderRequestSchema, OrdersProviderResponseSchema } from '../../shared/apis/orders-search.ts';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 
+/** The legacy owner search runs `search` alone; no case reads a page. */
+const noSearchPage = () => Effect.die('This case reads no search page');
+
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const company = '20000000-0000-4000-8000-000000000002';
 const otherCompany = '20000000-0000-4000-8000-000000000003';
@@ -388,7 +391,13 @@ it.effect('rejects forged/stale tenant, company, type and archived hits despite 
       // Decode as the shared runtime would, preserving its branded hit types.
       const hit = yield* Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)(bad);
       const result = yield* Effect.exit(
-        loadMerchandiseSearch({ search: () => Effect.succeed([hit]) }, scope, 'product', 'kava', ProductRefSchema),
+        loadMerchandiseSearch(
+          { search: () => Effect.succeed([hit]), searchPage: noSearchPage },
+          scope,
+          'product',
+          'kava',
+          ProductRefSchema,
+        ),
       );
       expect(Exit.isFailure(result)).toBe(true);
     }
@@ -396,7 +405,7 @@ it.effect('rejects forged/stale tenant, company, type and archived hits despite 
       Exit.isFailure(
         yield* Effect.exit(
           loadMerchandiseSearch(
-            { search: () => Effect.succeed([]) },
+            { search: () => Effect.succeed([]), searchPage: noSearchPage },
             {
               authContextRef: scope.authContextRef,
               authMethod: scope.authMethod,

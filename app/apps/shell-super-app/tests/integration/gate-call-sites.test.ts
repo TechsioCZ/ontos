@@ -17,6 +17,9 @@ import {
 } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate-fixture.ts';
 
+/** The legacy owner search runs `search` alone; no case reads a page. */
+const noSearchPage = () => Effect.die('This case reads no search page');
+
 /*
  * The gate questions the legacy rows moved to, asked through the very function each production call site runs, over
  * the real gate on a v2-only tenant. Each test asserts an admitted person AND a refused one, so it fails if the call
@@ -69,7 +72,7 @@ const peopleHits = Effect.fn('CallSites.peopleHits')(function* peopleHits(
     selectedLegalEntityId: scope.legalEntityId,
   });
   return yield* preparePeopleSearch({ query: 'owner' }, { readKey: 'core.identity.people', scope }).pipe(
-    Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]) }),
+    Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([hit]), searchPage: noSearchPage }),
     withGate(accessCase),
   );
 });

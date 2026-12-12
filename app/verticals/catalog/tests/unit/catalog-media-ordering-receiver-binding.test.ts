@@ -102,6 +102,7 @@ it.effect('keeps the production refusal for a gate that cannot prepare persisted
       decideMany: scripted.decideMany,
       list: scripted.list,
       listMany: scripted.listMany,
+      listResolutions: scripted.listResolutions,
       selectableLegalEntities: scripted.selectableLegalEntities,
     };
     const bound = bindAccessGate(unrebindable, {

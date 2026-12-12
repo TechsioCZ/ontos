@@ -58,6 +58,7 @@ const gateFor = (options: { readonly boundWorkloadKeys?: readonly string[]; read
   return makeAccessDecisionService({
     authorityFor: () => ({
       readCells: () => Effect.die('Only a human decision reads authority cells'),
+      readCellsMany: () => Effect.die('Only a human decision reads authority cells'),
       readConnection: () => Effect.die('Only an agent decision reads a connection'),
       // A person who resolves no live membership scope is refused by the scope read itself.
       // The company the workload names is the tenant's: its binding, not ownership, decides these cases.
@@ -66,7 +67,10 @@ const gateFor = (options: { readonly boundWorkloadKeys?: readonly string[]; read
       readTeamIds: () => Effect.die('Only a human decision reads team ids'),
     }),
     check: { checkBulk: () => Effect.die('A workload admission never asks the v2 engine') },
-    decisionLog: { record: () => Effect.die('A workload decision is never a v2 evidence row') },
+    decisionLog: {
+      record: () => Effect.die('A workload decision is never a v2 evidence row'),
+      recordAll: () => Effect.die('A workload decision is never a v2 evidence row'),
+    },
     legalEntities: { listCandidateIds: () => Effect.die('A workload admission never lists companies') },
     principalKinds: { readKind: () => Effect.succeed(Option.some(options.kind)) },
     workloadBindings,

@@ -132,11 +132,23 @@ const INSTALL_AND_READ_TEST_SCOPE_SQL =
   "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
 const READ_TEST_SCOPE_SQL =
   "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id";
+/** The trusted statement time the governed opener's scope read-back also observes (`installGovernedOperationalScope`). */
+const OBSERVED_OPERATION_TIME = ', statement_timestamp() as operation_at';
+const OBSERVED_SCOPE_READ_BACKS: ReadonlySet<string> = new Set([
+  `${READ_TEST_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`,
+  `${READ_GATEWAY_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`,
+]);
 /** The scope statements a connection answers from its own installed scope, each matched by its exact text. */
 const SESSION_SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
   INSTALL_AND_READ_TEST_SCOPE_SQL,
   INSTALL_TEST_SCOPE_SQL,
   READ_TEST_SCOPE_SQL,
+]);
+/** Every scope statement the harness answers from the connection's installed scope. */
+const SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
+  ...SESSION_SCOPE_STATEMENTS,
+  READ_GATEWAY_SCOPE_SQL,
+  ...OBSERVED_SCOPE_READ_BACKS,
 ]);
 
 /**
@@ -146,14 +158,17 @@ const SESSION_SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
 const scopeStatementRows = Effect.fn('ActionTestHarness.scopeStatementRows')(function* scopeStatementRows<Values>(
   scope: ActionTestConnectionScope,
   statement: string,
+  transactionTime: () => Date,
   values?: Values,
 ) {
   if (statement === INSTALL_AND_READ_TEST_SCOPE_SQL || statement === INSTALL_TEST_SCOPE_SQL) {
     [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(values);
   }
-  return statement === INSTALL_TEST_SCOPE_SQL
-    ? { rows: [] }
-    : { rows: [{ legal_entity_id: scope.legalEntityId, role: scope.role, tenant_id: scope.tenantId }] };
+  if (statement === INSTALL_TEST_SCOPE_SQL) {
+    return { rows: [] };
+  }
+  const row = { legal_entity_id: scope.legalEntityId, role: scope.role, tenant_id: scope.tenantId };
+  return { rows: [OBSERVED_SCOPE_READ_BACKS.has(statement) ? { ...row, operation_at: transactionTime() } : row] };
 });
 
 const idempotencyScopeSchema = Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.String]);
@@ -560,8 +575,8 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
           scope,
           yield* Schema.decodeUnknownEffect(gatewayAssertionValuesSchema)(values),
         );
-      } else if (SESSION_SCOPE_STATEMENTS.has(statement) || statement === READ_GATEWAY_SCOPE_SQL) {
-        return yield* scopeStatementRows(scope, statement, values);
+      } else if (SCOPE_STATEMENTS.has(statement)) {
+        return yield* scopeStatementRows(scope, statement, transactionTime, values);
       } else if (statement === 'select trust.lock_source_execution_fence($1::uuid, $2::uuid) as allowed') {
         const [tenantId, invocationId] = yield* Schema.decodeUnknownEffect(
           Schema.Tuple([Schema.String, Schema.String]),

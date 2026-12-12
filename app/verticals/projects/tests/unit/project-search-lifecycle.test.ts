@@ -146,6 +146,8 @@ it.effect(
             writes += 1;
             return store.apply(input, context);
           },
+          applyChange: store.applyChange,
+          invalidate: store.invalidate,
         },
         projectSearchIngestionRegistrations,
       );
