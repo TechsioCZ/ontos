@@ -83,6 +83,11 @@ const migrationPath = new URL(
   '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
   import.meta.url,
 ).pathname;
+/** The release's retirement column (`retired_json`), which the access store reads with every release. */
+const retirementMigrationPath = new URL(
+  '../../drizzle/20261212150000_access-capability-retirement/migration.sql',
+  import.meta.url,
+).pathname;
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const TENANT = TenantIdSchema.make(uid(1));
@@ -252,6 +257,10 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyAccessMigrationEffect() {
     const fileSystem = yield* FileSystem.FileSystem;
     const migration = yield* fileSystem.readFileString(migrationPath);
+    // Only the column: the rest of that migration extends the release actor's trigger, which this schema lacks.
+    const [retirementColumn = ''] = (yield* fileSystem.readFileString(retirementMigrationPath)).split(
+      '--> statement-breakpoint',
+    );
     const statements = [
       'create schema core',
       'create table core.tenants (tenant_id uuid primary key)',
@@ -294,6 +303,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
        end
        $$`,
       ...migration.split('--> statement-breakpoint'),
+      retirementColumn,
       'grant usage on schema core to ontos_runtime',
       'grant select on all tables in schema core to ontos_runtime',
       // The writes the shipped proposal store performs; the trust grants migration owns them in a
