@@ -161,6 +161,13 @@ snapshot() {
     regexp_replace(left(s.query, 300), '\s+', ' ', 'g') from pg_stat_statements s join pg_roles r on r.oid = s.userid
     where s.dbid = (select oid from pg_database where datname = current_database())" >"$OUT/statements-$1.tsv"
 }
+# JIT work per statement (pg_stat_statements 1.10+): calls, functions compiled and milliseconds spent compiling.
+jit_snapshot() {
+  psqlq -c "select s.queryid || '/' || s.userid, s.calls, s.jit_functions,
+    s.jit_generation_time + s.jit_inlining_time + s.jit_optimization_time + s.jit_emission_time,
+    regexp_replace(left(s.query, 120), '\s+', ' ', 'g') from pg_stat_statements s
+    where s.dbid = (select oid from pg_database where datname = current_database())" >"$OUT/jit-$1.tsv" 2>/dev/null || true
+}
 # Busy connections per login about every 300 ms, and every backend each login used (pid and start) in the window.
 while :; do
   psqlq -c "select extract(epoch from now()), usename, coalesce(state, '-'),
@@ -178,6 +185,7 @@ sessions_before="$(psqlq -c "select sessions from pg_stat_database where datname
 window_start="$(date +%s.%N)"
 cpu_before="$(cpu_stat)"
 snapshot start
+jit_snapshot start
 
 # The host serves the Shell and the owners from several processes each (app/scripts/zerops/http-processes.mts); the
 # traces and profiles below follow the first Shell process and the busiest other one, the CPU per role counts them all.
@@ -271,6 +279,11 @@ join <(printf '%s\n' "$ticks_before" | per_process) <(printf '%s\n' "$ticks_afte
   awk -v s="$(awk -v a="$roles_before_at" -v b="$roles_after_at" 'BEGIN {print b - a}')" \
     '$2 == $4 {printf "  %-6s %-7s %8.1f s CPU  %5.1f%%\n", $1, $2, ($5 - $3) / 100, ($5 - $3) / s}'
 snapshot window
+jit_snapshot window
+echo "### JIT in the window (statements that compiled; jit=$(psqlq -c 'show jit'), jit_above_cost=$(psqlq -c 'show jit_above_cost'))"
+join -t $'\t' <(sort "$OUT/jit-start.tsv") <(sort "$OUT/jit-window.tsv") |
+  awk -F '\t' '{c = $6 - $2; f = $7 - $3; t = $8 - $4; if (f > 0) printf "  %6d calls %6d compiled %9.1f ms JIT  %s\n", c, f, t, $9; tc += c; tf += f; tt += t}
+    END {printf "  all statements: %d calls, %d functions JIT-compiled, %.1f ms JIT\n", tc, tf, tt}' | sort -k5 -nr | head -n 12
 cpu_after="$(cpu_stat)"
 sessions_after="$(psqlq -c "select sessions from pg_stat_database where datname = current_database()")"
 kill "$sampler" 2>/dev/null || true
