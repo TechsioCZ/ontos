@@ -16,5 +16,12 @@
   "include": [
     "src"
   ],
-  "references": []
+  "references": [
+    {
+      "path": "../shared-contracts"
+    },
+    {
+      "path": "../core-runtime"
+    }
+  ]
 }
