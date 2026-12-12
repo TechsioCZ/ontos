@@ -5,6 +5,7 @@
  *
  *   node scripts/search-dev-proof/search-everything.mts brand
  *   node scripts/search-dev-proof/search-everything.mts assortment
+ *   node scripts/search-dev-proof/search-everything.mts work
  *   node scripts/search-dev-proof/search-everything.mts existing <label> <query> <resourceId> <visible account keys>
  *   node scripts/search-dev-proof/search-everything.mts discover <query>…
  *
@@ -42,6 +43,17 @@ import {
 import { executeCreateBrandWithAuthorization } from '../../verticals/catalog/src/api/create-brand-action-client.ts';
 import { executeRenameBrandWithAuthorization } from '../../verticals/catalog/src/api/rename-brand-action-client.ts';
 import { loadCounterpartiesClientWithAuthorization } from '../../verticals/party-registry/src/api/counterparties-search-client.ts';
+import { ApplyCommandPayloadSchema as FacilityCommandPayloadSchema } from '../../verticals/facility-operations/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeFacilityCommand } from '../../verticals/facility-operations/src/api/apply-command-action-client.ts';
+import { ApplyCommandPayloadSchema as TagCreatePayloadSchema } from '../../verticals/tagging/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeTaggingCommand } from '../../verticals/tagging/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeTaggingRecords } from '../../verticals/tagging/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as WorkCommandPayloadSchema } from '../../verticals/work-tasks/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeWorkCommand } from '../../verticals/work-tasks/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeWorkRecords } from '../../verticals/work-tasks/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as EmployeeCreatePayloadSchema } from '../../verticals/workforce/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeWorkforceCommand } from '../../verticals/workforce/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeWorkforceRecords } from '../../verticals/workforce/src/api/records-client.ts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import { runToken } from '../search-local/seed-data.mts';
@@ -127,6 +139,8 @@ export const visibility = (
   match: HitMatch,
   visibleTo: ReadonlySet<ProofAccountKey>,
   typed?: string,
+  /** An exact code a record is found by only whole: the search page alone must find it. */
+  exactOnly = false,
 ) =>
   Effect.forEach(
     PROOF_ACCOUNT_KEYS,
@@ -139,7 +153,7 @@ export const visibility = (
         const answer = yield* ask(staff, revisionOf(staff, fallback), query, match, typed);
         const visible = visibleTo.has(key);
         const hidden = !answer.fullHit && !answer.suggestHit && (answer.total ?? 0) === 0 && answer.results <= 0;
-        const passes = visible ? answer.fullHit && answer.suggestHit : hidden;
+        const passes = visible ? answer.fullHit && (exactOnly || answer.suggestHit) : hidden;
         return yield* record(
           check(PHASE, `${key} ${visible ? 'finds' : 'does not find'} ${label} "${query}"`, passes ? 'PASS' : 'FAIL', {
             fields: {
@@ -401,6 +415,174 @@ const assortmentProof = ({ config, fallback, session, signed, word }: ProofRun) 
     yield* visibility(signed, fallback, 'scheduled Assortment Binding', ruleWord, isBinding, visibleTo);
   });
 
+/** The current revision an owner's records read answers, which its next command must name. */
+const currentRevision = <Failure, Requirements>(
+  session: StaffSession,
+  audience: string,
+  read: (
+    payload: Record<string, never>,
+    header: string,
+    requestCorrelation: string,
+    options: { readonly baseUrl: string; readonly compositionRevision: string },
+  ) => Effect.Effect<{ readonly revision: number }, Failure, Requirements>,
+) =>
+  Effect.gen(function* revision() {
+    const context = yield* ownerCallContext(session, SEED, `${audience} records`, audience);
+    const answer = yield* read({}, Redacted.value(context.credential), yield* newId, {
+      baseUrl: context.baseUrl,
+      compositionRevision: context.compositionRevision,
+    }).pipe(Effect.orDie);
+    return answer.revision;
+  });
+
+/** Who must find a record of `module`: demo-owner, plus the accounts whose roles hold its read (`SEARCH_EVERYTHING_<MODULE>`). */
+const visibleFor = (module: string) =>
+  Config.String(`SEARCH_EVERYTHING_${module}`).pipe(Config.withDefault('owner'), Effect.map(accountKeys));
+
+/**
+ * Work Tasks, Workforce, Tagging and Facility Operations: demo-owner creates one record of each unit through the owner's
+ * own Action, named by run words, and every proof account searches it by its title word and its code: an account whose
+ * role holds the unit's read finds it (by the word's prefix too, and by a code's prefix where the code is also text),
+ * every other one finds nothing and no count.
+ */
+/** A hit of the record `id`. */
+const byId =
+  (id: string): HitMatch =>
+  (_, resourceId) =>
+    resourceId === id;
+
+const workProof = ({ config, fallback, session, signed, word }: ProofRun) =>
+  Effect.gen(function* work() {
+    const tasks = yield* visibleFor('WORK_TASKS');
+    const workforce = yield* visibleFor('WORKFORCE');
+    const tagging = yield* visibleFor('TAGGING');
+    const facility = yield* visibleFor('FACILITY');
+
+    // A Task, found by its title and its id.
+    const taskWord = word('ukol');
+    const task = yield* governedAction({
+      audience: 'work-tasks',
+      candidate: {
+        command: { _tag: 'CreateTask', description: `Search DEV proof ${taskWord}`, title: `Proof ${taskWord}` },
+        expectedRevision: yield* currentRevision(session, 'work-tasks', executeWorkRecords),
+      },
+      execute: executeWorkCommand,
+      idempotencyKey: `search-everything-${taskWord}`,
+      phase: SEED,
+      schema: WorkCommandPayloadSchema,
+      session,
+      step: 'create task',
+    });
+    const taskId = task.task?.ref.resourceId ?? '';
+    yield* record(check(SEED, `create task "${taskWord}"`, taskId === '' ? 'FAIL' : 'PASS', { fields: { taskId } }));
+    yield* visibility(signed, fallback, 'Task', taskWord, byId(taskId), tasks);
+    yield* visibility(signed, fallback, 'Task by id', taskId, byId(taskId), tasks, taskId, true);
+
+    // An employee, found by name and by e-mail.
+    const employeeWord = word('zamestnanec');
+    const employeeId = yield* newId;
+    const email = `${employeeWord}@example.cz`;
+    yield* governedAction({
+      audience: 'workforce',
+      candidate: {
+        command: {
+          _tag: 'CreateEmployee',
+          active: true,
+          department: 'Search DEV proof',
+          email,
+          fullName: `Proof ${employeeWord}`,
+          id: employeeId,
+          role: 'SUPPORT',
+        },
+        expectedRevision: yield* currentRevision(session, 'workforce', executeWorkforceRecords),
+      },
+      execute: executeWorkforceCommand,
+      idempotencyKey: `search-everything-${employeeWord}`,
+      phase: SEED,
+      schema: EmployeeCreatePayloadSchema,
+      session,
+      step: 'create employee',
+    });
+    yield* record(check(SEED, `create employee "${employeeWord}"`, 'PASS', { fields: { employeeId } }));
+    yield* visibility(signed, fallback, 'Employee', employeeWord, byId(employeeId), workforce);
+    yield* visibility(signed, fallback, 'Employee by e-mail', email, byId(employeeId), workforce, email, true);
+
+    // A tag, found by name and by id.
+    const tagWord = word('stitek');
+    const tag = yield* governedAction({
+      audience: 'tagging',
+      candidate: {
+        command: { _tag: 'CreateTag', color: 'blue', name: `Proof ${tagWord}`, subjectKinds: ['customer'] },
+        expectedRevision: yield* currentRevision(session, 'tagging', executeTaggingRecords),
+      },
+      execute: executeTaggingCommand,
+      idempotencyKey: `search-everything-${tagWord}`,
+      phase: SEED,
+      schema: TagCreatePayloadSchema,
+      session,
+      step: 'create tag',
+    });
+    yield* record(check(SEED, `create tag "${tagWord}"`, 'PASS', { fields: { tagId: tag.tagId } }));
+    yield* visibility(signed, fallback, 'Tag', tagWord, byId(tag.tagId), tagging);
+    yield* visibility(signed, fallback, 'Tag by id', tag.tagId, byId(tag.tagId), tagging, tag.tagId, true);
+
+    // An asset, a security device, a document and a meter, each found by its name and its number.
+    const baseUpdatedAt = DateTime.formatIso(yield* DateTime.now);
+    const facilityRecord = (step: string, command: (typeof FacilityCommandPayloadSchema.Encoded)['command']) =>
+      governedAction({
+        audience: 'facility-operations',
+        candidate: { baseUpdatedAt, command, expectedRevision: 0 },
+        execute: executeFacilityCommand,
+        idempotencyKey: `search-everything-${step}`,
+        phase: SEED,
+        schema: FacilityCommandPayloadSchema,
+        session,
+        step,
+      }).pipe(
+        Effect.map(({ entityIds }) => `${config.demoTenant.legalEntityId}.${entityIds[0] ?? ''}`),
+        Effect.tap((resourceId) => record(check(SEED, step, 'PASS', { fields: { resourceId } }))),
+      );
+    const assetWord = word('majetek');
+    const inventory = `INV-${word('').toUpperCase()}-42`;
+    const asset = yield* facilityRecord(`create asset ${assetWord}`, {
+      _tag: 'AssetCreate',
+      category: 'Search DEV proof',
+      inventoryNumber: inventory,
+      kind: 'equipment',
+      name: `Proof ${assetWord}`,
+    });
+    yield* visibility(signed, fallback, 'Asset', assetWord, byId(asset), facility);
+    yield* visibility(signed, fallback, 'Asset by inventory number', inventory, byId(asset), facility);
+    const deviceWord = word('kamera');
+    const serial = `CAM-${word('').toUpperCase()}-7`;
+    const device = yield* facilityRecord(`create device ${deviceWord}`, {
+      _tag: 'SecurityDeviceCreate',
+      deviceType: 'camera',
+      name: `Proof ${deviceWord}`,
+      serialNumber: serial,
+    });
+    yield* visibility(signed, fallback, 'Security device', deviceWord, byId(device), facility);
+    yield* visibility(signed, fallback, 'Security device by serial number', serial, byId(device), facility);
+    const documentWord = word('dokument');
+    const document = yield* facilityRecord(`create document ${documentWord}`, {
+      _tag: 'DocumentCreate',
+      category: 'other',
+      title: `Proof ${documentWord}`,
+    });
+    yield* visibility(signed, fallback, 'Document', documentWord, byId(document), facility);
+    const meterSerial = `EL-${word('').toUpperCase()}-42`;
+    const supplyPoint = `EAN${String(DateTime.toEpochMillis(yield* DateTime.now))}`;
+    const meter = yield* facilityRecord(`create meter ${meterSerial}`, {
+      _tag: 'MeterCreate',
+      medium: 'ELECTRICITY',
+      serialNumber: meterSerial,
+      supplyPoint,
+      unit: 'kWh',
+    });
+    yield* visibility(signed, fallback, 'Meter', meterSerial, byId(meter), facility);
+    yield* visibility(signed, fallback, 'Meter by supply point', supplyPoint, byId(meter), facility, supplyPoint, true);
+  });
+
 export const proofRun = Effect.gen(function* prepare() {
   const home = yield* Config.String('HOME');
   const config = yield* required(
@@ -441,6 +623,7 @@ const cli = Command.make('search-everything').pipe(
   Command.withSubcommands([
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
     Command.make('assortment', {}, () => proofRun.pipe(Effect.flatMap(assortmentProof))),
+    Command.make('work', {}, () => proofRun.pipe(Effect.flatMap(workProof))),
     Command.make(
       'existing',
       {
