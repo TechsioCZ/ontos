@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "fd034197-f57a-4778-971f-cbeeebe3b6ed",
+  "id": "43fd56e1-ba74-4db5-a0fb-3fac26f98359",
   "prevIds": [
-    "a0cf37c5-7913-4635-8636-3f47d138a477"
+    "e0149d09-c01d-4dbb-91db-57437212a32f"
   ],
   "ddl": [
     {
@@ -103,6 +103,12 @@
     {
       "isRlsEnabled": true,
       "name": "access_operation_journals",
+      "entityType": "tables",
+      "schema": "core"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "access_projection_tokens",
       "entityType": "tables",
       "schema": "core"
     },
@@ -337,6 +343,12 @@
     {
       "isRlsEnabled": true,
       "name": "search_structured_scopes",
+      "entityType": "tables",
+      "schema": "core"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "search_structured_staff_aliases",
       "entityType": "tables",
       "schema": "core"
     },
@@ -816,6 +828,19 @@
       "generated": null,
       "identity": null,
       "name": "published_at",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_catalog_snapshots"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "name": "retired_json",
       "entityType": "columns",
       "schema": "core",
       "table": "access_catalog_snapshots"
@@ -2301,6 +2326,32 @@
       "entityType": "columns",
       "schema": "core",
       "table": "access_operation_journals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "projection_token",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_projection_tokens"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "access_projection_tokens"
     },
     {
       "type": "uuid",
@@ -5945,6 +5996,19 @@
     {
       "type": "text",
       "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "platform_role",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
       "default": null,
@@ -7324,6 +7388,19 @@
       "type": "text",
       "typeSchema": null,
       "notNull": false,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "related_refs",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_structured_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": {
@@ -8282,6 +8359,71 @@
       "name": "tenant_id",
       "entityType": "columns",
       "schema": "core",
+      "table": "search_structured_staff_aliases"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "scope_id",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_id",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "alias_key",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "record_key",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "core",
       "table": "search_structured_staff_versions"
     },
     {
@@ -8757,6 +8899,19 @@
       "generated": null,
       "identity": null,
       "name": "legal_entity_scope",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "search_structured_units"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "aliases_complete",
       "entityType": "columns",
       "schema": "core",
       "table": "search_structured_units"
@@ -12064,6 +12219,27 @@
           "asc": true,
           "nullsFirst": false,
           "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"platform_role\" = 'access_release_actor'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_principals_release_actor_uk",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
         },
         {
           "value": "source_module_key",
@@ -12633,6 +12809,27 @@
       "nameExplicit": true,
       "columns": [
         {
+          "value": "related_refs",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"related_refs\" is not null",
+      "with": "",
+      "method": "gin",
+      "concurrently": false,
+      "name": "core_search_structured_entries_related_gin",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "search_structured_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
           "value": "tenant_id",
           "isExpression": false,
           "asc": true,
@@ -13188,6 +13385,48 @@
       "entityType": "indexes",
       "schema": "core",
       "table": "search_structured_scopes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "scope_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "unit_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "record_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_search_structured_staff_aliases_record_idx",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
     },
     {
       "nameExplicit": true,
@@ -14551,6 +14790,23 @@
       "entityType": "fks",
       "schema": "core",
       "table": "access_operation_journals"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "tenants",
+      "columnsTo": [
+        "tenant_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "access_projection_tokens_tenant_id_tenants_tenant_id_fkey",
+      "entityType": "fks",
+      "schema": "core",
+      "table": "access_projection_tokens"
     },
     {
       "nameExplicit": false,
@@ -16294,6 +16550,27 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "name": "core_search_structured_staff_aliases_unit_fk",
+      "entityType": "fks",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "scope_id",
+        "unit_id"
+      ],
+      "schemaTo": "core",
+      "tableTo": "search_structured_units",
+      "columnsTo": [
+        "tenant_id",
+        "scope_id",
+        "unit_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
       "name": "core_search_structured_staff_versions_unit_fk",
       "entityType": "fks",
       "schema": "core",
@@ -16855,6 +17132,19 @@
         "tenant_id",
         "scope_id",
         "unit_id",
+        "alias_key"
+      ],
+      "nameExplicit": true,
+      "name": "core_search_structured_staff_aliases_pk",
+      "entityType": "pks",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "scope_id",
+        "unit_id",
         "unit_epoch",
         "resource_id"
       ],
@@ -17091,6 +17381,16 @@
       "name": "access_operation_journals_pkey",
       "schema": "core",
       "table": "access_operation_journals",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id"
+      ],
+      "nameExplicit": false,
+      "name": "access_projection_tokens_pkey",
+      "schema": "core",
+      "table": "access_projection_tokens",
       "entityType": "pks"
     },
     {
@@ -17768,6 +18068,13 @@
       "table": "access_operation_journals"
     },
     {
+      "value": "length(\"projection_token\") between 1 and 1000",
+      "name": "access_projection_tokens_token_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "access_projection_tokens"
+    },
+    {
       "value": "\"command_digest\" ~ '^[a-f0-9]{64}$'",
       "name": "access_proposals_digest_ck",
       "entityType": "checks",
@@ -18223,6 +18530,13 @@
       "table": "principals"
     },
     {
+      "value": "\"platform_role\" is null or (\"platform_role\" = 'access_release_actor' and \"kind\" = 'system')",
+      "name": "core_principals_platform_role_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
       "value": "\"deleted\" or (length(btrim(\"title\")) > 0 and length(\"title\") <= 300 and length(\"body_text\") <= 40000)",
       "name": "core_search_index_entries_document_ck",
       "entityType": "checks",
@@ -18417,6 +18731,13 @@
       "entityType": "checks",
       "schema": "core",
       "table": "search_structured_scopes"
+    },
+    {
+      "value": "length(\"alias_key\") between 1 and 500 and length(\"record_key\") between 1 and 500",
+      "name": "core_search_structured_staff_aliases_keys_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
     },
     {
       "value": "\"unit_epoch\" > 0 and \"version\" > 0 and \"revision\" > 0 and \"live\" = (\"fingerprint\" is not null) and length(\"resource_id\") between 1 and 300",
@@ -19369,6 +19690,72 @@
       "entityType": "policies",
       "schema": "core",
       "table": "access_operation_journals"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"access_projection_tokens\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "access_projection_tokens_select",
+      "entityType": "policies",
+      "schema": "core",
+      "table": "access_projection_tokens"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"core\".\"access_projection_tokens\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "access_projection_tokens_insert",
+      "entityType": "policies",
+      "schema": "core",
+      "table": "access_projection_tokens"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"access_projection_tokens\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"core\".\"access_projection_tokens\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "access_projection_tokens_update",
+      "entityType": "policies",
+      "schema": "core",
+      "table": "access_projection_tokens"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"access_projection_tokens\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "access_projection_tokens_delete",
+      "entityType": "policies",
+      "schema": "core",
+      "table": "access_projection_tokens"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "assortment_runtime",
+        "party_registry_runtime"
+      ],
+      "using": "\"core\".\"access_projection_tokens\".\"tenant_id\" = (select trust.current_tenant_id())",
+      "withCheck": null,
+      "name": "access_projection_tokens_gateway_request_select",
+      "entityType": "policies",
+      "schema": "core",
+      "table": "access_projection_tokens"
     },
     {
       "as": "PERMISSIVE",
@@ -21223,6 +21610,19 @@
       "entityType": "policies",
       "schema": "core",
       "table": "search_structured_scopes"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"core\".\"search_structured_staff_aliases\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "core_search_structured_staff_aliases_tenant_select",
+      "entityType": "policies",
+      "schema": "core",
+      "table": "search_structured_staff_aliases"
     },
     {
       "as": "PERMISSIVE",
