@@ -1,6 +1,11 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
-import { SHARED_RUNTIME_IDENTITY, configureDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
+import {
+  DATABASE_POOLS,
+  SHARED_RUNTIME_IDENTITY,
+  configureDatabasePool,
+  loadDatabaseConnectionPair,
+} from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { SpiceDbConfigValue } from '@app/core-runtime/access/spicedb-config';
@@ -295,6 +300,9 @@ const stageRunRowsOf = (
     },
     { concurrency: 1 },
   );
+
+/** These cases prove accounts and grants; the composition they run under declares no OntOS Search staff unit. */
+const NO_STAFF_SEARCH_UNITS = { contracts: [] };
 
 /** One kind of run of an operator file, through the operator composition a case built. */
 const runOperatorFile =
@@ -596,7 +604,10 @@ describe('stage-accounts-bootstrap', () => {
             yield* writeEngineSchema(spiceDb);
             // The environment says what the stage container says: pools shared through a host registry this test has not.
             expect(
-              (yield* configureDatabasePool(Redacted.make(connections.runtime.connectionString))).processShared,
+              (yield* configureDatabasePool(
+                Redacted.make(connections.runtime.connectionString),
+                DATABASE_POOLS.operator,
+              )).processShared,
             ).toBe(true);
             // The very graph the operator command builds, from the integration environment's two URLs: no client of the
             // run is constructed here, and it builds on private pools all the same.
@@ -622,7 +633,7 @@ describe('stage-accounts-bootstrap', () => {
             const clientId = `https://stage-run-${tenantId}.example/metadata`;
             const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
             const run = runOperatorFile(configurationOf, context, (configuration) =>
-              bootstrapStageAccounts(configuration, { modules }),
+              bootstrapStageAccounts(configuration, { composition: NO_STAFF_SEARCH_UNITS, modules }),
             );
             const cleanup = deleteLogins(auth, [ownerEmail, leaverEmail], clientId);
             yield* Effect.addFinalizer(() => cleanup);
@@ -917,10 +928,10 @@ describe('stage-accounts-bootstrap', () => {
             const clientId = `https://stage-dry-${source}.example/metadata`;
             const configurationOf = operatorConfigurationOf({ authConfiguration, connections, declaredWorkloadKeys });
             const realRun = runOperatorFile(configurationOf, context, (configuration) =>
-              bootstrapStageAccounts(configuration, { modules }),
+              bootstrapStageAccounts(configuration, { composition: NO_STAFF_SEARCH_UNITS, modules }),
             );
             const dryRun = runOperatorFile(configurationOf, context, (configuration) =>
-              rehearseStageAccounts(configuration, { modules }),
+              rehearseStageAccounts(configuration, { composition: NO_STAFF_SEARCH_UNITS, modules }),
             );
             yield* Effect.addFinalizer(() => deleteLogins(auth, Object.values(emails), clientId));
             yield* realRun({
