@@ -246,6 +246,59 @@
       ]
     },
     {
+      "moduleId": "commerce.cart",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "cart-client",
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "cart-id"
+          },
+          "unit": {
+            "moduleId": "commerce.cart",
+            "resourceType": "commerce.cart.cart",
+            "writerModuleKey": "commerce.cart"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "module-caller",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "candidate-id"
+          },
+          "unit": {
+            "moduleId": "commerce.cart",
+            "resourceType": "commerce.cart.final-cart-candidate",
+            "writerModuleKey": "commerce.cart"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "commerce.catalog",
       "staffSearch": [
         {
@@ -1462,6 +1515,189 @@
             "moduleId": "commerce.market-catalog",
             "resourceType": "commerce.market-catalog.market",
             "writerModuleKey": "commerce.market-catalog"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "commerce.order",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "invoice-address",
+              "delivery-address"
+            ],
+            "identifiers": [
+              "order-id"
+            ],
+            "secondary": [
+              "status",
+              "total",
+              "storefront"
+            ],
+            "title": "number"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "commerce.order.order.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "orders",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "number",
+                "gates": []
+              },
+              {
+                "field": "order-id",
+                "gates": []
+              },
+              {
+                "field": "status",
+                "gates": []
+              },
+              {
+                "field": "total",
+                "gates": []
+              },
+              {
+                "field": "storefront",
+                "gates": []
+              },
+              {
+                "field": "invoice-address",
+                "gates": []
+              },
+              {
+                "field": "delivery-address",
+                "gates": []
+              }
+            ],
+            "readKey": "commerce.order.api.order-detail"
+          },
+          "relations": [
+            {
+              "moduleId": "party.registry",
+              "resourceType": "party.registry.party",
+              "writerModuleKey": "party.registry"
+            }
+          ],
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.order",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "bundle-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.acceptance-bundle",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "attempt-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.commitment-attempt",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "intent-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.finalization-intent",
+            "writerModuleKey": "commerce.order"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "proof-request-id"
+          },
+          "unit": {
+            "moduleId": "commerce.order",
+            "resourceType": "commerce.order.proof-request",
+            "writerModuleKey": "commerce.order"
           }
         }
       ]
