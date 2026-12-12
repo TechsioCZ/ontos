@@ -10,8 +10,8 @@ import {
   hasRuntimeNamedSourceImport,
   inspectOwnerActionApprovalMount,
   inspectOwnerApprovalApiType,
-} from '../../generated-governed-http-boundary.mts';
-import type { OwnerApprovalSourceContext } from '../../generated-governed-http-boundary.mts';
+} from '../../owner-action-approval-boundary.mts';
+import type { OwnerApprovalSourceContext } from '../../owner-action-approval-boundary.mts';
 import {
   hasExactSourceTokens,
   hasGeneratedSourceHeader,
@@ -336,11 +336,7 @@ export const planOwnerApprovalPublication = (
     for (const [file, source] of providers) {
       sources.set(file, source);
     }
-    const mounted = inspectOwnerActionApprovalMount(sharedApi, root, vertical.slug, {
-      ownerPath: vertical.directory,
-      rootFile: rootPath,
-      sources,
-    });
+    const mounted = inspectOwnerActionApprovalMount(sharedApi, root);
     if (mounted.kind === 'invalid') {
       return yield* scaffoldFailure(`owner approval publication refused: ${mounted.reason}`);
     }
