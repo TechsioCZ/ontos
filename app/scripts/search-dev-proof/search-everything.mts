@@ -55,6 +55,15 @@ import { executeRecordsWithAuthorization as executeLeasingRecords } from '../../
 import { ApplyCommandPayloadSchema as PortfolioCommandSchema } from '../../verticals/property-portfolio/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executePortfolioCommand } from '../../verticals/property-portfolio/src/api/apply-command-action-client.ts';
 import { executeRecordsWithAuthorization as executePortfolioRecords } from '../../verticals/property-portfolio/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as CrmCommandPayloadSchema } from '../../verticals/crm/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeCrmCommand } from '../../verticals/crm/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeCrmRecords } from '../../verticals/crm/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as ActivityCommandPayloadSchema } from '../../verticals/crm-activities/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executeActivityCommand } from '../../verticals/crm-activities/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executeActivityRecords } from '../../verticals/crm-activities/src/api/records-client.ts';
+import { ApplyCommandPayloadSchema as PipelineCommandPayloadSchema } from '../../verticals/sales-pipeline/shared/actions/apply-command.ts';
+import { executeApplyCommandWithAuthorization as executePipelineCommand } from '../../verticals/sales-pipeline/src/api/apply-command-action-client.ts';
+import { executeRecordsWithAuthorization as executePipelineRecords } from '../../verticals/sales-pipeline/src/api/records-client.ts';
 import { loadCounterpartiesClientWithAuthorization } from '../../verticals/party-registry/src/api/counterparties-search-client.ts';
 import { ApplyCommandPayloadSchema as CrmCommandPayloadSchema } from '../../verticals/crm/shared/actions/apply-command.ts';
 import { executeApplyCommandWithAuthorization as executeCrmCommand } from '../../verticals/crm/src/api/apply-command-action-client.ts';
@@ -178,6 +187,11 @@ export const visibility = (
   typed?: string,
   /** An exact code a record is found by only whole: the search page alone must find it. */
   exactOnly = false,
+  /**
+   * Other records the run word names may be visible to an account without the record's read (a CRM client's Party):
+   * that account must still not find the record, and its count must be exactly the hits it is shown.
+   */
+  othersVisible = false,
 ) =>
   Effect.forEach(
     PROOF_ACCOUNT_KEYS,
@@ -189,7 +203,10 @@ export const visibility = (
         }
         const answer = yield* ask(staff, revisionOf(staff, fallback), query, match, typed);
         const visible = visibleTo.has(key);
-        const hidden = !answer.fullHit && !answer.suggestHit && (answer.total ?? 0) === 0 && answer.results <= 0;
+        const counted = othersVisible
+          ? (answer.total ?? 0) === Math.max(answer.results, 0)
+          : (answer.total ?? 0) === 0 && answer.results <= 0;
+        const hidden = !answer.fullHit && !answer.suggestHit && counted;
         const passes = visible ? answer.fullHit && (exactOnly || answer.suggestHit) : hidden;
         return yield* record(
           check(PHASE, `${key} ${visible ? 'finds' : 'does not find'} ${label} "${query}"`, passes ? 'PASS' : 'FAIL', {
@@ -1243,6 +1260,129 @@ const discover = (query: string) =>
     return yield* Console.log(`${query}: total ${String(total)} ${hits.slice(0, 12).join(' | ')}`);
   });
 
+/** The Party the run's Opportunity and Activity name: a DEV Party staff may see (`SEARCH_EVERYTHING_CRM_PARTY`). */
+const crmParty = Config.String('SEARCH_EVERYTHING_CRM_PARTY').pipe(
+  Config.withDefault('bcb452a3-8c28-4d14-9143-b343de4cc495'),
+);
+
+/**
+ * demo-owner creates a CRM client with an IČO and a contact person, an Opportunity and an Activity through the
+ * modules' own Actions. Each is found at once by its run word, the client also by the start of its IČO as it is
+ * typed, by the accounts whose roles hold its staff LIST read (`SEARCH_EVERYTHING_CRM`, default demo-owner and
+ * demo-sales); every other account finds nothing and gets no count.
+ */
+const crmProof = ({ fallback, session, signed, word }: ProofRun) =>
+  Effect.gen(function* crm() {
+    const visible = yield* Config.String('SEARCH_EVERYTHING_CRM').pipe(
+      Config.withDefault('owner,sales'),
+      Effect.map(accountKeys),
+    );
+    const party = yield* crmParty;
+    const clientWord = word('klient');
+    const contactWord = word('osoba');
+    const regNo = `7${(yield* newId).replaceAll(/\D/gu, '').slice(0, 7).padEnd(7, '0')}`;
+    const client = yield* governedAction({
+      audience: 'crm',
+      candidate: {
+        command: {
+          _tag: 'CreateClient',
+          contacts: [{ name: `Proof ${contactWord}`, role: 'Nákupčí' }],
+          kind: 'organization',
+          name: `Proof ${clientWord} s.r.o.`,
+          regNo,
+        },
+        expectedRevision: yield* currentRevision(session, 'crm', executeCrmRecords),
+      },
+      execute: executeCrmCommand,
+      idempotencyKey: `search-everything-${clientWord}`,
+      phase: SEED,
+      schema: CrmCommandPayloadSchema,
+      session,
+      step: 'create CRM client',
+    });
+    const clientId = client.entityIds.find((id) => id.endsWith('-client')) ?? client.entityIds[0] ?? '';
+    yield* record(check(SEED, `create CRM client "${clientWord}" IČO ${regNo}`, 'PASS', { fields: { clientId } }));
+    // CRM names the client's Party in Party Registry: an account that may see Parties sees that one, never the client.
+    yield* visibility(signed, fallback, 'CRM client', clientWord, byId(clientId), visible, undefined, false, true);
+    yield* visibility(signed, fallback, 'CRM client by IČO prefix', regNo, byId(clientId), visible, regNo.slice(0, 5));
+    const isContact: HitMatch = (title) => title === `Proof ${contactWord}`;
+    yield* visibility(signed, fallback, 'CRM contact', contactWord, isContact, visible);
+
+    const opportunityWord = word('prilezitost');
+    const opportunity = yield* governedAction({
+      audience: 'sales-pipeline',
+      candidate: {
+        command: {
+          _tag: 'CreateOpportunity',
+          expectedCloseDate: '2027-03-31',
+          lines: [],
+          note: `Search DEV proof ${opportunityWord}`,
+          partyId: party,
+          title: `Proof ${opportunityWord}`,
+        },
+        expectedRevision: yield* currentRevision(session, 'sales-pipeline', executePipelineRecords),
+      },
+      execute: executePipelineCommand,
+      idempotencyKey: `search-everything-${opportunityWord}`,
+      phase: SEED,
+      schema: PipelineCommandPayloadSchema,
+      session,
+      step: 'create Opportunity',
+    });
+    const opportunityId = opportunity.opportunities[0]?.id ?? '';
+    yield* record(check(SEED, `create Opportunity "${opportunityWord}"`, 'PASS', { fields: { opportunityId } }));
+    yield* visibility(signed, fallback, 'Opportunity', opportunityWord, byId(opportunityId), visible);
+
+    const activityWord = word('aktivita');
+    const { tenantId } = session;
+    yield* governedAction({
+      audience: 'crm-activities',
+      candidate: {
+        command: {
+          _tag: 'RecordActivity',
+          kind: 'CALL',
+          occurredAt: DateTime.formatIso(yield* DateTime.now),
+          ownerPrincipalRef: { principalId: session.principalId, tenantId },
+          partyRef: { moduleId: 'party.registry', resourceId: party, resourceType: 'party.registry.party', tenantId },
+          summary: `Proof ${activityWord}`,
+        },
+        expectedRevision: yield* currentRevision(session, 'crm-activities', executeActivityRecords),
+      },
+      execute: executeActivityCommand,
+      idempotencyKey: `search-everything-${activityWord}`,
+      phase: SEED,
+      schema: ActivityCommandPayloadSchema,
+      session,
+      step: 'record Activity',
+    }).pipe(
+      // An Activity the owner refuses is a failed step with its reason, and the run goes on to its summary.
+      Effect.matchEffect({
+        onFailure: ({ outcome }) =>
+          record(
+            check(SEED, `record Activity "${activityWord}"`, 'FAIL', {
+              fields: {
+                outcome: outcome._tag,
+                reason: Match.value(outcome).pipe(
+                  Match.tag('OwnerRefused', (refusal) => refusal.reason),
+                  Match.orElse(() => null),
+                ),
+              },
+            }),
+          ),
+        onSuccess: ({ activity }) =>
+          record(
+            check(SEED, `record Activity "${activityWord}"`, 'PASS', {
+              fields: { activityId: activity.ref.resourceId },
+            }),
+          ).pipe(
+            Effect.andThen(
+              visibility(signed, fallback, 'Activity', activityWord, byId(activity.ref.resourceId), visible),
+            ),
+          ),
+      }),
+    );
+  });
+
 const cli = Command.make('search-everything').pipe(
   Command.withSubcommands([
     Command.make('brand', {}, () => proofRun.pipe(Effect.flatMap(brandProof))),
@@ -1251,6 +1391,7 @@ const cli = Command.make('search-everything').pipe(
     Command.make('merchandise', {}, () => proofRun.pipe(Effect.flatMap(merchandiseProof))),
     Command.make('codes', {}, () => proofRun.pipe(Effect.flatMap(codesProof))),
     Command.make('property', {}, () => proofRun.pipe(Effect.flatMap(propertyProof))),
+    Command.make('crm', {}, () => proofRun.pipe(Effect.flatMap(crmProof))),
     Command.make(
       'existing',
       {
