@@ -10,7 +10,7 @@ import { Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 /**
- * Executable regression for patches/@bleedingdev__modern-js-code-tools@3.11.3-ultramodern.1.patch: the
+ * Executable regression for the installed @modern-js/code-tools package: the
  * strict-effect-api-boundaries Schema check must run on runtime member expressions only. The type-only
  * `typeof Schema.Unknown.Type` reference in shell-system-search stays accepted, while runtime
  * Schema.Unknown / Schema.Any / Schema.UnknownFromJsonString access keeps failing both the Oxlint rule
@@ -30,6 +30,7 @@ const packageEntry = pathToFileURL(require.resolve(codeToolsPackage));
 const packageRoot = fileURLToPath(new URL('../..', packageEntry));
 const packageRequire = createRequire(packageEntry);
 const oxlintRoot = path.dirname(packageRequire.resolve('oxlint/package.json'));
+const resolveExportsRoot = path.dirname(packageRequire.resolve('resolve.exports/package.json'));
 
 /** The valid reproducer: the exact type-only reference a whole-file regex scan falsely flagged. */
 const typeOnlySource = `import { Schema } from 'effect';
@@ -68,6 +69,7 @@ const runBoundaryLint = (
     writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: codeToolsPackage, type: 'module' }));
     mkdirSync(path.join(root, 'node_modules', '@babel'), { recursive: true });
     symlinkSync(oxlintRoot, path.join(root, 'node_modules', 'oxlint'));
+    symlinkSync(resolveExportsRoot, path.join(root, 'node_modules', 'resolve.exports'));
     for (const dependency of ['parser', 'traverse', 'types']) {
       symlinkSync(
         path.dirname(packageRequire.resolve(`@babel/${dependency}/package.json`)),
