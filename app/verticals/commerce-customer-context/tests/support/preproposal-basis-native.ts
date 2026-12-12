@@ -2038,11 +2038,11 @@ export interface NativeOrderChainContext {
     readonly resourceType: string;
     readonly tenantId: string;
   };
-  /** The buyer's Counterparty grant of `permission`, through Customer Context's Action and its authorization worker. */
-  readonly grantCounterparty: (
-    permission: Parameters<typeof executeGrantCounterpartyCommerceAccessWithAuthorization>[0]['permission'],
-    scope: { readonly kind: 'counterparty' } | { readonly kind: 'storefront'; readonly storefrontKey: string },
-  ) => Effect.Effect<void, unknown>;
+  /**
+   * The buyer's initial internal authority over its Counterparty's payment terms: a permission no customer may
+   * delegate, written as the internal operator grants it (as the purchase limit and approval hierarchy are).
+   */
+  readonly grantPaymentTermsAuthority: () => Effect.Effect<void, unknown>;
   readonly intent: string;
   readonly legalEntityId: string;
   /** Each Cart entry's exact operator Price before Tax, in Cart order. */
@@ -2811,7 +2811,10 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     // still pass through their registered Actions.
     const initializeInternalApprovalPermission = Effect.fn('PreproposalNative.internalApprovalPermission')(
       function* initializeInternalApprovalPermission(
-        permission: 'counterparty.approval_hierarchy.manage' | 'counterparty.purchase_limit.manage',
+        permission:
+          | 'counterparty.approval_hierarchy.manage'
+          | 'counterparty.purchase_limit.manage'
+          | 'counterparty.settings.payment_terms.manage',
       ) {
         const grants = yield* core
           .prepareOwner(
@@ -3328,24 +3331,6 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       'actual-cart-entries-in-catalog-order',
     );
     const ownerBaseUrl = (appId: string) => `${ownerFor(appId).origin}/${appId}-api`;
-    const grantCounterparty: NativeOrderChainContext['grantCounterparty'] = (permission, scope) =>
-      Effect.gen(function* grantBuyerCounterpartyPermission() {
-        const credential = yield* authorize('buyer', contextAudience);
-        const key = `${intent}:${permission}`;
-        yield* executeGrantCounterpartyCommerceAccessWithAuthorization(
-          {
-            counterpartyRef: counterparty.counterpartyRef,
-            permission,
-            reason: 'Native registered human buyer authority for the Order commitment',
-            recipient: principalRef,
-            scope,
-          },
-          Redacted.value(credential.authorization),
-          key,
-          { ...credential.options, idempotencyKey: key },
-        ).pipe(Effect.mapError(() => safeFailure(`order-chain-grant:${permission}`)));
-        yield* cycle().pipe(Effect.mapError(() => safeFailure(`order-chain-grant-cycle:${permission}`)));
-      });
     // The buyer's commercial terms of an Order commitment: the Payment Term it purchases on and its Tax.
     const orderTerms =
       orderChain === undefined
@@ -3356,7 +3341,10 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
               buyerPrincipalId: core.manager.principalId,
               compositionRevision,
               counterpartyRef: counterparty.counterpartyRef,
-              grantCounterparty,
+              grantPaymentTermsAuthority: () =>
+                initializeInternalApprovalPermission('counterparty.settings.payment_terms.manage').pipe(
+                  Effect.provide(NodeCrypto.layer),
+                ),
               intent,
               legalEntityId: core.legalEntityId,
               linePrices: ['100', '250'],
