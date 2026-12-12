@@ -39,7 +39,7 @@ export const readAssortmentProductCurrent = Effect.fn('AssortmentProductCurrentR
     }
     const current = yield* source.read(productRef.resourceId);
     if (Option.isNone(current) || current.value.lifecycle !== 'ACTIVE') {
-      return operation === 'VERIFY_CURRENT' ? { operation, status: 'STALE' } : { operation, status: 'UNAVAILABLE' };
+      return operation === 'VERIFY_CURRENT' ? { operation, status: 'STALE' } : { operation, status: 'NOT_ACTIVE' };
     }
     if (operation === 'VERIFY_CURRENT' && current.value.productRevision !== input.observation.productRevision) {
       return { operation, status: 'STALE' };
