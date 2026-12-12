@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { inspect } from 'node:util';
 
 import type { OperationalScope } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
@@ -226,9 +227,9 @@ it.live('lets the Assortment worker page through every record of its session Ten
       const refused = yield* Effect.flip(
         page('staff_search_applicability_bindings', 'applicability_binding_id', legalEntityId, null, 3),
       );
-      expect(String(refused)).toContain('scope mismatch');
+      expect(inspect(refused, { depth: 12 })).toContain('scope mismatch');
       const oversized = yield* Effect.flip(page('staff_search_stable_rules', 'stable_rule_id', null, null, 1001));
-      expect(String(oversized)).toContain('scope mismatch');
+      expect(inspect(oversized, { depth: 12 })).toContain('scope mismatch');
     }),
   ),
 );

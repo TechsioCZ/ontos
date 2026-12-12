@@ -53,7 +53,8 @@ staff member could open such a record but never find it.
   `integration.symmy.sync-admission.read`; every execution transition and retention purge rewrites the entry).
 - Every deploy provisions the staff units of the release it deploys: the migrator's release step
   (`app/scripts/release-staff-search.mts`, after every migration) reconciles every active Tenant's staff corpus with the
-  module contracts of that release, then runs the first build of an owner that has no worker process of its own
+  staff search composition that release ships (`app/topology/staff-search-composition.json`, generated from the owners'
+  manifests by `pnpm staff-search:composition` and checked in CI), then runs the first build of an owner that has no worker process of its own
   (Assortment, as `assortment_worker`). It is idempotent, prints one line per Tenant and fails the deploy on a Tenant
   it could not reconcile or build; no per-Tenant step is left to an operator.
 - Tax finalization is found through its Order: its only searchable fact, the tax total, is in the Order's entry, and

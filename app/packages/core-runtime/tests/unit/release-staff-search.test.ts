@@ -1,4 +1,5 @@
-import { Effect, Schema } from 'effect';
+import { NodeServices } from '@effect/platform-node';
+import { Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CoreDatabase } from '../../src/db/client.ts';
@@ -9,6 +10,11 @@ import {
   releaseStaffSearchLines,
 } from '../../src/install/release-staff-search.ts';
 import type { ReleaseStaffSearchTenant } from '../../src/install/release-staff-search.ts';
+import {
+  STAFF_SEARCH_COMPOSITION_ARTIFACT_PATH,
+  StaffSearchCompositionArtifactSchema,
+  staffSearchCompositionOf,
+} from '../../src/install/staff-search-composition-artifact.ts';
 import { makeTestDatabase } from '../support/database.ts';
 
 /*
@@ -107,3 +113,20 @@ it.effect('builds only the modules a Tenant left unbuilt and reports a failed bu
     expect(releaseStaffSearchFailures(report)).toEqual([refusedTenant, vanished]);
   }),
 );
+
+it.layer(NodeServices.layer)('the shipped staff search composition', (suite) => {
+  suite.effect('decodes into the composition the release step reconciles with', () =>
+    Effect.gen(function* shippedComposition() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const source = yield* fileSystem.readFileString(
+        new URL(`../../../../${STAFF_SEARCH_COMPOSITION_ARTIFACT_PATH}`, import.meta.url).pathname,
+      );
+      const artifact = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StaffSearchCompositionArtifactSchema))(
+        source,
+      );
+      const modules = staffSearchCompositionOf(artifact).contracts.map(({ manifest }) => manifest.module.id);
+      expect(modules).toContain('commerce.assortment');
+      expect(modules).toContain('party.registry');
+    }),
+  );
+});

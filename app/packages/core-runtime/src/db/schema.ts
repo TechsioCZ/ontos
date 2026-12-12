@@ -280,6 +280,11 @@ export const principals = enableCoreGovernedRls(
       displayName: text('display_name').notNull(),
       /** For a `system` principal: the system workload it was enrolled for, written once by its enrollment. */
       systemWorkloadKey: text('system_workload_key'),
+      /**
+       * For a Tenant's release actor (`access_release_actor`): the platform's own `system` principal that authors the
+       * full-access role's release revisions (`install/release-full-access.ts`). Set once, when Core creates it.
+       */
+      platformRole: text('platform_role'),
       status: text('status').$type<PrincipalStatus>().notNull(),
       createdAt: createdAt(),
       disabledAt: timestamp('disabled_at', { withTimezone: true }),
@@ -294,6 +299,14 @@ export const principals = enableCoreGovernedRls(
       check('core_principals_kind_ck', sql`${table.kind} in ('human', 'service', 'integration', 'agent', 'system')`),
       check('core_principals_status_ck', sql`${table.status} in ('active', 'disabled', 'archived')`),
       check('core_principals_system_workload_ck', sql`${table.systemWorkloadKey} is null or ${table.kind} = 'system'`),
+      // One release actor per Tenant, and only a `system` principal is one.
+      uniqueIndex('core_principals_release_actor_uk')
+        .on(table.tenantId)
+        .where(sql`${table.platformRole} = 'access_release_actor'`),
+      check(
+        'core_principals_platform_role_ck',
+        sql`${table.platformRole} is null or (${table.platformRole} = 'access_release_actor' and ${table.kind} = 'system')`,
+      ),
       sharedRuntimeAllPolicy('principals'),
       pgPolicy('core_principals_party_registry_request_select', {
         for: 'select',

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Deferred, Effect, Fiber, FileSystem, Layer, Ref, Schema, Stream } from 'effect';
+import { Config, Console, Deferred, Effect, Fiber, FileSystem, Layer, Option, Ref, Schema, Stream } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -193,6 +193,12 @@ const withDatabase = (url: string, database: string) => {
   return parsed.href;
 };
 
+/** The SpiceDB CA certificate of this run, when the engine speaks TLS. */
+const spiceDbCaCertificate = Config.String('SPICEDB_CA_CERT').pipe(
+  Config.option,
+  Config.map((value): Environment => (Option.isSome(value) ? { SPICEDB_CA_CERT: value.value } : {})),
+);
+
 const fixture = Effect.fn('ScopedOwnerMigrations.ownedDatabase')(function* ownedDatabase() {
   const connections = yield* loadSelectedDatabaseIdentityConnections({
     envPath: '/dev/null',
@@ -247,6 +253,10 @@ const fixture = Effect.fn('ScopedOwnerMigrations.ownedDatabase')(function* owned
       ...urls,
       DATABASE_ADMIN_URL: adminUrl,
       SPICEDB_DATABASE_PASSWORD: yield* Config.String('SPICEDB_DATABASE_PASSWORD'),
+      // A full run ends with the release steps; the access one publishes the catalog and reaches SpiceDB.
+      SPICEDB_ENDPOINT: yield* Config.String('SPICEDB_ENDPOINT'),
+      SPICEDB_PRESHARED_KEY: yield* Config.String('SPICEDB_PRESHARED_KEY'),
+      ...(yield* spiceDbCaCertificate),
     },
     client: yield* makeTestPgClient(adminUrl),
     database,

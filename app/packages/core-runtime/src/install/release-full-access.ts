@@ -36,8 +36,10 @@ import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
  *   3. The Tenant's SpiceDB projection is reconciled from intent, so the engine serves what intent now says; it is
  *      idempotent, so a deploy also repairs a projection an earlier one failed to write.
  *
- * Each revision is authored by the Tenant's release actor, a `system` principal derived from the Tenant (never a
- * person, no role, no workload binding): role history names it, so the revision is audited as the platform's. The
+ * Each revision is authored by the Tenant's release actor, a `system` principal derived from the Tenant whose
+ * `platform_role` is `access_release_actor` (never a person, no role, no workload binding): role history names it, so
+ * the revision is audited as the platform's. The database accepts it as an author for exactly that successor and
+ * nothing else (`core.require_role_revision_author`, migration `access-release-actor`, the same rule as demo's). The
  * step is idempotent (a role that already holds the release's cells gets no revision), reports one line per Tenant
  * and fails the deploy on a Tenant it could not follow.
  */
@@ -129,9 +131,14 @@ export const publishDeployedRelease = Effect.fn('ReleaseFullAccess.publish')(fun
   return candidate;
 });
 
-/** Whether a role still is the full-access template, unchanged by any person. */
+/**
+ * Whether a role still is the Tenant-wide full-access template, unchanged by any person. The database holds the release
+ * actor to the same rule (`core.require_role_revision_author`).
+ */
 export const followsFullAccess = (role: RoleWithRevision): boolean =>
-  role.revision.provenance === 'template' && role.revision.templateKey === FULL_ACCESS_ROLE_TEMPLATE_KEY;
+  role.role.legalEntityId === undefined &&
+  role.revision.provenance === 'template' &&
+  role.revision.templateKey === FULL_ACCESS_ROLE_TEMPLATE_KEY;
 
 /** The release restricted to the modules a Tenant has installed: what its full access covers. */
 const installedRelease = (release: CatalogSnapshot, installed: ReadonlySet<string>): CatalogSnapshot => ({
@@ -164,6 +171,7 @@ const ensureReleaseActor = Effect.fn('ReleaseFullAccess.actor')(function* ensure
           .values({
             displayName: RELEASE_ACTOR_DISPLAY_NAME,
             kind: 'system',
+            platformRole: 'access_release_actor',
             principalId,
             status: 'active',
             tenantId,
@@ -172,7 +180,12 @@ const ensureReleaseActor = Effect.fn('ReleaseFullAccess.actor')(function* ensure
           .pipe(
             Effect.andThen(
               scoped
-                .select({ kind: principals.kind, status: principals.status, workload: principals.systemWorkloadKey })
+                .select({
+                  kind: principals.kind,
+                  platformRole: principals.platformRole,
+                  status: principals.status,
+                  workload: principals.systemWorkloadKey,
+                })
                 .from(principals)
                 .where(and(eq(principals.tenantId, tenantId), eq(principals.principalId, principalId))),
             ),
@@ -180,7 +193,12 @@ const ensureReleaseActor = Effect.fn('ReleaseFullAccess.actor')(function* ensure
       ),
     ),
   );
-  if (actor?.kind !== 'system' || actor.status !== 'active' || actor.workload !== null) {
+  if (
+    actor?.kind !== 'system' ||
+    actor.platformRole !== 'access_release_actor' ||
+    actor.status !== 'active' ||
+    actor.workload !== null
+  ) {
     return yield* refusal(`principal ${principalId} is not the Tenant's active release actor`);
   }
   return scope;

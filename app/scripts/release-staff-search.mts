@@ -2,10 +2,10 @@
 /**
  * Release step: provision every active Tenant's OntOS Search staff units for the release being deployed.
  *
- * The migrator runs it after every migration (`run-zerops-migrator.mjs`). The composition is the release's own: each
- * module the release intent names is read from this artifact, and its staff search registrations are derived exactly
- * as the module contract the pipeline publishes derives them (`deriveOntosModuleStaffSearch`), never from the live
- * published value, which may still be the previous release. It reconciles as the shared runtime login (`DATABASE_URL`),
+ * The migrator runs it after every migration of a full run (`run-zerops-migrator.mjs`). The composition is the
+ * release's own: the staff search composition this artifact ships (`topology/staff-search-composition.json`, generated
+ * from the owners' manifests and checked in CI), never the live published value, which may still be the previous
+ * release. It reconciles as the shared runtime login (`DATABASE_URL`),
  * then builds the Assortment units it left unbuilt as the Assortment worker login (`ASSORTMENT_WORKER_DATABASE_URL`):
  * Assortment has no worker process of its own to build them. It prints one line per Tenant and exits 1 when a Tenant
  * could not be reconciled or built, which fails the deploy. Running it again changes nothing: unchanged units keep
@@ -31,33 +31,26 @@ import {
 } from '../packages/core-runtime/src/install/release-staff-search.ts';
 import type { ReleaseStaffSearchTenant } from '../packages/core-runtime/src/install/release-staff-search.ts';
 import {
+  STAFF_SEARCH_COMPOSITION_ARTIFACT_PATH,
+  StaffSearchCompositionArtifactSchema,
+  staffSearchCompositionOf,
+} from '../packages/core-runtime/src/install/staff-search-composition-artifact.ts';
+import {
   assortmentStaffFirstBuildWritersLive,
   firstBuildAssortmentStaffSearch,
 } from '../verticals/assortment/src/services/assortment-staff-index.service.ts';
-import { deriveOntosModuleStaffSearch } from './generate-ontos-module-contract.mts';
 import type { TenantStaffSearchComposition } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
 
-import { OntosDeploymentAppIdSchema } from '../packages/core-runtime/src/modules/manifest.ts';
-
-const ReleaseIntentSchema = Schema.Struct({
-  modules: Schema.Array(Schema.Struct({ appId: OntosDeploymentAppIdSchema })),
-});
-
-/** The modules of the release being deployed, each with the staff search registrations its contract publishes. */
+/** The staff search composition this artifact ships (`topology/staff-search-composition.json`). */
 const releaseStaffSearchComposition = Effect.fn('ReleaseStaffSearch.composition')(function* composition(
   workspaceRoot: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const intent = yield* fileSystem
-    .readFileString(path.join(workspaceRoot, 'topology', 'application-release-intent.json'))
-    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ReleaseIntentSchema))));
-  const contracts = yield* Effect.forEach(
-    intent.modules,
-    ({ appId }) => deriveOntosModuleStaffSearch({ vertical: appId, workspaceRoot }),
-    { concurrency: 1 },
-  );
-  return { contracts };
+  const artifact = yield* fileSystem
+    .readFileString(path.join(workspaceRoot, STAFF_SEARCH_COMPOSITION_ARTIFACT_PATH))
+    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(StaffSearchCompositionArtifactSchema))));
+  return staffSearchCompositionOf(artifact);
 });
 
 /** A Core database on `config`'s login with the migrator's operator pool. */
