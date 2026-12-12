@@ -76,4 +76,4 @@ END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION core.search_structured_staff_alias(uuid, bigint, text, text, text, text, text[], text[], text, text, boolean) FROM PUBLIC;--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION core.search_structured_staff_alias(uuid, bigint, text, text, text, text, text[], text[], text, text, boolean) TO ontos_runtime, party_registry_runtime, assortment_runtime;--> statement-breakpoint
-GRANT EXECUTE ON FUNCTION core.search_structured_staff_alias(uuid, bigint, text, text, text, text, text[], text[], text, text, boolean) TO party_registry_worker;
+GRANT EXECUTE ON FUNCTION core.search_structured_staff_alias(uuid, bigint, text, text, text, text, text[], text[], text, text, boolean) TO party_registry_worker, assortment_worker;

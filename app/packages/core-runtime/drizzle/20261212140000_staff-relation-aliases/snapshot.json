@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "ba4de762-92ab-45b2-919b-520bff6bb1fd",
+  "id": "45560ee5-471a-49e3-a7a4-de00a49bb198",
   "prevIds": [
-    "314b73c6-db62-4a4f-af5d-43f9e97cf463"
+    "0a6575d1-05b4-4592-b00b-c656e6297e75"
   ],
   "ddl": [
     {
@@ -5912,6 +5912,19 @@
       "generated": null,
       "identity": null,
       "name": "system_workload_key",
+      "entityType": "columns",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "platform_role",
       "entityType": "columns",
       "schema": "core",
       "table": "principals"
@@ -12116,6 +12129,27 @@
       "method": "btree",
       "concurrently": false,
       "name": "core_principals_system_workload_uk",
+      "entityType": "indexes",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"platform_role\" = 'access_release_actor'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "core_principals_release_actor_uk",
       "entityType": "indexes",
       "schema": "core",
       "table": "principals"
@@ -18346,6 +18380,13 @@
     {
       "value": "\"system_workload_key\" is null or \"kind\" = 'system'",
       "name": "core_principals_system_workload_ck",
+      "entityType": "checks",
+      "schema": "core",
+      "table": "principals"
+    },
+    {
+      "value": "\"platform_role\" is null or (\"platform_role\" = 'access_release_actor' and \"kind\" = 'system')",
+      "name": "core_principals_platform_role_ck",
       "entityType": "checks",
       "schema": "core",
       "table": "principals"
