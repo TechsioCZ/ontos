@@ -119,3 +119,46 @@ select unit.tenant_id, unit.source_module_key, unit.source_resource_type, unit.s
 from core.search_structured_units unit
 where unit.source_module_key in ('work.tasks', 'demo.workforce', 'demo.tagging', 'facility.operations')
 order by unit.tenant_id, unit.source_module_key, unit.source_resource_type;
+
+-- OntOS Demo role history (ids, times, author kinds and capability keys only): what each revision added and removed,
+-- so a dropped permission is traced to the revision, release or follow that dropped it.
+with revision as (
+  select role_revision.role_id, role_revision.revision, role_revision.role_revision_id, role_revision.created_at,
+    role_revision.catalog_snapshot_id, role_revision.provenance, author.kind as author_kind,
+    left(role_revision.created_by::text, 8) as author,
+    array(
+      select distinct (cell ->> 'capabilityKey') || ':' || (cell ->> 'mode') || ':' ||
+        coalesce(cell -> 'selector' ->> '_tag', '-')
+      from jsonb_array_elements(role_revision.cells_json) cell
+    ) as cells
+  from core.access_role_revisions role_revision
+  join core.tenants tenant on tenant.tenant_id = role_revision.tenant_id
+  left join core.principals author
+    on author.tenant_id = role_revision.tenant_id and author.principal_id = role_revision.created_by
+  where tenant.slug = 'ontos-demo'
+    and role_revision.role_id in (
+      '17c4cbd2-2123-8248-a9dd-e7ecba18a681', '48f3abe4-415b-8fdf-806f-9ce23dcdbb10', 'a898f382-152d-8eb2-85e1-36749f807ef6'
+    )
+)
+select left(current_revision.role_id::text, 8) as role, current_revision.revision,
+  left(current_revision.role_revision_id::text, 8) as revision_id, current_revision.created_at,
+  current_revision.author_kind, current_revision.author, current_revision.provenance,
+  left(current_revision.catalog_snapshot_id::text, 8) as release, cardinality(current_revision.cells) as cells,
+  case when previous.role_id is null then null
+    else array(select unnest(current_revision.cells) except select unnest(previous.cells)) end as added,
+  case when previous.role_id is null then null
+    else array(select unnest(previous.cells) except select unnest(current_revision.cells)) end as removed
+from revision current_revision
+left join revision previous
+  on previous.role_id = current_revision.role_id and previous.revision = current_revision.revision - 1
+order by current_revision.role_id, current_revision.revision;
+
+-- OntOS Demo Novinky decisions (ids, times, kinds and capability keys only).
+select decision.decided_at, decision.decision, item.kind, item.capability_key, left(item.catalog_snapshot_id::text, 8) as release,
+  array(select left(revision_id::text, 8) from unnest(decision.role_revision_ids) revision_id) as revisions
+from core.access_change_decisions decision
+join core.access_change_items item on item.tenant_id = decision.tenant_id and item.item_id = decision.item_id
+join core.tenants tenant on tenant.tenant_id = decision.tenant_id
+where tenant.slug = 'ontos-demo'
+order by decision.decided_at desc
+limit 60;
