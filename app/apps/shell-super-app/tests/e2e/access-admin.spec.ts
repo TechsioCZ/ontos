@@ -1,8 +1,8 @@
 import { expect, test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 
-import { createAuthenticationFixture } from './auth-fixture.ts';
+import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 
 /*
@@ -102,10 +102,16 @@ const signIn = async (page: Page, language: Language, credentials: Authenticatio
 /** The browser person this suite drives: the E2E login fixture's own human, in its own tenant. */
 const test = base.extend<object, { authentication: AuthenticationFixture }>({
   authentication: [
-    async ({ browserName: _browserName }, use) => {
+    async ({ browserName: _browserName }, use, workerInfo) => {
       await Effect.runPromise(
         Effect.gen(function* useAuthenticationFixture() {
-          const fixture = yield* Effect.timeout(createAuthenticationFixture(), '25 seconds');
+          const fixture = yield* Effect.timeout(
+            createAuthenticationFixture(
+              Schema.decodeUnknownSync(CompositionFixtureMetadataSchema)(workerInfo.config.metadata)
+                .activeApplicationCompositionUrl.href,
+            ),
+            '25 seconds',
+          );
           yield* Effect.tryPromise(async () => await use(fixture));
         }).pipe(Effect.scoped),
       );
