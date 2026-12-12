@@ -145,7 +145,7 @@ export const releaseProof = Effect.fnUntraced(function* releaseProof(
     );
   };
   if (DateTime.isLessThan(releasedAt, readAt) || !allowsReleaseAt(releasedAt)) {
-    return yield* queryUnavailable(scope, 'QueryProjectionUnavailable');
+    return yield* queryUnavailable(scope, 'ReleaseWindowClosed');
   }
   const proof = { allowsReleaseAt, releasedAt, validUntil: coverageEnd };
   return rejectedProductRefs === undefined ? proof : { ...proof, rejectedProductRefs };
