@@ -22,8 +22,12 @@ const record = (kind: string, moduleId: string, resourceType: string, ordinal: n
 
 const party = record('party', 'party.registry', 'party.registry.party', 0);
 const project = record('project', 'projects', 'projects.project', 1);
-const product = record('product', 'commerce.catalog', 'commerce.catalog.product', 2);
-const leaf = record('category', 'commerce.catalog', 'commerce.catalog.product-category', 3);
+const CATALOG = 'commerce.catalog';
+const CATEGORY_TYPE = 'commerce.catalog.product-category';
+const product = record('product', CATALOG, 'commerce.catalog.product', 2);
+const leaf = record('category', CATALOG, CATEGORY_TYPE, 3);
+const category = record('category', CATALOG, CATEGORY_TYPE, 4);
+const content = record('content', 'commerce.content', 'commerce.content.content', 5);
 
 const facts: CapacitySeedFacts = {
   deep: {
@@ -34,7 +38,7 @@ const facts: CapacitySeedFacts = {
   languageTag: 'cs-CZ',
   legalEntityId: id(30),
   ownerEmail: 'owner@example.test',
-  records: [party, project, product],
+  records: [party, project, product, category, content],
   restrictedAssignmentId: id(33),
   restrictedEmail: 'restricted@example.test',
   rootCategoryId: id(12),
@@ -81,14 +85,30 @@ describe('Search capacity fixture manifest', () => {
     }),
   );
 
-  it.effect('names the 4,000 codes and the Category and Content groups as unmeasured gates', () =>
+  it.effect('names only the 4,000 codes as an unmeasured gate', () =>
     Effect.gen(function* unmeasured() {
       const manifest = yield* decodedManifest;
-      expect(manifest.unmeasured.map(({ gate }) => gate)).toEqual([
-        '4000 searchable codes on one Product',
-        'Category and Content groups of storefront Full Search and suggestions',
-      ]);
+      expect(manifest.unmeasured.map(({ gate }) => gate)).toEqual(['4000 searchable codes on one Product']);
       expect(manifest.population.maxCodesPerProduct).toBe(3);
+    }),
+  );
+
+  it.effect('asks every seeded Category and Content unit in its own served group of Full Search and suggestions', () =>
+    Effect.gen(function* groups() {
+      const { questions } = yield* decodedManifest;
+      const full = questionOf(questions, `sf.full.ordinary.content-${String(content.ordinal)}`);
+      expect(full?.class === 'storefront.full' ? full.expect : undefined).toMatchObject({
+        requiredContentIds: [content.resourceId],
+        servedGroups: ['categories', 'content'],
+      });
+      const suggested = questionOf(questions, `sf.suggestions.ordinary.category-${String(category.ordinal)}`);
+      expect(suggested?.class === 'storefront.suggestions' ? suggested.expect : undefined).toMatchObject({
+        requiredCategoryIds: [category.resourceId],
+      });
+      const deep = questionOf(questions, 'sf.full.deep.leaf-category');
+      expect(deep?.class === 'storefront.full' ? deep.expect : undefined).toMatchObject({
+        requiredCategoryIds: [leaf.resourceId],
+      });
     }),
   );
 
