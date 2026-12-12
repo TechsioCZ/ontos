@@ -5,6 +5,7 @@ import { Effect } from 'effect';
 import { StableRuleDetailRequestSchema, StableRuleDetailResponseSchema } from '../../shared/apis/stable-rule-detail.ts';
 import type { StableRuleDetailRequest } from '../../shared/apis/stable-rule-detail.ts';
 import { readAssortmentStaffRecord } from '../services/assortment-staff-record-read.ts';
+import { assortmentConfigurationReadSourceForScope } from '../services/governed-configuration-read.service.ts';
 import type { AssortmentStaffRecordServices } from '../services/assortment-staff-record-read.ts';
 
 /** The staff detail read of one Assortment Rule (`readAssortmentStaffRecord`). */
@@ -15,6 +16,13 @@ const stableRuleDetailEntrypoint = defineTenantModuleEntrypoint({
   entrypointKey: 'commerce.assortment.api.stable-rule-detail',
   moduleKey: 'commerce.assortment',
   role: 'api',
+});
+
+export const readStableRuleDetail = Effect.fn('StableRuleDetailRead.read')(function* readStableRuleDetail(
+  input: StableRuleDetailRequest,
+  context: ReadLoadContext<AssortmentStaffRecordServices>,
+) {
+  return yield* readAssortmentStaffRecord(input.ref, context);
 });
 
 export const stableRuleDetailRead = defineRead(
@@ -41,9 +49,7 @@ export const stableRuleDetailRead = defineRead(
     resultSchema: StableRuleDetailResponseSchema,
     schemaVersion: '1',
   },
-  {
-    load: (input: StableRuleDetailRequest, context: ReadLoadContext<AssortmentStaffRecordServices>) =>
-      readAssortmentStaffRecord(input.ref, context),
-  },
-  (transaction) => Effect.succeed({ transaction }),
+  { load: readStableRuleDetail },
+  (transaction, scope) =>
+    Effect.succeed({ resolve: assortmentConfigurationReadSourceForScope(transaction, scope).resolve }),
 );

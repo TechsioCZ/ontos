@@ -8,6 +8,7 @@ import {
 } from '../../shared/apis/rule-revision-detail.ts';
 import type { RuleRevisionDetailRequest } from '../../shared/apis/rule-revision-detail.ts';
 import { readAssortmentStaffRecord } from '../services/assortment-staff-record-read.ts';
+import { assortmentConfigurationReadSourceForScope } from '../services/governed-configuration-read.service.ts';
 import type { AssortmentStaffRecordServices } from '../services/assortment-staff-record-read.ts';
 
 /** The staff detail read of one Assortment Rule Revision (`readAssortmentStaffRecord`). */
@@ -18,6 +19,13 @@ const ruleRevisionDetailEntrypoint = defineTenantModuleEntrypoint({
   entrypointKey: 'commerce.assortment.api.rule-revision-detail',
   moduleKey: 'commerce.assortment',
   role: 'api',
+});
+
+export const readRuleRevisionDetail = Effect.fn('RuleRevisionDetailRead.read')(function* readRuleRevisionDetail(
+  input: RuleRevisionDetailRequest,
+  context: ReadLoadContext<AssortmentStaffRecordServices>,
+) {
+  return yield* readAssortmentStaffRecord(input.ref, context);
 });
 
 export const ruleRevisionDetailRead = defineRead(
@@ -44,9 +52,7 @@ export const ruleRevisionDetailRead = defineRead(
     resultSchema: RuleRevisionDetailResponseSchema,
     schemaVersion: '1',
   },
-  {
-    load: (input: RuleRevisionDetailRequest, context: ReadLoadContext<AssortmentStaffRecordServices>) =>
-      readAssortmentStaffRecord(input.ref, context),
-  },
-  (transaction) => Effect.succeed({ transaction }),
+  { load: readRuleRevisionDetail },
+  (transaction, scope) =>
+    Effect.succeed({ resolve: assortmentConfigurationReadSourceForScope(transaction, scope).resolve }),
 );

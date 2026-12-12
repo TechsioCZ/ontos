@@ -1,12 +1,12 @@
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
-import type { ReadLoadContext, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ReadLoadContext } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 
 import type {
   AssortmentConfigurationRequest,
   AssortmentConfigurationResponse,
 } from '../../shared/domain/governed-read-contracts.ts';
-import { assortmentConfigurationReadSourceForScope } from './governed-configuration-read.service.ts';
+import type { assortmentConfigurationReadSourceForScope } from './governed-configuration-read.service.ts';
 
 /*
  * The staff detail reads of the Assortment records (`commerce.assortment.<record>.read`): a staff member holding the
@@ -17,7 +17,7 @@ import { assortmentConfigurationReadSourceForScope } from './governed-configurat
  */
 
 export interface AssortmentStaffRecordServices {
-  readonly transaction: ScopedTransactionExecutor;
+  readonly resolve: ReturnType<typeof assortmentConfigurationReadSourceForScope>['resolve'];
 }
 
 type Configuration = AssortmentConfigurationResponse['configuration'];
@@ -58,9 +58,7 @@ export const readAssortmentStaffRecord = Effect.fn('AssortmentStaffRecord.read')
   if (resource.tenantId !== scope.tenantId || scope.legalEntityId === undefined) {
     return yield* notFound();
   }
-  const response = yield* assortmentConfigurationReadSourceForScope(context.services.transaction, scope)
-    .resolve(resource, scope)
-    .pipe(Effect.mapError(unavailable));
+  const response = yield* context.services.resolve(resource, scope).pipe(Effect.mapError(unavailable));
   if (!assortmentStaffRecordCurrent(response.configuration, yield* DateTime.now)) {
     return yield* notFound();
   }
