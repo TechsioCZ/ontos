@@ -132,6 +132,7 @@ it('retains global options and applies production severity overrides', () => {
         'verticals/*/api/index.ts',
         'packages/core-runtime/src/outbox/process.ts',
         'packages/shared-contracts/src/page-data.ts',
+        'packages/shared-contracts/tooling/modern-config.ts',
       ],
     },
   ]);

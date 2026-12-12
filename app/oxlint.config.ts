@@ -1137,12 +1137,6 @@ export default defineConfig({
       rules: { 'perfectionist/sort-objects': 'off' },
     },
     {
-      // The demo-only exception sections (owner approvals, staged reads, owner-declared Search) are appended
-      // after main's helpers as marked blocks; main's proofs call into them, so definition order cannot follow use.
-      files: ['scripts/generated-governed-http-boundary.mts'],
-      rules: { 'eslint/no-use-before-define': 'off' },
-    },
-    {
       // The scripted driver rows are positional, in the exact real Drizzle table projection order;
       // alphabetizing them would stop the fixture from proving the physical column contract.
       files: ['packages/core-runtime/tests/unit/search-evidence-codec.test.ts'],
