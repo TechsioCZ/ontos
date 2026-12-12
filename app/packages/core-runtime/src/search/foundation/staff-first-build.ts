@@ -244,17 +244,20 @@ const backfillCompanyFrom = Effect.fn('CoreSearchStaffFirstBuild.backfillCompany
   }
 });
 
-/** The tenant's legal entities, in id order, read in the tenant-wide session of the build. */
-const tenantCompanies = <Entry, ReadFailure, WriteFailure>(
-  run: StaffOwnerFirstBuildRun<Entry, ReadFailure, WriteFailure>,
-) =>
-  staffFirstBuildTransaction(run.scope, (transaction) =>
+/** The legal entities of the tenant of the tenant-wide first-build `scope`, in id order. */
+export const staffFirstBuildCompanies = (scope: OperationalScope) =>
+  staffFirstBuildTransaction(scope, (transaction) =>
     transaction
       .select({ legalEntityId: legalEntities.legalEntityId })
       .from(legalEntities)
-      .where(eq(legalEntities.tenantId, run.scope.tenantId))
+      .where(eq(legalEntities.tenantId, scope.tenantId))
       .orderBy(asc(legalEntities.legalEntityId)),
   );
+
+/** The tenant's legal entities, in id order, read in the tenant-wide session of the build. */
+const tenantCompanies = <Entry, ReadFailure, WriteFailure>(
+  run: StaffOwnerFirstBuildRun<Entry, ReadFailure, WriteFailure>,
+) => staffFirstBuildCompanies(run.scope);
 
 /** Backfills every company's records into the rebuild epoch, company by company. */
 const backfillCompanies = <Entry, ReadFailure, WriteFailure>(

@@ -740,6 +740,7 @@ const staffCorpus = Effect.fn('staffCorpus')(function* staffCorpus(
   const writer = corpus.writer(moduleId);
   const received: CoreSearchStaffEntryWriteInput[] = [];
   const port: CoreSearchStaffWriterService = {
+    alias: writer.alias,
     changeEpoch: writer.changeEpoch,
     write: (input, writeScope) =>
       Effect.suspend(() => {
@@ -1484,6 +1485,18 @@ const ownerVisibilityOf = (slotEntry: string | undefined): IndexContributionScaf
   return sqlFunction === undefined ? undefined : { sqlFunction };
 };
 
+/** The related units of a writer, by relation name, as its generated `<name>StaffIndexRelated` constant names them. */
+const relationsOf = (writer: string): IndexContributionScaffoldConfig['relations'] =>
+  [
+    ...writer.matchAll(
+      /^ {2}(?<name>\w+): \{ moduleId: '(?<moduleId>[^']+)', resourceType: '(?<resourceType>[^']+)', writerModuleKey: '[^']+' \},$/gmu,
+    ),
+  ].map(({ groups }) => ({
+    moduleId: groups?.['moduleId'] ?? '',
+    name: (groups?.['name'] ?? '').replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`),
+    resourceType: groups?.['resourceType'] ?? '',
+  }));
+
 const DERIVED_DIMENSIONS: ReadonlySet<string> = new Set([
   LEGAL_ENTITY_DIMENSION,
   RECORD_KEY_DIMENSION,
@@ -1565,6 +1578,7 @@ const ownerConfig = (owner: string, name: string) =>
       listAccess: registered.dimensions.filter(isListAccessColumn),
       name,
       otherDimensions: registered.dimensions.filter((dimension) => !DERIVED_DIMENSIONS.has(dimension)),
+      relations: relationsOf(writer),
       repeated,
       // A resource slug has no dot: the unit's resource type ends with it.
       resource: resourceType.slice(resourceType.lastIndexOf('.') + 1),

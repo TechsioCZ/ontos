@@ -855,6 +855,32 @@ export const coreSearchStaffRelatedRef = ({ recordKey, unit }: CoreSearchStaffRe
   `${coreSearchStaffUnitKey(unit)}\u001F${recordKey}`;
 
 /**
+ * The alias keys of a unit's records: another key a related entry may name a record by (a Counterparty names its
+ * Party), written by the unit's own writer in the transaction that establishes the key. `aliases` names (alias key,
+ * record key) pairs, each alias key once; `moved` re-points every alias of one record key to another (a merged record);
+ * `complete` records that every alias of the unit's current owner data is written (its first build). The answer says
+ * whether the unit's aliases are complete.
+ */
+export const CoreSearchStaffAliasWriteSchema = Schema.Struct({
+  aliases: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ aliasKey: RecordKeySchema.check(storable), recordKey: RecordKeySchema.check(storable) }),
+    ).check(Schema.isMaxLength(1000)),
+  ),
+  complete: Schema.optionalKey(Schema.Boolean),
+  moved: Schema.optionalKey(
+    Schema.Struct({ from: RecordKeySchema.check(storable), to: RecordKeySchema.check(storable) }),
+  ),
+  unit: CoreSearchStaffUnitSchema,
+});
+export type CoreSearchStaffAliasWriteInput = typeof CoreSearchStaffAliasWriteSchema.Encoded;
+
+/** Whether a unit's aliases are complete after an alias write. */
+export interface CoreSearchStaffAliasWriteResult {
+  readonly complete: boolean;
+}
+
+/**
  * The visibility columns an owner writes with its entry, in one commit with its facts.
  * `legalEntityId` is the record's one canonical legal entity; it is absent for a record without one.
  * Its presence must fit the unit's company scope (`coreSearchStaffLegalEntityFits`).

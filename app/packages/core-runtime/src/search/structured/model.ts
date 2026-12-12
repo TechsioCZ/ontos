@@ -311,6 +311,11 @@ export interface StructuredIndexDocument {
 }
 export interface StructuredScopeSnapshot {
   readonly activeRevision: string;
+  /**
+   * The alias keys of a staff corpus's records, by unit key and record key: a related entry that names an alias
+   * (`coreSearchStaffRelatedRef` of the unit and the alias key) names the record's entry.
+   */
+  readonly aliases?: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
   /** Sorted by `resourceId` in `compareCoreSearchText` order. */
   readonly documents: readonly StructuredIndexDocument[];
   readonly invalidationRevision: string;

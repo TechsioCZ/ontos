@@ -241,15 +241,20 @@ const ownLeafBits = (document: StructuredIndexDocument, compiled: CompiledStruct
 const populationLeafBits = (
   population: readonly StructuredIndexDocument[],
   compiled: CompiledStructuredQuery,
+  aliases: StructuredScopeSnapshot['aliases'],
 ): ReadonlyMap<StructuredIndexDocument, readonly boolean[]> => {
   const own = new Map(population.map((document) => [document, ownLeafBits(document, compiled)] as const));
+  // A document is named by its own record key and by every alias key of its record.
   const byRef = new Map(
     population.flatMap((document) => {
       const { staff } = document;
       const bits = own.get(document);
-      return staff === undefined || bits === undefined
-        ? []
-        : [[coreSearchStaffRelatedRef({ recordKey: staff.listAccess.recordKey, unit: staff.unit }), bits] as const];
+      if (staff === undefined || bits === undefined) {
+        return [];
+      }
+      const { recordKey } = staff.listAccess;
+      const keys = [recordKey, ...(aliases?.get(coreSearchStaffUnitKey(staff.unit))?.get(recordKey) ?? [])];
+      return keys.map((key) => [coreSearchStaffRelatedRef({ recordKey: key, unit: staff.unit }), bits] as const);
     }),
   );
   return new Map(
@@ -1125,7 +1130,7 @@ export const evaluateStructuredPage = (
     snapshot.visibility === undefined
       ? snapshot.documents
       : coreSearchStaffVisibleDocuments(snapshot.documents, snapshot.visibility, snapshot.profile);
-  const leafBits = populationLeafBits(population, compiled);
+  const leafBits = populationLeafBits(population, compiled, snapshot.aliases);
   const entries = population.map((document) => pathStates(document, compiled, leafBits.get(document)));
   const compare = keyComparison(compiled.order);
   const ranked = entries

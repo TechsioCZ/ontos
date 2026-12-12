@@ -18,6 +18,7 @@ import {
   admitCoreSearchStaffRegistration,
   CORE_SEARCH_STAFF_NO_EPOCH,
   coreSearchDocumentOccurrences,
+  CoreSearchStaffAliasWriteSchema,
   CoreSearchStaffEntryWriteSchema,
   CoreSearchStaffEpochCommandSchema,
   coreSearchStaffAuthorizationDigest,
@@ -31,6 +32,8 @@ import {
 } from '../foundation/contracts.ts';
 import type {
   CoreSearchStaffEntryWrite,
+  CoreSearchStaffAliasWriteInput,
+  CoreSearchStaffAliasWriteResult,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffEpochState,
@@ -1361,6 +1364,7 @@ const STAFF_SCOPE_ID = '1';
 const STAFF_CONSUMER = 'ontos-search';
 const NO_EPOCHS: StaffEpochs = { serving: CORE_SEARCH_STAFF_NO_EPOCH };
 const decodeStaffWrite = Schema.decodeUnknownResult(CoreSearchStaffEntryWriteSchema, ERROR_ON_EXCESS);
+const decodeStaffAliasWrite = Schema.decodeUnknownResult(CoreSearchStaffAliasWriteSchema, ERROR_ON_EXCESS);
 const decodeStaffEpochCommand = Schema.decodeUnknownResult(CoreSearchStaffEpochCommandSchema, ERROR_ON_EXCESS);
 const decodeProjectionDocument = Schema.decodeUnknownResult(CoreSearchProjectionDocumentSchema, ERROR_ON_EXCESS);
 const staffEntryKey = (unitKey: string, epoch: string, resourceId: string): string =>
@@ -1506,6 +1510,9 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
     );
     const epochs = new Map<string, StaffEpochs>();
     const entries = new Map<string, StaffEntry>();
+    /** The alias keys of each unit (by unit key): alias key to record key. */
+    const aliases = new Map<string, Map<string, string>>();
+    const aliasesComplete = new Set<string>();
     let keyIds: ReadonlyMap<string, number> = new Map();
 
     /** A missing or foreign lexicon never degrades to indexing or reading without morphology. */
@@ -1651,6 +1658,53 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       }
     };
 
+    /** One alias write: the pairs, then a move, then completion, as `core.search_structured_staff_alias`. */
+    const applyAlias = (
+      aliasInput: CoreSearchStaffAliasWriteInput,
+      scope: OperationalScope,
+      deployment: WriterDeployment,
+    ) =>
+      Result.gen(function* applyStaffAlias() {
+        const write = yield* decodeStaffAliasWrite(aliasInput).pipe(
+          Result.mapError(() => invalid('Core Search staff alias write is invalid')),
+        );
+        const pairs = write.aliases ?? [];
+        if (new Set(pairs.map(({ aliasKey }) => aliasKey)).size !== pairs.length) {
+          return yield* Result.fail(invalid('Core Search staff alias write names an alias key twice'));
+        }
+        const { unitKey } = yield* admitUnit(write.unit, scope, deployment);
+        const unitAliases = aliases.get(unitKey) ?? new Map<string, string>();
+        aliases.set(unitKey, unitAliases);
+        for (const { aliasKey, recordKey } of pairs) {
+          unitAliases.set(aliasKey, recordKey);
+        }
+        const { moved } = write;
+        if (moved !== undefined) {
+          for (const [aliasKey, recordKey] of unitAliases) {
+            if (recordKey === moved.from) {
+              unitAliases.set(aliasKey, moved.to);
+            }
+          }
+        }
+        if (write.complete === true) {
+          aliasesComplete.add(unitKey);
+        }
+        const result: CoreSearchStaffAliasWriteResult = { complete: aliasesComplete.has(unitKey) };
+        return result;
+      });
+
+    /** The alias keys of every unit by record key, as the page statement reads them. */
+    const aliasIndex = (): ReadonlyMap<string, ReadonlyMap<string, readonly string[]>> =>
+      new Map(
+        [...aliases].map(([unitKey, unitAliases]) => {
+          const byRecord = new Map<string, string[]>();
+          for (const [aliasKey, recordKey] of unitAliases) {
+            byRecord.set(recordKey, [...(byRecord.get(recordKey) ?? []), aliasKey]);
+          }
+          return [unitKey, byRecord] as const;
+        }),
+      );
+
     const applyWrite = (
       writeInput: CoreSearchStaffEntryWriteInput,
       scope: OperationalScope,
@@ -1779,6 +1833,8 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       };
       return Object.freeze({
         // The sequence advances exactly when a begin opened its next value.
+        alias: (aliasInput, scope) =>
+          Effect.suspend(() => Effect.fromResult(applyAlias(aliasInput, scope, deployment))),
         changeEpoch: (commandInput, scope) =>
           Ref.modify(staffEpochSequence, (last) => {
             const applied = applyEpochCommand(commandInput, scope, deployment, last + 1n);
@@ -1883,6 +1939,7 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           evaluateStructuredPage(
             {
               activeRevision: CORE_SEARCH_STAFF_NO_EPOCH,
+              aliases: aliasIndex(),
               documents,
               invalidationRevision: CORE_SEARCH_STAFF_NO_EPOCH,
               profile,

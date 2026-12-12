@@ -17,6 +17,11 @@ export const orderStaffIndexUnit = {
   writerModuleKey: 'commerce.order',
 } as const;
 
+/** The units of other owners an entry of the unit may be related to, by relation. */
+export const orderStaffIndexRelated = {
+  buyer: { moduleId: 'party.registry', resourceType: 'party.registry.party', writerModuleKey: 'party.registry' },
+} as const;
+
 type StaffIndexUpsert = Extract<CoreSearchStaffEntryWriteInput, { readonly kind: 'upsert' }>;
 type StaffIndexStructured = StaffIndexUpsert['structured'];
 
@@ -65,6 +70,11 @@ export interface OrderStaffIndexEntry {
   readonly legalEntityId: string;
   readonly listAccess: {
     readonly recordKey: string;
+  };
+  /** The record key of each related entry: the entry also matches what an admitted related entry matches. */
+  readonly related?: {
+    /** A record of `party.registry.party`. */
+    readonly buyer?: string | undefined;
   };
   readonly resourceId: string;
   /** The owner's own revision of the record, when it keeps one. */
@@ -209,9 +219,15 @@ const orderStaffIndexUpsert = (entry: OrderStaffIndexEntry) => {
         version,
       };
       const revised = entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
-      return entry.expiresAtEpochMillis === undefined
-        ? revised
-        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
+      const expiring =
+        entry.expiresAtEpochMillis === undefined
+          ? revised
+          : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
+      const related =
+        entry.related?.buyer === undefined
+          ? []
+          : [{ recordKey: entry.related.buyer, unit: orderStaffIndexRelated.buyer }];
+      return related.length === 0 ? expiring : { ...expiring, columns: { ...expiring.columns, related } };
     },
   );
 };
