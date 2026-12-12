@@ -22,7 +22,7 @@ import type {
 } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import { ProductPageRequestSchema } from '../../shared/apis/product-page.ts';
 import type { ProductPageRequest } from '../../shared/apis/product-page.ts';
-import { ProductDetailRequestSchema } from '../../shared/apis/product-detail.ts';
+import { ProductDetailRequestSchema } from '@app/catalog-selection-contracts/product-detail';
 import { CatalogLocaleSchema } from '../../shared/domain/product-descriptive-facts.ts';
 import { CatalogMediaAssignmentSchema, selectCatalogMediaSet } from '../../shared/domain/catalog-media-assignment.ts';
 import { ProductSchema } from '../../shared/domain/product.ts';

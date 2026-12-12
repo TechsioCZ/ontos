@@ -18,7 +18,18 @@ import { CatalogMediaCurrentResponseSchema } from './catalog-media-current.ts';
 import { CatalogSourceProductPageRequestSchema } from './catalog-source-product-page.ts';
 import { ListRecordedVariantsResponseSchema } from './list-recorded-variants.ts';
 import { ProductCategoryClassificationResponseSchema } from './product-category-classification.ts';
-import { ProductDetailLocalizedSchema, ProductDetailRequestSchema } from './product-detail.ts';
+import { StoredCatalogLocaleSchema } from '../domain/product-descriptive-facts.ts';
+
+/** A Product's or Variant's text in the requested locale, or that it has none there; its revision is listed beside it. */
+const ProductPageLocalizedSchema = Schema.Union([
+  Schema.Struct({
+    description: Schema.optionalKey(Schema.String),
+    kind: Schema.Literal('PRESENT'),
+    locale: StoredCatalogLocaleSchema,
+    name: ProductNameSchema,
+  }),
+  Schema.Struct({ kind: Schema.Literal('MISSING_TRANSLATION'), requestedLocale: StoredCatalogLocaleSchema }),
+]);
 
 /**
  * One page of the trusted Tenant's Products in the requested lifecycle states, ordered by their name in
@@ -39,7 +50,7 @@ export const ProductPageRequestSchema = Schema.Struct({
     ),
   ),
   limit: CatalogSourceProductPageRequestSchema.fields.limit,
-  locale: ProductDetailRequestSchema.fields.locale,
+  locale: StoredCatalogLocaleSchema,
   offset: CatalogSourceProductPageRequestSchema.fields.offset,
   search: CatalogSourceProductPageRequestSchema.fields.search,
 });
@@ -53,7 +64,7 @@ const RecordedVariantSchema = ListRecordedVariantsResponseSchema.fields.variants
  */
 const ProductPageVariantSchema = Schema.Struct({
   lifecycle: ProductVariantLifecycleSchema,
-  localized: ProductDetailLocalizedSchema,
+  localized: ProductPageLocalizedSchema,
   /** The revision of the Variant's own text in the requested locale (0 when it has none), for staff edits. */
   localizedRevision: Schema.optionalKey(Schema.Int),
   options: RecordedVariantSchema.fields.values,
@@ -73,7 +84,7 @@ const ProductPageVariantSchema = Schema.Struct({
 const ProductPageItemSchema = Schema.Struct({
   categories: ProductCategoryClassificationResponseSchema.fields.categoryNames,
   lifecycle: ProductLifecycleSchema,
-  localized: ProductDetailLocalizedSchema,
+  localized: ProductPageLocalizedSchema,
   /** The revision of the Product's own text in the requested locale (0 when it has none), for staff edits. */
   localizedRevision: Schema.optionalKey(Schema.Int),
   media: CatalogMediaCurrentResponseSchema.fields.ordered,

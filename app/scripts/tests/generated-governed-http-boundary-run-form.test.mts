@@ -3,12 +3,11 @@ import path from 'node:path';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { hasCompleteGeneratedModuleApiSeam, readSdkFormViolations } from '../generated-governed-http-boundary.mts';
 import {
-  hasCompleteGeneratedModuleApiSeam,
   hasOwnerActionApprovalPublication,
   inspectOwnerActionApprovalMount,
-  readSdkFormViolations,
-} from '../generated-governed-http-boundary.mts';
+} from '../owner-action-approval-boundary.mts';
 import {
   PRICING_SHARED_API_PATH,
   readPricingSourceTree,
@@ -423,11 +422,7 @@ describe('the read SDK form inside the generated module API seam', () => {
       const substituted = absentHandler.replace(marker, `  ${foreignLayer},\n${marker}`);
       withoutApprovals.set(handlerFile, substituted);
       expect(
-        inspectOwnerActionApprovalMount(withoutApprovals.get(PRICING_SHARED_API_PATH) ?? '', substituted, 'pricing', {
-          ownerPath: owner,
-          rootFile: handlerFile,
-          sources: withoutApprovals,
-        }).kind,
+        inspectOwnerActionApprovalMount(withoutApprovals.get(PRICING_SHARED_API_PATH) ?? '', substituted).kind,
       ).toBe('absent');
       expect(hasOwnerActionApprovalPublication(withoutApprovals, PRICING_SHARED_API_PATH)).toBe(true);
       const rejected = seam(withoutApprovals);
