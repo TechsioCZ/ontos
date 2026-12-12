@@ -92,6 +92,7 @@ it.effect('projects a bounded display title and keeps even a very long name sear
       scope,
     ).pipe(
       Effect.provideService(CoreSearchStaffWriter, {
+        alias: () => Effect.die('no staff alias is written here'),
         changeEpoch: () => Effect.die('Unexpected epoch change'),
         write: (input) =>
           Effect.sync(() => {

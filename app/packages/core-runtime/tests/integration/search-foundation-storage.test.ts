@@ -116,6 +116,7 @@ const STAFF_ROUTINES = [
   'core.search_structured_staff_keys(uuid, bigint, text, text, text, text, jsonb)',
   'core.search_structured_staff_prepare(uuid, bigint, text, text, text, text, text, bigint, text, bigint, text, uuid)',
   'core.search_structured_staff_write(uuid, bigint, text, text, text, text, bigint, text, bigint, uuid, jsonb)',
+  'core.search_structured_staff_alias(uuid, bigint, text, text, text, text, text[], text[], text, text, boolean)',
 ] as const;
 /** The routines only the staff routines call, as the table owner. */
 const INTERNAL_STAFF_ROUTINES = [

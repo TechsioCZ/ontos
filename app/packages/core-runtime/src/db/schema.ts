@@ -1638,6 +1638,11 @@ export const searchStructuredUnits = enableCoreGovernedRls(
       generationKey: text('generation_key').notNull(),
       registrationFingerprint: text('registration_fingerprint').notNull(),
       legalEntityScope: text('legal_entity_scope').notNull(),
+      /**
+       * Every alias key of the unit's current owner data is written (`search_structured_staff_aliases`): set by
+       * the owner's first alias build through `core.search_structured_staff_alias`; a new incarnation starts without.
+       */
+      aliasesComplete: boolean('aliases_complete').default(false).notNull(),
       createdAt: createdAt(),
       /** Always `staff`; declared last because it is computed. */
       corpusKind: text('corpus_kind')
@@ -1676,6 +1681,50 @@ export const searchStructuredUnits = enableCoreGovernedRls(
       ...structuredSearchPolicies('search_structured_units', {
         delete: structuredTenantPredicate(table.tenantId),
         insert: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.servingEpoch} = 0 and ${table.buildingEpoch} is null`,
+        select: structuredTenantPredicate(table.tenantId),
+      }),
+    ],
+  ),
+);
+
+/**
+ * The alias keys of a staff unit's records: another key a related entry may name a record by (a Counterparty its
+ * Party), with the record key it stands for. Written only by `core.search_structured_staff_alias` under the unit's
+ * writer admission, in the owner transaction that establishes the key; a merged record's aliases are moved to the
+ * record it was merged into. Aliases belong to the unit, not to an epoch, and go with its incarnation. The staff page
+ * statement reads them to find an entry through a related entry named by an alias.
+ */
+export const searchStructuredStaffAliases = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_staff_aliases',
+    {
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      unitId: integer('unit_id').notNull(),
+      aliasKey: text('alias_key').notNull(),
+      recordKey: text('record_key').notNull(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_staff_aliases_pk',
+        columns: [table.tenantId, table.scopeId, table.unitId, table.aliasKey],
+      }),
+      index('core_search_structured_staff_aliases_record_idx').on(
+        table.tenantId,
+        table.scopeId,
+        table.unitId,
+        table.recordKey,
+      ),
+      foreignKey({
+        columns: [table.tenantId, table.scopeId, table.unitId],
+        foreignColumns: [searchStructuredUnits.tenantId, searchStructuredUnits.scopeId, searchStructuredUnits.unitId],
+        name: 'core_search_structured_staff_aliases_unit_fk',
+      }).onDelete('cascade'),
+      check(
+        'core_search_structured_staff_aliases_keys_ck',
+        sql`length(${table.aliasKey}) between 1 and 500 and length(${table.recordKey}) between 1 and 500`,
+      ),
+      ...structuredSearchPolicies('search_structured_staff_aliases', {
         select: structuredTenantPredicate(table.tenantId),
       }),
     ],
@@ -2971,6 +3020,7 @@ export const CORE_TABLE_INVENTORY = [
   'search_structured_typo_terms',
   'search_structured_units',
   'search_structured_staff_versions',
+  'search_structured_staff_aliases',
   'search_structured_text_segments',
   'search_structured_occurrences',
   'search_structured_value_summaries',
@@ -3017,6 +3067,7 @@ export const coreDatabaseSchema = {
   searchStructuredTypoTerms,
   searchStructuredUnits,
   searchStructuredStaffVersions,
+  searchStructuredStaffAliases,
   searchStructuredTextSegments,
   searchStructuredOccurrences,
   searchStructuredValueSummaries,
@@ -3071,6 +3122,7 @@ export const CORE_TABLES = [
   searchStructuredTypoTerms,
   searchStructuredUnits,
   searchStructuredStaffVersions,
+  searchStructuredStaffAliases,
   searchStructuredTextSegments,
   searchStructuredOccurrences,
   searchStructuredValueSummaries,
