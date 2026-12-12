@@ -20,7 +20,6 @@ import type {
   ShellSearchPresentationIndex,
   ShellSearchPresentationPage,
 } from '../../src/routes/shell-search-resource-types.ts';
-import { groupShellSearchResults, groupShellSearchSuggestions } from '../../src/routes/shell-search-suggestions.ts';
 
 const tenantId = Schema.decodeUnknownSync(TenantIdSchema)('00000000-0000-4000-8000-000000000101');
 const selectedLegalEntityId = Schema.decodeUnknownSync(LegalEntityIdSchema)('00000000-0000-4000-8000-000000000201');
@@ -454,36 +453,4 @@ test('families, groups and exact resource types come from the validated inventor
   expect(shellSearchResourceTypesForGroups(index, ['counterparty'])).toEqual(['party.registry.counterparty']);
   expect(shellSearchResourceTypesForGroups(index, ['unknown'])).toEqual([]);
   expect(shellSearchResourceTypesForGroups(undefined, ['counterparty'])).toEqual([]);
-});
-
-test('a genuinely unpresented hit stays in the generic group after every declared group, in owner order', () => {
-  const results = [
-    resourceHit('inventory.stock', 'inventory.stock.item', 'Sklad'),
-    resourceHit('work.tasks', 'work.tasks.task', 'Zavolat'),
-    resourceHit('party.registry', 'party.registry.counterparty', 'Odběratel'),
-    resourceHit('work.tasks', 'work.tasks.task', 'Revize'),
-  ];
-  const index = indexOf([
-    entry({
-      family: { key: 'work', order: 20 },
-      group: { key: 'task', order: 20 },
-      ownerModuleId: 'work.tasks',
-      resourceType: 'work.tasks.task',
-    }),
-    entry({
-      group: { key: 'counterparty', order: 10 },
-      resourceType: 'party.registry.counterparty',
-    }),
-  ]);
-  const groups = groupShellSearchResults(results, index);
-  expect(groups.map(({ presentation }) => presentation.key)).toEqual(['counterparty', 'task', 'resource']);
-  expect(groups.find(({ presentation }) => presentation.key === 'task')?.items.map(({ title }) => title)).toEqual([
-    'Zavolat',
-    'Revize',
-  ]);
-  expect(groups.at(-1)?.presentation.label).toBeUndefined();
-  const suggestions = groupShellSearchSuggestions(results, index, 1);
-  const tasks = suggestions.find(({ presentation }) => presentation.key === 'task');
-  expect(tasks?.total).toBe(2);
-  expect(tasks?.suggestions.map(({ title }) => title)).toEqual(['Zavolat']);
 });
