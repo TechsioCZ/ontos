@@ -12,6 +12,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { loadAdministrativeDatabaseConnection } from '../../packages/core-runtime/src/db/config.ts';
 import { decodeActiveApplicationCompositionSnapshot } from '../active-application-composition.mts';
+import { CLIENT_SEEDS } from '../../verticals/crm/scripts/seed/clients.mts';
 import { salesDemoCustomers } from './data/sales-customers.mts';
 import {
   crmDemoLegalEntityId,
@@ -20,6 +21,7 @@ import {
   demoTenantId,
   rentalDemoLegalEntityId,
 } from './fixture-ids.mts';
+import { opportunities } from './sales-plan.mts';
 
 const app = fileURLToPath(new URL('../..', import.meta.url));
 const loopback = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -129,7 +131,7 @@ const baselineProbes: readonly BaselineProbe[] = [
   },
   {
     column: 'state',
-    fixture: { opportunities: [{ id: demoId('opportunity', 'o01') }] },
+    fixture: { opportunities: [{ title: opportunities[0]?.title ?? '' }] },
     owner: 'sales-pipeline',
     schema: 'demo_sales_pipeline',
     table: 'sales_pipeline_states',
@@ -143,7 +145,7 @@ const baselineProbes: readonly BaselineProbe[] = [
   },
   {
     column: 'state',
-    fixture: { clients: { items: [{ id: demoId('crm.client', 'pekarna-mala') }] } },
+    fixture: { clients: { items: [{ name: CLIENT_SEEDS[0]?.name ?? '' }] } },
     legalEntityId: crmDemoLegalEntityId,
     owner: 'crm',
     schema: 'demo_crm',

@@ -755,12 +755,12 @@ it.effect('imports current-month orders through the native CRM reducer and creat
       ...initialCrmState,
       clients: {
         ...initialCrmState.clients,
-        items: [...new Set(rentalCrmOrderPlan(asOf).map((order) => order.clientId))].map((id) => ({
+        items: [...new Set(rentalCrmOrderPlan(asOf).map((order) => order.client))].map((name) => ({
           createdAt: now,
           createdBy: 'seed-test',
-          id,
+          id: demoId('crm.client', name),
           kind: 'organization',
-          name: 'Nájemce',
+          name,
           status: 'active',
           updatedAt: now,
         })),

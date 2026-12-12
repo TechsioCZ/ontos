@@ -1,5 +1,4 @@
 import { rentalDemoBrandProfiles } from '../../packages/core-runtime/src/install/demo-rental-brand-profiles.ts';
-import { rentalDemoCompany } from '../../packages/core-runtime/src/install/demo-company-profiles.ts';
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
 import { CoreSearchProjectionDocumentSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
@@ -7,7 +6,6 @@ import { PropertyStateSchema } from '@app/property-portfolio/contracts/records';
 import { OccupancyStateSchema } from '@app/property-leasing/contracts/records';
 import { AgreementsStateSchema } from '@app/legal-agreements/contracts/records';
 import { WorkStateSchema } from '@app/work-tasks/contracts/records';
-import { RelationshipsStateSchema } from '@app/crm-activities/contracts/records';
 import { FinanceStateSchema } from '@app/finance-billing/contracts/records';
 
 const operationsDisplayName = 'Provoz Nájempark';
@@ -48,17 +46,12 @@ const fixtureCounterpartyResourceType = 'party.registry.counterparty';
 const fixturePropertyPortfolio = 'property.portfolio';
 const fixtureLegalAgreements = 'legal.agreements';
 const fixtureFinanceBilling = 'finance.billing';
-const fixtureActivityFollowup = 'activity.followup';
 const fixture20260101 = '2026-01-01';
 const fixture20261015 = '2026-10-15';
-const fixtureCrmActivities = 'crm.activities';
 const fixtureFinancialPlanEntry = 'financial-plan-entry';
 const fixtureIds = {
-  'activity.completed': '76000000-0000-4000-8000-000000000036',
-  'activity.external': '76000000-0000-4000-8000-000000000038',
   'counterparty.golden': '76000000-0000-4000-8000-000000000017',
   'document.b201.lease': '76000000-0000-4000-8000-000000000026',
-  [fixtureActivityFollowup]: '76000000-0000-4000-8000-000000000037',
   [fixtureAssetParkovaHvac01]: '76000000-0000-4000-8000-000000000008',
   [fixtureContractA102Lease]: '76000000-0000-4000-8000-000000000023',
   [fixtureContractB201Lease]: '76000000-0000-4000-8000-000000000024',
@@ -449,45 +442,38 @@ const workState = {
     },
   ],
 };
-const relationshipsState = {
-  activities: [
-    {
-      contextRefs: [],
-      counterpartyRef: cp(fixtureCounterpartyA102),
-      createdAt: demoTimestamp,
-      kind: 'CALL',
-      occurredAt: demoTimestamp,
-      ownerPrincipalRef: principal(demoAccounts[1].principalId),
-      partyRef: party(fixtureCustomerA102Tenant),
-      ref: demoRef(fixtureCrmActivities, 'activity', 'activity.completed'),
-      summary: 'Nájem A102 potvrzen',
-    },
-    {
-      contextRefs: [],
-      counterpartyRef: cp(fixtureCounterpartyB201),
-      createdAt: demoTimestamp,
-      followUpTaskRef: task(fixtureTaskB201Renewal),
-      kind: 'EMAIL',
-      occurredAt: demoTimestamp,
-      ownerPrincipalRef: principal(demoAccounts[1].principalId),
-      partyRef: party(fixtureCustomerB201Tenant),
-      ref: demoRef(fixtureCrmActivities, 'activity', fixtureActivityFollowup),
-      summary: 'Připravit prodloužení B201',
-    },
-    {
-      contextRefs: [],
-      counterpartyRef: cp(fixtureCounterpartyB201),
-      createdAt: demoTimestamp,
-      followUpTaskRef: task(fixtureTaskExternalAgentAssigned),
-      kind: 'NOTE',
-      occurredAt: demoTimestamp,
-      ownerPrincipalRef: principal(demoAccounts[3].principalId),
-      partyRef: party(fixtureCustomerB201Tenant),
-      ref: demoRef(fixtureCrmActivities, 'activity', 'activity.external'),
-      summary: 'Přiřazená návštěva B201',
-    },
-  ],
-};
+/**
+ * The Nájempark Activities: scripts/demo/seed-crm-demo.mts records each through the Activities' own Action as
+ * operations@ (the Activity's owner may be another company person), so each is indexed for staff search with its write.
+ */
+export const demoActivitySeeds = [
+  {
+    counterpartyRef: cp(fixtureCounterpartyA102),
+    kind: 'CALL',
+    occurredAt: demoTimestamp,
+    ownerPrincipalRef: principal(demoAccounts[1].principalId),
+    partyRef: party(fixtureCustomerA102Tenant),
+    summary: 'Nájem A102 potvrzen',
+  },
+  {
+    counterpartyRef: cp(fixtureCounterpartyB201),
+    followUpTaskRef: task(fixtureTaskB201Renewal),
+    kind: 'EMAIL',
+    occurredAt: demoTimestamp,
+    ownerPrincipalRef: principal(demoAccounts[1].principalId),
+    partyRef: party(fixtureCustomerB201Tenant),
+    summary: 'Připravit prodloužení B201',
+  },
+  {
+    counterpartyRef: cp(fixtureCounterpartyB201),
+    followUpTaskRef: task(fixtureTaskExternalAgentAssigned),
+    kind: 'NOTE',
+    occurredAt: demoTimestamp,
+    ownerPrincipalRef: principal(demoAccounts[3].principalId),
+    partyRef: party(fixtureCustomerB201Tenant),
+    summary: 'Přiřazená návštěva B201',
+  },
+] as const;
 const invoiceRows = [
   {
     accountingSyncState: 'SYNCED',
@@ -598,7 +584,6 @@ const financeState = {
   }),
 };
 export const demoOwnerStates = {
-  'crm-activities': relationshipsState,
   'finance-billing': financeState,
   'legal-agreements': agreementsState,
   'property-leasing': occupancyState,
@@ -608,18 +593,14 @@ export const demoOwnerStates = {
 
 // The operator serializes wire snapshots through each owner's published read contract.
 const DemoOwnerStatesSchema = Schema.Struct({
-  'crm-activities': Schema.toEncoded(RelationshipsStateSchema),
   'finance-billing': Schema.toEncoded(FinanceStateSchema),
   'legal-agreements': Schema.toEncoded(AgreementsStateSchema),
   'property-leasing': Schema.toEncoded(OccupancyStateSchema),
   'property-portfolio': Schema.toEncoded(PropertyStateSchema),
   'work-tasks': Schema.toEncoded(WorkStateSchema),
 });
-const encodeOwnerFixture = <S extends Schema.Top>(
-  schema: S,
-  state: S['Encoded'],
-  legalEntityId: typeof demoLegalEntityId | typeof rentalDemoCompany.legalEntityId = demoLegalEntityId,
-) => {
+const encodeOwnerFixture = <S extends Schema.Top>(schema: S, state: S['Encoded']) => {
+  const legalEntityId = demoLegalEntityId;
   const fixtureSchema = Schema.Struct({
     legalEntityId: Schema.Literal(legalEntityId),
     state: Schema.toEncoded(schema),
@@ -649,18 +630,6 @@ export const demoOwnerPorts = Effect.gen(function* serializeOwnerFixtures() {
     {
       encodedFixture: yield* encodeOwnerFixture(PropertyStateSchema, states['property-portfolio']),
       script: 'verticals/property-portfolio/scripts/reset-demo.mts',
-    },
-    {
-      encodedFixture: yield* encodeOwnerFixture(RelationshipsStateSchema, states['crm-activities']),
-      script: 'verticals/crm-activities/scripts/reset-demo.mts',
-    },
-    {
-      encodedFixture: yield* encodeOwnerFixture(
-        RelationshipsStateSchema,
-        { activities: [] },
-        rentalDemoCompany.legalEntityId,
-      ),
-      script: 'verticals/crm-activities/scripts/reset-demo.mts',
     },
     {
       encodedFixture: yield* encodeOwnerFixture(WorkStateSchema, states['work-tasks']),
