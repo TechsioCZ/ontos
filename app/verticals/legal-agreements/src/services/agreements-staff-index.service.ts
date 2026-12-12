@@ -22,7 +22,7 @@ import {
   upsertDocumentStaffIndexEntry,
 } from '../search/document.staff-index.ts';
 import type { DocumentStaffIndexContradictoryGrants, DocumentStaffIndexEntry } from '../search/document.staff-index.ts';
-import { persistenceService } from './persistence.service.ts';
+import { loadAgreementsState } from './persistence.service.ts';
 
 /*
  * The Contract and Document units (`legal.agreements.contract|document`) of the OntOS Search staff corpus. Each record
@@ -225,8 +225,10 @@ const companyPage = <Entry extends { readonly resourceId: string }>(
     if (legalEntityId === undefined) {
       return yield* unavailable('A company-scoped first build page needs its company');
     }
-    const persistence = yield* persistenceService(transaction, transaction.scope);
-    const { revision, snapshot } = yield* persistence.load();
+    const { revision, snapshot } = yield* loadAgreementsState(transaction, {
+      legalEntityId,
+      tenantId: transaction.scope.tenantId,
+    });
     return [...entriesOf(snapshot, legalEntityId).values()]
       .filter(({ resourceId }) => afterResourceId === undefined || resourceId > afterResourceId)
       .toSorted((left, right) => (left.resourceId < right.resourceId ? -1 : 1))

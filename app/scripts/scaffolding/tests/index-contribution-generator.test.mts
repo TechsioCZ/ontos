@@ -1489,7 +1489,8 @@ const ownerVisibilityOf = (slotEntry: string | undefined): IndexContributionScaf
 const relationsOf = (writer: string): IndexContributionScaffoldConfig['relations'] =>
   [
     ...writer.matchAll(
-      /^ {2}(?<name>\w+): \{ moduleId: '(?<moduleId>[^']+)', resourceType: '(?<resourceType>[^']+)', writerModuleKey: '[^']+' \},$/gmu,
+      // A relation the formatter wraps over several lines is the same relation.
+      /^ {2}(?<name>\w+): \{\s*moduleId: '(?<moduleId>[^']+)',\s*resourceType: '(?<resourceType>[^']+)',\s*writerModuleKey: '[^']+',?\s*\},$/gmu,
     ),
   ].map(({ groups }) => ({
     moduleId: groups?.['moduleId'] ?? '',
