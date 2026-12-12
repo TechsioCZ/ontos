@@ -58,10 +58,10 @@ const ownerReadCapabilities = {
   ],
   'demo.workforce': [
     'demo.workforce.api-records.read',
+    'demo.workforce.employee.read',
     'demo.workforce.navigation-records.read',
     'demo.workforce.page-records.read',
     'demo.workforce.page-workforce-home.read',
-    'demo.workforce.search-employees.read',
   ],
 } as const;
 const ownerModules = ['demo.merchandise', 'demo.sales-insights', 'demo.tagging', 'demo.workforce'] as const;
