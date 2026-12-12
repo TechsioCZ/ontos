@@ -26,6 +26,8 @@ import {
   TrustedPrincipalContextSchema,
   OntosModuleDeploymentContractSchema,
   makeActiveApplicationCompositionService,
+  DATABASE_POOLS,
+  CoreDatabasePool,
 } from '@app/core-runtime';
 import {
   ActionPermission,
@@ -39,6 +41,7 @@ import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CoreDatabase } from '@app/core-runtime/db/client';
 import { ActionRepository, makeActionRuntime, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
@@ -456,6 +459,7 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
       Layer.succeed(LegalEntityCandidates, candidates),
     );
     const persistence = CorePersistenceLive.pipe(
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
       Layer.provide(
         Layer.effect(
           DatabaseConfig,
@@ -481,7 +485,12 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
       Layer.provide(privacyModuleCallRouteLive),
     );
   }
-  const runtime = makePrivacyApiRuntime(readRuntime, Layer.succeedContext(native.context), redemption);
+  // The Privacy Actions write their staff search entries; this suite's tenant has no provisioned staff corpus.
+  const runtime = makePrivacyApiRuntime(
+    readRuntime,
+    Layer.merge(Layer.succeedContext(native.context), UnrecordedStaffWritersLive),
+    redemption,
+  );
   const handler = yield* Effect.acquireRelease(
     Effect.sync(() =>
       createHttpApiHandler({ api: runtime.api, layer: runtime.layer.pipe(Layer.provide(configuration)) }),
