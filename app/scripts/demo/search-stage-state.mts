@@ -18,9 +18,7 @@ import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
 export const searchStageOwners = [
   'party.registry',
-  'demo.merchandise',
   'work.tasks',
-  'finance.billing',
   'facility.operations',
   'commerce.market-catalog',
   'core.identity',
@@ -31,7 +29,6 @@ export const searchStageOwners = [
 type SearchStageOwner = (typeof searchStageOwners)[number];
 const rebuildTopicWorker = ['search-rebuild-requested', 'rebuild-search'] as const;
 const refreshTopicWorkers = [['search-refresh-requested', 'refresh-search'], rebuildTopicWorker] as const;
-const changedTopicWorkers = [['search-changed', 'project-search'], rebuildTopicWorker] as const;
 
 /** Read-only mirror of owner-local worker registrations, never imports their private implementations.
  * Empty entries are delivery gaps, not hypothetical producers or proof of an empty source.
@@ -49,10 +46,8 @@ const searchStageTopicWorkers = {
     ['people-search-rebuild-requested', 'rebuild-people-search'],
     ['principal-lifecycle-changed', 'project-people-lifecycle-search'],
   ],
-  'demo.merchandise': refreshTopicWorkers,
   'demo.workforce': refreshTopicWorkers,
   'facility.operations': refreshTopicWorkers,
-  'finance.billing': changedTopicWorkers,
   'party.registry': [
     rebuildTopicWorker,
     ['party-created', 'project-party-created-to-search'],

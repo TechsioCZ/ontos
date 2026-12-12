@@ -2,7 +2,7 @@ import { merchandiseRegistration } from '../../vertical.registration.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Layer, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   BOOTSTRAP_MAX_BYTES,
@@ -25,6 +25,7 @@ import {
 } from '../../src/services/playground-catalog-bootstrap.ts';
 import type { BootstrapTransaction } from '../../src/services/playground-catalog-bootstrap.ts';
 import { merchandiseMcpContribution } from '../../shared/mcp/contribution.ts';
+import { unusedStaffWriters } from '../support/staff-search.ts';
 import { approvedBootstrapManifest } from '../fixtures/playground-bootstrap-manifest.ts';
 
 const begin = {
@@ -66,7 +67,7 @@ const port = (state: BootstrapCheckpoint = initial, nonempty = false) => {
   return { snapshot: () => ({ saved, verifications, writes }), transaction };
 };
 
-it.layer(NodeCrypto.layer)('Playground catalog bootstrap', (suite) => {
+it.layer(Layer.mergeAll(NodeCrypto.layer, unusedStaffWriters))('Playground catalog bootstrap', (suite) => {
   suite.effect('pins the frozen snapshot and all 110 bounded batch digests', () =>
     Effect.gen(function* pinnedManifest() {
       expect(yield* bootstrapDigest(approvedBootstrapManifest)).toBe(PLAYGROUND_MANIFEST_DIGEST);

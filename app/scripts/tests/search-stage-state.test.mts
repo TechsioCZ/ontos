@@ -11,9 +11,7 @@ import {
 const owners = {
   core: 'core.identity',
   facility: 'facility.operations',
-  finance: 'finance.billing',
   market: 'commerce.market-catalog',
-  merchandise: 'demo.merchandise',
   party: 'party.registry',
   projects: 'projects.core',
   tasks: 'work.tasks',
@@ -57,14 +55,11 @@ it('mirrors the six registered Market lifecycle/rebuild topic-worker pairs, not 
 });
 
 it('distinguishes actual refresh/rebuild owners from changed/rebuild owners', () => {
-  for (const owner of [owners.merchandise, owners.workforce, owners.tasks, owners.facility]) {
+  for (const owner of [owners.workforce, owners.tasks, owners.facility]) {
     expectTopicWorkers(owner, [refreshTopicWorker, rebuildTopicWorker]);
     expect(searchStageTopics).not.toContain(`${owner}.search-changed.v1`);
   }
-  for (const owner of [owners.finance]) {
-    expectTopicWorkers(owner, [['search-changed', 'project-search'], rebuildTopicWorker]);
-    expect(searchStageTopics).not.toContain(`${owner}.search-refresh-requested.v1`);
-  }
+  expect(searchStageTopics.some((topic) => topic.endsWith('.search-changed.v1'))).toBe(false);
   expect(searchStageTopics).not.toContain('demo.sales-pipeline.opportunity-won.v1');
   expect(searchStageSubscriptions.some(({ workerKey }) => workerKey.includes('draft-invoice'))).toBe(false);
 });
@@ -181,9 +176,7 @@ it.effect('checks mirrored vertical subscriptions against source registrations w
     const fs = yield* FileSystem.FileSystem;
     for (const [owner, vertical] of [
       [owners.party, 'party-registry'],
-      [owners.merchandise, 'merchandise'],
       [owners.tasks, 'work-tasks'],
-      [owners.finance, 'finance-billing'],
       [owners.facility, 'facility-operations'],
       [owners.market, 'commerce-market-catalog'],
       [owners.workforce, 'workforce'],

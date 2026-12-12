@@ -2,12 +2,7 @@
 // registered owner entrypoints, the access gate, the scoped runtime-role transaction and the owner factory. One
 // company holds a catalog; the other never had a head row.
 import { NodeCrypto } from '@effect/platform-node';
-import {
-  CoreSearchProjectionHitSchema,
-  CoreSearchQueryRuntime,
-  defineDatabaseIdentityEnrollment,
-  loadDatabaseConnectionPair,
-} from '@app/core-runtime';
+import { defineDatabaseIdentityEnrollment, loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
@@ -33,8 +28,6 @@ import {
   stockMovements,
 } from '../../src/database/schema.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
-import { ordersRead } from '../../src/search/orders.provider.ts';
-import { productsRead } from '../../src/search/products.provider.ts';
 import { replaceSnapshot, whereScope } from '../../src/services/merchandise-store.ts';
 import type { StoreScope } from '../../src/services/merchandise-store.ts';
 import { persistenceService } from '../../src/services/persistence.service.ts';
@@ -78,38 +71,8 @@ const readRecords = (fixture: Fixture, input: RecordsRequestEncoded) =>
 const staffView: RecordsRequestEncoded = {};
 const storefrontView: RecordsRequestEncoded = { view: { storefront: true, storefrontCatalog: { fields: 'card' } } };
 
-/** A stale Core index hit for a record the company does not hold. */
-const staleHitOf = (company: StoreScope, resource: 'order' | 'product') =>
-  Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
-    archived: false,
-    facets: [],
-    metadata: [],
-    ref: {
-      moduleId: 'demo.merchandise',
-      resourceId: `${company.legalEntityId}.stale-${resource}`,
-      resourceType: `demo.merchandise.${resource}`,
-      tenantId: company.tenantId,
-    },
-    relevance: { score: 1000, version: '1' },
-    selectedLegalEntityId: company.legalEntityId,
-    title: 'Stale',
-  });
-
-/** Runs a search provider with Core's index answering only that stale hit; the owner rematches on its own rows. */
-const withStaleIndex = <A, E, R>(
-  fixture: Fixture,
-  company: StoreScope,
-  resource: 'order' | 'product',
-  read: Effect.Effect<A, E, R>,
-) =>
-  read.pipe(
-    Effect.provide(fixture.layer),
-    Effect.provideService(AccessDecisionGate, gate.accessDecision),
-    Effect.provideService(CoreSearchQueryRuntime, { search: () => Effect.succeed([staleHitOf(company, resource)]) }),
-  );
-
 it.live(
-  'serves records and both search providers through the Core read runtime with and without a catalog head, and the first write creates it',
+  'serves records through the Core read runtime with and without a catalog head, and the first write creates it',
   () =>
     Effect.scoped(
       Effect.gen(function* recordsRuntime() {
@@ -160,22 +123,6 @@ it.live(
           revision: 0,
         });
         expect(yield* admin.select().from(catalogHeads).where(whereScope(catalogHeads, emptyCompany))).toEqual([]);
-        // The Core index still answers a stale hit for the empty company; the provider's current rematch on its rows
-        // (the path that used to require a head) must drop it and answer an empty page, not an unavailable search.
-        const searchInput = { principal: empty.principal, transport: { correlationId: 'merchandise-search-runtime' } };
-        const productHits = yield* withStaleIndex(
-          empty,
-          emptyCompany,
-          'product',
-          empty.runtime.runRead({ ...searchInput, input: { query: 'kava' }, registration: productsRead }),
-        );
-        const orderHits = yield* withStaleIndex(
-          empty,
-          emptyCompany,
-          'order',
-          empty.runtime.runRead({ ...searchInput, input: { query: 'kava' }, registration: ordersRead }),
-        );
-        expect({ orders: orderHits, products: productHits }).toEqual({ orders: [], products: [] });
 
         // The first write, through the owner's persistence in a runtime-role transaction scoped to the empty company,
         // creates the head; the governed read then answers its revision.
