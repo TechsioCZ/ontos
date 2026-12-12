@@ -237,7 +237,7 @@ export const ShellMediaAttachmentContributionSchema = Schema.Struct({
  */
 export const ShellRecordPageSchema = Schema.Union([
   Schema.Struct({
-    pageKey: contributionKey,
+    page: stableKey,
     parameter: Schema.Struct({
       in: Schema.Literals(['path', 'query']),
       name: Schema.String.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*$/u)),
@@ -265,21 +265,21 @@ export const shellRecordPageIssue = (
   if ('none' in recordPage) {
     return undefined;
   }
-  const candidates = pages.filter((page) => page.contributionKey === recordPage.pageKey);
+  const candidates = pages.filter((page) => page.contributionKey === recordPage.page);
   const [page] = candidates;
   if (candidates.length !== 1 || page === undefined) {
-    return `record page ${recordPage.pageKey} is not a page contribution of the module`;
+    return `record page ${recordPage.page} is not a page contribution of the module`;
   }
   const parameters = routeParameterNames(page.routePath);
   const expected = recordPage.parameter.in === 'path' ? [recordPage.parameter.name] : [];
   return parameters.length === expected.length && parameters.every((name, index) => name === expected[index])
     ? undefined
-    : `record page ${recordPage.pageKey} route ${page.routePath} does not take exactly its record parameter`;
+    : `record page ${recordPage.page} route ${page.routePath} does not take exactly its record parameter`;
 };
 
 /** The Shell location (path without the locale, and query) that opens the record on its page; none for an ID the page cannot take. */
 export const shellRecordPageLocation = (
-  recordPage: Extract<ShellRecordPage, { readonly pageKey: string }>,
+  recordPage: Extract<ShellRecordPage, { readonly page: string }>,
   pageRoute: string,
   resourceId: string,
 ): { readonly path: string; readonly search?: Readonly<Record<string, string>> } | undefined => {

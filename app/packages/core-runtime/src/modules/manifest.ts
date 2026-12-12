@@ -1140,6 +1140,16 @@ export const projectOntosStaffSearchHostRegistrations = (
  * Defines the owner-authored contract. Executable values remain direct references in this
  * in-process value and are never part of the serializable deployment contract.
  */
+/** Every declared record page is one page of the module whose route takes exactly the record parameter. */
+const assertRecordPages = (resources: readonly OntosResourceType[], pages: OntosShellContributions['pages']): void => {
+  for (const resource of resources) {
+    const issue = resource.recordPage === undefined ? undefined : shellRecordPageIssue(resource.recordPage, pages);
+    if (issue !== undefined) {
+      throw invalidManifest(`resource type ${resource.key} ${issue}`);
+    }
+  }
+};
+
 export const defineOntosModuleManifest = <const Input extends OntosModuleManifestInput>(
   input: Input,
 ): OntosModuleManifest<Input> & { readonly originatorActions: readonly string[] } => {
@@ -1274,15 +1284,7 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
     searchKeys: new Set(search.map(({ key }) => key)),
   });
 
-  for (const resource of resources) {
-    const issue =
-      resource.recordPage === undefined
-        ? undefined
-        : shellRecordPageIssue(resource.recordPage, shellContributions.pages);
-    if (issue !== undefined) {
-      throw invalidManifest(`resource type ${resource.key} ${issue}`);
-    }
-  }
+  assertRecordPages(resources, shellContributions.pages);
 
   const publicSurface = {
     ...input.publicSurface,
